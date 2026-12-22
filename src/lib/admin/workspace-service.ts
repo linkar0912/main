@@ -5,6 +5,7 @@ import { getServerEnv } from "@/src/lib/env";
 import type { PauseReason } from "@/src/lib/automation/pause-reason";
 import { getEntitlementService } from "@/src/lib/entitlements/service";
 import { createId } from "@/src/lib/id";
+import { releaseContactsOfRemovedMembers } from "@/src/lib/contact-owners";
 import { prisma } from "@/src/lib/prisma";
 import { Prisma } from "@prisma/client";
 import type { MemberRole } from "@/src/lib/repository";
@@ -165,6 +166,7 @@ export async function removeAdminWorkspaceMember(workspaceId: string, userId: st
     if (member.role === "OWNER") throw new AdminWorkspaceError(409, "owner_transfer_required");
     const removed = await transaction.workspaceMember.deleteMany({ where: { id: member.id, role: { not: "OWNER" } } });
     if (removed.count !== 1) throw new AdminWorkspaceError(409, "owner_transfer_required");
+    await releaseContactsOfRemovedMembers(transaction, workspaceId);
     return { removed: true, userId };
   });
 }

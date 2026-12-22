@@ -26,6 +26,7 @@ import type {
   CreateInvitationInput,
   AutomationContactRecord,
   MessagingOptOutRecord,
+  AssignmentNoticeRecord,
   CapturedContactSummary,
   LeadStatus,
   TouchContactResult,
@@ -56,11 +57,12 @@ import type {
   InboxContactRow,
 } from "./repository";
 import { assertRoom, EntitlementError } from "./entitlements/error";
-import { broadcastSegmentCutoff, InstagramAccountOwnershipError, FacebookPageOwnershipError, AUTOMATIC_CONTACT_TAGS, LEAD_STATUS_SCORE_DELTA, resolveSnapshotProvider } from "./repository";
+import { broadcastSegmentCutoff, InstagramAccountOwnershipError, FacebookPageOwnershipError, resolveSnapshotProvider } from "./repository";
 import { CAPTURED_STATES, EXECUTION_CLAIM_LEASE_MS, isAbandonedExecutionClaim, isStaleExecutionClaim } from "./repository";
 import { LEAD_FORM_CLOSINGS } from "./automation/lead-form-keys";
 import { cutText } from "./automation/cut-text";
 import { contactMatchesSearch } from "./repository";
+import { applyContactPatch, baseStillHolds } from "./contact-changes";
 import type { EmailCaptureField } from "./automation/types";
 import { MESSAGING_WINDOW_MS } from "./messaging-window";
 import { normalizeHelpQuery } from "./help-search";
@@ -156,6 +158,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
   const contacts = new Map<string, AutomationContactRecord>();
   const messagingOptOuts = new Map<string, MessagingOptOutRecord>();
   const disconnectedMetaAccounts = new Map<string, MetaChannel>();
+  const assignmentNotices = new Map<string, AssignmentNoticeRecord & { workspaceId: string; userId: string; seen: boolean }>();
   const contactIdsBySender = new Map<string, string>();
   const sequences = new Map<string, AutomationSequenceRecord>();
   const enrollments = new Map<string, SequenceEnrollmentRecord>();
@@ -687,12 +690,29 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
         && Boolean(participant.pausedAt));
     },
 
-    async pauseContactAutomations(workspaceId, instagramAccountId, igScopedUserId, untilIso, reason) {
+    async findPausedParticipant(workspaceId, instagramAccountId, igScopedUserId) {
+      const [newest] = [...participants.values()]
+        .filter((participant) => participant.workspaceId === workspaceId
+          && participant.instagramAccountId === instagramAccountId
+          && participant.igScopedUserId === igScopedUserId
+          && Boolean(participant.pausedAt))
+        .sort((a, b) => (b.pausedAt ?? "").localeCompare(a.pausedAt ?? "") || a.id.localeCompare(b.id));
+      return newest ? copy(newest) : null;
+    },
+
+    async pauseContactAutomations(workspaceId, instagramAccountId, igScopedUserId, untilIso, reason, by) {
       const id = contactIdsBySender.get(`${workspaceId}:${instagramAccountId}:${igScopedUserId}`);
       const contact = id ? contacts.get(id) : undefined;
       if (!id || !contact) return false;
       if (!contact.automationsPausedUntil || contact.automationsPausedUntil < untilIso) {
-        contacts.set(id, { ...contact, automationsPausedUntil: untilIso, automationsPausedReason: reason, updatedAt: now() });
+        contacts.set(id, {
+          ...contact,
+          automationsPausedUntil: untilIso,
+          automationsPausedReason: reason,
+          automationsPausedAt: by?.atIso ?? now(),
+          automationsPausedBy: by?.userId,
+          updatedAt: now(),
+        });
       }
       return true;
     },
@@ -700,7 +720,14 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
     async resumeContactAutomations(workspaceId, contactId) {
       const contact = contacts.get(contactId);
       if (!contact || contact.workspaceId !== workspaceId || !contact.automationsPausedUntil) return false;
-      contacts.set(contactId, { ...contact, automationsPausedUntil: undefined, automationsPausedReason: undefined, updatedAt: now() });
+      contacts.set(contactId, {
+        ...contact,
+        automationsPausedUntil: undefined,
+        automationsPausedReason: undefined,
+        automationsPausedAt: undefined,
+        automationsPausedBy: undefined,
+        updatedAt: now(),
+      });
       return true;
     },
 
@@ -1974,11 +2001,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       const current = contacts.get(id);
       if (!current) return null;
       // Manual tags replace previous manual tags; automatic labels always survive.
-      const automatic = current.tags.filter((tag) => (AUTOMATIC_CONTACT_TAGS as readonly string[]).includes(tag));
-      const manual = [...new Set(tags.map((t) => t.trim().toLowerCase()).filter(Boolean))]
-        .filter((tag) => !(AUTOMATIC_CONTACT_TAGS as readonly string[]).includes(tag))
-        .slice(0, 20);
-      const updated: AutomationContactRecord = { ...current, tags: [...automatic, ...manual], updatedAt: now() };
+      const updated: AutomationContactRecord = { ...applyContactPatch(current, { tags: { replace: tags } }), updatedAt: now() };
       contacts.set(id, updated);
       return copy(updated);
     },
@@ -2043,27 +2066,10 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return entries.sort((a, b) => b.at.localeCompare(a.at)).slice(0, limit);
     },
 
-    async updateContactProfile(workspaceId, contactId, patch) {
+    async updateContactProfile(workspaceId, contactId, patch, base) {
       const current = contacts.get(contactId);
-      if (!current || current.workspaceId !== workspaceId) return null;
-      const updated: AutomationContactRecord = { ...current, updatedAt: now() };
-      if (patch.leadStatus && patch.leadStatus !== current.leadStatus) {
-        const delta = LEAD_STATUS_SCORE_DELTA[patch.leadStatus] - LEAD_STATUS_SCORE_DELTA[current.leadStatus];
-        updated.leadStatus = patch.leadStatus;
-        if (delta !== 0) {
-          updated.score = Math.min(Math.max(current.score + delta, 0), 9999);
-        }
-      }
-      if (patch.assigneeUserId !== undefined) {
-        updated.assigneeUserId = patch.assigneeUserId || undefined;
-      }
-      if (patch.notes !== undefined) {
-        const trimmed = patch.notes?.trim();
-        updated.notes = trimmed ? trimmed.slice(0, 4000) : undefined;
-      }
-      if (patch.sourceAutomationId !== undefined) {
-        updated.sourceAutomationId = patch.sourceAutomationId || undefined;
-      }
+      if (!current || current.workspaceId !== workspaceId || !baseStillHolds(current, patch, base)) return null;
+      const updated: AutomationContactRecord = { ...applyContactPatch(current, patch), updatedAt: now() };
       contacts.set(contactId, updated);
       return copy(updated);
     },
@@ -2207,6 +2213,26 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       if (patch.action === "set_assignment") updated.assigneeUserId = patch.assigneeUserId ?? undefined;
       contacts.set(contactId, updated);
       return copy(updated);
+    },
+
+    async recordAssignmentNotice({ workspaceId, contactId, userId, byUserId, reason, atIso }) {
+      assignmentNotices.set(`${contactId}:${userId}`, { workspaceId, contactId, userId, byUserId, reason, createdAt: atIso, seen: false });
+    },
+
+    async listAssignmentNotices(workspaceId, userId, limit) {
+      return [...assignmentNotices.values()]
+        .filter((notice) => notice.workspaceId === workspaceId && notice.userId === userId && !notice.seen
+          && contacts.get(notice.contactId)?.assigneeUserId === userId)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.contactId.localeCompare(b.contactId))
+        .slice(0, limit)
+        .map(({ contactId, byUserId, reason, createdAt }) => ({
+          contactId, username: contacts.get(contactId)?.instagramUsername, byUserId, reason, createdAt,
+        }));
+    },
+
+    async markAssignmentNoticeSeen(workspaceId, contactId, userId) {
+      const notice = assignmentNotices.get(`${contactId}:${userId}`);
+      if (notice?.workspaceId === workspaceId) notice.seen = true;
     },
 
     async countParticipantsByVariant(workspaceId, automationId, message) {

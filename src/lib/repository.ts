@@ -1,6 +1,7 @@
 import type { WorkspaceMembershipStore } from "./auth/membership";
 import type { PauseReason } from "./automation/pause-reason";
 import type { FlowDefinition, MediaSnapshot } from "./automation/types";
+import type { ContactProfileBase, ContactProfilePatch } from "./contact-changes";
 
 export type AutomationStatus = "DRAFT" | "ACTIVE" | "PAUSED";
 export type AutomationProvider = "INSTAGRAM" | "FACEBOOK";
@@ -402,6 +403,9 @@ export type AutomationContactRecord = {
   automationsPausedUntil?: string;
   /** Why automations are paused ("manual_reply" or a handoff reason). */
   automationsPausedReason?: string;
+  /** When that pause began, and the teammate (user id) who set it, when known. */
+  automationsPausedAt?: string;
+  automationsPausedBy?: string;
   /** Manual + automatic labels ("email_captured", "opted_out", "clicked", ...). */
   tags: string[];
   /** Engagement score; the repository bumps it on notable interactions. */
@@ -485,6 +489,15 @@ export function containsPattern(text: string): string {
   return `%${text.trim().replace(/[\\%_]/g, (char) => `\\${char}`)}%`;
 }
 export type InboxRecordPage<T> = { records: T[]; nextCursor?: string };
+
+/** A chat somebody gave to a teammate who has not opened it yet. */
+export type AssignmentNoticeRecord = {
+  contactId: string;
+  username?: string;
+  byUserId?: string;
+  reason?: string;
+  createdAt: string;
+};
 export type InboxStatePatch =
   | { action: "mark_read"; readAt: string }
   | { action: "set_status"; status: InboxStatus }
@@ -1061,9 +1074,12 @@ export interface AutomationRepository extends WorkspaceMembershipStore {
   listPausedParticipantsByWorkspace(workspaceId: string, limit: number): Promise<AutomationParticipantRecord[]>;
   /** Hot-path handoff check for one exact Instagram sender. */
   hasPausedParticipant(workspaceId: string, instagramAccountId: string, igScopedUserId: string): Promise<boolean>;
+  /** The newest handed-off participant of one sender: who paused it, when and why. */
+  findPausedParticipant(workspaceId: string, instagramAccountId: string, igScopedUserId: string): Promise<AutomationParticipantRecord | null>;
   /**
    * Silences every automation for one person until `untilIso`. Never shortens
    * an existing pause. Returns false when there is no contact row to pause.
+   * `by` is the teammate who set it and when (default: nobody known, now).
    */
   pauseContactAutomations(
     workspaceId: string,
@@ -1071,6 +1087,7 @@ export interface AutomationRepository extends WorkspaceMembershipStore {
     igScopedUserId: string,
     untilIso: string,
     reason: string,
+    by?: { userId?: string; atIso?: string },
   ): Promise<boolean>;
   /** Clears the contact-level pause; returns whether a pause was cleared. */
   resumeContactAutomations(workspaceId: string, contactId: string): Promise<boolean>;
@@ -1453,14 +1470,18 @@ export interface AutomationRepository extends WorkspaceMembershipStore {
   /** Interaction timeline for one contact (participants + milestones), newest first. */
   getContactTimeline(workspaceId: string, contactId: string, limit: number): Promise<ContactTimelineEntry[]>;
   /**
-   * Partial update of the mini-CRM fields on a contact. Any field left undefined is
-   * untouched; passing `null` clears it. Unknown contact IDs return null. Status
-   * changes auto-bump the engagement score using {@link LEAD_STATUS_SCORE_DELTA}.
+   * Partial update of the mini-CRM fields on a contact, in one statement. Any
+   * field left undefined is untouched; passing `null` clears it. Unknown contact
+   * IDs return null. Status changes auto-bump the engagement score using
+   * {@link LEAD_STATUS_SCORE_DELTA}. With `base` (what the changed fields held
+   * when the person began editing) nothing is written, and null returned, when
+   * somebody else changed one of those fields meanwhile.
    */
   updateContactProfile(
     workspaceId: string,
     contactId: string,
-    patch: { leadStatus?: LeadStatus; assigneeUserId?: string | null; notes?: string | null; sourceAutomationId?: string | null },
+    patch: ContactProfilePatch,
+    base?: ContactProfileBase,
   ): Promise<AutomationContactRecord | null>;
   /**
    * Workspace-wide count of contacts grouped by lead status (for the dashboard).
@@ -1485,6 +1506,11 @@ export interface AutomationRepository extends WorkspaceMembershipStore {
   ): Promise<AutomationContactRecord[]>;
   listInboxContacts(workspaceId: string, query: InboxContactQuery): Promise<InboxContactPage>;
   updateInboxState(workspaceId: string, contactId: string, patch: InboxStatePatch): Promise<AutomationContactRecord | null>;
+  /** Remembers that a chat was given to a teammate, until they open it. A second time renews the notice. */
+  recordAssignmentNotice(input: { workspaceId: string; contactId: string; userId: string; byUserId?: string; reason?: string; atIso: string }): Promise<void>;
+  /** Chats given to this teammate that they have not opened and still own, newest first. */
+  listAssignmentNotices(workspaceId: string, userId: string, limit: number): Promise<AssignmentNoticeRecord[]>;
+  markAssignmentNoticeSeen(workspaceId: string, contactId: string, userId: string, atIso: string): Promise<void>;
   deleteContactsByWorkspaceIds(workspaceIds: string[]): Promise<number>;
   // Tracked short links.
   createTrackedLink(

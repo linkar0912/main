@@ -4,6 +4,7 @@ import { noteAuthEmailFailure } from "@/src/lib/auth/auth-email-failures";
 import { createSupabaseAdminClient } from "@/src/lib/supabase/admin";
 import { getServerEnv } from "@/src/lib/env";
 import { createId } from "@/src/lib/id";
+import { releaseContactsOfRemovedMembers } from "@/src/lib/contact-owners";
 import { prisma } from "@/src/lib/prisma";
 import type { MemberRole } from "@/src/lib/repository";
 import { activeBanUntil } from "./accounts-repository";
@@ -161,6 +162,7 @@ export async function changeAdminUserMembership(userId: string, input: {
     if (existing.role === "OWNER") throw new AdminWorkspaceError(409, "owner_transfer_required");
     if (input.action === "REMOVE") {
       await transaction.workspaceMember.delete({ where: { id: existing.id } });
+      await releaseContactsOfRemovedMembers(transaction, input.workspaceId);
       return { workspaceId: input.workspaceId, removed: true };
     }
     if (!input.role || input.role === "OWNER") throw new AdminWorkspaceError(422, "invalid_role");

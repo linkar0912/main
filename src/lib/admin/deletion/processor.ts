@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { AdminDeletionStageKind } from "@prisma/client";
+import { releaseContactsOfUser } from "@/src/lib/contact-owners";
 import { getServerEnv } from "@/src/lib/env";
 import { prisma } from "@/src/lib/prisma";
 import { deleteQueuedWorkspaceEventsBatch } from "@/src/lib/queue";
@@ -124,6 +125,7 @@ export async function processAdminDeletion(jobId: string): Promise<{ state: "COM
             ]);
           }
           else await prisma.$transaction([
+            releaseContactsOfUser(prisma, current.targetId),
             prisma.workspaceMember.deleteMany({ where: { userId: current.targetId } }),
             prisma.platformUserControl.deleteMany({ where: { userId: current.targetId } }),
           ]);

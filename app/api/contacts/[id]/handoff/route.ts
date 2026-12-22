@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
+import { describeContactPause, PAUSED_UNTIL_RESUMED } from "@/src/lib/automation/contact-pause";
 import { getValidatedSession } from "@/src/lib/auth/session";
+import { handoffNote, tellNewOwner } from "@/src/lib/contact-assignment";
 import { getRepository } from "@/src/lib/repository-provider";
 import { logger } from "@/src/lib/logger";
 
@@ -45,27 +47,54 @@ export async function POST(request: Request, context: RouteContext) {
   const repository = getRepository();
   const contact = await repository.getContactById(session.workspaceId, id);
   if (!contact) return NextResponse.json({ error: "Contact not found" }, { status: 404 });
-  if (assigneeUserId) {
-    const members = await repository.listMembers(session.workspaceId);
-    if (!members.some((member) => member.userId === assigneeUserId)) return NextResponse.json({ error: "Assignee is not a workspace member" }, { status: 400 });
+  const members = await repository.listMembers(session.workspaceId);
+  // An owner who has left the team may stay as they are, but nobody new can be
+  // somebody from outside it.
+  if (assigneeUserId && assigneeUserId !== contact.assigneeUserId && !members.some((member) => member.userId === assigneeUserId)) {
+    return NextResponse.json({ error: "Assignee is not a workspace member" }, { status: 400 });
   }
 
+  const at = new Date();
+  let pausedCount = 0;
+  if (pauseAutomations) {
+    // First, so nothing that fails later leaves the person talking to the bot.
+    // The contact's own pause covers every automation; the participants' also
+    // stops the follow-ups of campaigns this person is already in.
+    const [participants, paused] = await Promise.all([
+      repository.pauseParticipantsBySender(
+        session.workspaceId,
+        contact.instagramAccountId,
+        contact.igScopedUserId,
+        reason,
+        session.userId,
+        at.toISOString(),
+      ),
+      repository.pauseContactAutomations(
+        session.workspaceId, contact.instagramAccountId, contact.igScopedUserId, PAUSED_UNTIL_RESUMED, reason,
+        { userId: session.userId, atIso: at.toISOString() },
+      ),
+    ]);
+    if (!paused) return NextResponse.json({ error: "Contact not found" }, { status: 404 });
+    pausedCount = participants;
+  }
+
+  const ownerId = assigneeUserId === undefined ? contact.assigneeUserId : assigneeUserId;
+  const note = await handoffNote(repository, session.workspaceId, {
+    by: session.email,
+    to: ownerId === session.userId ? undefined : members.find((member) => member.userId && member.userId === ownerId)?.email,
+    reason,
+    at,
+  });
   const profile = await repository.updateContactProfile(session.workspaceId, id, {
     ...(assigneeUserId !== undefined ? { assigneeUserId } : {}),
     ...(notes !== undefined ? { notes } : {}),
+    appendNote: note,
   });
-
-  let pausedCount = 0;
-  if (pauseAutomations) {
-    pausedCount = await repository.pauseParticipantsBySender(
-      session.workspaceId,
-      contact.instagramAccountId,
-      contact.igScopedUserId,
-      reason,
-      session.userId,
-      new Date().toISOString(),
-    );
-  }
+  if (!profile) return NextResponse.json({ error: "Contact not found" }, { status: 404 });
+  const told = await tellNewOwner(repository, {
+    contact: profile, by: { userId: session.userId, email: session.email }, members, reason, at,
+  });
+  const pause = describeContactPause(profile, null, at.getTime());
   logger.info("Contact handed off to human", {
     workspaceId: session.workspaceId,
     contactId: id,
@@ -76,6 +105,11 @@ export async function POST(request: Request, context: RouteContext) {
     data: {
       contact: profile,
       pausedCount,
+      automationsPaused: Boolean(pause),
+      ...(pause ? { pause } : {}),
+      // False when the notes are full: older notes are never cut for it.
+      noteAdded: Boolean(profile.notes?.endsWith(note)),
+      ...(told ? { told } : {}),
     },
   });
 }
