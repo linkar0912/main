@@ -121,6 +121,14 @@ describe("HelpScreen search", () => {
     expect(link.getAttribute("href")).toBe("mailto:runtime@linkar.in");
   });
 
+  it("does not ask for a Facebook Page to use Instagram", () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => ({ data: {} }) }) as Response));
+    render(<HelpScreen supportEmail="support@example.com" />);
+    fireEvent.click(screen.getByText("Which Instagram accounts work?"));
+    expect(screen.getByText(/You don't need a Facebook Page/)).toBeTruthy();
+    expect(screen.queryByText(/linked to a Facebook Page/)).toBeNull();
+  });
+
   it("documents Facebook Page public replies separately from Instagram DMs", () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       if (String(input).includes("/api/account")) {
