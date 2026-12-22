@@ -52,6 +52,7 @@ import {
 import { ActionNotice } from "./action-notice";
 import { toReadableApiError } from "@/src/lib/api-error-message";
 import { formatDateTime } from "@/src/lib/format-date";
+import { keywordPhrases } from "@/src/lib/automation/keyword-phrases";
 import { renderTemplate } from "@/src/lib/automation/send-limits";
 import { useFocusTrap } from "./use-focus-trap";
 import { useUnsavedChangesGuard } from "./automation-builder/unsaved-changes";
@@ -479,7 +480,9 @@ function AutomationBuilderV1({
       : "",
   );
   const [keywordMode, setKeywordMode] = useState<CommentKeywordMode>(
-    initialDefinition.trigger.type === "comment" ? initialDefinition.trigger.mode ?? "any" : "any",
+    initialDefinition.trigger.type !== "comment"
+      ? "any"
+      : initialDefinition.trigger.mode === "contains" && initialDefinition.trigger.phrase ? "phrase" : initialDefinition.trigger.mode ?? "any",
   );
   const [negativeKeywords, setNegativeKeywords] = useState(
     initialDefinition.trigger.type === "comment" ? commaSeparated(initialDefinition.trigger.negativeKeywords ?? []) : "",
@@ -763,7 +766,9 @@ function AutomationBuilderV1({
             match: triggerMatch,
             keywords: triggerMatch === "keyword" ? parseKeywords(keywords) : [],
             mediaIds: parseCommaSeparated(mediaIds),
-            ...(triggerMatch === "keyword" && keywordMode !== "any" ? { mode: keywordMode } : {}),
+            ...(triggerMatch === "keyword" && keywordMode !== "any"
+              ? keywordMode === "phrase" ? { mode: "contains" as const, phrase: true } : { mode: keywordMode }
+              : {}),
             ...(parseKeywords(negativeKeywords).length > 0
               ? { negativeKeywords: parseKeywords(negativeKeywords) }
               : {}),
@@ -1139,7 +1144,7 @@ function AutomationBuilderV1({
     let sentence = triggerType === "comment" ? "Someone comments" : classicTriggerSentence(triggerType, isFacebook);
     if (usesTextTrigger && triggerMatch === "keyword") {
       sentence += keywordList.length
-        ? `${triggerType === "comment" ? "" : " with"} ${quotedList(keywordList)}`
+        ? `${triggerType === "comment" ? "" : " with"} ${quotedList(triggerType === "comment" && keywordMode === "phrase" ? keywordPhrases(keywordList) : keywordList)}`
         : " with a keyword (add one in step 1)";
     }
     if (triggerType === "comment") {

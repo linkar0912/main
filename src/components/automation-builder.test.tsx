@@ -466,6 +466,31 @@ describe("AutomationBuilder", () => {
     });
   });
 
+  it("saves \"The words as one phrase\" as a phrase, and keeps an older automation's looser matching until it is changed", async () => {
+    const fetchMock = stubFetch();
+    const saved: FlowDefinitionV1 = {
+      version: 1,
+      trigger: { type: "comment", match: "keyword", mode: "contains", keywords: ["free", "guide"], mediaIds: [] },
+      conditions: [],
+      actions: [{ type: "private_reply", text: "Here you go." }],
+    };
+    render(<AutomationBuilder automationId="automation_edit" variant="classic" initialName="Guide" initialDefinition={saved} />);
+
+    const matching = screen.getByLabelText("How should the words match?") as HTMLSelectElement;
+    expect(matching.selectedOptions[0].textContent).toBe("Any of the words, even inside longer words");
+    fireEvent.change(matching, { target: { value: "phrase" } });
+    expect(matching.selectedOptions[0].textContent).toBe("The words as one phrase");
+    expect(screen.getByText(/Someone comments “free guide”/)).toBeTruthy();
+
+    for (let i = 0; i < 4; i += 1) fireEvent.click(screen.getByRole("button", { name: /^next$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /save draft/i }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url) === "/api/automations/automation_edit")).toBe(true));
+    const request = findRequest(fetchMock, (url) => url === "/api/automations/automation_edit");
+    expect(JSON.parse(String(request.body)).definition.trigger).toEqual({
+      type: "comment", match: "keyword", mode: "contains", phrase: true, keywords: ["free", "guide"], mediaIds: [],
+    });
+  });
+
   it("asks before leaving a configured Facebook target and preserves it when cancelled", async () => {
     stubFetch({
       facebookPages: { data: [

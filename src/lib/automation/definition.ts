@@ -84,6 +84,7 @@ const commentTrigger = z.object({
   keywords: keywordList,
   mediaIds: mediaIdList(z.string().trim()),
   mode: keywordMode,
+  phrase: z.boolean().optional(),
   // Each negative keyword is bounded to 80 chars; total list capped at 20 entries.
   negativeKeywords: z.array(z.string().trim().max(80)).max(20).optional(),
   // Reply override per media id; key capped to 120, value to 500 chars.
@@ -524,6 +525,7 @@ function normalizeV1(parsed: z.output<typeof flowV1Schema>): FlowDefinitionV1 {
           keywords: normalizeTriggerKeywords(parsed.trigger.keywords, parsed.trigger.mode),
           mediaIds: parsed.trigger.mediaIds.map((mediaId) => mediaId.trim()).filter(Boolean),
           ...(parsed.trigger.mode ? { mode: parsed.trigger.mode } : {}),
+          ...(parsed.trigger.mode === "contains" && parsed.trigger.phrase ? { phrase: true } : {}),
           ...(parsed.trigger.negativeKeywords && parsed.trigger.negativeKeywords.length > 0
             ? { negativeKeywords: normalizeKeywords(parsed.trigger.negativeKeywords) }
             : {}),

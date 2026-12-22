@@ -10,6 +10,7 @@ import {
 } from "./automation-builder/review-section";
 import type { AutomationRecord } from "@/src/lib/repository";
 import type { FlowAction, FlowDefinitionV1, FlowDefinitionV2 } from "@/src/lib/automation/types";
+import { keywordPhrases } from "@/src/lib/automation/keyword-phrases";
 import { formatDateTime } from "@/src/lib/format-date";
 
 /**
@@ -36,7 +37,8 @@ function triggerSentence(trigger: V1Trigger, facebook: boolean): string {
 /** The opening beat: what starts it, which words count, which posts. */
 export function describeTrigger(definition: FlowDefinitionV1, facebook: boolean): string {
   const trigger = definition.trigger;
-  const keywords = "match" in trigger && trigger.match === "keyword" ? trigger.keywords.filter((word) => word.trim()) : [];
+  const words = "match" in trigger && trigger.match === "keyword" ? trigger.keywords.filter((word) => word.trim()) : [];
+  const keywords = trigger.type === "comment" && trigger.phrase ? keywordPhrases(words) : words;
   let sentence = trigger.type === "comment" ? "Someone comments" : triggerSentence(trigger, facebook);
   if ("match" in trigger && trigger.match === "keyword") {
     sentence += keywords.length ? `${trigger.type === "comment" ? "" : " with"} ${quotedList(keywords)}` : " with a keyword";

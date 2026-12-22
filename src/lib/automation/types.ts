@@ -10,7 +10,13 @@ export type CommentTrigger = {
    * pattern, and `contains` is a substring check.
    */
   mode?: "any" | "all" | "exact" | "regex" | "contains";
-  /** Keywords that drop the comment even if the positive match passed. */
+  /**
+   * With `mode: "contains"`: the words together are one phrase, matched as
+   * whole words. Automations saved without it keep looking for each word
+   * separately, also inside longer words.
+   */
+  phrase?: boolean;
+  /** Words that drop the comment even if the positive match passed; whole words and phrases. */
   negativeKeywords?: string[];
   /** Override the private reply per media id. */
   replyPerMedia?: Record<string, string>;

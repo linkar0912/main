@@ -217,9 +217,12 @@ const TOPICS: Topic[] = [
         q: "How do keywords work?",
         a: (
           <>
-            Keyword matching is case-insensitive and takes a comma-separated list. Match mode decides
-            how strictly: any keyword, all keywords, an exact whole-message match, a substring
-            contains, or a regex. Negative keywords drop an event even when the positive match passed.
+            Capital letters, accents and punctuation don&apos;t matter, and only whole words count:
+            &ldquo;price&rdquo; matches &ldquo;PRICE!!&rdquo; but not &ldquo;priceless&rdquo;. It works the
+            same way in Hindi, Tamil and every other script. For comments, <strong>More matching
+            options</strong> lets you ask for all of the words, the words as one phrase, the whole
+            comment, any of the words even inside longer words, or a pattern (regex). Words to ignore
+            stop the reply even when your words match, and they count as whole words too.
           </>
         ),
       },
