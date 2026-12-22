@@ -24,6 +24,7 @@ import { AccountsFailed, ChannelSelector } from "./automation-builder/channel-se
 import { CommentKeywordControls, type CommentKeywordMode } from "./automation-builder/trigger-section";
 import { CommentPostsField, ReplyOncePerPersonToggle } from "./automation-builder/comment-conditions-section";
 import { PublicPageReplyVariants, ReplyVarietyHint } from "./automation-builder/action-section";
+import { AnswerAddressField, answerAddressProblem, useAnswerAddress } from "./automation-builder/email-answers";
 import { EmailNotReadyNote, useCanSendEmail } from "./automation-builder/email-not-ready";
 import { DAILY_LIMIT_FIELD, dailyLimitProblem, priorityProblem, reminderDelayField, reminderDelayProblem } from "./automation-builder/numbers";
 import { saveChoices, savedMessage, type SaveIntent } from "./automation-builder/saving";
@@ -616,6 +617,8 @@ function AutomationBuilderV1({
   const [deliveryMessage, setDeliveryMessage] = useState(initialDefinition.emailCapture?.delivery?.message ?? "");
   const [deliveryLinkUrl, setDeliveryLinkUrl] = useState(initialDefinition.emailCapture?.delivery?.linkUrl ?? "");
   const [deliveryLinkLabel, setDeliveryLinkLabel] = useState(initialDefinition.emailCapture?.delivery?.linkLabel ?? "");
+  // An email that was saved without an address has none until somebody gives one.
+  const answerAddress = useAnswerAddress(initialDefinition.emailCapture?.delivery?.replyTo ?? (automationId && initialDefinition.emailCapture?.delivery ? "" : null));
   const [notifyUrl, setNotifyUrl] = useState(initialDefinition.emailCapture?.notifyUrl ?? "");
   const [exitText, setExitText] = useState(initialDefinition.emailCapture?.exitText ?? "");
   type BuilderField = {
@@ -772,6 +775,8 @@ function AutomationBuilderV1({
       if (emailCaptureEnabled && deliveryEnabled && (!deliverySubject.trim() || !deliveryMessage.trim())) {
         return { field: "delivery", message: "The email needs a subject and a message." };
       }
+      const badAddress = emailCaptureEnabled && deliveryEnabled ? answerAddressProblem(answerAddress.value) : null;
+      if (badAddress) return { field: "replyTo", message: badAddress };
     }
     if (key === "guardrails") {
       return limitsIssue(rootRef.current, { dailyLimit, scheduleStart, scheduleEnd, priority });
@@ -896,7 +901,7 @@ function AutomationBuilderV1({
     }
   }
 
-  function buildDefinition(): FlowDefinitionV1 {
+  function buildDefinition(replyTo = answerAddress.value): FlowDefinitionV1 {
     const trigger: FlowDefinitionV1["trigger"] =
       triggerType === "comment"
         ? {
@@ -973,6 +978,7 @@ function AutomationBuilderV1({
                       ...(deliveryLinkLabel.trim() && deliveryLinkUrl.trim()
                         ? { linkLabel: deliveryLinkLabel.trim() }
                         : {}),
+                      ...(replyTo.trim() ? { replyTo: replyTo.trim() } : {}),
                     },
                   }
                 : {}),
@@ -1018,9 +1024,9 @@ function AutomationBuilderV1({
 
   /** Everything a save persists, for unsaved-changes tracking. Uses the raw
    * account pick rather than the defaulted one, so connections arriving after
-   * mount don't read as an edit. */
+   * mount don't read as an edit. The same goes for the answer address. */
   function dirtySnapshot(): string {
-    return JSON.stringify({ name, channel, account: isFacebook ? facebookPageId : instagramAccountId, priority, definition: buildDefinition() });
+    return JSON.stringify({ name, channel, account: isFacebook ? facebookPageId : instagramAccountId, priority, definition: buildDefinition(answerAddress.edited) });
   }
   const [savedSnapshot, setSavedSnapshot] = useState(dirtySnapshot);
   const dirty = dirtySnapshot() !== savedSnapshot;
@@ -1087,6 +1093,7 @@ function AutomationBuilderV1({
         setSavedAutomationId(saved.id);
       }
       setSavedSnapshot(snapshot);
+      answerAddress.saved();
       setStatus((current) => savedStatus(saved, intent, current));
       setSavedIntent(intent);
       if (saved.id) onSaved?.(saved as AutomationRecord, intent);
@@ -1638,7 +1645,7 @@ function AutomationBuilderV1({
                 <StepGroup title="Email them something right away?">
                   <ToggleRow
                     label="Send an email as soon as they share their address"
-                    hint="Sent from your workspace’s support address."
+                    hint="It comes from Linkar’s email address."
                     checked={deliveryEnabled}
                     onChange={setDeliveryEnabled}
                   />
@@ -1680,6 +1687,7 @@ function AutomationBuilderV1({
                           />
                         </Field>
                       </div>
+                      <AnswerAddressField value={answerAddress.value} onChange={answerAddress.set} error={fieldError("replyTo")} />
                       <FieldError message={fieldError("delivery")} />
                     </>
                   )}

@@ -126,6 +126,7 @@ const emailCaptureSchema = z.object({
       message: z.string().trim().min(1).max(1_000),
       linkUrl: link.optional(),
       linkLabel: z.string().trim().min(1).max(80).optional(),
+      replyTo: z.string().trim().max(254).email("Enter a full email address for the answers").optional(),
     })
     .superRefine((delivery, context) => {
       if (delivery.linkLabel && !delivery.linkUrl) {
@@ -606,6 +607,7 @@ function normalizeV1(parsed: z.output<typeof flowV1Schema>): FlowDefinitionV1 {
                     ...(parsed.emailCapture.delivery.linkLabel?.trim()
                       ? { linkLabel: parsed.emailCapture.delivery.linkLabel.trim() }
                       : {}),
+                    ...(parsed.emailCapture.delivery.replyTo ? { replyTo: parsed.emailCapture.delivery.replyTo } : {}),
                   },
                 }
               : {}),
