@@ -104,9 +104,23 @@ describe("AutomationOverview", () => {
     expect(story.textContent).toContain("Linkar sends them a private DM:");
     expect(story.textContent).toContain("Photo, then “Our prices”");
     expect(story.textContent).toContain("Each person gets one reply, even if they comment again.");
-    expect(story.textContent).toContain("It stops for the day after 500 replies.");
+    expect(story.textContent).toContain("It stops for the day after 500 people.");
     expect(within(setup).getByRole("link", { name: "Change it" }).getAttribute("href")).toBe("/automations/auto_1/edit");
     expect(await screen.findByText(/on @studio/)).toBeTruthy();
+  });
+
+  it("says that a campaign replies once per person, unless that is switched off", () => {
+    stubApi();
+    const story = () => screen.getByTestId("review-summary").textContent;
+    const saved = campaign();
+    render(<AutomationOverview automation={saved} />);
+    expect(story()).toContain("Each person gets one reply, even if they comment again.No daily limit or end date.");
+    cleanup();
+
+    const off = structuredClone(saved);
+    if (off.definition.version === 2) off.definition.trigger.replyOncePerUser = false;
+    render(<AutomationOverview automation={off} />);
+    expect(story()).not.toContain("Each person gets one reply");
   });
 
   it("shows the window's key numbers in Home's words and switches window from the range control", async () => {

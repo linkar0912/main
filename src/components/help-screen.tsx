@@ -253,7 +253,9 @@ const TOPICS: Topic[] = [
           <>
             Use <code>{"{username}"}</code> for the person&apos;s handle (or &ldquo;there&rdquo; when Meta
             doesn&apos;t supply one), <code>{"{keyword}"}</code> for the keyword that matched, and{" "}
-            <code>{"{media}"}</code> for a friendly label for the post. Unknown tokens are left
+            <code>{"{media}"}</code> for a friendly label for the post. They work in every message and
+            button an automation sends, public replies included. Sequences and broadcasts answer no
+            comment or keyword, so only <code>{"{username}"}</code> works there. Unknown tokens are left
             untouched, so a typo never corrupts a live reply.
           </>
         ),
@@ -272,9 +274,11 @@ const TOPICS: Topic[] = [
         q: "What guardrails can I set?",
         a: (
           <>
-            A daily send limit per automation, enforced by the runner, and an activation window
-            (&ldquo;active from&rdquo; / &ldquo;active until&rdquo;) so a launch flow switches itself off.
-            Events outside the window are skipped, not queued, and the next automation that matches
+            A daily limit: the most people an automation replies to in a day. Everyone counts once, and
+            whoever has started can still finish. <strong>Reply once per person</strong>: someone who
+            comments again gets no second reply; campaigns have it on unless you switch it off. And dates
+            (&ldquo;Run from&rdquo; / &ldquo;Run until&rdquo;) so a launch flow switches itself off.
+            Events outside the dates are skipped, not queued, and the next automation that matches
             gets its turn.
           </>
         ),
@@ -415,6 +419,7 @@ const TOPICS: Topic[] = [
             On <Link href="/contacts">Contacts</Link>, where you can search, filter, export, assign,
             and add notes. Open a contact from <Link href="/activity">Inbox</Link> to see its history
             or hand the conversation to a person, which pauses automation while your team takes over.
+            Reminders and broadcasts skip that person meanwhile, and the next step of a sequence waits.
           </>
         ),
       },
@@ -508,9 +513,10 @@ const TOPICS: Topic[] = [
         q: "A run failed. Can I retry it?",
         a: (
           <>
-            Yes - failed executions can be retried from the automation&apos;s activity view, and the
-            delivery diagnostics panel groups failures by cause so you fix the reason rather than
-            re-running blindly.
+            Yes, for a campaign: open its activity and choose <strong>Retry delivery</strong> next to the
+            person. Linkar tries the step again on the spot and tells you how it went. It never repeats a
+            message that arrived or may have, and Instagram&apos;s time limits still apply: 7 days after
+            the comment for the first DM, 24 hours after their last tap or message for the link.
           </>
         ),
       },
@@ -600,8 +606,8 @@ const TOPICS: Topic[] = [
         q: "The reply worked once and then stopped for the same person.",
         a: (
           <>
-            Check whether the automation is set to reply once per commenter, and whether the flow is a
-            first-contact or follow-gated one - both are deliberately once-per-person. Otherwise you
+            Check whether <strong>Reply once per person</strong> is on: campaigns have it on unless you
+            switch it off, in the Limits step. A welcome message greets everyone just once. Otherwise you
             may be outside Meta&apos;s 24-hour messaging window.
           </>
         ),

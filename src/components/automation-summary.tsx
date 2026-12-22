@@ -95,22 +95,21 @@ function scheduleSentence(schedule: { startsAt?: string; endsAt?: string } | und
 }
 
 /** The "how often and when" beat, as the Review step words it. */
-export function limitsSentences({ dailyLimit, schedule, priority, oncePerPerson, noun }: {
+export function limitsSentences({ dailyLimit, schedule, priority, oncePerPerson }: {
   dailyLimit?: number;
   schedule?: { startsAt?: string; endsAt?: string };
   priority: number;
   oncePerPerson?: boolean;
-  noun: string;
 }): string[] {
   const sentences: string[] = [];
   if (oncePerPerson) sentences.push("Each person gets one reply, even if they comment again.");
-  if (dailyLimit) sentences.push(`It stops for the day after ${dailyLimit.toLocaleString("en-IN")} ${noun}.`);
+  if (dailyLimit) sentences.push(`It stops for the day after ${dailyLimit.toLocaleString("en-IN")} ${dailyLimit === 1 ? "person" : "people"}.`);
   const when = scheduleSentence(schedule);
   if (when) sentences.push(when);
   if (Number.isFinite(priority) && priority !== 0) {
     sentences.push(`If another automation also matches, the higher priority wins (this one is ${priority}).`);
   }
-  if (sentences.length === 0) sentences.push("No daily limit or end date. It keeps running until you turn it off.");
+  if (sentences.length === (oncePerPerson ? 1 : 0)) sentences.push("No daily limit or end date. It keeps running until you turn it off.");
   return sentences;
 }
 
@@ -160,7 +159,6 @@ function ClassicStory({ automation, definition, facebook, place }: {
           schedule: definition.schedule,
           priority: automation.priority,
           oncePerPerson: trigger.type === "comment" && trigger.replyOncePerUser,
-          noun: "replies",
         }).map((sentence) => <p key={sentence}>{sentence}</p>)}
       </ReviewBeat>
     </ReviewStory>
@@ -217,8 +215,12 @@ function CampaignStory({ automation, definition, place }: { automation: Automati
         </div>
       </ReviewBeat>
       <ReviewBeat icon={<CalendarClock size={17} />}>
-        {limitsSentences({ dailyLimit: definition.dailySendLimit, schedule: definition.schedule, priority: automation.priority, noun: "links" })
-          .map((sentence) => <p key={sentence}>{sentence}</p>)}
+        {limitsSentences({
+          dailyLimit: definition.dailySendLimit,
+          schedule: definition.schedule,
+          priority: automation.priority,
+          oncePerPerson: trigger.replyOncePerUser !== false,
+        }).map((sentence) => <p key={sentence}>{sentence}</p>)}
       </ReviewBeat>
     </ReviewStory>
   );

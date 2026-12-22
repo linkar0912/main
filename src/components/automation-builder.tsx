@@ -389,25 +389,24 @@ function scheduleSentence(scheduleStart: string, scheduleEnd: string): string | 
 }
 
 /** The "how often and when" beat of a review story. */
-function limitsSentences({ dailyLimit, scheduleStart, scheduleEnd, priority, oncePerPerson, noun }: {
+function limitsSentences({ dailyLimit, scheduleStart, scheduleEnd, priority, oncePerPerson }: {
   dailyLimit: string;
   scheduleStart: string;
   scheduleEnd: string;
   priority: string;
   oncePerPerson?: boolean;
-  noun: string;
 }): string[] {
   const sentences: string[] = [];
   if (oncePerPerson) sentences.push("Each person gets one reply, even if they comment again.");
   const parsedLimit = Number.parseInt(dailyLimit, 10);
-  if (dailyLimit) sentences.push(`It stops for the day after ${Number.isFinite(parsedLimit) ? parsedLimit.toLocaleString("en-IN") : dailyLimit} ${noun}.`);
+  if (dailyLimit) sentences.push(`It stops for the day after ${Number.isFinite(parsedLimit) ? parsedLimit.toLocaleString("en-IN") : dailyLimit} ${parsedLimit === 1 ? "person" : "people"}.`);
   const schedule = scheduleSentence(scheduleStart, scheduleEnd);
   if (schedule) sentences.push(schedule);
   const parsedPriority = Number.parseInt(priority, 10);
   if (Number.isFinite(parsedPriority) && parsedPriority !== 0) {
     sentences.push(`If another automation also matches, the higher priority wins (this one is ${parsedPriority}).`);
   }
-  if (sentences.length === 0) sentences.push("No daily limit or end date. It keeps running until you turn it off.");
+  if (sentences.length === (oncePerPerson ? 1 : 0)) sentences.push("No daily limit or end date. It keeps running until you turn it off.");
   return sentences;
 }
 
@@ -1753,7 +1752,7 @@ function AutomationBuilderV1({
               </ReviewBeat>
             )}
             <ReviewBeat icon={<CalendarClock size={17} />}>
-              {limitsSentences({ dailyLimit, scheduleStart, scheduleEnd, priority, oncePerPerson: triggerType === "comment" && replyOncePerUser, noun: "replies" })
+              {limitsSentences({ dailyLimit, scheduleStart, scheduleEnd, priority, oncePerPerson: triggerType === "comment" && replyOncePerUser })
                 .map((sentence) => <p key={sentence}>{sentence}</p>)}
             </ReviewBeat>
           </ReviewStory>
@@ -1869,6 +1868,8 @@ function AutomationBuilderV2({
   const [mediaSnapshots, setMediaSnapshots] = useState<MediaSnapshot[]>(initialDefinition.trigger.mediaSnapshots);
   const [match, setMatch] = useState<"keyword" | "any">(initialDefinition.trigger.match);
   const [keywords, setKeywords] = useState(commaSeparated(initialDefinition.trigger.keywords));
+  // On unless switched off, also for campaigns saved before the option existed.
+  const [oncePerPerson, setOncePerPerson] = useState(initialDefinition.trigger.replyOncePerUser !== false);
   const [publicReplies, setPublicReplies] = useState<string[]>(
     initialDefinition.publicReplies.length > 0 ? initialDefinition.publicReplies : [""],
   );
@@ -1952,6 +1953,7 @@ function AutomationBuilderV2({
         mediaSnapshots: source === "specific_media" ? mediaSnapshots : [],
         match,
         keywords: match === "keyword" ? parseKeywords(keywords) : [],
+        ...(oncePerPerson ? {} : { replyOncePerUser: false }),
       },
       publicReplies: publicReplies.map((reply) => reply.trim()).filter(Boolean),
       openingMessage: {
@@ -2159,22 +2161,23 @@ function AutomationBuilderV2({
     keyword: match === "keyword" ? keywordList[0] : undefined,
     hasPost: true,
   });
+  const optInButton = renderTemplate(optInButtonLabel.trim(), previewVars) || "Get it";
   const dmMessages: DmBubble[] = [];
   if (openingText.trim()) {
     dmMessages.push({
       id: "opening",
       from: "bot",
       text: renderTemplate(openingText, previewVars),
-      actions: [optInButtonLabel.trim() || "Get it"],
+      actions: [optInButton],
     });
-    dmMessages.push({ id: "opt-in", from: "tap", button: optInButtonLabel.trim() || "Get it" });
+    dmMessages.push({ id: "opt-in", from: "tap", button: optInButton });
   }
   if (followGateRequired && notFollowingMessage.trim()) {
     dmMessages.push({
       id: "not-following",
       from: "bot",
       text: renderTemplate(notFollowingMessage, previewVars),
-      actions: ["Visit Profile", recheckButtonLabel.trim() || "I followed"],
+      actions: ["Visit Profile", renderTemplate(recheckButtonLabel.trim(), previewVars) || "I followed"],
     });
   }
   if (deliveryText.trim()) {
@@ -2182,7 +2185,7 @@ function AutomationBuilderV2({
       id: "delivery",
       from: "bot",
       text: renderTemplate(deliveryText, previewVars),
-      ...(deliveryButtonLabel.trim() ? { actions: [deliveryButtonLabel.trim()] } : {}),
+      ...(deliveryButtonLabel.trim() ? { actions: [renderTemplate(deliveryButtonLabel.trim(), previewVars)] } : {}),
     });
   }
 
@@ -2458,7 +2461,8 @@ function AutomationBuilderV2({
           optional
           description="Most automations don’t need these. Leave them empty to run all the time."
         >
-          <Field label="Daily limit" optional className="is-short" hint="The most links it sends in a day. After that it pauses until tomorrow.">
+          <ReplyOncePerPersonToggle role="switch" checked={oncePerPerson} onChange={setOncePerPerson} />
+          <Field label="Daily limit" optional className="is-short" hint="The most people it replies to in a day. After that it pauses until tomorrow.">
             <input
               type="number"
               min={1}
@@ -2535,7 +2539,7 @@ function AutomationBuilderV2({
               </div>
             </ReviewBeat>
             <ReviewBeat icon={<CalendarClock size={17} />}>
-              {limitsSentences({ dailyLimit: campaignDailyLimit, scheduleStart, scheduleEnd, priority, noun: "links" })
+              {limitsSentences({ dailyLimit: campaignDailyLimit, scheduleStart, scheduleEnd, priority, oncePerPerson })
                 .map((sentence) => <p key={sentence}>{sentence}</p>)}
             </ReviewBeat>
           </ReviewStory>
