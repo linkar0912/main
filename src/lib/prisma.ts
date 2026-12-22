@@ -3802,13 +3802,18 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       return toMessagingWindow(row);
     },
 
-    async setMessagingWindow(workspaceId, window) {
+    async setMessagingWindow(workspaceId, window, timezone) {
       await client.workspace.update({
         where: { id: workspaceId },
         data: window
           ? { quietStartHour: window.startHour, quietEndHour: window.endHour, timezone: window.timezone }
-          : { quietStartHour: null, quietEndHour: null, timezone: null },
+          : { quietStartHour: null, quietEndHour: null, timezone },
       });
+    },
+
+    async getSavedTimeZone(workspaceId) {
+      const row = await client.workspace.findUnique({ where: { id: workspaceId }, select: { timezone: true } });
+      return row?.timezone ?? null;
     },
 
     async getWorkspaceOnboarding(workspaceId) {

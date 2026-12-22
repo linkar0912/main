@@ -39,6 +39,7 @@ import { PRODUCT_NAME } from "@/src/lib/branding";
 import { parsePlanIntent } from "@/src/lib/billing/plan-intent";
 import { isMarketingPath } from "@/src/lib/site-routing";
 import { formatDate } from "@/src/lib/format-date";
+import { DEFAULT_TIME_ZONE, workspaceTimeZone } from "@/src/lib/workspace-day";
 import { toReadableApiError } from "@/src/lib/api-error-message";
 import { Skeleton } from "./skeleton";
 import { PageHeader } from "./page-header";
@@ -99,14 +100,14 @@ const SETTINGS_SECTIONS = ["connections", "delivery", "billing", "team", "polici
 /** One line per section for the phone drill-in list (hidden on wider screens). */
 const SECTION_HINTS: Record<(typeof SETTINGS_SECTIONS)[number], string> = {
   connections: "Instagram accounts and Facebook Pages",
-  delivery: "Quiet hours and safeguards",
+  delivery: "Quiet hours, time zone and safeguards",
   team: "Members and invitations",
   billing: "Plan, usage and invite codes",
   policies: "Support, terms and privacy",
   security: "Password and sign-in",
 };
 
-/** The browser's own zone, so a new quiet-hours window starts in local time. */
+/** The browser's own zone, offered when a workspace first switches quiet hours on. */
 function browserTimeZone(): string {
   try {
     return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
@@ -133,9 +134,9 @@ function timeZoneOptions(current: string): string[] {
 type QuietHours = { enabled: boolean; start: number; end: number; timezone: string };
 
 function sameQuietHours(a: QuietHours, b: QuietHours): boolean {
-  if (a.enabled !== b.enabled) return false;
+  if (a.enabled !== b.enabled || a.timezone !== b.timezone) return false;
   // The window fields only matter while quiet hours are on.
-  return !a.enabled || (a.start === b.start && a.end === b.end && a.timezone === b.timezone);
+  return !a.enabled || (a.start === b.start && a.end === b.end);
 }
 
 const PLAN_REQUIRED_MESSAGE = "Your plan does not include this. Change plans in Billing.";
@@ -246,10 +247,12 @@ export function SettingsScreen() {
   const [quietEnabled, setQuietEnabled] = useState(false);
   const [quietStart, setQuietStart] = useState(22);
   const [quietEnd, setQuietEnd] = useState(8);
-  const [quietTz, setQuietTz] = useState("UTC");
+  const [quietTz, setQuietTz] = useState(DEFAULT_TIME_ZONE);
   // What the server holds, so the status line can say "not saved yet"
   // instead of claiming quiet hours are on before Save is pressed.
-  const [quietPersisted, setQuietPersisted] = useState<QuietHours>({ enabled: false, start: 22, end: 8, timezone: "UTC" });
+  const [quietPersisted, setQuietPersisted] = useState<QuietHours>({ enabled: false, start: 22, end: 8, timezone: DEFAULT_TIME_ZONE });
+  // False once the server says this workspace never saved a time zone.
+  const [timeZoneChosen, setTimeZoneChosen] = useState(true);
   const [quietSaved, setQuietSaved] = useState(false);
   const [quietBusy, setQuietBusy] = useState(false);
   const [quietError, setQuietError] = useState("");
@@ -270,18 +273,17 @@ export function SettingsScreen() {
     if (section !== "delivery") return;
     const controller = new AbortController();
     void getMessagingSettings(controller.signal)
-      .then((data) => {
-        if (data) {
+      .then(({ quietHours, timezone: saved }) => {
+        const timezone = workspaceTimeZone(quietHours?.timezone ?? saved);
+        setQuietTz(timezone);
+        setTimeZoneChosen(Boolean(quietHours ?? saved));
+        if (quietHours) {
           setQuietEnabled(true);
-          setQuietStart(data.startHour);
-          setQuietEnd(data.endHour);
-          setQuietTz(data.timezone);
-          setQuietPersisted({ enabled: true, start: data.startHour, end: data.endHour, timezone: data.timezone });
+          setQuietStart(quietHours.startHour);
+          setQuietEnd(quietHours.endHour);
+          setQuietPersisted({ enabled: true, start: quietHours.startHour, end: quietHours.endHour, timezone });
         } else {
-          // Nothing saved yet: offer the browser's own zone rather than UTC.
-          const local = browserTimeZone();
-          setQuietTz(local);
-          setQuietPersisted((current) => ({ ...current, timezone: local }));
+          setQuietPersisted((current) => ({ ...current, timezone }));
         }
       })
       .catch(() => undefined);
@@ -366,14 +368,15 @@ export function SettingsScreen() {
       const response = await fetch("/api/workspace/messaging", {
         method: "PATCH",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(enabled ? { startHour: quietStart, endHour: quietEnd, timezone: quietTz.trim() || "UTC" } : null),
+        body: JSON.stringify({ ...(enabled ? { startHour: quietStart, endHour: quietEnd } : {}), timezone: quietTz }),
       });
       if (!response.ok) {
         const payload = (await response.json().catch(() => ({}))) as { error?: string };
         throw new Error(toReadableApiError(payload.error, "Could not save messaging hours."));
       }
       invalidateWorkspaceResource("messaging-settings");
-      setQuietPersisted({ enabled, start: quietStart, end: quietEnd, timezone: quietTz.trim() || "UTC" });
+      setQuietPersisted({ enabled, start: quietStart, end: quietEnd, timezone: quietTz });
+      setTimeZoneChosen(true);
       setQuietSaved(true);
     } catch (error) {
       setQuietError(error instanceof Error ? error.message : "Could not save messaging hours.");
@@ -705,6 +708,8 @@ export function SettingsScreen() {
 
   const timeOptions = Array.from({ length: 24 }, (_, h) => <option key={h} value={h}>{String(h).padStart(2, "0")}:00</option>);
   const quietDirty = !sameQuietHours({ enabled: quietEnabled, start: quietStart, end: quietEnd, timezone: quietTz }, quietPersisted);
+  // A new time zone alone leaves quiet hours as they were.
+  const quietHoursDirty = quietDirty && (quietEnabled || quietPersisted.enabled);
   const hour = (value: number) => `${String(value).padStart(2, "0")}:00`;
   // Phones only: the way back to the list of sections.
   const back = <Link className="prefs-back" href={settingsPath}><ChevronLeft size={16} aria-hidden="true" /> Settings</Link>;
@@ -982,15 +987,18 @@ export function SettingsScreen() {
                     className="prefs-row-switch"
                     label="Hold automated DMs during quiet hours"
                     helper={(
-                      <span className="delivery-status" data-enabled={quietEnabled} data-unsaved={quietDirty || undefined}>
-                        {quietDirty
+                      <span className="delivery-status" data-enabled={quietEnabled} data-unsaved={quietHoursDirty || undefined}>
+                        {quietHoursDirty
                           ? quietEnabled ? "Quiet hours on, not saved yet" : "Quiet hours off, not saved yet"
                           : quietEnabled ? "Quiet hours enabled" : "Quiet hours disabled"}
                       </span>
                     )}
                   >
                     <label className="settings-switch">
-                      <input type="checkbox" role="switch" aria-label="Hold automated DMs during quiet hours" checked={quietEnabled} onChange={(event) => setQuietEnabled(event.target.checked)} />
+                      <input type="checkbox" role="switch" aria-label="Hold automated DMs during quiet hours" checked={quietEnabled} onChange={(event) => {
+                        setQuietEnabled(event.target.checked);
+                        if (!timeZoneChosen) setQuietTz(event.target.checked ? browserTimeZone() : quietPersisted.timezone);
+                      }} />
                       <span aria-hidden="true" />
                     </label>
                   </PrefsRow>
@@ -1010,10 +1018,10 @@ export function SettingsScreen() {
                       </label>
                     </div>
                   </PrefsRow>
-                  <PrefsRow label="Timezone" helper="The quiet window follows this clock." disabled={!quietEnabled}>
+                  <PrefsRow label="Timezone" helper="Quiet hours, daily limits and the days on your charts follow this clock.">
                     <label className="field prefs-field-wide">
                       <span className="sr-only">Workspace timezone</span>
-                      <select aria-label="Workspace timezone" value={quietTz} disabled={!quietEnabled} onChange={(e) => setQuietTz(e.target.value)}>
+                      <select aria-label="Workspace timezone" value={quietTz} onChange={(e) => setQuietTz(e.target.value)}>
                         {timeZoneOptions(quietTz).map((zone) => <option key={zone} value={zone}>{zone.replaceAll("_", " ")}</option>)}
                       </select>
                     </label>

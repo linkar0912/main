@@ -182,8 +182,8 @@ function teamMembers(scenario: PreviewScenario) {
 }
 
 function messagingSettings(scenario: PreviewScenario) {
-  if (scenario === "empty") return { data: null };
-  return { data: { startHour: 23, endHour: 8, timezone: "Asia/Kolkata" } };
+  if (scenario === "empty") return { data: null, timezone: null };
+  return { data: { startHour: 23, endHour: 8, timezone: "Asia/Kolkata" }, timezone: "Asia/Kolkata" };
 }
 
 function billing(scenario: PreviewScenario) {
@@ -1210,7 +1210,7 @@ export function answer(method: string, url: URL, requested: PreviewScenario, raw
     const text = typeof body.text === "string" ? body.text : "";
     return json({ data: { message: { id: `msg_sent_${Date.now()}`, direction: "outbound", text, at: new Date().toISOString(), status: "sent" } } });
   }
-  if (path === "/api/workspace/messaging" && verb === "PATCH") return json({ data: rawBody === "null" ? null : body });
+  if (path === "/api/workspace/messaging" && verb === "PATCH") return json({ data: "startHour" in body ? body : null, timezone: body.timezone ?? null });
   if (path === "/api/team/invitations" && verb === "POST") {
     return json({ invitation: { id: `inv_${Date.now()}`, email: body.email, role: body.role ?? "MEMBER", expiresAt: ahead(7 * DAY) } }, 201);
   }

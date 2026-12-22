@@ -1,4 +1,5 @@
 import type { MessagingWindow } from "./repository";
+import { workspaceTimeZone } from "./workspace-day";
 
 /**
  * Quiet-hours helpers. Instagram does not expose a contact's timezone, so the window
@@ -74,8 +75,7 @@ export function toMessagingWindow(
   const { quietStartHour, quietEndHour, timezone } = row;
   if (quietStartHour === null || quietStartHour === undefined) return null;
   if (quietEndHour === null || quietEndHour === undefined) return null;
-  if (!timezone) return null;
-  return { startHour: quietStartHour, endHour: quietEndHour, timezone };
+  return { startHour: quietStartHour, endHour: quietEndHour, timezone: workspaceTimeZone(timezone) };
 }
 
 /**

@@ -1431,7 +1431,10 @@ export interface AutomationRepository extends BroadcastStartStore {
   getWorkspaceUsage(workspaceId: string, periodStart: string): Promise<{ deliveriesReserved: number; broadcastsCreated: number }>;
   // Workspace messaging quiet hours (null when disabled).
   getMessagingWindow(workspaceId: string): Promise<MessagingWindow | null>;
-  setMessagingWindow(workspaceId: string, window: MessagingWindow | null): Promise<void>;
+  /** Null switches quiet hours off. The workspace keeps its time zone, or gets `timezone`. */
+  setMessagingWindow(workspaceId: string, window: MessagingWindow | null, timezone?: string): Promise<void>;
+  /** The time zone the workspace chose, null until it does; workspaceTimeZone() says which one counts then. */
+  getSavedTimeZone(workspaceId: string): Promise<string | null>;
   // First-time onboarding (null = this workspace / person has never started it).
   getWorkspaceOnboarding(workspaceId: string): Promise<WorkspaceOnboardingRecord | null>;
   /** Creates the row on first save (existingWorkspace false), otherwise applies the patch. */

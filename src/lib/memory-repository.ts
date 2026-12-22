@@ -157,6 +157,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
   const enrollmentIdsByPair = new Map<string, string>();
   const broadcasts = new Map<string, BroadcastRecord>();
   const messagingWindows = new Map<string, MessagingWindow>();
+  const timeZones = new Map<string, string>();
   const workspaceOnboarding = new Map<string, WorkspaceOnboardingRecord>();
   // Keyed by `${workspaceId}:${lowercased email}`, like WorkspaceMember rows.
   const memberOnboarding = new Map<string, MemberOnboardingRecord>();
@@ -2733,9 +2734,15 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return copy(messagingWindows.get(workspaceId) ?? null);
     },
 
-    async setMessagingWindow(workspaceId, window) {
+    async setMessagingWindow(workspaceId, window, timezone) {
       if (window) messagingWindows.set(workspaceId, copy(window));
       else messagingWindows.delete(workspaceId);
+      const zone = window?.timezone ?? timezone;
+      if (zone) timeZones.set(workspaceId, zone);
+    },
+
+    async getSavedTimeZone(workspaceId) {
+      return timeZones.get(workspaceId) ?? null;
     },
 
     async getWorkspaceOnboarding(workspaceId) {
