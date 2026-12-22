@@ -1,6 +1,7 @@
 import { facebookPagesWaiting } from "@/src/components/marketing/facebook-availability";
 import { faqItems } from "@/src/components/marketing/marketing-content";
 import { getSeoPages, SEO_CONTENT_UPDATED, seoCollections, seoPagePath, type SeoCollection, type SeoPage } from "@/src/content/seo";
+import { META_RULES_CHECKED, metaRuleSources } from "@/src/content/seo/meta-rules";
 import { BILLING_PLANS, FREE_BILLING_PLAN } from "@/src/lib/billing/catalog";
 import { PRODUCT_NAME } from "@/src/lib/branding";
 import { LEGAL_ENTITY } from "@/src/lib/legal-entity";
@@ -37,7 +38,8 @@ function guideLine(origin: string, page: SeoPage): string {
 /**
  * Facts AI answers ask Indian buyers about. Prices and limits come from the
  * billing catalog; the wording follows /pricing (payments, deliveries, the
- * limit, cancelling, the card question) and /terms (GST, Meta).
+ * limit, cancelling, the card question) and /terms (GST, Meta). Instagram's
+ * own limits come with the page of Meta's that states them.
  */
 function facts(origin: string): string[] {
   const paid = Object.values(BILLING_PLANS);
@@ -52,6 +54,8 @@ function facts(origin: string): string[] {
     "Usage resets on the 1st of each calendar month, in UTC.",
     `Cancel any time. The plan stays active until the end of the period already paid for, then the workspace moves to ${FREE_BILLING_PLAN.name}. There is no exit fee.`,
     `Works with Instagram professional accounts (Business or Creator)${facebookPagesWaiting ? "" : " and Facebook Pages"}, through Meta's official APIs. Personal Instagram accounts are not supported.${facebookPagesWaiting ? ` ${facebookPagesWaiting}` : ""}`,
+    `Instagram allows one private reply to a comment, within seven days of it (${metaRuleSources.privateReplies.href}, read on ${META_RULES_CHECKED}).`,
+    `Instagram lets a business message only people who wrote to it first, as a rule for 24 hours after their latest message (${metaRuleSources.messaging.href}, read on ${META_RULES_CHECKED}). ${PRODUCT_NAME} skips later messages that would come after that.`,
     `${PRODUCT_NAME} is not affiliated with, endorsed by, or sponsored by Meta Platforms, Inc.`,
     `Support: ${LEGAL_ENTITY.supportEmail}, or see the [contact page](${origin}/contact).`,
     `Last updated: ${lastUpdated}`,

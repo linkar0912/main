@@ -175,6 +175,9 @@ describe("llms.txt", () => {
     expect(facts).toContain("Cancel any time.");
     expect(facts).toContain("Instagram professional accounts (Business or Creator)");
     expect(facts).toContain("- Linkar is not affiliated with, endorsed by, or sponsored by Meta Platforms, Inc.\n");
+    // Meta's own time limits, each with the page it comes from.
+    expect(lines.find((line) => line.includes("one private reply"))).toMatch(/seven days.*https:\/\/developers\.facebook\.com\/docs\/instagram-platform\/private-replies\//);
+    expect(lines.find((line) => line.includes("24 hours after"))).toMatch(/https:\/\/developers\.facebook\.com\//);
     expect(facts).toContain(`Support: ${LEGAL_ENTITY.supportEmail}`);
     const lastUpdated = [SEO_CONTENT_UPDATED, MARKETING_PAGES_UPDATED].sort().at(-1);
     expect(lines.at(-1)).toBe(`- Last updated: ${lastUpdated}`);

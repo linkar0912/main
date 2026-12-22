@@ -116,6 +116,8 @@
   text-wrap: pretty;
 }
 
+.rule { margin-block-start: 32px; }
+
 /* Recipes only: the plan download, a white card in both themes. */
 .download {
   display: flex;

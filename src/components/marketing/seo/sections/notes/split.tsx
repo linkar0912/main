@@ -3,6 +3,7 @@ import { ButtonRoll } from "../../../button-roll";
 import { Icon, MockToggleRow } from "../../mock-ui";
 import shell from "../../seo-section.module.css";
 import { notesEyebrow, notesGuideEyebrow, recipeDownload, recipeHref } from "./copy";
+import { MetaRuleNote } from "./meta-rule";
 import { ScribbleTitle } from "./scribble";
 import styles from "./split.module.css";
 
@@ -46,6 +47,7 @@ export function NotesSplit({ page }: { page: SeoPage }) {
               </li>
             ))}
           </ul>
+          <MetaRuleNote page={page} className={styles.rule} />
           {download ? (
             <a className={styles.download} href={download} download>
               <span className={styles.downloadIcon} aria-hidden="true"><Icon name="download" size={20} /></span>

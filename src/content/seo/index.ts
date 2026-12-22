@@ -1,16 +1,22 @@
 import { facebookPagesWaiting } from "@/src/components/marketing/facebook-availability";
 import { publicSiteOrigin } from "@/src/lib/site-url";
 import { featurePages } from "./features";
+import { metaRules } from "./meta-rules";
+import { moreQuestions } from "./more-questions";
 import { solutionPages } from "./solutions";
 import { templatePages } from "./templates";
-import { seoPagePath, type ContentBlock, type SeoCollection, type SeoPage, type SeoTopic } from "./types";
+import { seoPagePath, type ContentBlock, type SeoCollection, type SeoPage, type SeoPageInput, type SeoTopic } from "./types";
 export { SEO_CONTENT_UPDATED, SEO_HERO_IMAGE, seoPagePath } from "./types";
 export type { SeoCollection, SeoPage, SeoTopic } from "./types";
 
+function guidesOf(collection: SeoCollection, pages: readonly SeoPageInput[]): SeoPage[] {
+  return pages.map((page) => ({ ...page, collection, moreFaq: moreQuestions[seoPagePath({ collection, slug: page.slug })] ?? [] }));
+}
+
 export const seoPages: readonly SeoPage[] = [
-  ...featurePages.map((page): SeoPage => ({ ...page, collection: "features" })),
-  ...solutionPages.map((page): SeoPage => ({ ...page, collection: "solutions" })),
-  ...templatePages.map((page): SeoPage => ({ ...page, collection: "templates" })),
+  ...guidesOf("features", featurePages),
+  ...guidesOf("solutions", solutionPages),
+  ...guidesOf("templates", templatePages),
 ];
 
 export function getSeoPages(collection: SeoCollection): readonly SeoPage[] {
@@ -76,63 +82,64 @@ export const topicGuides: Record<SeoTopic, { title: string; paragraphs: readonly
   comments: {
     title: "Plan the whole comment journey",
     paragraphs: [
-      "A comment campaign has several distinct parts: the public instruction, the matching comment, the requested private reply, and any supported interaction that continues the conversation. Make the promise visible before the person comments. Select the intended posts so a campaign does not answer beneath unrelated content.",
-      "A private reply does not grant unlimited permission for later messages. Further steps depend on the person’s interaction and the supported messaging rules. Test a fresh request from another account, inspect delivery, and open the resource as a visitor. Keep older posts under review when their offers change.",
+      "Say in the caption and in the picture which word to write and what it brings. Choose the posts the automation listens to, so that it never answers under an unrelated one.",
+      "Ask for it from another account and open the link as a visitor would. When an offer changes, go back to the older posts that still promise it.",
     ],
   },
   messages: {
     title: "Keep incoming message replies useful",
     paragraphs: [
-      "Use the words people actually send, then choose a matching mode that suits the request. An exact campaign code and a broader question keyword serve different purposes. Test an expected request, a longer sentence, and an unrelated message. Review other active flows so the same incoming question does not produce several competing answers.",
-      "Prepared replies should answer known questions with information you maintain. They are not a reason to improvise product claims or make custom commitments. Leave a clear route to your team and respect the supported messaging window. If the destination changes, update and retest the reply before the next campaign.",
+      "Send three messages from another account: the one you expect, a longer sentence with the word in it, and something unrelated. Check that no second automation answers the same question.",
+      "Answer only what you know for certain and leave the rest to your team. When the linked page changes, ask yourself the question again.",
     ],
   },
   stories: {
     title: "Choose the right Story interaction",
     paragraphs: [
-      "A Story reply is a response to your own Story. A Story mention arrives when another person includes your account in theirs. These interactions deserve separate triggers and wording. Use a specific request word for an offer, and a short acknowledgement for a mention. Supported event availability can depend on account and privacy context.",
-      "Stories and highlights can outlive a promotion. Keep the offer destination current and remove expired instructions. A mention does not automatically establish permission to reuse a customer’s content; ask and review that separately. Test from another account, including any general DM flows that may also match the incoming interaction.",
+      "A reply to your own Story and a mention in somebody else’s are two different things. Give each its own automation and its own words.",
+      "Highlights outlive an offer, so remove the word when the offer ends. A mention is no permission to repost the picture: ask for that separately.",
     ],
   },
   leads: {
     title: "Collect the details that help your next reply",
     paragraphs: [
-      "Explain the purpose before asking for an email or an additional answer. Linkar can validate an address’s format and save configured conversational fields with a contact. Format validation does not prove mailbox ownership. A short intake should give your team relevant context, while retry and exit messages keep the process understandable.",
-      "A saved address is not blanket permission for recurring marketing. Keep requested resource delivery and newsletter enrolment distinct, and test any external handoff you configure. Collect only the information needed for the enquiry. Review the completed record and fulfilment step yourself before calling the campaign a working lead journey.",
+      "Say what you need the address for before you ask. Linkar checks its form, not whether the mailbox exists.",
+      "An address given for one thing is no subscription to your newsletter. Ask only for what the enquiry needs, and read a few finished ones before you rely on them.",
     ],
   },
   followers: {
     title: "Make follower requirements transparent",
     paragraphs: [
-      "A supported follow-gated campaign begins with a requested comment journey, an opening message, and an opt-in tap. The follow check happens within that journey. Following an account alone is not a trigger for unsolicited delivery. State the follower requirement in the offer before asking the person to comment.",
-      "Meta’s spam rules do not allow requiring a follow before someone gets what they were promised, and the connected account carries the risk. That is why the check is off in a new campaign. If you switch it on, test both follower states, explain the next step in the not-following message, and verify final resource access as well as the opening reply.",
+      "If you use the check, say so in the post, before anybody comments. It runs when the person taps the button in your first message. A new follower who has not written gets nothing.",
+      "Meta’s spam rules do not allow requiring a follow before someone gets what they were promised, and the connected account carries the risk. That is why the check is off in a new campaign. If you switch it on, test it with an account that follows you and with one that does not.",
     ],
   },
   team: {
     title: "Make the personal reply part of the plan",
     paragraphs: [
-      "Choose the moments when a person needs to take over: a complaint, a bespoke request, or a question beyond your prepared information. Handoff should preserve the conversation and pause automatic replies so the team can answer without competing campaign messages. Acknowledge the request with realistic expectations about working hours.",
-      "Assign the inbox an owner and test the transition. Someone should be able to find the context and continue without asking the customer to repeat everything. Decide when automation may resume and verify that unrelated keywords do not interrupt active personal assistance. A handoff prepares support; it does not guarantee an instant resolution.",
+      "Decide what a person should answer: complaints, special requests and anything your prepared replies do not cover. Say in the automatic reply when somebody will be there.",
+      "Name the colleague who looks after the inbox. They should see what has been said so far, and know when automatic replies may start again.",
     ],
   },
   insights: {
     title: "Read each stage on its own terms",
     paragraphs: [
-      "A matching interaction, a delivered message, and a tracked visit are different observations. Review individual automations over comparable time periods and investigate delivery issues before treating missing activity as low interest. Changes in post reach, offer timing, and destinations can affect results independently of the reply’s wording.",
-      "Use the external destination’s records for purchases, confirmed bookings, and enrolments. For reply experiments, change one variable and allow enough activity to make the comparison useful. A small sample or one extra click does not prove a universal winner. Keep campaign notes so your team can explain what changed and what the evidence actually shows.",
+      "A comment that matched, a message that arrived and a click are three different things. Compare the same number of days, and look at failed deliveries before you call an offer uninteresting.",
+      "Orders, bookings and enrolments are counted in your shop or calendar, not here. Change one thing at a time and write down when you did.",
     ],
   },
   facebook: {
     title: "Write for a public Facebook thread",
     paragraphs: [
-      "Linkar’s Facebook Page comment automations post public replies. They should not be described as Messenger chatbots or private DM journeys. Use wording that makes sense to other readers, choose relevant keywords or selected posts, and keep account-specific details out of the response. Never ask people to post private contact or payment information under a comment.",
-      "Test a matching question and an unrelated comment in the actual thread. Point to a maintained destination when details can change, and use your real private support process for individual issues. An automatic acknowledgement does not prove a support ticket exists, a giveaway entry is eligible, or a purchase has been completed.",
+      "Linkar answers Facebook Page comments in public and does not write private messages there. Choose words that make sense to every reader, and never ask for an address or payment details in the thread.",
+      "Test it with a question that matches and a comment that does not. An automatic thank-you is no ticket number, no valid giveaway entry and no receipt, so do not let it sound like one.",
     ],
   },
 };
 
 /** The downloaded plan, ending with its source so a shared copy still credits the page it came from. */
 export function seoRecipeMarkdown(page: SeoPage, origin: string = publicSiteOrigin()): string {
+  const rule = metaRules[page.topic];
   return [
     `# ${page.label}`, page.intro,
     `## Channel\n\n${page.topic === "facebook" ? `Facebook Page: public comment replies${facebookPagesWaiting ? `. ${facebookPagesWaiting}` : ""}` : "Instagram: supported incoming interactions"}`,
@@ -142,6 +149,7 @@ export function seoRecipeMarkdown(page: SeoPage, origin: string = publicSiteOrig
     `## Next step\n\n${page.example.next}\n\n${page.example.note}`,
     `## ${page.tip[0]}\n\n${page.tip[1]}`,
     `## ${topicGuides[page.topic].title}\n\n${topicGuides[page.topic].paragraphs.join("\n\n")}`,
+    ...(rule ? [`## What Instagram allows\n\n${rule.text}\n\n${rule.sources.map(({ label, href }) => `${label}: ${href}`).join("\n\n")}`] : []),
     "Replace all sample wording and destinations. This is a workflow plan, not an importable or already-published automation.",
     `Source: Linkar template library, ${origin}${seoPagePath(page)}`,
   ].join("\n\n") + "\n";
