@@ -1787,6 +1787,8 @@ async function processEvent(
           instagramAccountId: event.accountId,
           recipientId: senderId,
           delayMinutes: followUp.delayMinutes,
+          reminders: followUps,
+          variables: templateVars,
           message:
             followUp.buttonLabel && followUp.url
               ? {

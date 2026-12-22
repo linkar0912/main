@@ -144,6 +144,7 @@ if (!env.redisUrl) {
           tokenEncryptionKey: env.metaTokenEncryptionKey,
           finalAttempt: job.attemptsMade + 1 >= Number(job.opts.attempts ?? 1),
           claimLeaseMs: env.dispatchLeaseMs,
+          queuedAt: job.timestamp,
         };
         return processFlowFollowUp(payload, getRepository(), options);
       }

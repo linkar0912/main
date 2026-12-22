@@ -273,9 +273,35 @@ describe("AutomationBuilder", () => {
 
     await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url) === "/api/automations")).toBe(true));
     const request = findRequest(fetchMock, (url) => url === "/api/automations");
+    // Late enough to be a nudge, early enough for Instagram's 24 hours.
     expect(JSON.parse(String(request.body)).definition.followUps).toEqual([
-      { delayMinutes: 1440, text: "Still there?" },
+      { delayMinutes: 1200, text: "Still there?" },
     ]);
+  });
+
+  it("says who a saved one-day reminder reaches, and leaves the wait as it was", async () => {
+    const fetchMock = stubFetch();
+    const greeting: FlowDefinitionV1 = {
+      version: 1,
+      trigger: { type: "first_contact" },
+      conditions: [],
+      actions: [{ type: "send_text", text: "Hi there!" }],
+      followUps: [{ delayMinutes: 1440, text: "Still there?" }],
+    };
+    render(<AutomationBuilder initialDefinition={greeting} initialName="Welcome" />);
+
+    fireEvent.click(screen.getByRole("button", { name: /^next$/i }));
+    const reminder = within(screen.getByRole("group", { name: "Reminder 1" }));
+    expect(reminder.getByRole("status").textContent).toMatch(/^Nobody gets a reminder set to 24 hours or more/);
+    for (let i = 0; i < 3; i += 1) fireEvent.click(screen.getByRole("button", { name: /^next$/i }));
+    expect(screen.getByText(/1 reminder message follows, 1 day later\. Nobody gets a reminder set to 24 hours or more/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /save draft/i }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url) === "/api/automations")).toBe(true));
+    const request = findRequest(fetchMock, (url) => url === "/api/automations");
+    expect(JSON.parse(String(request.body)).definition.followUps).toEqual([{ delayMinutes: 1440, text: "Still there?" }]);
+    // A wait that can arrive has nothing to say.
+    fireEvent.change(reminder.getByLabelText("Wait before sending (minutes)"), { target: { value: "1380" } });
+    expect(reminder.queryByRole("status")).toBeNull();
   });
 
   it("shows a Facebook Page picker when a Page is connected and swaps the preview to the Facebook layout", async () => {

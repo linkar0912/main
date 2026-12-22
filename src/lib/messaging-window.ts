@@ -103,6 +103,11 @@ export function isWithinMessagingWindow(
   lastInboundAtIso: string | undefined,
   now: number = Date.now(),
 ): boolean {
+  return msUntilWindowCloses(lastInboundAtIso, now) > 0;
+}
+
+/** How long this contact may still be messaged; 0 when the window has closed. */
+export function msUntilWindowCloses(lastInboundAtIso: string | undefined, now: number = Date.now()): number {
   const lastInboundMs = lastInboundAtIso ? Date.parse(lastInboundAtIso) : Number.NaN;
-  return Number.isFinite(lastInboundMs) && now < lastInboundMs + MESSAGING_WINDOW_MS;
+  return Number.isFinite(lastInboundMs) ? Math.max(0, lastInboundMs + MESSAGING_WINDOW_MS - now) : 0;
 }

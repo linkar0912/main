@@ -5,7 +5,7 @@ import { MetaApiError } from "../meta/client";
 import { logger } from "../logger";
 import type { BroadcastSendJob } from "../queue";
 import { executeOutboundDelivery } from "./outbound-delivery";
-import { isQuietNow, isWithinMessagingWindow, msUntilQuietEnd } from "../messaging-window";
+import { isQuietNow, isWithinMessagingWindow, msUntilQuietEnd, msUntilWindowCloses } from "../messaging-window";
 import { checkSendRateLimit } from "./send-rate-limiter";
 import { findSendDeferral, SendDeferredError } from "./send-deferral";
 import { lastInboundDmAt } from "./last-inbound-dm";
@@ -188,12 +188,12 @@ async function deliverBroadcastRecipient(
   // can never deliver, so that recipient is settled as WINDOW_CLOSED now
   // rather than parked and retried into a policy violation.
   const defer = async (message: string, delayMs: number) => {
-    const deferral = new SendDeferredError(message, delayMs);
-    if (!isWithinMessagingWindow(lastInboundAt, Date.now() + deferral.delayMs)) {
+    const closesInMs = msUntilWindowCloses(lastInboundAt);
+    if (delayMs >= closesInMs) {
       await skipRecipient(repository, job, "The 24-hour messaging window closes before the send could go out", "WINDOW_CLOSED");
       return;
     }
-    throw deferral;
+    throw new SendDeferredError(message, delayMs, Math.random, closesInMs - 60_000);
   };
   const messagingWindow = await repository.getMessagingWindow(job.workspaceId);
   const now = new Date();

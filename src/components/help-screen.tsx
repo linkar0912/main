@@ -259,9 +259,10 @@ const TOPICS: Topic[] = [
         q: "What are follow-ups?",
         a: (
           <>
-            A timed nudge sent after the flow&apos;s own messages - &ldquo;Still interested?&rdquo; a day
-            later. Follow-ups are DM-side only, and each one is skipped if the person opted out or if
-            Meta&apos;s 24-hour messaging window closed before it was due.
+            A timed nudge sent after the flow&apos;s own messages - &ldquo;Still interested?&rdquo; 20
+            hours later. Follow-ups are DM-side only, and each one is dropped if the person replies or
+            opts out, or if you change or remove it first. Keep the wait under 24 hours: Meta
+            doesn&apos;t allow a message later than that after the person&apos;s last one.
           </>
         ),
       },

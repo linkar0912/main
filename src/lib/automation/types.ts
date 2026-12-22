@@ -93,8 +93,8 @@ export const PERSONALIZATION_TOKENS = ["{username}", "{keyword}", "{media}"] as 
 
 /**
  * A timed nudge scheduled after the flow's own messages: "Still interested?"
- * 24 hours later. Delivery is skipped when the person opted out or Meta's
- * 24-hour messaging window has closed.
+ * 20 hours later. Delivery is skipped when the person replied or opted out, or
+ * Meta's 24-hour messaging window has closed.
  */
 export type FlowFollowUp = {
   /** Minutes to wait after the flow's messages went out (1 minute .. 7 days). */
@@ -194,8 +194,8 @@ export type FlowDefinitionV1 = {
   emailCapture?: FlowEmailCapture;
   /**
    * Timed nudges sent after the flow's own messages (DM-side triggers only).
-   * Each is skipped when the person opted out or the 24-hour messaging window
-   * closed before delivery.
+   * Each is skipped when the person replied or opted out, or the 24-hour
+   * messaging window closed before delivery.
    */
   followUps?: FlowFollowUp[];
 };

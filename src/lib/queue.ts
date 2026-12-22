@@ -5,7 +5,7 @@ import { getServerEnv } from "./env";
 import { logger } from "./logger";
 import { bulkSendIntervalMs } from "./automation/send-rate-limiter";
 import type { ManualReplyEcho } from "./automation/manual-reply";
-import type { NormalizedEvent } from "./automation/types";
+import type { FlowFollowUp, NormalizedEvent } from "./automation/types";
 import type { FacebookNormalizedEvent } from "./facebook/types";
 
 export const WEBHOOK_QUEUE_NAME = "linkar-webhooks";
@@ -527,8 +527,9 @@ export async function enqueueLeadDelivery(job: LeadDeliveryJob, retryId?: string
 }
 
 // Flow follow-ups: a delayed nudge ("Still interested?") scheduled after a DM
-// flow's own messages. The rendered copy travels in the job so a later
-// definition edit cannot silently rewrite what was already promised.
+// flow's own messages. The rendered copy travels in the job; when it is due,
+// currentReminder (automation/reminder.ts) compares the automation's reminders
+// then and now, so one the owner removed or corrected never goes out as it was.
 export type FlowFollowUpJob = {
   deliveryKey: string;
   workspaceId: string;
@@ -539,6 +540,9 @@ export type FlowFollowUpJob = {
   message:
     | { type: "text"; text: string }
     | { type: "button"; text: string; buttonLabel: string; url: string };
+  /** The automation's reminders when this was queued, and what their {placeholders} stood for. */
+  reminders?: FlowFollowUp[];
+  variables?: Record<string, string | undefined>;
 };
 
 export function createFlowFollowUpJobId(deliveryKey: string): string {

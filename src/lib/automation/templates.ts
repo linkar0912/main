@@ -1,4 +1,5 @@
 import type { FlowDefinition, FlowDefinitionV1 } from "./types";
+import { DEFAULT_REMINDER_MINUTES } from "./reminder";
 import { facebookPageAutomationTemplates } from "./templates/facebook-page";
 
 export type TemplateTriggerType = FlowDefinitionV1["trigger"]["type"];
@@ -642,7 +643,7 @@ const legacyInstagramTemplates: LegacyInstagramTemplate[] = [
   {
     id: "offer-followup",
     title: "Offer with follow-up nudge",
-    description: "Send your offer DM, then automatically nudge “Still interested?” a day later if they haven’t replied - scheduled follow-ups recover drifting leads.",
+    description: "Send your offer DM, then automatically nudge “Still interested?” 20 hours later if they haven’t replied - scheduled follow-ups recover drifting leads.",
     icon: "megaphone",
     setup: {
       name: "Offer with follow-up nudge",
@@ -660,7 +661,7 @@ const legacyInstagramTemplates: LegacyInstagramTemplate[] = [
         ],
         followUps: [
           {
-            delayMinutes: 24 * 60,
+            delayMinutes: DEFAULT_REMINDER_MINUTES,
             text: "Quick nudge 👋 Your 20% off code expires tonight - still want in?",
             buttonLabel: "Use my code",
             url: "https://example.com/offer",
