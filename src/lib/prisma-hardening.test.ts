@@ -334,8 +334,8 @@ describe("upsertFacebookPage", () => {
       findFirst: vi.fn().mockResolvedValue(null),
       ...model,
     };
-    const client = { facebookPageConnection } as Record<string, unknown>;
-    client.$transaction = vi.fn(async (callback: (tx: unknown) => unknown) => callback(client));
+    const client = { facebookPageConnection, disconnectedMetaAccount: { deleteMany: vi.fn() } } as Record<string, unknown>;
+    client.$transaction = vi.fn((operations: Promise<unknown>[]) => Promise.all(operations));
     return { client: client as unknown as typeof prisma, model: facebookPageConnection };
   }
 
@@ -410,8 +410,8 @@ describe("upsertConnection", () => {
       findFirst: vi.fn().mockResolvedValue(null),
       ...model,
     };
-    const client = { instagramConnection } as Record<string, unknown>;
-    client.$transaction = vi.fn(async (callback: (tx: unknown) => unknown) => callback(client));
+    const client = { instagramConnection, disconnectedMetaAccount: { deleteMany: vi.fn() } } as Record<string, unknown>;
+    client.$transaction = vi.fn((operations: Promise<unknown>[]) => Promise.all(operations));
     return { client: client as unknown as typeof prisma, model: instagramConnection };
   }
 
