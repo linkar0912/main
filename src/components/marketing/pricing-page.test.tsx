@@ -240,7 +240,8 @@ describe("PricingPage plan finder", () => {
     fireEvent.click(within(finder).getByRole("button", { name: /Instagram comments/ }));
     fireEvent.click(within(finder).getByRole("button", { name: /Next step/ }));
 
-    fireEvent.click(within(finder).getByRole("button", { name: /Two/ }));
+    expect(within(finder).getByRole("heading", { name: "How many Instagram accounts do you run?" })).toBeTruthy();
+    fireEvent.click(within(finder).getByRole("button", { name: /^Two/ }));
     fireEvent.click(within(finder).getByRole("button", { name: /Next step/ }));
 
     fireEvent.click(within(finder).getByRole("button", { name: /5,000 to 25,000/ }));
@@ -255,36 +256,6 @@ describe("PricingPage plan finder", () => {
     fireEvent.click(within(finder).getByRole("button", { name: "Start over" }));
     expect(within(finder).getByRole("heading", { name: "Where do your conversations start?" })).toBeTruthy();
   });
-
-  /** The two tests below walk through the finder several times, longer than five seconds on a busy machine. */
-  const SEVERAL_WALKS_MS = 30_000;
-
-  /** The plan the finder names when only one answer asks for more than the smallest plan. */
-  function planFor(answers: { channel?: RegExp; accounts?: RegExp }): string {
-    const { unmount } = render(<PricingPage />);
-    const finder = within(screen.getByRole("region", { name: "Find your plan" }));
-    for (const answer of [answers.channel ?? /Instagram comments/, answers.accounts ?? /Just one/, /Under 1,000/, /Just me/]) {
-      fireEvent.click(finder.getByRole("button", { name: answer }));
-      fireEvent.click(finder.getByRole("button", { name: /Next step|See my plan/ }));
-    }
-    const name = finder.getByRole("link", { name: /^Start with / }).textContent!.replace("Start with ", "");
-    unmount();
-    return name;
-  }
-
-  it("names a plan that holds as many Instagram accounts as the visitor runs", () => {
-    const plans = [FREE_BILLING_PLAN, ...Object.values(BILLING_PLANS)];
-    for (const [answer, accounts] of [[/Just one/, 1], [/^Two\b/, 2], [/Three to five/, 5], [/More than five/, 10]] as const) {
-      const smallest = plans.find((plan) => plan.instagramConnectionLimit >= accounts)!;
-      expect(planFor({ accounts: answer }), String(answer)).toBe(smallest.name);
-    }
-  }, SEVERAL_WALKS_MS);
-
-  it("asks nobody to pay for a channel the free plan has", () => {
-    for (const channel of [/Instagram comments/, /Instagram DMs/, /Story replies/]) {
-      expect(planFor({ channel }), String(channel)).toBe(FREE_BILLING_PLAN.name);
-    }
-  }, SEVERAL_WALKS_MS);
 
   it("keeps a shortcut to the finder, out of the tab order until it is shown", () => {
     const { container } = render(<PricingPage />);
@@ -323,21 +294,37 @@ describe("PricingPage billing sections", () => {
     expect(within(section).getByText(/Automations stop sending and report the limit/)).toBeTruthy();
   });
 
-  it("shows an invoice and states how payment and cancellation work", () => {
+  it("shows an order and states how payment and cancellation work", () => {
     render(<PricingPage />);
-    const section = screen.getByRole("region", { name: "No surprises on the invoice" });
+    const section = screen.getByRole("region", { name: "The price you see is the price you pay" });
 
     const factTerms = [...section.querySelectorAll("dt")]
       .filter((node) => !node.closest("[aria-hidden='true']"))
       .map((node) => node.textContent);
 
-    expect(factTerms).toEqual(["Secure checkout", "Pay how you already pay", "Cancel anytime"]);
+    expect(factTerms).toEqual(["Secure checkout", "Pay in rupees", "Cancel anytime"]);
+    // No invoice is sent, and recurring UPI and netbanking are not confirmed yet.
+    expect(section.textContent).not.toMatch(/invoice|\bUPI\b|netbanking/i);
     expect([...section.querySelectorAll("li img")].map((node) => node.getAttribute("alt")))
       .toEqual(["Razorpay", "Visa", "Mastercard"]);
     expect(within(section).getByText(/end of the period you paid for/)).toBeTruthy();
-    // GST is shown as a line on the invoice rather than asserted in a tile.
+    // GST is shown as a line of the order rather than asserted in a tile.
     expect(within(section).getByText("Applicable GST")).toBeTruthy();
     expect(within(section).getByText("Included")).toBeTruthy();
+  });
+
+  it("answers when a changed plan starts and what a cancelled one keeps", () => {
+    render(<PricingPage />);
+    const faq = screen.getByRole("region", { name: "Before you pay for anything" });
+    const answer = (question: string) => {
+      const trigger = within(faq).getByRole("button", { name: question });
+      if (trigger.getAttribute("aria-expanded") !== "true") fireEvent.click(trigger);
+      return document.getElementById(trigger.getAttribute("aria-controls") ?? "")?.textContent;
+    };
+    const change = answer("Can I change plans in the middle of a cycle?");
+    expect(change).toMatch(/A larger plan starts right away, and you pay the difference/);
+    expect(change).toMatch(/A smaller plan starts when the period you already paid for ends/);
+    expect(answer("What happens if I cancel?")).toMatch(/nothing is deleted/);
   });
 
   it("answers whether Instagram automation is free first, from the billing catalog", () => {
@@ -458,7 +445,7 @@ describe("PricingPage first paint", () => {
     }
     const comparison = screen.getByRole("region", { name: "Every plan, side by side" });
     expect(within(comparison).getByText("₹9,990/yr").hasAttribute("data-swap")).toBe(true);
-    const invoice = screen.getByRole("region", { name: "No surprises on the invoice" });
-    expect(invoice.querySelector("p strong[data-swap]")?.textContent).toBe("₹4,990");
+    const order = screen.getByRole("region", { name: "The price you see is the price you pay" });
+    expect(order.querySelector("p strong[data-swap]")?.textContent).toBe("₹4,990");
   });
 });

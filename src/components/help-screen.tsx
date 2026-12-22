@@ -611,6 +611,18 @@ const TOPICS: Topic[] = [
           </>
         ),
       },
+      {
+        q: "How do I change or cancel my plan?",
+        a: (
+          <>
+            The workspace owner does it under <Link href="/settings?section=billing">Settings → Billing</Link>,
+            which says what Razorpay will charge, and when, before you confirm. A bigger plan starts right
+            away. A smaller plan or a cancellation takes effect when the period you paid for ends. Accounts,
+            automations and sequences beyond the smaller plan then wait: the oldest stay on, nothing is
+            deleted, and the rest comes back when you move up.
+          </>
+        ),
+      },
     ],
   },
   {

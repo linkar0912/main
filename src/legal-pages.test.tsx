@@ -109,8 +109,23 @@ describe("public legal and support pages", () => {
 
     expect(text).toMatch(/end of the billing period you have already paid for/);
     expect(text).toMatch(/moves to the Free plan/);
-    expect(text).toMatch(/not prorated/);
     expect(text).toMatch(/duplicate charge/);
+  });
+
+  it.each([["terms", TermsPage], ["refund policy", RefundPolicyPage]] as const)("the %s say when a changed plan starts and what it costs", (_name, Page) => {
+    render(<Page />);
+    const text = article().textContent ?? "";
+    expect(text).toMatch(/A larger plan starts right away, and Razorpay charges the difference/);
+    expect(text).toMatch(/A smaller plan starts when the period you have already paid for ends/);
+    expect(text).toMatch(/the old subscription then ends at once/);
+  });
+
+  it("the terms promise no invoice and no email that nobody sends", () => {
+    render(<TermsPage />);
+    const text = article().textContent ?? "";
+    expect(text).not.toMatch(/invoice/i);
+    expect(text).toMatch(/A subscription that is already running keeps its price/);
+    expect(text).not.toMatch(/by email before it applies/);
   });
 
   it("the privacy policy names sign-in, billing, link-click, email, analytics consent, DPDP rights, and the grievance officer", () => {

@@ -561,6 +561,22 @@ describe.skipIf(!url)("billing on Postgres", async () => {
       expect(await row()).toMatchObject({ status: "PENDING", paidThroughAt: new Date("2027-01-01T10:00:00Z") });
     });
 
+    it("does not pass a repeated answer for a change", async () => {
+      const id = await subscribed();
+      clock = new Date("2027-01-01T10:05:00Z");
+      razorpay.endCycle(id, "failed");
+      await reconcile(true);
+      const { updatedAt } = (await row())!;
+      later(1);
+      await reconcile();
+      expect(await row()).toMatchObject({ status: "PENDING", updatedAt, lastCheckedAt: clock });
+      razorpay.set(id, { status: "halted" });
+      later(1);
+      await reconcile();
+      expect(await row()).toMatchObject({ status: "HALTED", lastCheckedAt: clock });
+      expect((await row())!.updatedAt.getTime()).toBeGreaterThan(updatedAt.getTime());
+    });
+
     it("stops when Razorpay cannot be reached", async () => {
       await subscribed();
       razorpay.failNext("fetch", "unavailable");

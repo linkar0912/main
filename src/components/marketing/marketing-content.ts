@@ -180,7 +180,7 @@ export const faqItems: FaqItem[] = [
     id: "price",
     question: "How much does Linkar cost?",
     answer:
-      `You can start free with ${FREE_BILLING_PLAN.automationLimit} automations and ${FREE_BILLING_PLAN.monthlyDeliveryLimit.toLocaleString("en-IN")} messages a month. Paid plans are ${rupees(creator.monthlyPaise)}, ${rupees(growth.monthlyPaise)} and ${rupees(agency.monthlyPaise)} a month, or ${rupees(creator.annualPaise)}, ${rupees(growth.annualPaise)} and ${rupees(agency.annualPaise)} a year, billed in rupees, GST included.`,
+      `You can start free with ${FREE_BILLING_PLAN.automationLimit} automations and ${FREE_BILLING_PLAN.monthlyDeliveryLimit.toLocaleString("en-IN")} messages a month. Paid plans are ${rupees(creator.monthlyPaise)}, ${rupees(growth.monthlyPaise)} and ${rupees(agency.monthlyPaise)} a month, or ${rupees(creator.annualPaise)}, ${rupees(growth.annualPaise)} and ${rupees(agency.annualPaise)} a year, billed in rupees, including applicable GST.`,
   },
   {
     id: "accounts",

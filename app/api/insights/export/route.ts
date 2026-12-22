@@ -1,4 +1,7 @@
+import { NextResponse } from "next/server";
 import { requireManager } from "@/src/lib/auth/require-role";
+import { entitlementErrorResponse } from "@/src/lib/entitlements/http";
+import { getEntitlementService } from "@/src/lib/entitlements/service";
 import { getRepository } from "@/src/lib/repository-provider";
 import { getServerEnv } from "@/src/lib/env";
 import { instagramIdentityKey, resolveInstagramUsernames } from "@/src/lib/meta/username-resolver";
@@ -25,6 +28,13 @@ export async function GET(request: Request) {
     if (!guard.ok) return guard.error;
     const { session } = guard;
     if (!(await consumeWorkspaceExport(session.workspaceId))) return exportRateLimitedResponse();
+
+    try {
+        await getEntitlementService().assertEntitled(session.workspaceId, "exports", 0);
+    } catch (error) {
+        return entitlementErrorResponse(error)
+            ?? NextResponse.json({ error: "entitlement_check_failed" }, { status: 500 });
+    }
 
     const repository = getRepository();
     const automationId = new URL(request.url).searchParams.get("automationId") || undefined;

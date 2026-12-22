@@ -163,8 +163,8 @@ describe("llms.txt", () => {
 
     expect(facts).toContain("include applicable GST");
     expect(facts).toContain("Razorpay");
-    expect(facts).toMatch(/UPI, cards or netbanking/);
-    expect(facts).toContain("tax invoice");
+    // Named only once the owner has confirmed them: recurring UPI and netbanking at Razorpay, and invoices.
+    expect(facts).not.toMatch(/\bUPI\b|netbanking|invoice/i);
     const paid = Object.values(BILLING_PLANS);
     for (const plan of paid) expect(facts).toContain(`${plan.name} ₹${(plan.annualPaise / 100).toLocaleString("en-IN")}`);
     expect(facts).toContain(`The ${FREE_BILLING_PLAN.name} plan costs ₹0 and needs no card`);

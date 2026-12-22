@@ -75,6 +75,27 @@ async function countUnrecordedActions(now: Date): Promise<{ missing: number; inP
   return { missing: Number(row?.missing ?? 0), inProgress: Number(row?.inProgress ?? 0) };
 }
 
+/** Customers with a payment that failed, or that Razorpay never confirmed, at a time within `lately`. */
+async function countPaymentTrouble(lately: { lt: Date; gte: Date }): Promise<number> {
+  const [subscriptions, checkouts] = await Promise.all([
+    prisma.billingSubscription.count({
+      where: {
+        updatedAt: lately,
+        OR: [
+          // Razorpay could not charge the customer.
+          { status: { in: ["PENDING", "HALTED"] } },
+          // The customer paid, but Razorpay's confirmation never came. A
+          // checkout that was opened and left is not a problem.
+          { status: { in: ["CREATED", "AUTHENTICATED"] }, checkoutVerifiedAt: { not: null } },
+        ],
+      },
+    }),
+    // The same before Razorpay said anything at all. A payment it did take in vain has an incident of its own.
+    prisma.billingCheckoutAttempt.count({ where: { verifiedAt: lately, settledAt: null, failureCode: null } }),
+  ]);
+  return subscriptions + checkouts;
+}
+
 async function loadOperationalData(now: Date): Promise<OperationalData> {
   const hourAgo = new Date(now.getTime() - 60 * 60_000);
   const attentionBefore = new Date(now.getTime() - 30 * 60_000);
@@ -85,18 +106,7 @@ async function loadOperationalData(now: Date): Promise<OperationalData> {
     prisma.webhookEvent.count({ where: { receivedAt: { gte: hourAgo } } }),
     prisma.adminDeletionJob.groupBy({ by: ["state"], _count: { _all: true } }),
     prisma.billingWebhookEvent.count({ where: { state: "FAILED", receivedAt: { gte: hourAgo } } }),
-    prisma.billingSubscription.count({
-      where: {
-        updatedAt: { lt: attentionBefore, gte: weekAgo },
-        OR: [
-          // Razorpay could not charge the customer.
-          { status: { in: ["PENDING", "HALTED"] } },
-          // The customer paid, but Razorpay's confirmation never came. A
-          // checkout that was opened and left is not a problem.
-          { status: { in: ["CREATED", "AUTHENTICATED"] }, checkoutVerifiedAt: { not: null } },
-        ],
-      },
-    }),
+    countPaymentTrouble({ lt: attentionBefore, gte: weekAgo }),
     prisma.adminIncident.findMany({
       where: { OR: [{ status: { in: ["OPEN", "ACKNOWLEDGED"] } }, { resolvedAt: { gte: new Date(now.getTime() - 24 * 60 * 60_000) } }] },
       orderBy: [{ status: "asc" }, { severity: "desc" }, { lastSeenAt: "desc" }],

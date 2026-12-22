@@ -5,6 +5,8 @@ import type { AdminIntegrationItem } from "@/src/lib/admin/integrations/types";
 import type { AdminOperationItem } from "@/src/lib/admin/operations/types";
 import type { AdminOverviewDTO } from "@/src/lib/admin/overview";
 import type { AdminSystemSnapshot } from "@/src/lib/admin/system/types";
+import type { AdminBillingSummary } from "@/src/lib/admin/billing-words";
+import type { WorkspaceBilling } from "@/src/lib/admin/workspace-billing";
 
 const MINUTE = 60_000;
 export function ago(minutes: number): string {
@@ -48,8 +50,8 @@ export const workspaces: CursorPage<AdminWorkspaceSummary> = {
   nextCursor: "next",
   items: [
     { id: W.acme, name: "Acme Studio", slug: "acme-studio", status: "ACTIVE", createdAt: ago(60 * 24 * 120), updatedAt: ago(40), version: 7, planKey: "growth", planName: "Growth", memberCount: 4, automationCount: 18, instagramConnectionCount: 2, facebookConnectionCount: 1 },
-    { id: W.bloom, name: "Bloom Skincare", slug: "bloom-skincare", status: "ACTIVE", createdAt: ago(60 * 24 * 64), updatedAt: ago(300), version: 3, planKey: "creator", planName: "Creator", memberCount: 2, automationCount: 6, instagramConnectionCount: 1, facebookConnectionCount: 0 },
-    { id: W.chai, name: "Chai Point Studio", slug: "chai-point", status: "ACTIVE", createdAt: ago(60 * 24 * 30), updatedAt: ago(60 * 20), version: 2, planKey: "agency", planName: "Agency", memberCount: 9, automationCount: 41, instagramConnectionCount: 5, facebookConnectionCount: 3 },
+    { id: W.bloom, name: "Bloom Skincare", slug: "bloom-skincare", status: "ACTIVE", createdAt: ago(60 * 24 * 64), updatedAt: ago(300), version: 3, planKey: "creator", planName: "Creator", paymentFailed: true, memberCount: 2, automationCount: 6, instagramConnectionCount: 1, facebookConnectionCount: 0 },
+    { id: W.chai, name: "Chai Point Studio", slug: "chai-point", status: "ACTIVE", createdAt: ago(60 * 24 * 30), updatedAt: ago(60 * 20), version: 2, planKey: "agency", planName: "Agency", heldBack: true, memberCount: 9, automationCount: 41, instagramConnectionCount: 5, facebookConnectionCount: 3 },
     { id: W.dhruv, name: "Dhruv Makes", slug: "dhruv-makes", status: "ACTIVE", createdAt: ago(60 * 24 * 9), updatedAt: ago(60 * 48), version: 1, planKey: "free", planName: "Free", memberCount: 1, automationCount: 2, instagramConnectionCount: 1, facebookConnectionCount: 0 },
     { id: W.ember, name: "Ember Fitness", slug: "ember-fitness", status: "SUSPENDED", createdAt: ago(60 * 24 * 200), updatedAt: ago(180), version: 12, planKey: "growth", planName: "Growth", memberCount: 3, automationCount: 11, instagramConnectionCount: 1, facebookConnectionCount: 1 },
   ],
@@ -346,3 +348,21 @@ export const deletionJobsLong = [
   ...deletionJobs,
   ...deletionJobs.map((job, index) => ({ ...job, id: `${job.id}_more_${index}`, terminalErrorCode: index === 1 ? "auth_provider_unavailable_after_many_retries_please_check_supabase" : job.terminalErrorCode })),
 ];
+
+// ── A customer's payments (?billing=active | failed | ending | attention | gift | none | unreadable) ──
+const subscription: AdminBillingSummary = {
+  subscriptionId: "sub_QxT7mB2kLr9Wzc", status: "ACTIVE", live: true, planName: "Growth", interval: "MONTHLY", pricePaise: 49_900,
+  nextPaymentAt: ahead(60 * 24 * 12), paidThroughAt: ahead(60 * 24 * 12), cancelAtPeriodEnd: false, nextPlanName: null, paymentMethod: "upi", unconfirmedAction: null, lastCheckedAt: ago(190),
+};
+export const workspacePayments: Record<string, WorkspaceBilling | null> = {
+  active: { subscription, problems: [] },
+  failed: { subscription: { ...subscription, status: "HALTED", nextPaymentAt: null, paidThroughAt: ago(60 * 24 * 4), paymentMethod: "card" }, problems: [] },
+  ending: { subscription: { ...subscription, cancelAtPeriodEnd: true, nextPaymentAt: null }, problems: [] },
+  attention: { subscription: { ...subscription, nextPlanName: "Creator", unconfirmedAction: "cancel" }, problems: [{ code: "paid_second_subscription", subscriptionId: "sub_QxTa01PfYh3Nde", at: ago(300) }] },
+  gift: { subscription: { ...subscription, planName: "Creator", pricePaise: 19_900 }, problems: [] },
+  none: { subscription: null, problems: [] },
+  unreadable: null,
+};
+const paidCreator = { id: "plan_creator", key: "creator", name: "Creator" };
+/** Pays for Creator, was given Growth, and one custom limit holds them back. */
+export const workspaceEntitlementGift = { ...workspaceEntitlement, plan: paidCreator, paidPlan: paidCreator, grantPlan: workspaceEntitlement.plan, restrictions: ["exportsEnabled"] };

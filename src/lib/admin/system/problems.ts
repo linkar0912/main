@@ -85,7 +85,7 @@ export function serviceProblems(snapshot: AdminSystemSnapshot): ServiceProblem[]
     rest.push({ tone: "warning", title: `${plural(snapshot.billing.failedWebhooksLastHour ?? 0, "billing update", "billing updates")} from Razorpay failed in the last hour`, fix: "Check the webhook deliveries in the Razorpay dashboard; Razorpay retries failed ones.", href: "#setup", covers: ["billing:webhooks:failed"] });
   }
   if ((snapshot.billing.driftedSubscriptions ?? 0) > 0) {
-    rest.push({ tone: "warning", title: `${plural(snapshot.billing.driftedSubscriptions ?? 0, "customer payment needs", "customer payments need")} attention`, fix: "In the last 7 days, a charge failed or a payment was made but never confirmed. Open Razorpay to see which customer it is.", href: "#setup", covers: ["billing:subscriptions:drift"] });
+    rest.push({ tone: "warning", title: `${plural(snapshot.billing.driftedSubscriptions ?? 0, "customer payment needs", "customer payments need")} attention`, fix: "In the last 7 days, a charge failed or a payment was made but never confirmed. The workspace list says “Last payment failed” next to the customer, and Payments on the workspace’s page asks Razorpay again.", href: "/admin/workspaces", covers: ["billing:subscriptions:drift"] });
   }
   if ((snapshot.deletionJobs.failed ?? 0) > 0) {
     rest.push({ tone: "danger", title: `${plural(snapshot.deletionJobs.failed ?? 0, "permanent deletion", "permanent deletions")} failed`, fix: "Open Delete data to see why and retry.", href: "/admin/deletions", covers: ["deletions:failed"] });
