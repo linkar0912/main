@@ -1,9 +1,11 @@
 # Owner setup
 
 What only the owner can do, because it happens in the owner's accounts. Most
-important first. Every step stands alone and ends with a check. Steps 3 and 10
-both change settings in Dokploy, so do them together: each deploy of the
-Compose restarts Valkey, and replies wait about a minute.
+important first, with one exception: do the first step of section 15 right after
+section 1, because without it the worker cannot follow payments. Every section
+stands alone and ends with a check. Sections 3, 10, 14 and 15 change settings in
+Dokploy, so do them together: each deploy of the Compose restarts Valkey, and
+replies wait about a minute.
 
 Reach Dokploy with `ssh -N -L 3999:localhost:3000 root@<host>`, then open
 `http://localhost:3999`. Anything marked **secret** belongs in a password
