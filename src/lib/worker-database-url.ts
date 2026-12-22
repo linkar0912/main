@@ -1,3 +1,5 @@
+import { WORKER_QUERY_LIMIT_SECONDS } from "./database-time-limit";
+
 /**
  * The worker's database connection.
  *
@@ -9,8 +11,11 @@
  * session pooler instead (WORKER_DATABASE_URL, else the same `DIRECT_URL`
  * migrations use: port 5432, no pgbouncer flag).
  *
- * Pool size: the WORKER_DATABASE_CONNECTIONS env var (1 to 20, default 5 from
- * the constant below; a `connection_limit` already in the URL wins).
+ * Pool size: the WORKER_DATABASE_CONNECTIONS env var (1 to 20, default 10 from
+ * the constant below; a `connection_limit` already in the URL wins). Ten fits
+ * Supabase's session pool, which holds 15 connections up to the Medium size,
+ * and leaves room for a release's migrations, a backup and a script. Past the
+ * pool's size Supabase refuses new connections.
  * DATABASE_URL's `connection_limit` does not apply here. This one pool serves
  * every WORKER_CONCURRENCY job, the bulk worker, the periodic sweeps and the
  * health check's `SELECT 1`, so jobs beyond it queue for a connection: a plain
@@ -33,7 +38,7 @@ export type WorkerDatabaseEnv = {
   connections?: string;
 };
 
-export const WORKER_DATABASE_CONNECTIONS = 5;
+export const WORKER_DATABASE_CONNECTIONS = 10;
 
 export function workerDatabaseUrl(env: WorkerDatabaseEnv): string | undefined {
   if (env.role !== "worker") return undefined;
@@ -53,5 +58,6 @@ export function workerDatabaseUrl(env: WorkerDatabaseEnv): string | undefined {
     url.searchParams.set("connection_limit", String(limit));
   }
   if (!url.searchParams.has("pool_timeout")) url.searchParams.set("pool_timeout", "10");
+  if (!url.searchParams.has("socket_timeout")) url.searchParams.set("socket_timeout", String(WORKER_QUERY_LIMIT_SECONDS));
   return url.toString();
 }

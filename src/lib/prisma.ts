@@ -1,6 +1,7 @@
 import { pauseColumnsFor, toPauseReason } from "./automation/pause-reason";
 import { Prisma, PrismaClient } from "@prisma/client";
 import { createId } from "./id";
+import { WEB_QUERY_LIMIT_SECONDS, WORKER_QUERY_LIMIT_SECONDS, withQueryLimit } from "./database-time-limit";
 import { workerDatabaseUrl } from "./worker-database-url";
 import { tallyVariantPerformance } from "./insights/variant-performance";
 import type {
@@ -184,13 +185,16 @@ const workerUrl = workerDatabaseUrl({
   workerUrl: process.env.WORKER_DATABASE_URL,
   connections: process.env.WORKER_DATABASE_CONNECTIONS,
 });
+// Everything else uses DATABASE_URL, with a time limit on each statement.
+const datasourceUrl = workerUrl
+  ?? withQueryLimit(process.env.DATABASE_URL, process.env.LINKAR_PROCESS_ROLE === "worker" ? WORKER_QUERY_LIMIT_SECONDS : WEB_QUERY_LIMIT_SECONDS);
 // Prisma's own interactive-transaction defaults (2 s to get a connection, 5 s
 // to finish) are shorter than a busy pool or a few cross-region round trips,
 // and a transaction that runs out rolls back with P2028. Every $transaction
 // gets these unless it passes its own.
 export const TRANSACTION_DEFAULTS = { maxWait: 5_000, timeout: 15_000 } as const;
 export const prisma = globalForPrisma.prisma ?? new PrismaClient({
-  ...(workerUrl ? { datasourceUrl: workerUrl } : {}),
+  ...(datasourceUrl ? { datasourceUrl } : {}),
   transactionOptions: TRANSACTION_DEFAULTS,
 });
 if (process.env.NODE_ENV !== "production") globalForPrisma.prisma = prisma;
