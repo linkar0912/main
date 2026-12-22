@@ -9,6 +9,7 @@ import { SessionCheckDeadlineError, createSessionCheck } from "@/src/lib/supabas
 import { ADMIN_HOST, isAdminRoutePath, isProtectedAppPath, resolveHostRedirect, resolveRequestHostname } from "@/src/lib/site-routing";
 import { supabaseAuthCookieOptions } from "@/src/lib/auth/cookie-domain";
 import { leftoverSessionCookieDeletions, sessionCookieSelector, supabaseSessionStorageKey } from "@/src/lib/auth/session-cookie-cleanup";
+import { httpsAddress } from "@/src/lib/security/https-redirect";
 import { isCrossSiteRequest } from "@/src/lib/security/same-origin";
 import { rememberPlanIntent } from "@/src/lib/billing/plan-intent-cookie";
 
@@ -122,6 +123,13 @@ export async function proxy(request: NextRequest) {
   // "same-site"; this closes that gap for all routes in one place.
   if (pathname.startsWith("/api/") && !SAFE_METHODS.has(request.method) && !isProviderCallbackPath(pathname) && isCrossSiteRequest(request)) {
     return NextResponse.json({ error: "cross_site_request" }, { status: 403 });
+  }
+  // Someone who opened an http:// link moves to https before they can type a
+  // password. "private" keeps the redirect out of any cache that visitors on
+  // https share.
+  if (!isProviderCallbackPath(pathname)) {
+    const secure = httpsAddress(request, getServerEnv);
+    if (secure) return NextResponse.redirect(secure, { status: 308, headers: { "Cache-Control": "private" } });
   }
   if (pathname.startsWith("/api/") && !isAdminRoutePath(pathname)) return NextResponse.next();
 

@@ -116,7 +116,7 @@ describe("MarketingHeader", () => {
     expect(within(panel).getByRole("link", { name: "Instagram" }).getAttribute("href")).toBe("/features/instagram-dm-automation");
     expect(within(panel).getByRole("link", { name: "Facebook Pages" }).getAttribute("href")).toBe("/features/facebook-comment-auto-reply");
     expect(within(panel).getByText("Private replies and DMs")).toBeTruthy();
-    expect(within(panel).getByText("Public comment replies")).toBeTruthy();
+    expect(within(panel).getByText("Waiting for Meta’s approval")).toBeTruthy();
     expect(within(panel).getByRole("link", { name: /Keyword replies/ }).getAttribute("href")).toBe("/features/instagram-keyword-replies");
     expect(within(panel).getByRole("link", { name: /Solutions by audience/ }).getAttribute("href")).toBe("/solutions");
     expect(within(panel).getByRole("link", { name: /All features/ }).getAttribute("href")).toBe("/features");

@@ -2,6 +2,7 @@ import {
   LEGAL_ENTITY,
   grievanceOfficerContact,
   isLegalValueSupplied,
+  legalPhone,
   legalPostalAddress,
   type LegalEntity,
 } from "@/src/lib/legal-entity";
@@ -14,6 +15,7 @@ import styles from "./legal-entity-details.module.css";
  */
 export function LegalEntityDetails({ supportEmail, entity = LEGAL_ENTITY }: { supportEmail: string; entity?: LegalEntity }) {
   const address = legalPostalAddress(entity);
+  const phone = legalPhone(entity);
   const grievance = grievanceOfficerContact(supportEmail, entity);
 
   return (
@@ -38,13 +40,25 @@ export function LegalEntityDetails({ supportEmail, entity = LEGAL_ENTITY }: { su
           <dd>{address}</dd>
         </div>
       ) : null}
+      {entity.gstin && isLegalValueSupplied(entity.gstin) ? (
+        <div>
+          <dt>GSTIN</dt>
+          <dd>{entity.gstin}</dd>
+        </div>
+      ) : null}
+      {phone ? (
+        <div>
+          <dt>Customer care phone</dt>
+          <dd><a href={phone.href}>{phone.shown}</a></dd>
+        </div>
+      ) : null}
       <div>
         <dt>Email</dt>
         <dd><a href={`mailto:${supportEmail}`}>{supportEmail}</a></dd>
       </div>
       <div>
         <dt>Grievance officer</dt>
-        <dd>{grievance.name}, <a href={`mailto:${grievance.email}`}>{grievance.email}</a></dd>
+        <dd>{grievance.name}, {grievance.designation ? `${grievance.designation}, ` : null}<a href={`mailto:${grievance.email}`}>{grievance.email}</a></dd>
       </div>
     </dl>
   );

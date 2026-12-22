@@ -241,7 +241,7 @@ export function QuickAutomationScreen() {
             </div>
             <div className="quick-flow-grid">
               <button type="button" className="quick-flow-card is-featured" onClick={() => openFlow("campaign")}>
-                <span><strong>Send a link after someone follows you</strong><small>Reply to their comment, ask permission in a message, check that they follow you, then send the link.</small></span>
+                <span><strong>Write your own comment campaign</strong><small>Reply to their comment, ask permission in a message, then send the link. You can also ask them to follow you first.</small></span>
                 <ArrowRight size={18} />
               </button>
               {commentTemplates.map((template) => (

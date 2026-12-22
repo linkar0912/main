@@ -2,9 +2,9 @@ name: Build production container
 
 # Runs only after CI (lint, typecheck, unit tests, repository checks, the
 # production build, the migration check, and e2e) has passed for a push to
-# main. A red CI run never publishes or deploys. Database migrations are a
-# separate, operator-run release step - see ops/DOKPLOY_DEPLOYMENT.md - and
-# are never applied to production from here.
+# main. A red CI run never publishes or deploys. The release script on the
+# server applies the committed database migrations before it moves anything
+# (see ops/DOKPLOY_DEPLOYMENT.md, "Release flow").
 on:
   workflow_run:
     workflows: [CI]

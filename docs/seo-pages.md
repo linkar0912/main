@@ -100,10 +100,9 @@ return `X-Robots-Tag: noindex`.
 
 Dates are fixed in code and never taken from the build or request time:
 `SEO_CONTENT_UPDATED` for the catalogue, `MARKETING_PAGES_UPDATED` for `/` and
-`/pricing`, `HELP_PAGES_UPDATED` for `/contact` and `/support`, and the legal
-pages' effective date (`LEGAL_ENTITY.effectiveDate`), except privacy, cookies
-and service providers, which changed on 13 October 2026. Move a date forward in
-the same change as the content it describes.
+`/pricing`, `HELP_PAGES_UPDATED` for `/contact` and `/support`, and one date per
+legal page in `src/lib/legal-page-dates.ts`, which the page shows as well. Move a
+date forward in the same change as the content it describes.
 
 `/llms.txt` (`app/llms.txt/route.ts`) is the full summary for AI search tools:
 what Linkar is and how its name is spelled, a Facts section (GST, Razorpay and
@@ -152,8 +151,7 @@ Original creator-studio generation prompt:
   feature page, recipe page, and the 24-item recipe hub. No horizontal overflow
   or browser console errors were observed in the reviewed layouts.
 
-This work is local and has not been deployed. Ranking positions and indexing
-cannot be guaranteed by page creation. After deployment, submit the sitemap to
-Search Console and use real indexing, query, and conversion evidence to decide
-which content to improve. No search-volume estimates or ranking results were
-invented for this catalogue.
+The pages have been live since October 2026. Page creation guarantees neither
+ranking nor indexing: use real indexing, query and conversion evidence from
+Search Console to decide which content to improve. No search-volume estimates or
+ranking results were invented for this catalogue.

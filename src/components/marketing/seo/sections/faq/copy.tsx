@@ -2,6 +2,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { seoPages, type SeoCollection, type SeoPage } from "@/src/content/seo";
 import { FREE_BILLING_PLAN } from "@/src/lib/billing/catalog";
+import { facebookPagesWaiting } from "../../../facebook-availability";
 
 export type FaqItem = readonly [question: string, answer: ReactNode];
 
@@ -31,7 +32,7 @@ export function genericQuestions(page: SeoPage): readonly FaqItem[] {
   const freeLimits = `${FREE_BILLING_PLAN.automationLimit} automations and ${FREE_BILLING_PLAN.monthlyDeliveryLimit.toLocaleString("en-IN")} messages per month`;
   return [
     ["Which account do I need?", page.topic === "facebook"
-      ? `Connect a Facebook Page you are authorised to manage. ${facebookGuideIntro[page.collection]} supported public Page comment replies. Check the capabilities and permissions shown for the connected Page before publishing.`
+      ? `${facebookPagesWaiting ? `${facebookPagesWaiting} Once Meta approves, connect` : "Connect"} a Facebook Page you are authorised to manage. ${facebookGuideIntro[page.collection]} supported public Page comment replies. Check the capabilities and permissions shown for the connected Page before publishing.`
       : "Connect an Instagram professional account, either Business or Creator. Check the capabilities available to that account and use a supported incoming interaction. Personal Instagram accounts are not supported for these automation journeys."],
     ["Can I try Linkar for free?", <>Yes. Start with {freeLimits} on the free plan. Features and limits depend on the plan and connected account. <Link href="/pricing">Compare the current plans</Link> before choosing a larger setup.</>],
     ["Do I need to write code?", <>No. Use Linkar’s supported builder options to choose the interaction, write your messages, and configure the next steps. Supply your own destinations and test the full journey. If you need help with an account or delivery issue, <Link href="/support">contact support</Link>.</>],

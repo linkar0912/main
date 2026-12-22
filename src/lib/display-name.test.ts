@@ -3,8 +3,8 @@ import { firstNameFromEmail, friendlyFirstName, greetingFor } from "./display-na
 
 describe("friendly names", () => {
   it("strips trailing digits from the email handle", () => {
-    expect(firstNameFromEmail("tejastelkar9@gmail.com")).toBe("Tejastelkar");
-    expect(greetingFor("tejastelkar9@gmail.com")).toBe("Hello, Tejastelkar");
+    expect(firstNameFromEmail("tejastelkar9@example.com")).toBe("Tejastelkar");
+    expect(greetingFor("tejastelkar9@example.com")).toBe("Hello, Tejastelkar");
   });
 
   it("uses the first word of a separated handle", () => {
@@ -14,8 +14,8 @@ describe("friendly names", () => {
   });
 
   it("prefers a profile display name when one exists", () => {
-    expect(friendlyFirstName("tejastelkar9@gmail.com", "Tejas Telkar")).toBe("Tejas");
-    expect(friendlyFirstName("tejastelkar9@gmail.com", "   ")).toBe("Tejastelkar");
+    expect(friendlyFirstName("tejastelkar9@example.com", "Tejas Telkar")).toBe("Tejas");
+    expect(friendlyFirstName("tejastelkar9@example.com", "   ")).toBe("Tejastelkar");
   });
 
   it("falls back to Welcome back when nothing human remains", () => {

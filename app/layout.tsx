@@ -17,8 +17,8 @@ const sans = Manrope({ subsets: ["latin"], display: "swap", variable: "--font-sa
 // stylesheet and the hero font on every first visit.
 const mono = JetBrains_Mono({ subsets: ["latin"], display: "swap", preload: false, variable: "--font-mono" });
 
-const DEFAULT_TITLE = `${PRODUCT_NAME} · Instagram and Facebook automation, made clear`;
-const DEFAULT_DESCRIPTION = "Deterministic Instagram conversations and Facebook Page public comment replies for creators and businesses.";
+const DEFAULT_TITLE = `${PRODUCT_NAME} · Instagram automation, made clear`;
+const DEFAULT_DESCRIPTION = "Automatic replies to Instagram comments, DMs and Story mentions, in your own words, for creators and businesses.";
 
 // No title.template: the signed-in app pages already set full "X · Linkar"
 // titles, and a template would double the suffix on every one of them.

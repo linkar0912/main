@@ -80,8 +80,8 @@ const TOPICS: Topic[] = [
         a: (
           <>
             An <strong>automation</strong> reacts to one event with an immediate reply. A{" "}
-            <strong>campaign</strong> is the follow-gated flow: public reply, opt-in DM, follow check,
-            then delivery. A <strong>sequence</strong> is a timed multi-step DM journey people enroll
+            <strong>campaign</strong> turns a comment into a link: public reply, opt-in DM, then
+            delivery, with a follow check if you want one. A <strong>sequence</strong> is a timed multi-step DM journey people enroll
             into. A <strong>broadcast</strong> is one message sent once to a segment of your contacts.
           </>
         ),
@@ -299,17 +299,20 @@ const TOPICS: Topic[] = [
   },
   {
     id: "campaigns",
-    title: "Follow-gated campaigns",
-    blurb: "Public reply, opt-in DM, follow verification, and delivering the link only to followers.",
+    title: "Campaigns and follow gates",
+    blurb: "Public reply, opt-in DM, an optional follow check, and delivering the link.",
     icon: Sparkles,
     articles: [
       {
         q: "What is a follow gate?",
         a: (
           <>
-            A campaign checks that the person follows you before delivering the goods. The opening DM
-            asks them to follow and tap a button; only verified followers get the delivery message. You
-            can also turn the gate off, in which case the link is sent right after the opt-in tap.
+            A campaign can check that the person follows you before it sends the link. They tap a button
+            in the opening DM, and only verified followers get the delivery message. The check is off in
+            a new campaign, so the link is sent right after the tap. Think before you switch it on:
+            Meta&apos;s spam rules don&apos;t allow making people follow you before they get what you
+            promised, and Instagram can limit or ban your account for it. Asking for a follow in the
+            message with your link is safer.
           </>
         ),
       },
@@ -317,10 +320,10 @@ const TOPICS: Topic[] = [
         q: "What does a campaign actually send?",
         a: (
           <>
-            Four things in order: a public reply under the comment (up to five variations, rotated so
-            your comment section doesn&apos;t read like a bot), an opening DM with an opt-in button, the
-            follow check, then the delivery message with your link. Opening and delivery copy also
-            support variations.
+            Three messages in order: a public reply under the comment (up to five variations, rotated so
+            your comment section doesn&apos;t read like a bot), an opening DM with an opt-in button, then
+            the delivery message with your link. The follow check, if you switch it on, comes before the
+            last one. Opening and delivery copy also support variations.
           </>
         ),
       },

@@ -2,6 +2,7 @@ import Link from "next/link";
 import type { CSSProperties, ReactNode } from "react";
 import { getSeoPages, seoCollections, seoTopics, type SeoCollection, type SeoPage, type SeoTopic } from "@/src/content/seo";
 import { seoCollectionStructuredData, seoStructuredData } from "@/src/lib/seo-pages";
+import { facebookPagesWaiting } from "../facebook-availability";
 import { MarketingFooter } from "../marketing-footer";
 import { MarketingHeader } from "../marketing-header";
 import pageStyles from "../marketing-page.module.css";
@@ -90,9 +91,9 @@ function HubFilterBar({ collection, topics }: { collection: SeoCollection; topic
  * itself, so the catalogue supports the homepage instead of competing with it.
  */
 const homeLinkSentences: Record<SeoCollection, ReactNode> = {
-  features: <>Together, these features make up Linkar’s <Link className={inline.link} href="/">Instagram automation</Link>, plus public comment replies for Facebook Pages.</>,
+  features: <>Together, these features make up Linkar’s <Link className={inline.link} href="/">Instagram automation</Link>, plus public comment replies for Facebook Pages{facebookPagesWaiting ? ", which are waiting for Meta’s approval" : null}.</>,
   solutions: <>Each guide applies Linkar’s <Link className={inline.link} href="/">Instagram automation</Link> to the requests one kind of business receives.</>,
-  templates: <>You can build every recipe with Linkar’s <Link className={inline.link} href="/">Instagram automation</Link> or its Facebook Page comment replies.</>,
+  templates: <>You can build {facebookPagesWaiting ? "the Instagram recipes" : "every recipe"} with Linkar’s <Link className={inline.link} href="/">Instagram automation</Link>{facebookPagesWaiting ? "; the Facebook Page recipes are waiting for Meta’s approval" : " or its Facebook Page comment replies"}.</>,
 };
 
 /** "The first two sentences" lead in a larger size; the rest of the hub intro follows. */

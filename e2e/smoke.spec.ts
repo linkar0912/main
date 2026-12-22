@@ -238,9 +238,9 @@ test("guided builder creates a follow-gated Reel campaign", async ({ owner }) =>
   await page.goto("/automations");
   await page.getByRole("button", { name: /new automation/i }).click();
   const dialog = page.getByRole("dialog");
-  await expect(dialog.getByText("Send a link after someone follows you")).toBeVisible();
-  await dialog.locator(".template-picker-tile", { hasText: "Send a link after someone follows you" }).click();
-  await expect(page.getByRole("heading", { name: /Send a link after someone follows you/i })).toBeVisible();
+  await expect(dialog.getByText("Write your own comment campaign")).toBeVisible();
+  await dialog.locator(".template-picker-tile", { hasText: "Write your own comment campaign" }).click();
+  await expect(page.getByRole("heading", { name: /Send a link when someone comments/i })).toBeVisible();
 
   await page.getByLabel("Automation name").fill(automationName);
   // Posts step: pick the mocked Reel.
@@ -252,6 +252,9 @@ test("guided builder creates a follow-gated Reel campaign", async ({ owner }) =>
   // First DM step.
   await page.getByRole("button", { name: "Next", exact: true }).click();
   await page.getByLabel("First message", { exact: true }).fill("Reply guide! Tap below and I will send it over.");
+  // The follow check starts off; switching it on shows what Meta says about it.
+  await page.getByRole("switch", { name: "Check whether they follow you" }).check();
+  await expect(page.getByText(/Meta’s spam rules don’t allow making people follow you/)).toBeVisible();
   await page.getByLabel("Message for people who don’t follow you yet").fill("Follow us first, then tap I followed to unlock this.");
   // Delivery step.
   await page.getByRole("button", { name: "Next", exact: true }).click();
@@ -261,8 +264,8 @@ test("guided builder creates a follow-gated Reel campaign", async ({ owner }) =>
   await page.getByRole("button", { name: "Next", exact: true }).click();
   await page.getByRole("button", { name: "Next", exact: true }).click();
 
-  // Review the follow gate before saving: the gate is enabled by default and
-  // the review step summarizes it explicitly.
+  // Review the follow gate before saving: the review step summarizes it
+  // explicitly.
   await expect(page.getByTestId("review-summary")).toContainText(
     "If they don’t follow you yet, it asks them to follow first",
   );

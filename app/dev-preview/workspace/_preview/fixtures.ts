@@ -29,7 +29,7 @@ const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
 const WORKSPACE_ID = "ws_studio_kavya";
-const OWNER_EMAIL = "tejastelkar9@gmail.com";
+const OWNER_EMAIL = "kavya@studiokavya.in";
 const IG_USER_ID = "17841405822304914";
 const IG_USERNAME = "studio.kavya";
 const FB_PAGE_ID = "104829377551203";

@@ -68,10 +68,12 @@ export function resetSiteAnalyticsForTests(): void {
  *
  * - Advertising purposes are denied everywhere, always.
  * - analytics_storage starts denied in CONSENT_REQUIRED_REGIONS (Google
- *   matches the visitor's IP), and for any visitor shown the cookie notice.
- *   Everyone else starts granted.
- * - A stored "granted" choice is applied straight away. A stored "denied"
- *   never gets here: the tag does not load at all.
+ *   matches the visitor's IP), for a visitor who is there although their
+ *   browser's time zone says otherwise, and for any visitor shown the cookie
+ *   notice. Everyone else starts granted.
+ * - A stored "granted" choice is applied straight away. A stored "denied", or
+ *   no choice yet from a visitor who is asked, never gets here: the tag does
+ *   not load at all.
  *
  * send_page_view is off so SiteAnalyticsRoutes can send each page_view with
  * the query string and fragment stripped (sign-up links carry invite codes).
@@ -122,7 +124,9 @@ function PublicSiteAnalytics({ measurementId }: { measurementId: string }) {
   const askFirst = useConsentRequired();
   const documentAllows = useSyncExternalStore(noopSubscribe, documentAllowsAnalytics, () => false);
   const pageAllowed = documentAllows && isAnalyticsPage(pathname);
-  const load = documentAllows && consent !== "denied";
+  // A visitor who is asked first gets nothing from Google before they accept:
+  // the tag reports the page view even when it may not set cookies.
+  const load = documentAllows && (askFirst ? consent === "granted" : consent !== "denied");
 
   // Follows the visitor's choice and the page after the tag has loaded:
   // leaving the public pages (into the app after signing in) or withdrawing

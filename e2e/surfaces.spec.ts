@@ -59,11 +59,11 @@ test("template picker tiles show example flows and search narrows them", async (
   const channel = dialog.getByRole("group", { name: "Automation channel" });
   await expect(channel.getByRole("button", { name: "Instagram" })).toHaveAttribute("aria-pressed", "true");
   await expect(channel.locator('[data-brand-logo="instagram"]')).toBeVisible();
-  const followTile = dialog.getByRole("button", { name: /^Send a link after someone follows you/ });
-  await expect(followTile).toBeVisible();
+  const campaignTile = dialog.getByRole("button", { name: /^Write your own comment campaign/ });
+  await expect(campaignTile).toBeVisible();
   // Each tile spells out how the flow works, step by step, with no icon.
-  await expect(followTile.getByRole("listitem")).toHaveCount(3);
-  await expect(followTile.getByRole("listitem").first()).toHaveText(/Someone comments using a word you choose/);
+  await expect(campaignTile.getByRole("listitem")).toHaveCount(3);
+  await expect(campaignTile.getByRole("listitem").first()).toHaveText(/Someone comments using a word you choose/);
   await expect(dialog.locator(".template-picker-tile-icon")).toHaveCount(0);
 
   if (process.env.VISUAL_REVIEW) await dialog.screenshot({ path: "/tmp/linkar-template-channel-instagram.png" });
