@@ -16,6 +16,7 @@ import { isValidationError, toReadableValidationError } from "@/src/lib/validati
 import { AdminWorkspaceError } from "../workspace-service";
 import { assertAutomationCanRun, assertVersionCanBeRestored } from "./automation-checks";
 import { deleteContactAndData } from "./contact-erasure";
+import { cancelledBroadcastReason } from "./delivery-checks";
 import { MAX_EVENT_REPLAYS, planEventReplay, replaySentences, storedEvent } from "./event-replay";
 import { assertLinkUnused } from "./link-usage";
 import { adminOperationActions, type AdminOperationKind } from "./types";
@@ -189,6 +190,8 @@ export async function executeAdminOperation(kind: AdminOperationKind, id: string
 async function executeDeliveryCommand(id: string, command: AdminOperationCommand) {
   const record = await prisma.outboundDelivery.findUnique({ where: { id } }); if (!record) throw new AdminWorkspaceError(404, "operation_not_found"); await protectWorkspace(record.workspaceId);
     if (record.version !== command.version) throw new AdminWorkspaceError(409, "stale_version");
+  const broadcastCancelled = command.action === "release_stale_claim" ? null : await cancelledBroadcastReason(record.broadcastId);
+  if (broadcastCancelled) throw new AdminWorkspaceError(409, "broadcast_cancelled", broadcastCancelled);
   if (command.action === "cancel_pending") { if (!(record.state === "PENDING" || (record.state === "FAILED" && record.retryable))) throw new AdminWorkspaceError(409, "invalid_transition"); changed((await prisma.outboundDelivery.updateMany({ where: { id, version: command.version, OR: [{ state: "PENDING" }, { state: "FAILED", retryable: true }] }, data: { state: "CANCELLED", retryable: false, version: { increment: 1 } } })).count); }
   else if (command.action === "release_stale_claim") { if (record.state !== "CLAIMED" || !record.claimExpiresAt || record.claimExpiresAt > new Date()) throw new AdminWorkspaceError(409, "claim_active"); changed((await prisma.outboundDelivery.updateMany({ where: { id, version: command.version, state: "CLAIMED", claimExpiresAt: { lte: new Date() } }, data: { state: "UNKNOWN", resultCode: "AMBIGUOUS", claimOwner: null, claimExpiresAt: null, retryable: false, version: { increment: 1 } } })).count); }
   else {
