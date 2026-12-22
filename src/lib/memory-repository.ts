@@ -60,6 +60,8 @@ import type {
 import { broadcastSegmentCutoff, InstagramAccountOwnershipError, FacebookPageOwnershipError, AUTOMATIC_CONTACT_TAGS, LEAD_STATUS_SCORE_DELTA, resolveSnapshotProvider } from "./repository";
 import { EXECUTION_CLAIM_LEASE_MS, isAbandonedExecutionClaim, isStaleExecutionClaim } from "./repository";
 import { createMemoryBroadcastStartStore } from "./broadcast-store";
+import { computeFunnelSummary } from "./automation/activity-summary";
+import { isRetryComing, REPLY_KINDS, skipReason, type ReplyOutcome } from "./reply-counts";
 import { contactMatchesSearch } from "./repository";
 import type { EmailCaptureField } from "./automation/types";
 import { MESSAGING_WINDOW_MS } from "./messaging-window";
@@ -68,22 +70,6 @@ import { decodeInboxCursor, encodeInboxCursor } from "./inbox-cursor";
 
 function now(): string {
   return new Date().toISOString();
-}
-
-/** Buckets ISO timestamps into UTC day counts over the trailing `days` window. */
-function bucketCountsByDay(timestamps: string[], days: number): { day: string; count: number }[] {
-  const buckets = new Map<string, number>();
-  for (let offset = days - 1; offset >= 0; offset -= 1) {
-    const date = new Date();
-    date.setUTCHours(0, 0, 0, 0);
-    date.setUTCDate(date.getUTCDate() - offset);
-    buckets.set(date.toISOString().slice(0, 10), 0);
-  }
-  for (const timestamp of timestamps) {
-    const day = timestamp.slice(0, 10);
-    if (buckets.has(day)) buckets.set(day, (buckets.get(day) ?? 0) + 1);
-  }
-  return [...buckets.entries()].map(([day, count]) => ({ day, count }));
 }
 
 function copy<T>(value: T): T {
@@ -192,6 +178,13 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
     membersByEmail.set(key, { id: createId("member"), workspaceId, email: email.toLowerCase(), role, userId });
     memberWorkspacesByEmail.set(email.toLowerCase(), workspaceId);
     return { created: true };
+  }
+
+  function campaignParticipants(workspaceId: string, automationId?: string, sinceIso?: string, untilIso?: string): AutomationParticipantRecord[] {
+    return [...participants.values()].filter((participant) => participant.workspaceId === workspaceId
+      && (!automationId || participant.automationId === automationId)
+      && (!sinceIso || Date.parse(participant.createdAt) >= Date.parse(sinceIso))
+      && (!untilIso || Date.parse(participant.createdAt) < Date.parse(untilIso)));
   }
 
   function latestSenderUsername(workspaceId: string, accountId: string, recipientId: string): { instagramUsername?: string } {
@@ -455,63 +448,51 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       ).length;
     },
 
-    async countParticipantsPerDay(workspaceId, days, automationId) {
-      const timestamps = [...participants.values()]
-        .filter((participant) => participant.workspaceId === workspaceId && (!automationId || participant.automationId === automationId))
-        .map((participant) => participant.createdAt);
-      return bucketCountsByDay(timestamps, days);
-    },
-
-    async countExecutionsSentPerDay(workspaceId, days, automationId) {
-      const timestamps = [...executions.values()]
-        .filter((execution) => execution.workspaceId === workspaceId && execution.status === "SENT" && (!automationId || execution.automationId === automationId))
-        .map((execution) => execution.createdAt);
-      return bucketCountsByDay(timestamps, days);
-    },
-
-    async countRecipientsPerDay(workspaceId, days, automationId) {
-      // One timestamp per person per day: the first sent reply that day.
-      const seen = new Set<string>();
-      const timestamps: string[] = [];
-      for (const execution of executions.values()) {
-        if (execution.workspaceId !== workspaceId || execution.status !== "SENT" || !execution.providerRecipientId) continue;
-        if (automationId && execution.automationId !== automationId) continue;
-        const key = `${execution.createdAt.slice(0, 10)}|${execution.providerRecipientId}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        timestamps.push(execution.createdAt);
+    async countReplies(workspaceId, dayStarts, automationId) {
+      const starts = dayStarts.map((at) => Date.parse(at));
+      const tally = () => ({ sent: 0, people: new Set<string>() });
+      const [days, recent, before] = [starts.map(tally), tally(), tally()];
+      for (const delivery of outboundDeliveries.values()) {
+        if (delivery.workspaceId !== workspaceId || (automationId && delivery.automationId !== automationId)) continue;
+        if (!REPLY_KINDS.includes(delivery.kind) || delivery.state !== "SENT" || !delivery.sentAt) continue;
+        const day = starts.findLastIndex((at) => at <= Date.parse(delivery.sentAt!));
+        if (day < 0) continue;
+        const participant = delivery.participantId ? participants.get(delivery.participantId) : undefined;
+        for (const bucket of [days[day], day < starts.length / 2 ? before : recent]) {
+          bucket.sent += 1;
+          bucket.people.add(delivery.recipientId ?? participant?.igScopedUserId ?? delivery.participantId ?? delivery.id);
+        }
       }
-      return bucketCountsByDay(timestamps, days);
+      const count = (bucket: ReturnType<typeof tally>) => ({ sent: bucket.sent, people: bucket.people.size });
+      return { days: days.map(count), recent: count(recent), before: count(before) };
+    },
+
+    async countReplyOutcomes(workspaceId, sinceIso, automationId) {
+      const outcomes = new Map<string, ReplyOutcome>();
+      for (const delivery of outboundDeliveries.values()) {
+        const id = delivery.automationId;
+        if (!id || delivery.workspaceId !== workspaceId || (automationId && id !== automationId)) continue;
+        if (!REPLY_KINDS.includes(delivery.kind) || !["SENT", "FAILED", "UNKNOWN"].includes(delivery.state)) continue;
+        if ((delivery.sentAt ?? delivery.updatedAt) < sinceIso) continue;
+        const row = outcomes.get(id) ?? { automationId: id, sent: 0, failed: 0, tooLate: 0, notNeeded: 0 };
+        outcomes.set(id, row);
+        if (delivery.state === "SENT") row.sent += 1;
+        else if (skipReason(delivery)) row[skipReason(delivery)!] += 1;
+        else if (!isRetryComing(delivery)) row.failed += 1;
+      }
+      return [...outcomes.values()];
     },
 
     async countParticipantsByMedia(workspaceId, automationId, sinceIso) {
-      const byMedia = new Map<string, { matched: number; delivered: number; clicked: number }>();
-      for (const participant of participants.values()) {
-        if (participant.workspaceId !== workspaceId || (automationId && participant.automationId !== automationId)) continue;
-        if (sinceIso && Date.parse(participant.createdAt) < Date.parse(sinceIso)) continue;
-        const entry = byMedia.get(participant.sourceMediaId) ?? { matched: 0, delivered: 0, clicked: 0 };
-        entry.matched += 1;
-        if (participant.state === "LINK_SENT") entry.delivered += 1;
-        if (participant.deliveryClickedAt) entry.clicked += 1;
-        byMedia.set(participant.sourceMediaId, entry);
-      }
-      return [...byMedia.entries()].map(([mediaId, counts]) => ({ mediaId, ...counts }));
+      const comments = campaignParticipants(workspaceId, automationId, sinceIso);
+      return [...new Set(comments.map((participant) => participant.sourceMediaId))].map((mediaId) => {
+        const funnel = computeFunnelSummary(comments.filter((participant) => participant.sourceMediaId === mediaId));
+        return { mediaId, matched: funnel.comments, delivered: funnel.linkSent, clicked: funnel.clicked };
+      });
     },
 
-    async countParticipantFunnel(workspaceId, automationId, sinceIso) {
-      const result = { commented: 0, openingSent: 0, optedIn: 0, followed: 0, linkSent: 0 };
-      const optedInStates = new Set(["OPTED_IN", "FOLLOW_REQUIRED", "FOLLOW_VERIFIED", "LINK_SENT"]);
-      const followedStates = new Set(["FOLLOW_VERIFIED", "LINK_SENT"]);
-      for (const participant of participants.values()) {
-        if (participant.workspaceId !== workspaceId || (automationId && participant.automationId !== automationId)) continue;
-        if (sinceIso && Date.parse(participant.createdAt) < Date.parse(sinceIso)) continue;
-        result.commented += 1;
-        if (participant.openingStatus === "SENT") result.openingSent += 1;
-        if (optedInStates.has(participant.state)) result.optedIn += 1;
-        if (participant.followStatus === true || followedStates.has(participant.state)) result.followed += 1;
-        if (participant.finalDeliveryStatus === "SENT") result.linkSent += 1;
-      }
-      return result;
+    async countParticipantFunnel(workspaceId, automationId, sinceIso, untilIso) {
+      return computeFunnelSummary(campaignParticipants(workspaceId, automationId, sinceIso, untilIso));
     },
 
     async getParticipantById(id) {
@@ -1284,7 +1265,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
     async listRecentOutboundFailures(workspaceId, limit) {
       return copy(
         [...outboundDeliveries.values()]
-          .filter((record) => record.workspaceId === workspaceId && record.state === "FAILED")
+          .filter((record) => record.workspaceId === workspaceId && record.state === "FAILED" && !skipReason(record))
           .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id))
           .slice(0, limit),
       );
@@ -1506,7 +1487,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
 
     async listOutboundDeliveryProblems(workspaceId, limit) {
       return copy([...outboundDeliveries.values()]
-        .filter((record) => record.workspaceId === workspaceId && (record.state === "FAILED" || record.state === "UNKNOWN"))
+        .filter((record) => record.workspaceId === workspaceId && (record.state === "FAILED" || record.state === "UNKNOWN") && !skipReason(record))
         .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
         .slice(0, Math.min(100, Math.max(0, limit))));
     },
@@ -1629,22 +1610,6 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
           .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id))
           .slice(0, limit),
       );
-    },
-
-    async countExecutionsByStatusPerAutomation(workspaceId, sinceIso, automationId) {
-      const sinceMs = Date.parse(sinceIso);
-      const tallies = new Map<string, { sent: number; failed: number; skipped: number }>();
-      for (const execution of executions.values()) {
-        if (execution.workspaceId !== workspaceId || Date.parse(execution.createdAt) < sinceMs) continue;
-        if (automationId && execution.automationId !== automationId) continue;
-        if (!(["SENT", "FAILED", "SKIPPED"] as const).includes(execution.status as "SENT" | "FAILED" | "SKIPPED")) continue;
-        const tally = tallies.get(execution.automationId) ?? { sent: 0, failed: 0, skipped: 0 };
-        if (execution.status === "SENT") tally.sent += 1;
-        else if (execution.status === "FAILED") tally.failed += 1;
-        else tally.skipped += 1;
-        tallies.set(execution.automationId, tally);
-      }
-      return [...tallies.entries()].map(([automationId, t]) => ({ automationId, ...t }));
     },
 
     async expireParticipantsByInstagramAccount(instagramAccountId, reason) {
@@ -1953,17 +1918,8 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
     },
 
     async countEmailCaptureFunnel(workspaceId, automationId, sinceIso) {
-      const recipients = new Set([...outboundDeliveries.values()]
-        .filter((delivery) => delivery.workspaceId === workspaceId
-          && delivery.kind === "CLASSIC_ACTION"
-          && delivery.automationId === automationId
-          && delivery.state === "SENT"
-          && delivery.recipientId
-          && delivery.createdAt >= sinceIso)
-        .map((delivery) => delivery.recipientId));
       const own = [...contacts.values()].filter((contact) => contact.workspaceId === workspaceId);
       return {
-        messaged: recipients.size,
         asked: own.filter((contact) => contact.emailRequestedBy === automationId && (contact.emailRequestedAt ?? "") >= sinceIso).length,
         captured: own.filter((contact) => contact.emailCapturedBy === automationId && (contact.emailCapturedAt ?? "") >= sinceIso).length,
       };

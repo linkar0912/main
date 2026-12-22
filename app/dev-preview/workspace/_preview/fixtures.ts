@@ -9,6 +9,7 @@
  */
 import type { AutomationRecord } from "@/src/lib/repository";
 import { BILLING_PLANS } from "@/src/lib/billing/catalog";
+import { DEFAULT_TIME_ZONE, recentDays } from "@/src/lib/workspace-day";
 import { peopleAnswer } from "./people-fixtures";
 import { buildOnboardingPlan } from "@/src/lib/onboarding/build-plan";
 
@@ -65,12 +66,9 @@ function reelCover(from: string, to: string, accent: string): string {
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 }
 
-/** Oldest-first UTC day keys, matching countParticipantsPerDay's output. */
-function series(counts: number[], now = Date.now()): Array<{ day: string; count: number }> {
-  return counts.map((count, index) => ({
-    day: new Date(now - (counts.length - 1 - index) * DAY).toISOString().slice(0, 10),
-    count,
-  }));
+/** The last days in India, oldest first, as /api/insights returns them. */
+function series(counts: number[]): Array<{ day: string; count: number }> {
+  return recentDays(counts.length, DEFAULT_TIME_ZONE).map(({ day }, index) => ({ day, count: counts[index] }));
 }
 
 const SENT_14 = [38, 44, 31, 52, 47, 61, 57, 72, 66, 85, 93, 78, 104, 121];
@@ -364,7 +362,7 @@ function deliveries() {
   const now = Date.now();
   return {
     data: [
-      { kind: "CLASSIC_ACTION", state: "FAILED", attemptCount: 2, automationId: "auto_price_list", lastError: "(#4) Application request limit reached", updatedAt: ago(25 * MINUTE, now) },
+      { kind: "CLASSIC_ACTION", state: "FAILED", retrying: true, attemptCount: 2, automationId: "auto_price_list", lastError: "(#4) Application request limit reached", updatedAt: ago(5 * MINUTE, now) },
       { kind: "BROADCAST_RECIPIENT", state: "UNKNOWN", attemptCount: 1, broadcastId: "bc_dhanteras", lastError: "Meta did not confirm delivery before the request timed out", updatedAt: ago(3 * HOUR, now) },
       { kind: "SEQUENCE_STEP", state: "FAILED", attemptCount: 1, sequenceEnrollmentId: "enr_7781", lastError: "(#10) This message is sent outside of allowed window.", updatedAt: ago(20 * HOUR, now) },
       { kind: "EMAIL_CAPTURE", state: "FAILED", attemptCount: 3, automationId: "auto_kurta_waitlist", lastError: "(#551) This person isn't available right now.", updatedAt: ago(2 * DAY, now) },
@@ -408,9 +406,12 @@ function windowDays(url: URL): number {
 function windowSeries(full: number[], days: number, scale: number) {
   const scaled = full.map((count) => Math.round(count * scale));
   const current = scaled.slice(-days);
-  const previous = scaled.slice(-2 * days, -days).reduce((total, count) => total + count, 0);
-  return { current: series(current), previous };
+  const sum = (counts: number[]) => counts.reduce((total, count) => total + count, 0);
+  return { current: series(current), total: sum(current), previous: sum(scaled.slice(-2 * days, -days)) };
 }
+
+/** Someone reached on several days is one person over the whole window. */
+const people = (daily: number) => Math.round(daily * 0.84);
 
 function insightsOverview(scenario: PreviewScenario, url?: URL) {
   const empty = scenario === "empty";
@@ -420,8 +421,9 @@ function insightsOverview(scenario: PreviewScenario, url?: URL) {
   const sent = windowSeries(SENT_60, days, scale);
   const reached = windowSeries(REACHED_60, days, scale);
   return {
-    timeseries: { days, participantsPerDay: reached.current, sentPerDay: sent.current },
-    previous: { sent: sent.previous, reached: reached.previous },
+    timeseries: { days, timeZone: DEFAULT_TIME_ZONE, participantsPerDay: reached.current, sentPerDay: sent.current },
+    reached: people(reached.total),
+    previous: { sent: sent.previous, reached: people(reached.previous) },
     capturedEmails: empty ? 0 : 186,
     optedOut: empty ? 0 : 4,
     contactTotalsScope: "workspace",
@@ -447,13 +449,15 @@ function insightsFull(scenario: PreviewScenario, url: URL) {
     ...overview,
     funnel: empty || !campaignScope ? {} : { COMMENT_MATCHED: 58, OPENING_SENT: 376, OPTED_IN: 194, FOLLOW_REQUIRED: 24, FOLLOW_VERIFIED: 24, LINK_SENT: 588 },
     journey: empty || !campaignScope
-      ? { commented: 0, openingSent: 0, optedIn: 0, followed: 0, linkSent: 0 }
-      : { commented: 1_240, openingSent: 1_182, optedIn: 806, followed: 612, linkSent: 588 },
+      ? { comments: 0, commented: 0, openingSent: 0, optedIn: 0, followed: 0, linkSent: 0, clicked: 0 }
+      : { comments: 1_381, commented: 1_240, openingSent: 1_182, optedIn: 806, followed: 612, linkSent: 588, clicked: 241 },
+    clicks: campaignScope ? Math.round(overview.reached * 0.07) : 0,
+    previous: { ...overview.previous, clicks: campaignScope ? Math.round(overview.previous.reached * 0.06) : 0 },
     automations: empty ? [] : Object.entries(AUTOMATION_SHARE)
       .filter(([id]) => !automationId || id === automationId)
       .map(([id, { share, failRate }]) => {
         const sent = Math.round((automationId ? windowSent : totalSent) * (automationId ? 1 : share));
-        return { automationId: id, sent, failed: Math.round(sent * failRate), skipped: Math.round(sent * 0.03) };
+        return { automationId: id, sent, failed: Math.round(sent * failRate), tooLate: Math.round(sent * 0.02), notNeeded: Math.round(sent * 0.01) };
       }),
     mediaPerformance: empty || !campaignScope ? [] : [
       { mediaId: "18101928374650011", matched: 412, delivered: 371, clicked: 149 },
@@ -488,18 +492,16 @@ function automationAnalytics(scenario: PreviewScenario, url: URL) {
     const optedIn = Math.round(openingSent * 0.68);
     const followed = Math.round(optedIn * 0.76);
     const linkSent = Math.round(followed * 0.96);
-    return { commented, openingSent, optedIn, followed, linkSent };
+    return { comments: Math.round(commented * 1.1), commented, openingSent, optedIn, followed, linkSent, clicked: Math.round(linkSent * 0.41) };
   };
-  const journey = funnelFor(campaign ? Math.round(reached.current.reduce((total, point) => total + point.count, 0) * 1.6) : 0);
-  const previousJourney = funnelFor(campaign ? Math.round(reached.previous * 1.6) : 0);
-  const clicksFor = (linkSent: number) => Math.round(linkSent * 0.41);
+  const journey = funnelFor(campaign ? Math.round(people(reached.total) * 1.1) : 0);
+  const previousJourney = funnelFor(campaign ? Math.round(people(reached.previous) * 1.1) : 0);
   // Email-capture automations: people messaged, asked for an email, and who gave one.
-  const captureFor = (sentCount: number) => {
-    const messaged = Math.round(sentCount * 0.8);
+  const captureFor = (messaged: number) => {
     const asked = Math.round(messaged * 0.86);
     return { messaged, asked, captured: Math.round(asked * 0.38) };
   };
-  const capture = share?.capture ? captureFor(windowSent) : null;
+  const capture = share?.capture ? captureFor(people(reached.total)) : null;
   const posts = campaign ? [
     { mediaId: "18101928374650011", weight: 0.46, clickRate: 0.4 },
     { mediaId: "18042217893305561", weight: 0.27, clickRate: 0.33 },
@@ -511,18 +513,19 @@ function automationAnalytics(scenario: PreviewScenario, url: URL) {
     return { mediaId, matched, delivered, clicked: Math.round(delivered * clickRate) };
   }) : [];
   return {
-    timeseries: { days, participantsPerDay: reached.current, sentPerDay: sent.current },
-    outcome: { sent: windowSent, failed, skipped: Math.round(windowSent * 0.03) },
+    timeseries: { days, timeZone: DEFAULT_TIME_ZONE, participantsPerDay: reached.current, sentPerDay: sent.current },
+    reached: people(reached.total),
+    outcome: { sent: windowSent, failed, tooLate: Math.round(windowSent * 0.02), notNeeded: Math.round(windowSent * 0.01) },
     journey,
-    clicks: clicksFor(journey.linkSent),
+    clicks: journey.clicked,
     mediaPerformance: posts,
     capture,
     previous: {
       sent: sent.previous,
-      reached: reached.previous,
+      reached: people(reached.previous),
       failed: Math.round(sent.previous * (share?.failRate ?? 0)),
-      clicks: clicksFor(previousJourney.linkSent),
-      captured: share?.capture ? captureFor(sent.previous).captured : 0,
+      clicks: previousJourney.clicked,
+      captured: share?.capture ? captureFor(people(reached.previous)).captured : 0,
       journey: previousJourney,
     },
   };
@@ -1008,7 +1011,7 @@ function activity(id: string, scenario: PreviewScenario) {
       })),
     };
   }
-  if (scenario === "empty") return { data: [], summary: { commented: 0, openingSent: 0, optedIn: 0, followed: 0, linkSent: 0 } };
+  if (scenario === "empty") return { data: [], summary: { comments: 0, commented: 0, openingSent: 0, optedIn: 0, followed: 0, linkSent: 0, clicked: 0 } };
   const now = Date.now();
   const data = PARTICIPANTS.map(([handle, keyword, state, minutesAgo, reel, extra = {}], index) => {
     const opened = state !== "COMMENT_MATCHED";
@@ -1028,7 +1031,7 @@ function activity(id: string, scenario: PreviewScenario) {
       createdAt: ago(minutesAgo * MINUTE, now),
     };
   });
-  return { data, summary: { commented: 1_240, openingSent: 1_182, optedIn: 806, followed: 612, linkSent: 588 } };
+  return { data, summary: { comments: 1_381, commented: 1_240, openingSent: 1_182, optedIn: 806, followed: 612, linkSent: 588, clicked: 241 } };
 }
 
 // ------------------------------------------------------------------- routing

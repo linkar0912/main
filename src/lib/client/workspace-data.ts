@@ -101,9 +101,13 @@ export type InsightsDayPoint = { day: string; count: number };
 export type InsightsOverview = {
   timeseries?: {
     days?: number;
+    /** The clock these days follow. */
+    timeZone?: string;
     participantsPerDay?: InsightsDayPoint[];
     sentPerDay?: InsightsDayPoint[];
   };
+  /** Different people over the whole window. */
+  reached?: number;
   /** Totals for the window before the series, for "up 18% on the previous 14 days". */
   previous?: { sent?: number; reached?: number };
   capturedEmails?: number;

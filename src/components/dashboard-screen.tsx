@@ -18,7 +18,7 @@ import { Collapse } from "./ui/collapse";
 import { PageHeader, SectionCard } from "./page-header";
 import { Skeleton } from "./skeleton";
 import { WindowTrendChart } from "./trend-chart";
-import { PerformanceFigure, PeriodChangeNote } from "./performance-figures";
+import { FiguresNote, PerformanceFigure, PeriodChangeNote } from "./performance-figures";
 import { RangeSwitch } from "./range-switch";
 import { useRangePreference } from "./ui/use-range-preference";
 import type { AutomationRecord } from "@/src/lib/repository";
@@ -278,7 +278,7 @@ function PerformancePanel({ status, insights, shownDays, range, onRangeChange, s
   const sentPerDay = insights?.timeseries?.sentPerDay ?? [];
   const reachedPerDay = insights?.timeseries?.participantsPerDay ?? [];
   const sent = sumPoints(sentPerDay);
-  const reached = sumPoints(reachedPerDay);
+  const reached = insights?.reached ?? sumPoints(reachedPerDay);
   const captured = insights?.capturedEmails ?? 0;
   const optedOut = insights?.optedOut ?? 0;
   const ready = status === "ready";
@@ -329,7 +329,10 @@ function PerformancePanel({ status, insights, shownDays, range, onRangeChange, s
               <Link className="button button-secondary button-small" href="/automations">Check your automations</Link>
             </div>
           ) : (
-            <WindowTrendChart days={shownDays} sentPerDay={sentPerDay} reachedPerDay={reachedPerDay} />
+            <>
+              <WindowTrendChart days={shownDays} sentPerDay={sentPerDay} reachedPerDay={reachedPerDay} />
+              <FiguresNote timeZone={insights?.timeseries?.timeZone} />
+            </>
           )}
         </>
       )}

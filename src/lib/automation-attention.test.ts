@@ -55,6 +55,8 @@ describe("automationAttention", () => {
       { automationId: "auto_1", updatedAt: ago(RECENT_FAILURE_WINDOW_MS + HOUR) },
       { automationId: "auto_2", updatedAt: ago(HOUR) },
       { updatedAt: ago(HOUR) },
+      // Still being retried, so not failed yet.
+      { automationId: "auto_1", updatedAt: ago(0), retrying: true },
     ];
     expect(recentFailureCount("auto_1", failures, NOW)).toBe(1);
     expect(automationAttention(live, { instagram: [instagram("CONNECTED")], facebook: [], failures, now: NOW }))

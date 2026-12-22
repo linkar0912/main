@@ -90,6 +90,8 @@ describe("deriveAttentionItems", () => {
       action: { kind: "failures", label: "Review" },
     })]);
     expect(deriveAttentionItems(input({ failures: [{ updatedAt: new Date(NOW - 9 * DAY).toISOString() }] }))).toEqual([]);
+    // Nor one that is about to be tried again.
+    expect(deriveAttentionItems(input({ failures: [{ updatedAt: new Date(NOW).toISOString(), retrying: true }] }))).toEqual([]);
   });
 
   it("names a single paused automation and links straight to it", () => {
@@ -115,7 +117,7 @@ describe("deriveAttentionItems", () => {
     it("says plainly that replies are paused, and until when", () => {
       const blockedAt = NOW - 2 * HOUR;
       const items = deriveAttentionItems(input({
-        failures: [{ updatedAt: new Date(blockedAt).toISOString(), lastError: accountPausedReason(24 * HOUR), resultCode: "PROVIDER_REJECTED" }],
+        failures: [{ updatedAt: new Date(blockedAt).toISOString(), lastError: accountPausedReason(24 * HOUR), resultCode: "PROVIDER_REJECTED", retrying: true }],
       }));
       expect(items).toEqual([{
         key: "account-paused",

@@ -1,5 +1,7 @@
 import type { PauseReason } from "./automation/pause-reason";
 import type { BroadcastClosedReason, BroadcastRecipient, BroadcastStartStore } from "./broadcast-store";
+import type { ParticipantFunnelSummary } from "./automation/activity-summary";
+import type { ReplyCounts, ReplyOutcome } from "./reply-counts";
 import type { FlowDefinition, MediaSnapshot } from "./automation/types";
 
 export type AutomationStatus = "DRAFT" | "ACTIVE" | "PAUSED";
@@ -337,7 +339,7 @@ export type ParticipantPatch = Partial<Pick<
   "igScopedUserId" | "matchedKeyword" | "state" | "publicReplyStatus" | "publicReplyProviderId" | "publicReplySentAt" | "publicReplyError" | "openingStatus" | "openingProviderId" | "openingSentAt" | "openingError" | "followStatus" | "followCheckedAt" | "followCheckError" | "finalDeliveryStatus" | "finalProviderId" | "finalDeliveredAt" | "finalDeliveryError" | "deliveryClickedAt" | "messagingWindowExpiresAt" | "recheckCount" | "variantLabel"
 >>;
 
-export type DailyCount = { day: string; count: number };
+/** Comments matched on one post, and how many people got the link and opened it. */
 export type MediaPerformance = { mediaId: string; matched: number; delivered: number; clicked: number };
 
 /**
@@ -414,7 +416,7 @@ export type AutomationContactRecord = {
 };
 
 /** One email-capture automation's funnel, in people. */
-export type EmailCaptureFunnelCounts = { messaged: number; asked: number; captured: number };
+export type EmailCaptureFunnelCounts = { asked: number; captured: number };
 
 export type InboxContactSort = "newest" | "oldest" | "unread";
 export type InboxContactQuery = {
@@ -858,14 +860,6 @@ export type InvitationRecord = {
 
 export type CreateInvitationInput = Omit<InvitationRecord, "id" | "acceptedAt" | "revokedAt" | "createdAt">;
 
-export type ParticipantFunnelCounts = {
-  commented: number;
-  openingSent: number;
-  optedIn: number;
-  followed: number;
-  linkSent: number;
-};
-
 export interface AutomationRepository extends BroadcastStartStore {
   ensureWorkspace(workspaceId: string, ownerEmail: string, ownerUserId?: string): Promise<void>;
   listMembers(workspaceId: string): Promise<MemberRecord[]>;
@@ -913,32 +907,22 @@ export interface AutomationRepository extends BroadcastStartStore {
   ): Promise<number>;
   countExecutionsSentSince(automationId: string, sinceIso: string): Promise<number>;
   countParticipantsCreatedSince(workspaceId: string, sinceIso: string): Promise<number>;
-  // Analytics helpers (UTC day buckets over the trailing window).
-  countParticipantsPerDay(workspaceId: string, days: number, automationId?: string): Promise<DailyCount[]>;
   /**
-   * Per-automation execution outcome tallies since the given instant
-   * (funnels). `automationId` narrows the count to that one automation.
+   * Replies sent and people reached (see reply-counts.ts), for days that begin
+   * at `dayStarts` (oldest first, an even number) and for each half of them.
    */
-  countExecutionsByStatusPerAutomation(
-    workspaceId: string,
-    sinceIso: string,
-    automationId?: string,
-  ): Promise<{ automationId: string; sent: number; failed: number; skipped: number }[]>;
-  countExecutionsSentPerDay(workspaceId: string, days: number, automationId?: string): Promise<DailyCount[]>;
-  /**
-   * Distinct people who received a sent reply, per day (a person counts once
-   * per day). Classic automations have no participants, so this is their
-   * "people reached".
-   */
-  countRecipientsPerDay(workspaceId: string, days: number, automationId?: string): Promise<DailyCount[]>;
+  countReplies(workspaceId: string, dayStarts: string[], automationId?: string): Promise<ReplyCounts>;
+  /** What became of the replies each automation had to send since then. */
+  countReplyOutcomes(workspaceId: string, sinceIso: string, automationId?: string): Promise<ReplyOutcome[]>;
   /** Per-post numbers; `sinceIso` keeps only people who commented from then on. */
   countParticipantsByMedia(workspaceId: string, automationId?: string, sinceIso?: string): Promise<MediaPerformance[]>;
   /**
    * Cumulative funnel for one automation, or the whole workspace when
-   * automationId is omitted. `sinceIso` keeps only people who commented from
-   * then on (an automation's analytics window); omitted = all time.
+   * automationId is omitted, over the people who commented from `sinceIso` on
+   * and before `untilIso`. Without them it covers everyone still on record,
+   * which the retention clean-up keeps to about 90 days.
    */
-  countParticipantFunnel(workspaceId: string, automationId?: string, sinceIso?: string): Promise<ParticipantFunnelCounts>;
+  countParticipantFunnel(workspaceId: string, automationId?: string, sinceIso?: string, untilIso?: string): Promise<ParticipantFunnelSummary>;
   // Click tracking for delivered links.
   getParticipantById(id: string): Promise<AutomationParticipantRecord | null>;
   markDeliveryClicked(id: string, atIso: string): Promise<boolean>;
@@ -1075,7 +1059,7 @@ export interface AutomationRepository extends BroadcastStartStore {
   releaseExecutionClaim(workspaceId: string, dedupeKey: string): Promise<void>;
   releaseOwnedExecutionClaim(workspaceId: string, dedupeKey: string, dispatchOwner: string): Promise<boolean>;
   hasExecution(workspaceId: string, dedupeKey: string): Promise<boolean>;
-  /** Lists the most recent FAILED outbound deliveries (newest first) for the dashboard. */
+  /** Lists the most recent FAILED outbound deliveries (newest first) for the dashboard, without those left out on purpose. */
   listRecentOutboundFailures(workspaceId: string, limit: number): Promise<OutboundDeliveryRecord[]>;
   /** Conversation deliveries for one exact Instagram identity, newest first. */
   listOutboundDeliveriesForRecipient(
@@ -1127,6 +1111,7 @@ export interface AutomationRepository extends BroadcastStartStore {
     nowIso: string,
     limit: number,
   ): Promise<OutboundDeliveryRecord[]>;
+  /** Messages that failed or whose outcome is not known, newest first, without those left out on purpose. */
   listOutboundDeliveryProblems(
     workspaceId: string,
     limit: number,

@@ -69,7 +69,7 @@ function stubDashboardFetch({
         const points = Array.from({ length: days }, (_, index) => ({ day: `2026-07-${String(index + 1).padStart(2, "0")}`, count: 1 }));
         return ok({ timeseries: { days, sentPerDay: points, participantsPerDay: points }, previous: { sent: 5, reached: 5 }, capturedEmails: captured, optedOut: 0 });
       }
-      return ok({ timeseries: { days: 14, sentPerDay, participantsPerDay }, previous: { sent: previousSent, reached: previousSent }, capturedEmails: captured, optedOut: 0 });
+      return ok({ timeseries: { days: 14, timeZone: "Asia/Kolkata", sentPerDay, participantsPerDay }, reached: sent.some(Boolean) ? 60 : 0, previous: { sent: previousSent, reached: previousSent }, capturedEmails: captured, optedOut: 0 });
     }
     throw new Error(`Unexpected fetch to ${url}`);
   }));
@@ -358,6 +358,9 @@ describe("DashboardScreen", () => {
     // 1 + 2 + ... + 14 = 105 replies against 50 in the 14 days before.
     await waitFor(() => expect(figures[0].querySelector(".perf-figure-value")?.textContent).toBe("105"));
     expect(figures[0].textContent).toContain("Up 110% on the previous 14 days");
+    // The days add up to 91, but it was the same 60 people coming back.
+    await waitFor(() => expect(figures[1].querySelector(".perf-figure-value")?.textContent).toBe("60"));
+    expect(screen.getByText("Replies are the messages your automations sent. People are counted once, however many replies they got. Days start at midnight, India Standard Time.")).toBeTruthy();
   });
 
   describe("range switch", () => {

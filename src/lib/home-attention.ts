@@ -35,7 +35,7 @@ export type AttentionInput = {
   automations: Array<{ id: string; name: string; status: string }>;
   /** False while the automation list is loading or failed. */
   automationsKnown: boolean;
-  failures: Array<{ updatedAt: string; lastError?: string; resultCode?: string }> | null;
+  failures: Array<{ updatedAt: string; lastError?: string; resultCode?: string; retrying?: boolean }> | null;
   usage: { deliveriesThisMonth: number; monthlyDeliveryLimit: number | null } | null;
   now?: number;
 };
@@ -170,7 +170,8 @@ export function deriveAttentionItems({ connections, automations, automationsKnow
   // Plan-limit blocks are covered by the item above; counting them here too
   // read as hundreds of Meta failures.
   const recentFailures = (failures ?? []).filter((failure) => {
-    if (isMonthlyLimitBlock(failure)) return false;
+    // Another try is on its way, so nothing has failed yet.
+    if (failure.retrying || isMonthlyLimitBlock(failure)) return false;
     // Same for sends the running account pause already explains.
     if (pause && parseAccountPauseReason(failure.lastError)) return false;
     const time = Date.parse(failure.updatedAt);

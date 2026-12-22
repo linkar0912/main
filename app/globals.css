@@ -7044,6 +7044,7 @@ select:where(:not([multiple]):not([size])):disabled { cursor: not-allowed; opaci
 .perf-figure-change,
 .perf-figure-note { align-items: center; color: var(--muted); display: inline-flex; font-size: .8125rem; gap: 3px; line-height: 1.4; }
 .perf-figure.is-aside .perf-figure-note { justify-content: flex-end; }
+.perf-note { color: var(--muted); font-size: .8125rem; line-height: 1.5; margin: 16px 0 0; }
 .perf-figure-skeleton { height: 40px; width: 120px; }
 .home-chart-skeleton { border-radius: 10px; height: 220px; opacity: .6; width: 100%; }
 .home-list-skeleton { border-radius: 10px; height: 280px; width: 100%; }
@@ -8817,6 +8818,7 @@ th[aria-sort="none"] .ins-sort svg { opacity: .5; }
 .auto-quiet.is-ok svg { color: var(--muted); }
 .auto-problems .failure-list { margin-top: 4px; }
 .auto-problems .auto-quiet + .failure-list { margin-top: 12px; }
+.auto-problems .auto-left-out { font-size: .875rem; margin-top: 12px; }
 .auto-load-error { display: grid; gap: 10px; justify-items: start; }
 .auto-load-error h2 { font-size: 1.125rem; margin: 0; }
 .auto-load-error p { color: var(--muted); margin: 0; }

@@ -42,6 +42,7 @@ import type {
   SequenceEnrollmentCount,
   DueSequenceSend,
   BroadcastRecord,
+  MediaPerformance,
   MessagingWindow,
   EnsureOutboundDeliveryInput,
   OutboundDeliveryRecord,
@@ -58,7 +59,8 @@ import { EXECUTION_CLAIM_LEASE_MS } from "./repository";
 import { containsPattern, type ContactSearch } from "./repository";
 import type { EmailCaptureField } from "./automation/types";
 import { MESSAGING_WINDOW_MS, toMessagingWindow } from "./messaging-window";
-import { FOLLOWED_STATES, OPTED_IN_OR_LATER_STATES } from "./automation/activity-summary";
+import { FOLLOWED_STATES, OPTED_IN_OR_LATER_STATES, type ParticipantFunnelSummary } from "./automation/activity-summary";
+import { ACCOUNT_LIMITED_PREFIX, BLOCKED_SEND_REASONS, REPLY_KINDS, RETRY_GAP_MS, type ReplyOutcome } from "./reply-counts";
 import { normalizeHelpQuery } from "./help-search";
 import { decodeInboxCursor, encodeInboxCursor } from "./inbox-cursor";
 
@@ -648,21 +650,38 @@ function mapDeletionRequest(record: {
   };
 }
 
-/** Buckets ISO timestamps into UTC day counts over the trailing `days` window. */
-// Fills the trailing `days` UTC-day window with zeros, then overlays counts
-// grouped in SQL (date_trunc) - the dashboard/insights series no longer pull
-// raw rows into JS just to bucket them.
-function mergeDayCounts(rows: { day: string; count: number }[], days: number): { day: string; count: number }[] {
-  const counts = new Map(rows.map((row) => [row.day, Number(row.count)]));
-  const buckets: { day: string; count: number }[] = [];
-  for (let offset = days - 1; offset >= 0; offset -= 1) {
-    const date = new Date();
-    date.setUTCHours(0, 0, 0, 0);
-    date.setUTCDate(date.getUTCDate() - offset);
-    const day = date.toISOString().slice(0, 10);
-    buckets.push({ day, count: counts.get(day) ?? 0 });
-  }
-  return buckets;
+/** Leaves out messages skipped on purpose, the same rule as skipReason() in reply-counts.ts. */
+const NOT_SKIPPED = {
+  OR: [
+    { resultCode: null },
+    { resultCode: { notIn: ["SUPPRESSED", "WINDOW_CLOSED"] } },
+    {
+      resultCode: "SUPPRESSED",
+      OR: [{ lastError: null }, { lastError: { in: BLOCKED_SEND_REASONS } }, { lastError: { startsWith: ACCOUNT_LIMITED_PREFIX } }],
+    },
+  ],
+} satisfies Prisma.OutboundDeliveryWhereInput;
+
+/** One row per comment a campaign matched, with the steps that person reached (reachedSteps() in activity-summary.ts). */
+function reachedStepsSql(workspaceId: string, automationId?: string, sinceIso?: string, untilIso?: string): Prisma.Sql {
+  const clicked = Prisma.sql`"deliveryClickedAt" IS NOT NULL`;
+  const linkSent = Prisma.sql`(${clicked} OR "finalDeliveryStatus" = 'SENT')`;
+  const followed = Prisma.sql`(${linkSent} OR "followStatus" IS TRUE OR "state"::text IN (${Prisma.join([...FOLLOWED_STATES])}))`;
+  const optedIn = Prisma.sql`(${followed} OR "messagingWindowExpiresAt" IS NOT NULL OR "state"::text IN (${Prisma.join([...OPTED_IN_OR_LATER_STATES])}))`;
+  return Prisma.sql`
+    SELECT "sourceMediaId",
+      COALESCE("igScopedUserId", "id") AS "person",
+      (${optedIn} OR "openingStatus" = 'SENT') AS "openingSent",
+      ${optedIn} AS "optedIn",
+      ${followed} AS "followed",
+      ${linkSent} AS "linkSent",
+      ${clicked} AS "clicked"
+    FROM "AutomationParticipant"
+    WHERE "workspaceId" = ${workspaceId}
+      ${automationId ? Prisma.sql`AND "automationId" = ${automationId}` : Prisma.empty}
+      ${sinceIso ? Prisma.sql`AND "createdAt" >= (${sinceIso}::timestamptz AT TIME ZONE 'UTC')` : Prisma.empty}
+      ${untilIso ? Prisma.sql`AND "createdAt" < (${untilIso}::timestamptz AT TIME ZONE 'UTC')` : Prisma.empty}
+  `;
 }
 
 const SERIALIZATION_RETRIES = 3;
@@ -1120,114 +1139,98 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       });
     },
 
-    async countParticipantsPerDay(workspaceId, days, automationId) {
-      const since = new Date();
-      since.setUTCHours(0, 0, 0, 0);
-      since.setUTCDate(since.getUTCDate() - (days - 1));
-      // createdAt columns are timestamp(3) in UTC, so date_trunc buckets match
-      // the UTC-day slicing the old in-JS bucketing did.
-      const rows = await client.$queryRaw<{ day: string; count: number }[]>(Prisma.sql`
-        SELECT TO_CHAR(date_trunc('day', "createdAt"), 'YYYY-MM-DD') AS day, COUNT(*)::int AS count
-        FROM "AutomationParticipant"
-        WHERE "workspaceId" = ${workspaceId}
-          AND "createdAt" >= ${since}
-          ${automationId ? Prisma.sql`AND "automationId" = ${automationId}` : Prisma.empty}
-        GROUP BY 1
+    async countReplies(workspaceId, dayStarts, automationId) {
+      // The day a reply was sent in, 1 for the first. Rows are found by when
+      // they were created, which the index knows, and that is never long before.
+      const rows = await client.$queryRaw<Array<{ day: number | null; recent: boolean | null; sent: number; people: number }>>(Prisma.sql`
+        WITH reply AS (
+          SELECT width_bucket(d."sentAt" AT TIME ZONE 'UTC', ${dayStarts}::timestamptz[]) AS "day",
+            COALESCE(d."recipientId", p."igScopedUserId", d."participantId", d."id") AS "person"
+          FROM "OutboundDelivery" d
+          LEFT JOIN "AutomationParticipant" p ON d."recipientId" IS NULL AND p."id" = d."participantId"
+          WHERE d."workspaceId" = ${workspaceId}
+            AND d."kind" IN (${Prisma.join(REPLY_KINDS)})
+            AND d."createdAt" >= (${dayStarts[0]}::timestamptz AT TIME ZONE 'UTC') - INTERVAL '7 days'
+            AND d."sentAt" >= (${dayStarts[0]}::timestamptz AT TIME ZONE 'UTC')
+            AND d."state" = 'SENT'
+            ${automationId ? Prisma.sql`AND d."automationId" = ${automationId}` : Prisma.empty}
+        ), split AS (
+          SELECT *, "day" > ${dayStarts.length / 2} AS "recent" FROM reply
+        )
+        SELECT "day", "recent", COUNT(*)::int AS "sent", COUNT(DISTINCT "person")::int AS "people"
+        FROM split
+        GROUP BY GROUPING SETS (("day"), ("recent"))
       `);
-      return mergeDayCounts(rows, days);
+      const count = (row?: { sent: number; people: number }) => ({ sent: row?.sent ?? 0, people: row?.people ?? 0 });
+      return {
+        days: dayStarts.map((_, index) => count(rows.find((row) => row.day === index + 1))),
+        recent: count(rows.find((row) => row.recent === true)),
+        before: count(rows.find((row) => row.recent === false)),
+      };
     },
 
-    async countExecutionsSentPerDay(workspaceId, days, automationId) {
-      const since = new Date();
-      since.setUTCHours(0, 0, 0, 0);
-      since.setUTCDate(since.getUTCDate() - (days - 1));
-      const rows = await client.$queryRaw<{ day: string; count: number }[]>(Prisma.sql`
-        SELECT TO_CHAR(date_trunc('day', "createdAt"), 'YYYY-MM-DD') AS day, COUNT(*)::int AS count
-        FROM "AutomationExecution"
-        WHERE "workspaceId" = ${workspaceId}
-          AND "status" = 'SENT'
-          AND "createdAt" >= ${since}
-          ${automationId ? Prisma.sql`AND "automationId" = ${automationId}` : Prisma.empty}
-        GROUP BY 1
+    async countReplyOutcomes(workspaceId, sinceIso, automationId) {
+      const skipped = Prisma.sql`COALESCE("resultCode" = 'SUPPRESSED' AND NOT ("lastError" IN (${Prisma.join(BLOCKED_SEND_REASONS)}) OR starts_with("lastError", ${ACCOUNT_LIMITED_PREFIX})), FALSE)`;
+      const since = Prisma.sql`(${sinceIso}::timestamptz AT TIME ZONE 'UTC')`;
+      return client.$queryRaw<ReplyOutcome[]>(Prisma.sql`
+        SELECT "automationId",
+          COUNT(*) FILTER (WHERE "state" = 'SENT')::int AS "sent",
+          COUNT(*) FILTER (WHERE "outcome" = 'failed')::int AS "failed",
+          COUNT(*) FILTER (WHERE "outcome" = 'tooLate')::int AS "tooLate",
+          COUNT(*) FILTER (WHERE "outcome" = 'notNeeded')::int AS "notNeeded"
+        FROM (
+          SELECT "automationId", "state", CASE
+              WHEN "state" = 'SENT' THEN 'sent'
+              WHEN "state" = 'UNKNOWN' THEN 'failed'
+              WHEN "resultCode" = 'WINDOW_CLOSED' THEN 'tooLate'
+              WHEN ${skipped} THEN 'notNeeded'
+              WHEN "retryable" AND "updatedAt" > (NOW() AT TIME ZONE 'UTC') - make_interval(secs => ${RETRY_GAP_MS / 1_000}) THEN 'retrying'
+              ELSE 'failed'
+            END AS "outcome"
+          FROM "OutboundDelivery"
+          WHERE "workspaceId" = ${workspaceId}
+            AND "kind" IN (${Prisma.join(REPLY_KINDS)})
+            AND "createdAt" >= ${since} - INTERVAL '7 days'
+            AND COALESCE("sentAt", "updatedAt") >= ${since}
+            AND "state" IN ('SENT', 'FAILED', 'UNKNOWN')
+            AND "automationId" ${automationId ? Prisma.sql`= ${automationId}` : Prisma.sql`IS NOT NULL`}
+        ) reply
+        GROUP BY "automationId"
       `);
-      return mergeDayCounts(rows, days);
-    },
-
-    async countRecipientsPerDay(workspaceId, days, automationId) {
-      const since = new Date();
-      since.setUTCHours(0, 0, 0, 0);
-      since.setUTCDate(since.getUTCDate() - (days - 1));
-      const rows = await client.$queryRaw<{ day: string; count: number }[]>(Prisma.sql`
-        SELECT TO_CHAR(date_trunc('day', "createdAt"), 'YYYY-MM-DD') AS day, COUNT(DISTINCT "providerRecipientId")::int AS count
-        FROM "AutomationExecution"
-        WHERE "workspaceId" = ${workspaceId}
-          AND "status" = 'SENT'
-          AND "providerRecipientId" IS NOT NULL
-          AND "createdAt" >= ${since}
-          ${automationId ? Prisma.sql`AND "automationId" = ${automationId}` : Prisma.empty}
-        GROUP BY 1
-      `);
-      return mergeDayCounts(rows, days);
     },
 
     async countParticipantsByMedia(workspaceId, automationId, sinceIso) {
-      const scope = {
-        workspaceId,
-        ...(automationId ? { automationId } : {}),
-        ...(sinceIso ? { createdAt: { gte: new Date(sinceIso) } } : {}),
-      };
-      // Three filtered group-bys are clearer and more portable than one raw query.
-      const [matchedRows, deliveredRows, clickedRows] = await Promise.all([
-        client.automationParticipant.groupBy({
-          by: ["sourceMediaId"],
-          where: scope,
-          _count: { _all: true },
-        }),
-        client.automationParticipant.groupBy({
-          by: ["sourceMediaId"],
-          where: { ...scope, state: "LINK_SENT" },
-          _count: { _all: true },
-        }).catch(() => [] as { sourceMediaId: string; _count: { _all: number } }[]),
-        client.automationParticipant.groupBy({
-          by: ["sourceMediaId"],
-          where: { ...scope, NOT: { deliveryClickedAt: null } },
-          _count: { _all: true },
-        }).catch(() => [] as { sourceMediaId: string; _count: { _all: number } }[]),
-      ]);
-      const delivered = new Map(deliveredRows.map((group) => [group.sourceMediaId, group._count._all]));
-      const clicked = new Map(clickedRows.map((group) => [group.sourceMediaId, group._count._all]));
-      return matchedRows.map((group) => ({
-        mediaId: group.sourceMediaId,
-        matched: group._count._all,
-        delivered: delivered.get(group.sourceMediaId) ?? 0,
-        clicked: clicked.get(group.sourceMediaId) ?? 0,
-      }));
+      return client.$queryRaw<MediaPerformance[]>(Prisma.sql`
+        SELECT "sourceMediaId" AS "mediaId",
+          COUNT(*)::int AS "matched",
+          COUNT(DISTINCT "person") FILTER (WHERE "linkSent")::int AS "delivered",
+          COUNT(DISTINCT "person") FILTER (WHERE "clicked")::int AS "clicked"
+        FROM (${reachedStepsSql(workspaceId, automationId, sinceIso)}) reached
+        GROUP BY "sourceMediaId"
+      `);
     },
 
-    async countParticipantFunnel(workspaceId, automationId, sinceIso) {
-      const rows = await client.automationParticipant.groupBy({
-        by: ["state", "openingStatus", "followStatus", "finalDeliveryStatus"],
-        where: {
-          workspaceId,
-          ...(automationId ? { automationId } : {}),
-          ...(sinceIso ? { createdAt: { gte: new Date(sinceIso) } } : {}),
-        },
-        _count: { _all: true },
-      });
-      const result = { commented: 0, openingSent: 0, optedIn: 0, followed: 0, linkSent: 0 };
-      // Use the shared classification sets so the funnel numbers agree with
-      // the in-memory `computeFunnelSummary` (activity-summary.ts) - any new
-      // ParticipantState added to the enum will need to be added in both
-      // places at once, but only one place per file.
-      for (const row of rows) {
-        const count = row._count._all;
-        result.commented += count;
-        if (row.openingStatus === "SENT") result.openingSent += count;
-        if (OPTED_IN_OR_LATER_STATES.has(row.state as ParticipantState)) result.optedIn += count;
-        if (row.followStatus === true || FOLLOWED_STATES.has(row.state as ParticipantState)) result.followed += count;
-        if (row.finalDeliveryStatus === "SENT") result.linkSent += count;
-      }
-      return result;
+    async countParticipantFunnel(workspaceId, automationId, sinceIso, untilIso) {
+      const [summary] = await client.$queryRaw<ParticipantFunnelSummary[]>(Prisma.sql`
+        SELECT COALESCE(SUM("comments"), 0)::int AS "comments",
+          COUNT(*)::int AS "commented",
+          COUNT(*) FILTER (WHERE "openingSent")::int AS "openingSent",
+          COUNT(*) FILTER (WHERE "optedIn")::int AS "optedIn",
+          COUNT(*) FILTER (WHERE "followed")::int AS "followed",
+          COUNT(*) FILTER (WHERE "linkSent")::int AS "linkSent",
+          COUNT(*) FILTER (WHERE "clicked")::int AS "clicked"
+        FROM (
+          SELECT COUNT(*) AS "comments",
+            BOOL_OR("openingSent") AS "openingSent",
+            BOOL_OR("optedIn") AS "optedIn",
+            BOOL_OR("followed") AS "followed",
+            BOOL_OR("linkSent") AS "linkSent",
+            BOOL_OR("clicked") AS "clicked"
+          FROM (${reachedStepsSql(workspaceId, automationId, sinceIso, untilIso)}) reached
+          GROUP BY "person"
+        ) people
+      `);
+      return summary;
     },
 
     async getParticipantById(id) {
@@ -2001,7 +2004,7 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
 
     async listRecentOutboundFailures(workspaceId, limit) {
       const records = await client.outboundDelivery.findMany({
-        where: { workspaceId, state: "FAILED" },
+        where: { workspaceId, state: "FAILED", ...NOT_SKIPPED },
         orderBy: [{ updatedAt: "desc" }, { id: "asc" }],
         take: limit,
       });
@@ -2324,7 +2327,7 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
 
     async listOutboundDeliveryProblems(workspaceId, limit) {
       const records = await client.outboundDelivery.findMany({
-        where: { workspaceId, state: { in: ["FAILED", "UNKNOWN"] } },
+        where: { workspaceId, state: { in: ["FAILED", "UNKNOWN"] }, ...NOT_SKIPPED },
         orderBy: { updatedAt: "desc" },
         take: Math.min(100, Math.max(0, limit)),
       });
@@ -2447,28 +2450,6 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
         take: limit,
       });
       return records.map(mapParticipant);
-    },
-
-    async countExecutionsByStatusPerAutomation(workspaceId, sinceIso, automationId) {
-      const grouped = await client.automationExecution.groupBy({
-        by: ["automationId", "status"],
-        where: {
-          workspaceId,
-          ...(automationId ? { automationId } : {}),
-          createdAt: { gte: new Date(sinceIso) },
-          status: { in: ["SENT", "FAILED", "SKIPPED"] },
-        },
-        _count: { _all: true },
-      });
-      const tallies = new Map<string, { automationId: string; sent: number; failed: number; skipped: number }>();
-      for (const entry of grouped) {
-        const tally = tallies.get(entry.automationId) ?? { automationId: entry.automationId, sent: 0, failed: 0, skipped: 0 };
-        if (entry.status === "SENT") tally.sent += entry._count._all;
-        else if (entry.status === "FAILED") tally.failed += entry._count._all;
-        else tally.skipped += entry._count._all;
-        tallies.set(entry.automationId, tally);
-      }
-      return [...tallies.values()];
     },
 
     async expireParticipantsByInstagramAccount(instagramAccountId, reason) {
@@ -2840,23 +2821,11 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
 
     async countEmailCaptureFunnel(workspaceId, automationId, sinceIso) {
       const since = new Date(sinceIso);
-      // "Messaged" counts people, not sends: one person who triggers the
-      // automation three times was still messaged once.
-      const [messaged, asked, captured] = await Promise.all([
-        client.$queryRaw<Array<{ count: number }>>(Prisma.sql`
-          SELECT COUNT(DISTINCT "recipientId")::int AS count
-          FROM "OutboundDelivery"
-          WHERE "workspaceId" = ${workspaceId}
-            AND "kind" = 'CLASSIC_ACTION'
-            AND "createdAt" >= ${since}
-            AND "automationId" = ${automationId}
-            AND "state" = 'SENT'
-            AND "recipientId" IS NOT NULL
-        `),
+      const [asked, captured] = await Promise.all([
         client.automationContact.count({ where: { workspaceId, emailRequestedBy: automationId, emailRequestedAt: { gte: since } } }),
         client.automationContact.count({ where: { workspaceId, emailCapturedBy: automationId, emailCapturedAt: { gte: since } } }),
       ]);
-      return { messaged: messaged[0]?.count ?? 0, asked, captured };
+      return { asked, captured };
     },
 
     async listCapturedContacts(workspaceId, limit): Promise<CapturedContactSummary[]> {
