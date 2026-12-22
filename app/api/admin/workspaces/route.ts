@@ -2,13 +2,14 @@ import { z } from "zod";
 
 import { getAdminAccountsRepository } from "@/src/lib/admin/accounts-provider";
 import { adminJson, adminRouteError, runAuditedAdminMutation } from "@/src/lib/admin/http";
+import { AdminUserId } from "@/src/lib/admin/ids";
 import { requireAdminRead, requireAdminWrite } from "@/src/lib/admin/request-guard";
 import { createAdminWorkspace } from "@/src/lib/admin/workspace-service";
 
 const CreateWorkspace = z.object({
   name: z.string().trim().min(1).max(120),
   slug: z.string().trim().min(3).max(64),
-  ownerUserId: z.string().uuid(),
+  ownerUserId: AdminUserId,
 }).strict();
 
 export async function GET(request: Request) {

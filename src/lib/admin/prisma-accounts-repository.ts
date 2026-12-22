@@ -221,6 +221,7 @@ export function createPrismaAdminAccountsRepository(
         createdAt: authCreatedAt(user),
         lastSignInAt: user.last_sign_in_at ? new Date(user.last_sign_in_at).toISOString() : null,
         workspaceCount: countById.get(user.id) ?? 0,
+        authBannedUntil: activeBanUntil(user),
       }));
       return { items, nextCursor, ...(searchLimited ? { searchLimited } : {}) };
     },

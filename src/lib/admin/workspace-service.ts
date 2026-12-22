@@ -1,5 +1,6 @@
 import "server-only";
 
+import { deleteMemberDetails } from "@/src/lib/auth/membership-prisma";
 import { createSupabaseAdminClient } from "@/src/lib/supabase/admin";
 import { getServerEnv } from "@/src/lib/env";
 import type { PauseReason } from "@/src/lib/automation/pause-reason";
@@ -112,7 +113,24 @@ export async function assertMembershipChangeAllowed(client: MembershipClient, wo
   if (workspace.deletionScheduledAt || workspace.status === "DELETION_PENDING") throw new AdminWorkspaceError(409, "deletion_in_progress");
 }
 
-function translateMembershipConflict(error: unknown): never {
+const SEAT = { workspaceId: true, userId: true, email: true, role: true } as const;
+
+/**
+ * Gives someone a seat. One that a teammate kept for their address, before they
+ * had an account, becomes theirs. An owner's seat is never handed out this way.
+ */
+export async function addAdminMember(transaction: Prisma.TransactionClient, input: { workspaceId: string; userId: string; email: string; role: MemberRole }) {
+  const { workspaceId, userId, role } = input;
+  const email = input.email.toLowerCase();
+  const kept = await transaction.workspaceMember.findFirst({ where: { workspaceId, email }, select: { id: true, ...SEAT } });
+  if (!kept) return transaction.workspaceMember.create({ data: { id: createId("member"), workspaceId, userId, email, role }, select: SEAT });
+  if (kept.userId === userId) throw new AdminWorkspaceError(409, "member_exists");
+  if (kept.role === "OWNER") throw new AdminWorkspaceError(409, "email_has_seat", `${email} is already the owner of this workspace.`);
+  if (kept.userId) throw new AdminWorkspaceError(409, "email_has_seat", `The seat for ${email} in this workspace belongs to an earlier account. Remove it in the workspace first.`);
+  return transaction.workspaceMember.update({ where: { id: kept.id }, data: { userId, role }, select: SEAT });
+}
+
+export function translateMembershipConflict(error: unknown): never {
   const code = (error as { code?: string }).code;
   if (code === "P2002") throw new AdminWorkspaceError(409, "member_exists");
   if (code === "P2034") throw new AdminWorkspaceError(409, "ownership_conflict");
@@ -131,10 +149,7 @@ export async function changeAdminWorkspaceMember(workspaceId: string, input: {
       await assertMembershipChangeAllowed(transaction, workspaceId, user.id);
       if (input.action === "ADD") {
         if (!input.role) throw new AdminWorkspaceError(422, "role_required");
-        return transaction.workspaceMember.create({
-          data: { id: createId("member"), workspaceId, userId: user.id, email: user.email, role: input.role },
-          select: { userId: true, email: true, role: true },
-        });
+        return addAdminMember(transaction, { workspaceId, userId: user.id, email: user.email, role: input.role });
       }
       const member = await transaction.workspaceMember.findFirst({ where: { workspaceId, userId: user.id } });
       if (!member) throw new AdminWorkspaceError(404, "member_not_found");
@@ -164,6 +179,7 @@ export async function removeAdminWorkspaceMember(workspaceId: string, userId: st
     const member = await transaction.workspaceMember.findFirst({ where: { workspaceId, userId } });
     if (!member) throw new AdminWorkspaceError(404, "member_not_found");
     if (member.role === "OWNER") throw new AdminWorkspaceError(409, "owner_transfer_required");
+    await deleteMemberDetails(transaction, workspaceId, member.email);
     const removed = await transaction.workspaceMember.deleteMany({ where: { id: member.id, role: { not: "OWNER" } } });
     if (removed.count !== 1) throw new AdminWorkspaceError(409, "owner_transfer_required");
     await releaseContactsOfRemovedMembers(transaction, workspaceId);

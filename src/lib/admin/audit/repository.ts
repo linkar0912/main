@@ -5,7 +5,7 @@ import { getServerEnv } from "@/src/lib/env";
 import { prisma } from "@/src/lib/prisma";
 import { AuditFilterSchema, type AUDIT_PHASES } from "./query-schema";
 import { decodeAdminCursor, encodeAdminCursor } from "../cursor";
-import { isAdminUserId } from "../ids";
+import { readAdminUserId } from "../ids";
 
 export type AuditFilters = { actor?: string; action?: string; targetType?: string; targetId?: string; workspaceId?: string; requestId?: string; phase?: typeof AUDIT_PHASES[number]; origin?: string; mcpKeyId?: string; from?: string; to?: string; cursor?: string | null; limit?: number };
 
@@ -15,8 +15,9 @@ const olderThan = (row: Position): Prisma.AdminAuditEventWhereInput => ({ OR: [{
 
 async function whereFor(filter: AuditFilters, client: Client): Promise<Prisma.AdminAuditEventWhereInput> {
   const unfinished = filter.phase === "UNFINISHED" ? await unfinishedRequests(client) : undefined;
+  const actorUserId = filter.actor ? readAdminUserId(filter.actor) : null;
   return {
-    ...(filter.actor ? { AND: [{ OR: [{ actorEmail: { contains: filter.actor, mode: "insensitive" } }, ...(isAdminUserId(filter.actor) ? [{ actorUserId: filter.actor.toLowerCase() }] : [])] }] } : {}),
+    ...(filter.actor ? { AND: [{ OR: [{ actorEmail: { contains: filter.actor, mode: "insensitive" } }, ...(actorUserId ? [{ actorUserId }] : [])] }] } : {}),
     action: filter.action ? { contains: filter.action, mode: "insensitive" } : undefined,
     targetType: filter.targetType || undefined, targetId: filter.targetId || undefined,
     workspaceId: filter.workspaceId || undefined, requestId: unfinished ? { in: unfinished, equals: filter.requestId || undefined } : filter.requestId || undefined,
