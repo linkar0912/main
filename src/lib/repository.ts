@@ -629,7 +629,8 @@ export type SequenceEnrollmentRecord = {
   updatedAt: string;
 };
 
-export type SequenceEnrollmentCount = { sequenceId: string; count: number };
+/** People per sequence: `count` is everyone still in it or finished, `stopped` whoever left before the end. */
+export type SequenceEnrollmentCount = { sequenceId: string; count: number; finished: number; stopped: number };
 
 /** One scheduler-ready send: enrollment plus everything needed to deliver it. */
 export type DueSequenceSend = {
@@ -1363,7 +1364,11 @@ export interface AutomationRepository extends BroadcastStartStore {
   listSequences(workspaceId: string): Promise<AutomationSequenceRecord[]>;
   listActiveSequencesForSource(workspaceId: string, sourceAutomationId: string): Promise<AutomationSequenceRecord[]>;
   countEnrollmentsBySequence(workspaceId: string): Promise<SequenceEnrollmentCount[]>;
-  /** Idempotent per (sequenceId, contactId); schedules step 0 at now + firstDelayHours. */
+  /**
+   * Idempotent per (sequenceId, contactId); schedules step 0 at now + firstDelayHours.
+   * Someone whose enrollment was cancelled starts again under a new enrollment id,
+   * because the id is part of every step's delivery key.
+   */
   enrollContactInSequence(
     workspaceId: string,
     sequenceId: string,

@@ -1395,7 +1395,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
         const rejected: OutboundDeliveryRecord = {
           ...claimed,
           state: "FAILED",
-          retryable: false,
+          retryable: input.kind === "SEQUENCE_STEP",
           resultCode: "SUPPRESSED",
           claimOwner: undefined,
           claimExpiresAt: undefined,
@@ -2542,12 +2542,16 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
     },
 
     async countEnrollmentsBySequence(workspaceId): Promise<SequenceEnrollmentCount[]> {
-      const counts = new Map<string, number>();
-      for (const enrollment of enrollments.values()) {
-        if (enrollment.workspaceId !== workspaceId || enrollment.state === "CANCELLED") continue;
-        counts.set(enrollment.sequenceId, (counts.get(enrollment.sequenceId) ?? 0) + 1);
+      const counts = new Map<string, SequenceEnrollmentCount>();
+      for (const { workspaceId: owner, sequenceId, state } of enrollments.values()) {
+        if (owner !== workspaceId) continue;
+        const entry = counts.get(sequenceId) ?? { sequenceId, count: 0, finished: 0, stopped: 0 };
+        if (state === "CANCELLED") entry.stopped += 1;
+        else entry.count += 1;
+        if (state === "COMPLETED") entry.finished += 1;
+        counts.set(sequenceId, entry);
       }
-      return [...counts.entries()].map(([sequenceId, count]) => ({ sequenceId, count }));
+      return [...counts.values()];
     },
 
     async enrollContactInSequence(workspaceId, sequenceId, contactId, firstDelayHours, nowIso) {
@@ -2556,7 +2560,8 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       if (sequence?.workspaceId !== workspaceId || contact?.workspaceId !== workspaceId) return { created: false };
       const pairKey = `${sequenceId}:${contactId}`;
       const existingId = enrollmentIdsByPair.get(pairKey);
-      if (existingId) return { created: false };
+      if (existingId && enrollments.get(existingId)?.state !== "CANCELLED") return { created: false };
+      if (existingId) enrollments.delete(existingId);
       const nextSendAtMs = Date.parse(nowIso) + firstDelayHours * 3_600_000;
       const record: SequenceEnrollmentRecord = {
         id: createId("enrollment"),

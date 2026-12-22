@@ -51,6 +51,17 @@ describe("/api/sequences session validation", () => {
     expect(mocks.createSequence).not.toHaveBeenCalled();
   });
 
+  it("says how many people are in each sequence, finished it or stopped", async () => {
+    mocks.getValidatedSession.mockResolvedValue({ userId: "user_1", workspaceId: "workspace_1" });
+    mocks.listSequences.mockResolvedValue([{ id: "s1", name: "Welcome" }, { id: "s2", name: "New" }]);
+    mocks.countEnrollmentsBySequence.mockResolvedValue([{ sequenceId: "s1", count: 9, finished: 2, stopped: 31 }]);
+    const response = await GET(new Request("http://localhost/api/sequences"));
+    expect((await response.json()).data).toEqual([
+      { id: "s1", name: "Welcome", enrolledCount: 9, finishedCount: 2, stoppedCount: 31 },
+      { id: "s2", name: "New", enrolledCount: 0, finishedCount: 0, stoppedCount: 0 },
+    ]);
+  });
+
   it("returns the literal sequence-feature contract", async () => {
     const { EntitlementError } = await import("@/src/lib/entitlements/service");
     mocks.getValidatedSession.mockResolvedValue({ userId: "user_1", workspaceId: "workspace_1" });

@@ -2203,7 +2203,8 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
         where: { deliveryKey: input.deliveryKey },
         data: {
           state: "FAILED",
-          retryable: false,
+          // A sequence step waits for an upgrade or the next month.
+          retryable: input.kind === "SEQUENCE_STEP",
           resultCode: "SUPPRESSED",
           claimOwner: null,
           claimExpiresAt: null,
@@ -3583,11 +3584,19 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
 
     async countEnrollmentsBySequence(workspaceId): Promise<SequenceEnrollmentCount[]> {
       const grouped = await client.sequenceEnrollment.groupBy({
-        by: ["sequenceId"],
-        where: { workspaceId, state: { not: "CANCELLED" } },
+        by: ["sequenceId", "state"],
+        where: { workspaceId },
         _count: { _all: true },
       });
-      return grouped.map((entry) => ({ sequenceId: entry.sequenceId, count: entry._count._all }));
+      const counts = new Map<string, SequenceEnrollmentCount>();
+      for (const { sequenceId, state, _count } of grouped) {
+        const entry = counts.get(sequenceId) ?? { sequenceId, count: 0, finished: 0, stopped: 0 };
+        if (state === "CANCELLED") entry.stopped += _count._all;
+        else entry.count += _count._all;
+        if (state === "COMPLETED") entry.finished += _count._all;
+        counts.set(sequenceId, entry);
+      }
+      return [...counts.values()];
     },
 
     async enrollContactInSequence(workspaceId, sequenceId, contactId, firstDelayHours, nowIso) {
@@ -3599,7 +3608,15 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       const existing = await client.sequenceEnrollment.findUnique({
         where: { sequenceId_contactId: { sequenceId, contactId } },
       });
-      if (existing) return { created: false };
+      if (existing && existing.state !== "CANCELLED") return { created: false };
+      const nextSendAt = new Date(Date.parse(nowIso) + firstDelayHours * 3_600_000);
+      if (existing) {
+        const restarted = await client.sequenceEnrollment.updateMany({
+          where: { id: existing.id, state: "CANCELLED" },
+          data: { id: createId("enrollment"), state: "ACTIVE", currentStepIndex: 0, nextSendAt, enrolledAt: new Date(nowIso) },
+        });
+        return { created: restarted.count === 1 };
+      }
       try {
         await client.sequenceEnrollment.create({
           data: {
@@ -3607,7 +3624,7 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
             workspaceId,
             sequenceId,
             contactId,
-            nextSendAt: new Date(Date.parse(nowIso) + firstDelayHours * 3_600_000),
+            nextSendAt,
           },
         });
         return { created: true };

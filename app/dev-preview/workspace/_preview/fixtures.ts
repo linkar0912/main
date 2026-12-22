@@ -904,6 +904,8 @@ function sequences(scenario: PreviewScenario) {
         status: "ACTIVE",
         sourceAutomationId: "auto_kurta_waitlist",
         enrolledCount: 142,
+        finishedCount: 61,
+        stoppedCount: 78,
         steps: [
           { id: "st_1", delayHours: 0, text: "Thanks for joining the waitlist! Here's a sneak peek of the new indigo prints 👀" },
           { id: "st_2", delayHours: 6, text: "Quick heads-up: waitlist members get first dibs + free shipping on the restock." },
