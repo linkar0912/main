@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getRepository } from "@/src/lib/repository-provider";
+import { requireManager } from "@/src/lib/auth/require-role";
 import { getValidatedSession } from "@/src/lib/auth/session";
 import { sequencePatchSchema } from "@/src/lib/automation/sequence";
 import { toReadableValidationError } from "@/src/lib/validation-error";
@@ -34,9 +35,11 @@ export async function PATCH(request: Request, context: RouteContext) {
   }
 }
 
+// Deleting is for owners and admins, as it is for automations and links.
 export async function DELETE(request: Request, context: RouteContext) {
-  const session = await getValidatedSession(request);
-  if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const guard = await requireManager(request);
+  if (!guard.ok) return guard.error;
+  const { session } = guard;
   const { id } = await context.params;
   const deleted = await getRepository().deleteSequence(session.workspaceId, id);
   if (!deleted) return NextResponse.json({ error: "Sequence not found" }, { status: 404 });

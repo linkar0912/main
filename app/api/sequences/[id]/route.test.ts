@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => ({
   getValidatedSession: vi.fn(),
   updateSequence: vi.fn(),
   deleteSequence: vi.fn(),
+  getMemberRole: vi.fn(),
 }));
 
 vi.mock("@/src/lib/auth/session", () => ({
@@ -11,7 +12,7 @@ vi.mock("@/src/lib/auth/session", () => ({
 }));
 
 vi.mock("@/src/lib/repository-provider", () => ({
-  getRepository: () => ({ updateSequence: mocks.updateSequence, deleteSequence: mocks.deleteSequence }),
+  getRepository: () => ({ updateSequence: mocks.updateSequence, deleteSequence: mocks.deleteSequence, getMemberRole: mocks.getMemberRole }),
 }));
 
 const { PATCH, DELETE } = await import("./route");
@@ -36,5 +37,14 @@ describe("/api/sequences/[id] session validation", () => {
     const response = await DELETE(new Request("http://localhost/api/sequences/sequence_1", { method: "DELETE" }), context);
     expect(response.status).toBe(401);
     expect(mocks.deleteSequence).not.toHaveBeenCalled();
+  });
+
+  it.each([["OWNER", 200], ["ADMIN", 200], ["MEMBER", 403], [null, 403]])("lets owners and admins delete, like an automation: %s", async (role, status) => {
+    mocks.getValidatedSession.mockResolvedValue({ userId: "u1", workspaceId: "w1", email: "a@example.com" });
+    mocks.getMemberRole.mockReset().mockResolvedValue(role);
+    mocks.deleteSequence.mockResolvedValue(true);
+    const response = await DELETE(new Request("http://localhost/api/sequences/sequence_1", { method: "DELETE" }), context);
+    expect(response.status).toBe(status);
+    expect(mocks.deleteSequence).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
   });
 });

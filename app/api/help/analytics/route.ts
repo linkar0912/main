@@ -1,5 +1,7 @@
 import { z } from "zod";
+import { LoginRateLimitStore } from "@/src/lib/auth/rate-limit";
 import { getValidatedSession } from "@/src/lib/auth/session";
+import { getServerEnv } from "@/src/lib/env";
 import { normalizeHelpQuery } from "@/src/lib/help-search";
 import { getRepository } from "@/src/lib/repository-provider";
 
@@ -18,6 +20,9 @@ const payloadSchema = z.discriminatedUnion("kind", [
   }),
 ]);
 
+// Per workspace: more searches and thumbs than a team gives in an hour.
+let noteLimiter: LoginRateLimitStore | undefined;
+
 export async function POST(request: Request) {
   const session = await getValidatedSession(request);
   if (!session) return Response.json({ error: "unauthorized" }, { status: 401 });
@@ -25,6 +30,9 @@ export async function POST(request: Request) {
   const body = await request.json().catch(() => null);
   const parsed = payloadSchema.safeParse(body);
   if (!parsed.success) return Response.json({ error: "invalid help analytics payload" }, { status: 400 });
+
+  noteLimiter ??= new LoginRateLimitStore(getServerEnv().redisUrl, 60, 60 * 60 * 1_000, "help-notes");
+  if (!await noteLimiter.consume(session.workspaceId)) return Response.json({ error: "rate_limited" }, { status: 429 });
 
   const repository = getRepository();
   const createdAt = new Date().toISOString();

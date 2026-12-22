@@ -1562,12 +1562,12 @@ function AccountRow({
         <div className="prefs-account-health" role="group" data-channel-health={channel} data-state={healthState} aria-label={healthLabel}>
           <button className="prefs-health-toggle" type="button" aria-expanded={open} aria-controls={detailId} onClick={() => setOpen((current) => !current)}>
             <span className="health-orb" data-state={healthState} aria-hidden="true" />
-            <span>{health.missingFields.length > 0 ? "Some fields need a reconnect" : health.checkError ? "Could not check right now" : "All caught up"}</span>
+            <span>{health.checkError ? "Could not check right now" : health.missingFields.length > 0 ? "Some fields need a reconnect" : "All caught up"}</span>
             <ChevronDown className="prefs-health-chevron" size={14} aria-hidden="true" />
           </button>
           {health.checkError || health.missingFields.length > 0 ? (
             <p className="prefs-health-note">
-              {health.checkError ? `Meta said: ${health.checkError}. ` : ""}{reconnectHint}
+              {health.checkError ? `${health.checkError.replace(/\.$/, "")}. ` : ""}{reconnectHint}
             </p>
           ) : null}
           <Collapse open={open} id={detailId}>

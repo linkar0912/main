@@ -208,7 +208,7 @@ describe("what Help says about the app", () => {
 
   it("tells members what they can and cannot do", () => {
     const text = answer("Who can do what in a workspace?");
-    expect(text).toContain("Owners and admins also connect accounts, invite people, send broadcasts, export, set quiet hours and delete automations");
+    expect(text).toContain("Owners and admins also connect accounts, invite people, send broadcasts, export, set quiet hours and delete automations, sequences and links.");
     expect(text).toContain("Only the owner chooses and pays for the plan");
   });
 

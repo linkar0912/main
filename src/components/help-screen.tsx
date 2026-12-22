@@ -100,8 +100,9 @@ const TOPICS: Topic[] = [
           <>
             Everyone can build automations, sequences and tracked links, and answer people in the Inbox.
             Owners and admins also connect accounts, invite people, send broadcasts, export, set quiet
-            hours and delete automations. Only the owner chooses and pays for the plan. Your own role is
-            shown on <Link href="/profile">My profile</Link> and in the account menu at the top right.
+            hours and delete automations, sequences and links. Only the owner chooses and pays for the
+            plan. Your own role is shown on <Link href="/profile">My profile</Link> and in the account
+            menu at the top right.
           </>
         ),
       },
