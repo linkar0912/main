@@ -51,7 +51,7 @@ export async function POST(request: Request) {
   try {
     let body: { provider?: unknown; name?: unknown; status?: unknown; definition?: unknown; priority?: unknown; instagramAccountId?: unknown; facebookPageId?: unknown };
     try {
-      body = (await request.json()) as typeof body;
+      body = (await request.json() ?? {}) as typeof body;
     } catch {
       return NextResponse.json({ error: "Request body must be valid JSON" }, { status: 400 });
     }

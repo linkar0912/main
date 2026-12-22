@@ -83,6 +83,12 @@ export async function acceptInvitation(client: PrismaClient, id: string, nowIso:
   });
 }
 
+/** The name, focus and used invitation of someone who is no longer in the team. */
+export async function deleteMemberDetails(transaction: Transaction, workspaceId: string, email: string): Promise<void> {
+  await transaction.memberOnboarding.deleteMany({ where: { workspaceId, email } });
+  await transaction.workspaceInvitation.deleteMany({ where: { workspaceId, email, acceptedAt: { not: null } } });
+}
+
 /**
  * Never the owner. Their name, focus and used invitation go too, so nothing of
  * them stays behind, and their conversations count as unassigned again.
@@ -95,8 +101,7 @@ export async function removeMember(client: PrismaClient, workspaceId: string, em
       RETURNING "userId"
     `;
     if (!removed) return false;
-    await transaction.memberOnboarding.deleteMany({ where: { workspaceId, email } });
-    await transaction.workspaceInvitation.deleteMany({ where: { workspaceId, email, acceptedAt: { not: null } } });
+    await deleteMemberDetails(transaction, workspaceId, email);
     if (removed.userId) {
       await transaction.automationContact.updateMany({ where: { workspaceId, assigneeUserId: removed.userId }, data: { assigneeUserId: null } });
     }

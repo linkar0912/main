@@ -31,6 +31,7 @@ const STATES: Record<string, [StatusTone, string]> = {
   used: ["neutral", "Used"],
   retired: ["neutral", "Retired"],
   suspended: ["danger", "Suspended"],
+  sign_in_blocked: ["danger", "Sign-in blocked"],
   failed: ["danger", "Failed"],
   failure: ["danger", "Failed"],
   expired: ["danger", "Expired"],
@@ -53,4 +54,9 @@ export function statusTone(status: string): StatusTone {
 /** One badge for every record state in the owner console. */
 export function StatusPill({ status, label, tone }: { status: string; label?: string; tone?: StatusTone }) {
   return <StatusBadge tone={tone ?? statusTone(status)} label={label ?? statusLabel(status)} />;
+}
+
+/** Someone Linkar would let in can still be blocked from signing in. */
+export function UserStatusPill({ user }: { user: { status: string; authBannedUntil?: string | null } }) {
+  return <StatusPill status={user.status === "ACTIVE" && user.authBannedUntil ? "sign_in_blocked" : user.status} />;
 }

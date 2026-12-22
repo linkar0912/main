@@ -15,7 +15,7 @@ import {
 } from "./accounts-repository";
 import { searchStoredAccounts, type AuthAccount } from "./account-search";
 import { AdminCursorError, decodeAdminCursor, encodeAdminCursor } from "./cursor";
-import { isAdminUserId } from "./ids";
+import { readAdminUserId } from "./ids";
 
 const withPlans = { include: { plan: true, grantPlan: true } } as const;
 
@@ -217,9 +217,10 @@ export function createPrismaAdminAccountsRepository(
     async listAdminUsers(query) {
       const limit = boundedAdminLimit(query.limit);
       const search = query.search?.trim().toLowerCase();
+      const id = search ? readAdminUserId(search) : null;
       const { users: selected, nextCursor, searchLimited } = !search
         ? await pageAuthUsers(limit, query.cursor)
-        : isAdminUserId(search) ? await authUserWithId(search) : await searchAuthUsers(search, limit, query.cursor);
+        : id ? await authUserWithId(id) : await searchAuthUsers(search, limit, query.cursor);
       const ids = selected.map((user) => user.id);
       const [controls, memberships] = await Promise.all([
         client.platformUserControl.findMany({ where: { userId: { in: ids } }, select: { userId: true, status: true } }),
@@ -234,6 +235,7 @@ export function createPrismaAdminAccountsRepository(
         createdAt: authCreatedAt(user),
         lastSignInAt: user.last_sign_in_at ? new Date(user.last_sign_in_at).toISOString() : null,
         workspaceCount: countById.get(user.id) ?? 0,
+        authBannedUntil: activeBanUntil(user),
       }));
       return { items, nextCursor, ...(searchLimited ? { searchLimited } : {}) };
     },

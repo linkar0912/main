@@ -37,7 +37,7 @@ export async function DELETE(request: Request) {
   const guard = await requireManager(request);
   if (!guard.ok) return guard.error;
   const { session } = guard;
-  const body = (await request.json().catch(() => ({}))) as { id?: unknown };
+  const body = (await request.json().catch(() => null) ?? {}) as { id?: unknown };
   if (typeof body.id !== "string" || !body.id) {
     return NextResponse.json({ error: "Page ID is required" }, { status: 400 });
   }

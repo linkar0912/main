@@ -82,6 +82,19 @@ describe("data deletion requests", () => {
     expect(await repository.listConnections("ws_2")).toEqual([]);
   });
 
+  it("deletes the saved versions of automations the customer had deleted before", async () => {
+    const repository = createMemoryRepository();
+    const { connection } = await seedAccount(repository);
+    const deleted = await repository.createAutomation("ws_1", { name: "For any account", definition });
+    await repository.snapshotAutomation("ws_1", deleted.id);
+    await repository.deleteAutomation("ws_1", deleted.id);
+    expect(await repository.listAutomationVersions("ws_1", deleted.id, 10)).not.toEqual([]);
+    await repository.deleteConnection("ws_1", connection.id);
+    await open(repository, "ig_1");
+    await processDataDeletion("code_1", repository, { purge });
+    expect(await repository.listAutomationVersions("ws_1", deleted.id, 10)).toEqual([]);
+  });
+
   it("completes a request that matches nothing, and records that it found nothing", async () => {
     const repository = createMemoryRepository();
     await seedAccount(repository);

@@ -123,6 +123,7 @@ export const users: CursorPage<AdminUserSummary> = {
     { id: "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d", email: "meera@bloomskincare.com", status: "ACTIVE", createdAt: ago(60 * 24 * 64), lastSignInAt: ago(60 * 24 * 4), workspaceCount: 1 },
     { id: "2f3e4d5c-6b7a-4980-a1b2-c3d4e5f6a7b8", email: "coach@emberfitness.in", status: "SUSPENDED", createdAt: ago(60 * 24 * 200), lastSignInAt: ago(60 * 24 * 40), workspaceCount: 1 },
     { id: "5c6d7e8f-9a0b-4c1d-8e2f-3a4b5c6d7e8f", email: "invited.person@gmail.com", status: "ACTIVE", createdAt: ago(60 * 3), lastSignInAt: null, workspaceCount: 0 },
+    { id: "7d8e9f0a-1b2c-4d3e-8f4a-5b6c7d8e9f0a", email: "blocked.person@example.com", status: "ACTIVE", createdAt: ago(60 * 24 * 12), lastSignInAt: ago(60 * 24 * 2), workspaceCount: 1, authBannedUntil: ahead(60 * 24 * 365) },
   ],
 };
 

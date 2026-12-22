@@ -12,7 +12,7 @@ import { RelativeTime } from "@/src/components/ui/relative-time";
 import type { AdminUserDetail } from "@/src/lib/admin/accounts-repository";
 import { AdminCommandError, adminCommand, adminErrorMessage } from "./shared/admin-request";
 import { ReasonDialog } from "./shared/reason-dialog";
-import { StatusPill } from "./shared/status-pill";
+import { StatusPill, UserStatusPill } from "./shared/status-pill";
 
 type AccessAction = "SUSPEND" | "RESTORE" | "REVOKE_LINKAR_SESSIONS" | "BAN" | "UNBAN";
 
@@ -95,7 +95,7 @@ export function UserDetailScreen({ user }: { user: AdminUserDetail }) {
         back={<Link className="admin-back" href="/admin/users"><ArrowLeft size={16} aria-hidden /> All users</Link>}
         title={user.email}
         description={<>Joined <RelativeTime inline value={user.createdAt} />, member of {user.workspaceCount} {user.workspaceCount === 1 ? "workspace" : "workspaces"}</>}
-        actions={<StatusPill status={user.status} />}
+        actions={<UserStatusPill user={user} />}
       />
 
       {message ? <div className="form-success admin-message" role="status">{message}</div> : null}

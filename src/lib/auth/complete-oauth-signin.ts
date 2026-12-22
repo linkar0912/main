@@ -28,7 +28,7 @@ type CompleteOAuthSignInParams = {
   repository: Pick<
     AutomationRepository,
     "findWorkspaceIdByMemberEmail" | "findWorkspaceIdByMemberUserId" | "listWorkspaceMembershipsByUserId" | "bindMemberUserId" |
-    "findInvitationByTokenHash" | "startWorkspace" | "acceptInvitation"
+    "findInvitationByTokenHash" | "getWorkspaceStatus" | "startWorkspace" | "acceptInvitation"
   >;
 };
 

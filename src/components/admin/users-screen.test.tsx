@@ -49,3 +49,14 @@ it.each([
     vi.unstubAllGlobals();
   }
 });
+
+it("shows whose sign-in is blocked, and not as active", () => {
+  const person = { status: "ACTIVE" as const, createdAt: "2026-08-31T00:00:00Z", lastSignInAt: null, workspaceCount: 1 };
+  render(<UsersScreen page={{ nextCursor: null, items: [
+    { ...person, id: "u1", email: "blocked@acme.test", authBannedUntil: "2126-01-01T00:00:00Z" },
+    { ...person, id: "u2", email: "both@acme.test", status: "SUSPENDED", authBannedUntil: "2126-01-01T00:00:00Z" },
+    { ...person, id: "u3", email: "fine@acme.test", authBannedUntil: null },
+  ] }} />);
+  const status = (email: string) => screen.getByRole("link", { name: email }).closest("tr")?.querySelector('[data-label="Status"]')?.textContent;
+  expect([status("blocked@acme.test"), status("both@acme.test"), status("fine@acme.test")]).toEqual(["Sign-in blocked", "Suspended", "Active"]);
+});
