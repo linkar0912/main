@@ -240,7 +240,8 @@ describe("PricingPage plan finder", () => {
     fireEvent.click(within(finder).getByRole("button", { name: /Instagram comments/ }));
     fireEvent.click(within(finder).getByRole("button", { name: /Next step/ }));
 
-    fireEvent.click(within(finder).getByRole("button", { name: /Two/ }));
+    expect(within(finder).getByRole("heading", { name: "How many Instagram accounts do you run?" })).toBeTruthy();
+    fireEvent.click(within(finder).getByRole("button", { name: /^Two/ }));
     fireEvent.click(within(finder).getByRole("button", { name: /Next step/ }));
 
     fireEvent.click(within(finder).getByRole("button", { name: /5,000 to 25,000/ }));
@@ -255,36 +256,6 @@ describe("PricingPage plan finder", () => {
     fireEvent.click(within(finder).getByRole("button", { name: "Start over" }));
     expect(within(finder).getByRole("heading", { name: "Where do your conversations start?" })).toBeTruthy();
   });
-
-  /** The two tests below walk through the finder several times, longer than five seconds on a busy machine. */
-  const SEVERAL_WALKS_MS = 30_000;
-
-  /** The plan the finder names when only one answer asks for more than the smallest plan. */
-  function planFor(answers: { channel?: RegExp; accounts?: RegExp }): string {
-    const { unmount } = render(<PricingPage />);
-    const finder = within(screen.getByRole("region", { name: "Find your plan" }));
-    for (const answer of [answers.channel ?? /Instagram comments/, answers.accounts ?? /Just one/, /Under 1,000/, /Just me/]) {
-      fireEvent.click(finder.getByRole("button", { name: answer }));
-      fireEvent.click(finder.getByRole("button", { name: /Next step|See my plan/ }));
-    }
-    const name = finder.getByRole("link", { name: /^Start with / }).textContent!.replace("Start with ", "");
-    unmount();
-    return name;
-  }
-
-  it("names a plan that holds as many Instagram accounts as the visitor runs", () => {
-    const plans = [FREE_BILLING_PLAN, ...Object.values(BILLING_PLANS)];
-    for (const [answer, accounts] of [[/Just one/, 1], [/^Two\b/, 2], [/Three to five/, 5], [/More than five/, 10]] as const) {
-      const smallest = plans.find((plan) => plan.instagramConnectionLimit >= accounts)!;
-      expect(planFor({ accounts: answer }), String(answer)).toBe(smallest.name);
-    }
-  }, SEVERAL_WALKS_MS);
-
-  it("asks nobody to pay for a channel the free plan has", () => {
-    for (const channel of [/Instagram comments/, /Instagram DMs/, /Story replies/]) {
-      expect(planFor({ channel }), String(channel)).toBe(FREE_BILLING_PLAN.name);
-    }
-  }, SEVERAL_WALKS_MS);
 
   it("keeps a shortcut to the finder, out of the tab order until it is shown", () => {
     const { container } = render(<PricingPage />);

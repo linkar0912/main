@@ -980,6 +980,12 @@
   line-height: 1.5;
 }
 
+.finderMore {
+  color: var(--marketing-text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 .finderOptions {
   margin-block-start: clamp(28px, 2.8vw, 40px);
 }
@@ -2038,6 +2044,12 @@
     grid-auto-columns: auto;
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 8px;
+  }
+
+  /* The question about Facebook Pages makes five: too many for one row. */
+  .finderTrack:has(li:nth-child(5)) {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    row-gap: 14px;
   }
 
   /* Four labels share a phone-width row: sentence case sans so "Channels"
