@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   loadInventory: vi.fn(),
   getUserById: vi.fn(),
   deleteUser: vi.fn(),
+  disconnectProviders: vi.fn(),
 }));
 
 vi.mock("@/src/lib/env", () => ({ getServerEnv: () => ({ platformOwnerUserIds: ["protected_admin"] }) }));
@@ -33,6 +34,7 @@ vi.mock("@/src/lib/supabase/admin", () => ({ createSupabaseAdminClient: () => ({
   getUserById: mocks.getUserById,
   deleteUser: mocks.deleteUser,
 } } }) }));
+vi.mock("./disconnect-providers", () => ({ disconnectProvidersAtMeta: mocks.disconnectProviders }));
 vi.mock("./synthetic-inventory", () => ({ loadSyntheticAccountInventory: mocks.loadInventory }));
 vi.mock("./impact", () => ({ previewDeletion: vi.fn() }));
 
@@ -82,6 +84,16 @@ describe("synthetic deletion processor", () => {
     mocks.loadInventory.mockResolvedValue({ digest: "a".repeat(64), unsafeOwnedWorkspaceCount: 0 });
     mocks.getUserById.mockResolvedValue({ data: { user: { id: "user_1", email: "owner-1@example.com" } }, error: null });
     mocks.deleteUser.mockResolvedValue({ error: null });
+    mocks.disconnectProviders.mockResolvedValue(undefined);
+  });
+
+  it("asks Meta to stop the accounts' events after the point of no return and before the rows go", async () => {
+    await processAdminDeletion("del_batch");
+
+    expect(mocks.disconnectProviders).toHaveBeenCalledExactlyOnceWith(["workspace_1"]);
+    const [asked] = mocks.disconnectProviders.mock.invocationCallOrder;
+    expect(mocks.jobUpdateMany.mock.invocationCallOrder[0]).toBeLessThan(asked);
+    expect(asked).toBeLessThan(mocks.workspaceDeleteMany.mock.invocationCallOrder[0]);
   });
 
   it("clears queued work once, revalidates twice, and removes workspaces before Auth users", async () => {
