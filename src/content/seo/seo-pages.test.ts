@@ -12,7 +12,7 @@ import templatesSitemap from "@/app/templates/sitemap";
 import { GET } from "@/app/templates/[slug]/recipe/route";
 
 function editorialText(page: SeoPage) {
-  return [page.label, page.headline, page.description, page.intro, ...page.benefits.flat(), ...page.steps.flat(), ...Object.values(page.example), ...page.tip, ...page.faq].join(" ");
+  return [page.label, page.headline, page.description, page.intro, ...page.benefits.flat(), ...page.steps.flat(), ...Object.values(page.example), ...page.tip, ...page.faq, ...page.moreFaq.flat()].join(" ");
 }
 
 function shingles(text: string): Set<string> {

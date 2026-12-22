@@ -69,7 +69,7 @@ function coveringPages(): SeoPage[] {
   return chosen;
 }
 
-/** The questions every page may add after its own; each page shows exactly one. */
+/** The questions every page may add after its own ones; each page shows exactly one. */
 const genericQuestionTitles = ["Which account do I need?", "Can I try Linkar for free?", "Do I need to write code?"];
 
 /** Every piece of editorial copy the page must keep visible. */
@@ -79,7 +79,7 @@ function editorialStrings(page: SeoPage): string[] {
     page.label, page.headline, page.description, page.intro,
     ...page.benefits.flat(), ...page.steps.flat(),
     page.example.incoming, page.example.reply, page.example.note,
-    ...page.tip, ...page.faq,
+    ...page.tip, ...page.faq, ...page.moreFaq.flat(),
     guide.title, ...guide.paragraphs,
     genericQuestion(page)[0],
   ];
@@ -145,9 +145,9 @@ describe("SEO detail pages", () => {
     for (const copy of editorialStrings(page)) expect(text.includes(squash(copy)), copy).toBe(true);
     expect(text.includes(squash(page.example.next)), page.example.next).toBe(true);
 
-    // The FAQ: the page's own question and one generic question, never all three.
+    // The FAQ: the page's own questions and one generic question, never all three of those.
     const questions = Array.from(main.querySelectorAll("#questions summary"), (summary) => summary.textContent?.trim());
-    expect(questions).toEqual([page.faq[0], genericQuestion(page)[0]].map((question) => expect.stringContaining(question)));
+    expect(questions).toEqual([page.faq[0], ...page.moreFaq.map(([question]) => question), genericQuestion(page)[0]].map((question) => expect.stringContaining(question)));
     for (const other of genericQuestionTitles.filter((question) => question !== genericQuestion(page)[0])) {
       expect(text.includes(squash(other)), other).toBe(false);
     }
@@ -351,13 +351,12 @@ describe("SEO collection hubs", () => {
 });
 
 describe("SEO shared copy", () => {
-  it("gives every page its own question plus one generic question, the same on every build", () => {
+  it("gives every page its own questions plus one generic question, the same on every build", () => {
     for (const page of seoPages) {
       const items = faqItems(page);
-      expect(items).toHaveLength(2);
-      expect(items[0]).toBe(page.faq);
-      expect(genericQuestionTitles).toContain(items[1][0]);
-      expect(faqItems({ ...page })[1][0]).toBe(items[1][0]);
+      expect(items.slice(0, -1)).toEqual([page.faq, ...page.moreFaq]);
+      expect(genericQuestionTitles).toContain(items.at(-1)![0]);
+      expect(faqItems({ ...page }).at(-1)![0]).toBe(items.at(-1)![0]);
     }
   });
 

@@ -351,12 +351,13 @@ const TOPICS: Topic[] = [
         ),
       },
       {
-        q: "Someone stopped getting DMs after following.",
+        q: "Someone followed, but the link never came.",
         a: (
           <>
-            Instagram allows one follow-gated delivery per person per campaign. If they lost the
-            thread, revoked messaging, or uninstalled the app, ask them to comment the keyword again -
-            that starts a fresh participant record.
+            Following alone sends nothing. Ask them to tap the button in your message again: Linkar then
+            checks once more and sends the link, also days later. Another comment gets no new message
+            while <strong>Reply once per person</strong> is on. If they no longer have the chat, send them
+            the link yourself from the Instagram app.
           </>
         ),
       },
