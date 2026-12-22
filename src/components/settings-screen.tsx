@@ -41,7 +41,7 @@ import { PRODUCT_NAME } from "@/src/lib/branding";
 import { parsePlanIntent } from "@/src/lib/billing/plan-intent";
 import { isMarketingPath } from "@/src/lib/site-routing";
 import { formatDate } from "@/src/lib/format-date";
-import { toReadableApiError } from "@/src/lib/api-error-message";
+import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
 import { Skeleton } from "./skeleton";
 import { PageHeader } from "./page-header";
 import {
@@ -171,6 +171,8 @@ export function SettingsScreen() {
   // previously only ever saw health for whichever the API happened to list
   // first (`data?.[0]`), silently hiding the others' status entirely.
   const [health, setHealth] = useState<ConnectionHealth[]>([]);
+  // Both connection checks have come back, or failed to.
+  const [healthChecked, setHealthChecked] = useState(false);
   const [mode, setMode] = useState<"demo" | "configured">("demo");
   // Marks the signed-in person's own row in Team.
   const [viewerEmail, setViewerEmail] = useState("");
@@ -252,6 +254,8 @@ export function SettingsScreen() {
   const [quietSaved, setQuietSaved] = useState(false);
   const [quietBusy, setQuietBusy] = useState(false);
   const [quietError, setQuietError] = useState("");
+  // Until what is stored has loaded, the values above are only placeholders.
+  const [quietLoad, setQuietLoad] = useState<"loading" | "failed" | "loaded">("loading");
 
   useEffect(() => {
     if (!quietSaved) return;
@@ -266,7 +270,7 @@ export function SettingsScreen() {
   }, [focusedAccountId, connectionsLoading, section]);
 
   useEffect(() => {
-    if (section !== "delivery") return;
+    if (section !== "delivery" || quietLoad !== "loading") return;
     const controller = new AbortController();
     void getMessagingSettings(controller.signal)
       .then((data) => {
@@ -282,10 +286,13 @@ export function SettingsScreen() {
           setQuietTz(local);
           setQuietPersisted((current) => ({ ...current, timezone: local }));
         }
+        setQuietLoad("loaded");
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (!controller.signal.aborted) setQuietLoad("failed");
+      });
     return () => controller.abort();
-  }, [section]);
+  }, [section, quietLoad]);
 
   useEffect(() => {
     if (facebookState !== "select-page") return;
@@ -375,7 +382,7 @@ export function SettingsScreen() {
       setQuietPersisted({ enabled, start: quietStart, end: quietEnd, timezone: quietTz.trim() || "UTC" });
       setQuietSaved(true);
     } catch (error) {
-      setQuietError(error instanceof Error ? error.message : "Could not save messaging hours.");
+      setQuietError(requestErrorMessage(error, "Could not save messaging hours."));
     } finally {
       setQuietBusy(false);
     }
@@ -414,7 +421,7 @@ export function SettingsScreen() {
       setConnections((current) => current.filter((connection) => connection.id !== id));
       setHealth((current) => current.filter((entry) => entry.id !== id));
     } catch (error) {
-      setDisconnectError(error instanceof Error ? error.message : "Could not disconnect Instagram");
+      setDisconnectError(requestErrorMessage(error, "Could not disconnect Instagram"));
     } finally {
       setDisconnectingId("");
     }
@@ -444,13 +451,7 @@ export function SettingsScreen() {
 
       // Provider health can be noticeably slower than our own connection
       // records. Do not make account names wait for those external checks.
-      const [instagramHealth, facebookPageHealth] = await Promise.allSettled([
-        fetch("/api/meta/connection/health", { signal }).then((response) => response.json() as Promise<{ data?: ConnectionHealth[] }>),
-        fetch("/api/facebook/connection/health", { signal }).then((response) => response.json() as Promise<{ data?: FacebookHealth[] }>),
-      ]);
-      if (signal?.aborted) return;
-      if (instagramHealth.status === "fulfilled") setHealth(instagramHealth.value.data ?? []);
-      if (facebookPageHealth.status === "fulfilled") setFacebookHealth(facebookPageHealth.value.data ?? []);
+      await checkHealth(signal);
     } catch {
       if (signal?.aborted) return;
       // A network blip here previously left the page silently showing "No
@@ -461,6 +462,18 @@ export function SettingsScreen() {
     } finally {
       if (!signal?.aborted) setConnectionsLoading(false);
     }
+  }
+
+  async function checkHealth(signal?: AbortSignal) {
+    setHealthChecked(false);
+    const [instagramHealth, facebookPageHealth] = await Promise.allSettled([
+      fetch("/api/meta/connection/health", { signal }).then((response) => response.json() as Promise<{ data?: ConnectionHealth[] }>),
+      fetch("/api/facebook/connection/health", { signal }).then((response) => response.json() as Promise<{ data?: FacebookHealth[] }>),
+    ]);
+    if (signal?.aborted) return;
+    if (instagramHealth.status === "fulfilled") setHealth(instagramHealth.value.data ?? []);
+    if (facebookPageHealth.status === "fulfilled") setFacebookHealth(facebookPageHealth.value.data ?? []);
+    setHealthChecked(true);
   }
 
   /** Retry entry point: clears the previous outcome, then refetches. */
@@ -662,7 +675,7 @@ export function SettingsScreen() {
       setFacebookPages((current) => current.filter((page) => page.id !== id));
       setFacebookHealth((current) => current.filter((entry) => entry.id !== id));
     } catch (error) {
-      setFacebookError(error instanceof Error ? error.message : "Could not disconnect Facebook Page");
+      setFacebookError(requestErrorMessage(error, "Could not disconnect Facebook Page"));
     } finally {
       setFacebookBusyId("");
     }
@@ -681,11 +694,13 @@ export function SettingsScreen() {
   const inviteRefusal = usePlanRefusal("members", sectionCounts.team);
 
   const healthEntries = [...health, ...facebookHealth];
+  // Healthy only when every account was checked, not just the channel that answered.
+  const everyAccountChecked = [...connections, ...facebookPages].every(({ id }) => healthEntries.some((entry) => entry.id === id));
   const webhookState = connectedChannelCount === 0
     ? "none"
-    : healthEntries.length === 0
-      ? "checking"
-      : healthEntries.some((entry) => entry.checkError || entry.missingFields.length > 0) ? "warn" : "ok";
+    : healthEntries.some((entry) => entry.checkError || entry.missingFields.length > 0)
+      ? "warn"
+      : everyAccountChecked ? "ok" : healthChecked ? "unknown" : "checking";
 
   const navGroups: Array<{ label: string; items: Array<{ key: SettingsSection; label: string; icon: typeof Plug; count?: number }> }> = [
     {
@@ -779,7 +794,8 @@ export function SettingsScreen() {
                 <span className="prefs-status-item" role="group" aria-label="Incoming messages status">
                   {statusLoading ?? <>
                     <span className="prefs-dot" data-tone={webhookState === "ok" ? "ok" : webhookState === "warn" ? "warning" : "idle"} aria-hidden="true" />
-                    {webhookState === "ok" ? "Incoming messages healthy" : webhookState === "warn" ? "Incoming messages need attention" : webhookState === "checking" ? "Checking incoming messages…" : "Incoming messages not set up yet"}
+                    {webhookState === "ok" ? "Incoming messages healthy" : webhookState === "warn" ? "Incoming messages need attention" : webhookState === "checking" ? "Checking incoming messages…" : webhookState === "unknown" ? "Incoming messages couldn’t be checked" : "Incoming messages not set up yet"}
+                    {webhookState === "unknown" ? <button className="text-link" type="button" onClick={() => void checkHealth()}>Check again</button> : null}
                   </>}
                 </span>
               </section>
@@ -985,8 +1001,18 @@ export function SettingsScreen() {
               <PrefsSectionHead id="delivery-title" title="Delivery" description="When automated messages may go out, and the safeguards that always apply." back={back} />
 
               <section className="prefs-group" aria-label="Messaging hours">
-                <PrefsGroupHead title="Quiet hours" description="Sequences and broadcasts hold their DMs during this window. Replies to someone’s own message are never delayed." />
-                <div className="prefs-card">
+                <PrefsGroupHead title="Quiet hours" description={`Sequences and broadcasts hold their DMs during this window. Replies to someone’s own message are never delayed.${canManage ? "" : " Only workspace owners and admins can change it."}`} />
+                {quietLoad === "failed" ? (
+                  <div className="notice-banner notice-warning settings-load-error" role="alert">
+                    <AlertCircle size={17} />
+                    <p>Your quiet hours didn’t load. What was saved still applies.</p>
+                    <button className="button button-secondary button-small" type="button" onClick={() => setQuietLoad("loading")}>Retry</button>
+                  </div>
+                ) : quietLoad === "loading" ? (
+                  <div className="prefs-card" aria-busy="true" aria-label="Loading quiet hours">
+                    {[0, 1, 2].map((index) => <div className="prefs-row" key={index}><Skeleton className="skeleton-word skeleton-row-title" /></div>)}
+                  </div>
+                ) : <div className="prefs-card">
                   <PrefsRow
                     className="prefs-row-switch"
                     label="Hold automated DMs during quiet hours"
@@ -999,7 +1025,7 @@ export function SettingsScreen() {
                     )}
                   >
                     <label className="settings-switch">
-                      <input type="checkbox" role="switch" aria-label="Hold automated DMs during quiet hours" checked={quietEnabled} onChange={(event) => setQuietEnabled(event.target.checked)} />
+                      <input type="checkbox" role="switch" aria-label="Hold automated DMs during quiet hours" checked={quietEnabled} disabled={!canManage} onChange={(event) => setQuietEnabled(event.target.checked)} />
                       <span aria-hidden="true" />
                     </label>
                   </PrefsRow>
@@ -1011,23 +1037,23 @@ export function SettingsScreen() {
                     <div className="prefs-fields">
                       <label className="field">
                         <span>Start time</span>
-                        <select value={String(quietStart)} disabled={!quietEnabled} onChange={(e) => setQuietStart(Number(e.target.value))}>{timeOptions}</select>
+                        <select value={String(quietStart)} disabled={!quietEnabled || !canManage} onChange={(e) => setQuietStart(Number(e.target.value))}>{timeOptions}</select>
                       </label>
                       <label className="field">
                         <span>End time</span>
-                        <select value={String(quietEnd)} disabled={!quietEnabled} onChange={(e) => setQuietEnd(Number(e.target.value))}>{timeOptions}</select>
+                        <select value={String(quietEnd)} disabled={!quietEnabled || !canManage} onChange={(e) => setQuietEnd(Number(e.target.value))}>{timeOptions}</select>
                       </label>
                     </div>
                   </PrefsRow>
                   <PrefsRow label="Timezone" helper="The quiet window follows this clock." disabled={!quietEnabled}>
                     <label className="field prefs-field-wide">
                       <span className="sr-only">Workspace timezone</span>
-                      <select aria-label="Workspace timezone" value={quietTz} disabled={!quietEnabled} onChange={(e) => setQuietTz(e.target.value)}>
+                      <select aria-label="Workspace timezone" value={quietTz} disabled={!quietEnabled || !canManage} onChange={(e) => setQuietTz(e.target.value)}>
                         {timeZoneOptions(quietTz).map((zone) => <option key={zone} value={zone}>{zone.replaceAll("_", " ")}</option>)}
                       </select>
                     </label>
                   </PrefsRow>
-                </div>
+                </div>}
                 {quietError && <p className="form-error prefs-group-error" role="alert">{quietError}</p>}
               </section>
 

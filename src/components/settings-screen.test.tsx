@@ -162,7 +162,7 @@ describe("SettingsScreen webhook health panel", () => {
 
     expect(screen.getByRole("region", { name: "Messaging hours" })).toBeTruthy();
     expect(screen.getByRole("complementary", { name: "Delivery safeguards" })).toBeTruthy();
-    expect(screen.getByText("Quiet hours disabled")).toBeTruthy();
+    expect(await screen.findByText("Quiet hours disabled")).toBeTruthy();
     expect(screen.getByLabelText("Start time")).toBeTruthy();
     expect(screen.getByLabelText("End time")).toBeTruthy();
     expect(screen.getByLabelText("Workspace timezone")).toBeTruthy();
@@ -715,6 +715,62 @@ describe("SettingsScreen confirmations and team feedback", () => {
     expect(await screen.findByText("Quiet hours enabled")).toBeTruthy();
     expect(screen.getByRole("region", { name: "Unsaved quiet hours" }).textContent).toContain("Saved.");
     expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
+  });
+
+  it("says when incoming messages could not be checked, and is healthy only when every channel answered", async () => {
+    const page = { id: "fb_1", pageId: "12345", pageName: "Acme Co", status: "CONNECTED", connectedAt: "2026-08-29T10:00:00.000Z" };
+    const healthy = (id: string) => ({ body: { data: [{ id, status: "CONNECTED", requiredFields: ["comments"], subscribedFields: ["comments"], missingFields: [] }] } });
+    let pages: ReturnType<Handler> = { status: 502, body: { error: "Bad gateway" } };
+    let instagram: ReturnType<Handler> = { status: 502, body: { error: "Bad gateway" } };
+    stubSettingsFetch((url) => (url.startsWith("/api/facebook/connection/health") ? pages : url.startsWith("/api/meta/connection/health") ? instagram : undefined), { connections: [creator], pages: [page] });
+
+    await act(async () => { render(<SettingsScreen />); });
+    const status = await screen.findByRole("group", { name: "Incoming messages status" });
+    await vi.waitFor(() => expect(status.textContent).toContain("Incoming messages couldn’t be checked"));
+
+    instagram = healthy("connection_1");
+    await act(async () => { fireEvent.click(within(status).getByRole("button", { name: "Check again" })); });
+    expect(status.textContent).toContain("Incoming messages couldn’t be checked");
+
+    pages = healthy("fb_1");
+    await act(async () => { fireEvent.click(within(status).getByRole("button", { name: "Check again" })); });
+    expect(status.textContent).toBe("Incoming messages healthy");
+  });
+
+  it("never offers placeholder quiet hours when the stored ones did not load", async () => {
+    let answer: ReturnType<Handler> = { status: 503, body: { error: "Unavailable" } };
+    const fetchMock = stubSettingsFetch((url) => (url === "/api/workspace/messaging" ? answer : undefined));
+
+    await act(async () => { render(<SettingsScreen />); });
+    fireEvent.click(screen.getByRole("button", { name: /Delivery/ }));
+    const hours = screen.getByRole("region", { name: "Messaging hours" });
+    // Nothing to switch or save while it is still loading either.
+    expect(within(hours).getByLabelText("Loading quiet hours").getAttribute("aria-busy")).toBe("true");
+    expect(within(hours).queryByRole("switch")).toBeNull();
+
+    const alert = await within(hours).findByRole("alert");
+    expect(alert.textContent).toContain("Your quiet hours didn’t load. What was saved still applies.");
+    expect(within(hours).queryByRole("switch")).toBeNull();
+    expect(hours.textContent).not.toMatch(/disabled|UTC/);
+
+    answer = { body: { data: { startHour: 21, endHour: 7, timezone: "Asia/Kolkata" } } };
+    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect((await within(hours).findByRole("switch") as HTMLInputElement).checked).toBe(true);
+    expect((within(hours).getByLabelText("Start time") as HTMLSelectElement).value).toBe("21");
+    expect((within(hours).getByLabelText("Workspace timezone") as HTMLSelectElement).value).toBe("Asia/Kolkata");
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === "PATCH")).toBe(false);
+  });
+
+  it("shows a member the quiet hours without a way to change them", async () => {
+    stubSettingsFetch((url) => (url === "/api/workspace/messaging" ? { body: { data: { startHour: 21, endHour: 7, timezone: "Asia/Kolkata" } } }
+      : url.includes("/api/workspace/bootstrap") ? { body: { data: { email: "member@example.com", role: "MEMBER", plan: "free", mode: "configured" } } } : undefined));
+
+    await act(async () => { render(<SettingsScreen />); });
+    fireEvent.click(screen.getByRole("button", { name: /Delivery/ }));
+    const hours = screen.getByRole("region", { name: "Messaging hours" });
+    expect((await within(hours).findByRole("switch") as HTMLInputElement).disabled).toBe(true);
+    for (const label of ["Start time", "End time", "Workspace timezone"]) expect((within(hours).getByLabelText(label) as HTMLSelectElement).disabled).toBe(true);
+    expect(hours.textContent).toContain("Only workspace owners and admins can change it.");
   });
 
   it("describes demo mode in plain language", async () => {
