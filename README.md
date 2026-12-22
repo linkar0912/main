@@ -21,7 +21,7 @@ Linkar is an India-first Instagram and Facebook Page automation MVP. It provides
 - Current Instagram Business Login callback handling, webhook verification, inbound-only event normalization, BullMQ worker retries, and atomic execution claims.
 - Facebook Page OAuth (new connections open once Meta has approved the permissions: `src/lib/facebook/availability.ts`) with an explicit Page picker, permission validation, read-only webhook health, loop prevention, reply-once enforcement, daily quotas, and public comment replies.
 - A visual Reel/post campaign builder: a matched comment triggers a public reply and a private opening message with an opt-in prompt, then a single private link delivery. An optional check, off in new campaigns because Meta's spam rules speak against it, waits until the person follows the account. A participant activity view helps with diagnostics.
-- Workspace-owner billing with Razorpay Subscriptions, webhook-authoritative paid entitlements, monthly/annual Creator, Growth, and Agency plans, and paid-through cancellation handling.
+- Workspace-owner billing with Razorpay Subscriptions: monthly and annual Creator, Growth, and Agency plans, paid access that follows what Razorpay itself confirms, bigger plans at once and smaller ones after the paid period, and paid-through cancellation handling.
 - AES-256-GCM encryption for stored Instagram and Facebook Page access tokens.
 - Public privacy, terms, data deletion, and support pages for Meta App Review.
 - Local demo mode when `DATABASE_URL` and `REDIS_URL` are omitted.
@@ -87,16 +87,19 @@ verification, migration, rollback, and configuration procedures are in
 
 Never use `pnpm db:migrate` or `pnpm db:seed` in production.
 
-For a billing-enabled release, load the nine Razorpay credentials/Plan IDs and
-run the secret-safe configuration check before deployment:
+For a billing-enabled release, load the nine Razorpay credentials/Plan IDs into
+the web and the worker environment and run the secret-safe configuration check
+before deployment. It also asks Razorpay what the six plans cost and fails when
+that is not what the pricing page shows (`--format-only` leaves this out):
 
 ```bash
 pnpm preflight:billing
 ```
 
 The exact deployment and webhook checks are documented in the Dokploy runbook.
-Paid access is activated only by a verified Razorpay webhook; the browser
-Checkout callback never grants an entitlement.
+Paid access follows what Razorpay itself says: a signed webhook, or Linkar
+asking Razorpay after a checkout and in the worker's regular billing check. What
+the browser reports is never enough.
 
 Generate a token encryption key with:
 
