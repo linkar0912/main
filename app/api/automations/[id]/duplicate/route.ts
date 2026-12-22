@@ -3,6 +3,7 @@ import { getRepository } from "@/src/lib/repository-provider";
 import { getValidatedSession } from "@/src/lib/auth/session";
 import { getEntitlementService } from "@/src/lib/entitlements/service";
 import { entitlementErrorResponse } from "@/src/lib/entitlements/http";
+import { logger } from "@/src/lib/logger";
 
 export const runtime = "nodejs";
 
@@ -32,22 +33,20 @@ export async function POST(request: Request, context: RouteContext) {
   // A copy is a new automation: it counts against the plan exactly like
   // POST /api/automations, otherwise duplicating is a way around the limit.
   try {
-    await getEntitlementService().assertEntitled(
-      session.workspaceId,
-      "automations",
-      (await repository.listAutomations(session.workspaceId)).length,
-    );
+    const limit = await getEntitlementService().assertEntitled(session.workspaceId, "automations", 0);
+    const copy = await repository.createAutomation(session.workspaceId, {
+      provider: original.provider,
+      name,
+      definition: original.definition,
+      priority: original.priority,
+      ...(original.instagramAccountId ? { instagramAccountId: original.instagramAccountId } : {}),
+      ...(original.facebookPageId ? { facebookPageId: original.facebookPageId } : {}),
+    }, { limit });
+    return NextResponse.json({ data: copy }, { status: 201 });
   } catch (error) {
-    return entitlementErrorResponse(error)
-      ?? NextResponse.json({ error: "entitlement_check_failed" }, { status: 500 });
+    const refusal = entitlementErrorResponse(error);
+    if (refusal) return refusal;
+    logger.error("Could not duplicate an automation", { workspaceId: session.workspaceId, error: error instanceof Error ? error.message : String(error) });
+    return NextResponse.json({ error: "Could not duplicate this automation. Try again in a moment." }, { status: 500 });
   }
-  const copy = await repository.createAutomation(session.workspaceId, {
-    provider: original.provider,
-    name,
-    definition: original.definition,
-    priority: original.priority,
-    ...(original.instagramAccountId ? { instagramAccountId: original.instagramAccountId } : {}),
-    ...(original.facebookPageId ? { facebookPageId: original.facebookPageId } : {}),
-  });
-  return NextResponse.json({ data: copy }, { status: 201 });
 }

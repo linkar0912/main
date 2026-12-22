@@ -4,7 +4,7 @@ import { MANUAL_REPLY_PAUSE_MS, MANUAL_REPLY_REASON } from "@/src/lib/automation
 import { executeOutboundDelivery } from "@/src/lib/automation/outbound-delivery";
 import { getValidatedSession } from "@/src/lib/auth/session";
 import { getServerEnv } from "@/src/lib/env";
-import { EntitlementError } from "@/src/lib/entitlements/service";
+import { EntitlementError, getEntitlementService } from "@/src/lib/entitlements/service";
 import { entitlementErrorResponse } from "@/src/lib/entitlements/http";
 import { createId } from "@/src/lib/id";
 import { logger } from "@/src/lib/logger";
@@ -177,7 +177,8 @@ export async function POST(request: Request, context: Context) {
 
   if (result.status === "BUSY") return NextResponse.json({ error: "This message is already sending" }, { status: 409 });
   if (result.status === "FAILED" && result.reason === "QUOTA_REJECTED") {
-    return entitlementErrorResponse(new EntitlementError("limit_reached", "deliveries"))!;
+    const limit = await getEntitlementService().getMonthlyDeliveryLimit(session.workspaceId);
+    return entitlementErrorResponse(new EntitlementError("limit_reached", "deliveries", undefined, limit ?? undefined))!;
   }
   if (result.status === "FAILED" && result.reason === "ACCOUNT_PAUSED") {
     // Linkar held it without calling Instagram, because Meta has limited the

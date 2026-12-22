@@ -13,6 +13,10 @@ vi.mock("@/src/lib/env", () => ({ getServerEnv: () => ({ metaApiVersion: "v25.0"
 vi.mock("@/src/lib/security/secrets", () => ({ unsealSecret: () => "plain-token" }));
 vi.mock("@/src/lib/meta/client", () => ({ MetaClient: class { sendDirectMessage = mocks.sendDirectMessage; } }));
 vi.mock("@/src/lib/automation/outbound-delivery", () => ({ executeOutboundDelivery: mocks.executeOutboundDelivery }));
+vi.mock("@/src/lib/entitlements/service", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/src/lib/entitlements/service")>()),
+  getEntitlementService: () => ({ getMonthlyDeliveryLimit: async () => 5_000 }),
+}));
 
 import { GET, PATCH, POST } from "./route";
 
@@ -174,7 +178,7 @@ describe("/api/inbox/[contactId]", () => {
     const response = await reply();
 
     expect(response.status).toBe(409);
-    expect(await response.json()).toEqual({ error: "limit_reached", capability: "deliveries" });
+    expect(await response.json()).toEqual({ error: "limit_reached", capability: "deliveries", limit: 5_000, plan: { key: "growth", name: "Growth" } });
   });
 
   it("says plainly that sending is paused when Meta has limited the account", async () => {

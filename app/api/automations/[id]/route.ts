@@ -10,6 +10,8 @@ import { toReadableValidationError } from "@/src/lib/validation-error";
 import { parseAutomationTarget } from "@/src/lib/automation/channel-target";
 import { deriveAutomationSurface, validateDefinitionForTarget } from "@/src/lib/automation/channels/registry";
 import { checkActivationReadiness } from "@/src/lib/automation/activation-readiness";
+import { entitlementErrorResponse } from "@/src/lib/entitlements/http";
+import { getEntitlementService } from "@/src/lib/entitlements/service";
 
 export const runtime = "nodejs";
 
@@ -152,14 +154,26 @@ export async function PATCH(request: Request, context: RouteContext) {
     }
   }
 
-  const automation = await repository.updateAutomation(
-    session.workspaceId,
-    id,
-    patch,
-    patch.definition !== undefined || patch.name !== undefined
-      ? { snapshotBy: session.userId }
-      : undefined,
-  );
+  // Switching on, or moving a live one to another account, has to fit the plan.
+  const account = patch.facebookPageId ?? patch.instagramAccountId;
+  const goesLive = (patch.status ?? current.status) === "ACTIVE"
+    && (current.status !== "ACTIVE" || Boolean(account && account !== (current.facebookPageId ?? current.instagramAccountId)));
+  let automation;
+  try {
+    automation = await repository.updateAutomation(
+      session.workspaceId,
+      id,
+      patch,
+      {
+        ...(patch.definition !== undefined || patch.name !== undefined ? { snapshotBy: session.userId } : {}),
+        ...(goesLive ? { activeLimit: await getEntitlementService().assertEntitled(session.workspaceId, "automations", 0) } : {}),
+      },
+    );
+  } catch (error) {
+    const refusal = entitlementErrorResponse(error);
+    if (refusal) return refusal;
+    throw error;
+  }
   if (!automation) return NextResponse.json({ error: "Automation not found" }, { status: 404 });
   return NextResponse.json({ data: automation });
 }

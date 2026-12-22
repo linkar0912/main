@@ -51,7 +51,8 @@ async function startConnect(request: Request, toOnboarding: boolean): Promise<Ne
     await getEntitlementService().assertEntitled(
       session.workspaceId,
       "instagram",
-      connections.filter((connection) => connection.id !== reconnectId).length,
+      // Also after a downgrade: one that waits for a bigger plan stays connected.
+      connections.some((connection) => connection.id === reconnectId) ? 0 : connections.length,
     );
   } catch (error) {
     if (error instanceof EntitlementError) {

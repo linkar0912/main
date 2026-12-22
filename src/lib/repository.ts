@@ -149,6 +149,8 @@ export type InstagramConnectionRecord = {
   tokenExpiresAt?: string;
   status: ConnectionStatus;
   connectedAt: string;
+  /** Since when it is one account more than the plan allows: connected, but it answers nobody. */
+  planLimitedAt?: string;
 };
 
 export class InstagramAccountOwnershipError extends Error {
@@ -170,6 +172,8 @@ export type FacebookPageConnectionRecord = {
   tokenExpiresAt?: string;
   status: ConnectionStatus;
   connectedAt: string;
+  /** As on an Instagram account. */
+  planLimitedAt?: string;
 };
 
 export type ClaimFacebookReplyRecipientInput = {
@@ -600,9 +604,18 @@ export type AutomationSequenceRecord = {
   steps: SequenceStep[];
   /** When set, contacts captured by this automation enroll automatically. */
   sourceAutomationId?: string;
+  /** Set while it is paused; see ./automation/pause-reason. */
+  pausedAt?: string;
+  pausedReason?: PauseReason;
   createdAt: string;
   updatedAt: string;
 };
+
+/** With a limit (null: unlimited), counting and creating are one step, and one too many is an EntitlementError. */
+export type PlanRoom = { limit?: number | null };
+
+/** With a limit on live ones, switching one on beyond it, or on an account over the plan's limit, is an EntitlementError. */
+export type ActivePlanRoom = { activeLimit?: number | null };
 
 export type AutomationSequencePatch = Partial<Pick<AutomationSequenceRecord, "name" | "status" | "steps">> & {
   sourceAutomationId?: string | null;
@@ -983,12 +996,12 @@ export interface AutomationRepository {
   /** Active Instagram automations that are unpinned or pinned to this account. */
   listActiveAutomationsForInstagramAccount(workspaceId: string, instagramAccountId: string): Promise<AutomationRecord[]>;
   getAutomation(workspaceId: string, id: string): Promise<AutomationRecord | null>;
-  createAutomation(workspaceId: string, input: CreateAutomationInput): Promise<AutomationRecord>;
+  createAutomation(workspaceId: string, input: CreateAutomationInput, options?: PlanRoom): Promise<AutomationRecord>;
   updateAutomation(
     workspaceId: string,
     id: string,
     patch: UpdateAutomationInput,
-    options?: { snapshotBy?: string },
+    options?: { snapshotBy?: string } & ActivePlanRoom,
   ): Promise<AutomationRecord | null>;
   listConnections(workspaceId: string): Promise<InstagramConnectionRecord[]>;
   listConnectionsExpiringBefore(before: string): Promise<InstagramConnectionRecord[]>;
@@ -1008,7 +1021,7 @@ export interface AutomationRepository {
     workspaceId: string;
     page: FacebookPageConnectionRecord;
   } | null>;
-  upsertFacebookPage(input: Omit<FacebookPageConnectionRecord, "id" | "connectedAt">): Promise<FacebookPageConnectionRecord>;
+  upsertFacebookPage(input: Omit<FacebookPageConnectionRecord, "id" | "connectedAt" | "planLimitedAt">, options?: PlanRoom): Promise<FacebookPageConnectionRecord>;
   updateFacebookPageToken(id: string, accessTokenEncrypted: string, tokenExpiresAt?: string): Promise<void>;
   updateFacebookPageStatus(id: string, status: ConnectionStatus): Promise<void>;
   deleteFacebookPageByPageId(pageId: string): Promise<void>;
@@ -1031,7 +1044,7 @@ export interface AutomationRepository {
   completeDataDeletion(confirmationCode: string): Promise<DataDeletionRequestRecord>;
   findDataDeletionByRequestHash(signedRequestHash: string): Promise<DataDeletionRequestRecord | null>;
   getDataDeletionRequest(confirmationCode: string): Promise<DataDeletionRequestRecord | null>;
-  upsertConnection(input: Omit<InstagramConnectionRecord, "id" | "connectedAt">): Promise<InstagramConnectionRecord>;
+  upsertConnection(input: Omit<InstagramConnectionRecord, "id" | "connectedAt" | "planLimitedAt">, options?: PlanRoom): Promise<InstagramConnectionRecord>;
   recordExecution(input: RecordExecutionInput): Promise<RecordExecutionResult>;
   /** Inserts execution outcomes in one duplicate-safe batch. */
   recordExecutions(inputs: RecordExecutionInput[]): Promise<number>;
@@ -1164,6 +1177,7 @@ export interface AutomationRepository {
     automationId: string,
     versionId: string,
     restoredBy?: string,
+    options?: ActivePlanRoom,
   ): Promise<AutomationRecord | null>;
   // Contact registry (first-contact detection + DM email capture).
   /**
@@ -1332,12 +1346,14 @@ export interface AutomationRepository {
   createSequence(
     workspaceId: string,
     input: { name: string; status: SequenceStatus; steps: SequenceStep[]; sourceAutomationId?: string },
+    options?: PlanRoom,
   ): Promise<AutomationSequenceRecord>;
   getSequence(workspaceId: string, id: string): Promise<AutomationSequenceRecord | null>;
   updateSequence(
     workspaceId: string,
     id: string,
     patch: AutomationSequencePatch,
+    options?: ActivePlanRoom,
   ): Promise<AutomationSequenceRecord | null>;
   deleteSequence(workspaceId: string, id: string): Promise<boolean>;
   listSequences(workspaceId: string): Promise<AutomationSequenceRecord[]>;

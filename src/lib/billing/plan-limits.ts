@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 
 import type { PauseReason } from "@/src/lib/automation/pause-reason";
+import { lockPlanCounts } from "@/src/lib/entitlements/plan-room";
 import { readWorkspaceEntitlement } from "@/src/lib/entitlements/repository";
 import { effectiveEntitlements } from "@/src/lib/entitlements/service";
 import type { EffectiveEntitlements } from "@/src/lib/entitlements/types";
@@ -198,6 +199,7 @@ export async function withPlanLimits<T>(
   now: Date,
   change: () => Promise<T>,
 ): Promise<T> {
+  await lockPlanCounts(transaction, workspaceId);
   const before = await readWorkspaceEntitlement(transaction, workspaceId, now);
   const result = await change();
   const after = await readWorkspaceEntitlement(transaction, workspaceId, now);
@@ -212,8 +214,9 @@ export async function withPlanLimits<T>(
  */
 export async function answerFromFreedAccounts(transaction: Prisma.TransactionClient, workspaceId: string, now: Date): Promise<PlanLimitChange> {
   const waiting = { where: { workspaceId, planLimitedAt: { not: null } } } as const;
-  const count = await transaction.instagramConnection.count(waiting) + await transaction.facebookPageConnection.count(waiting);
-  const config = count ? await readWorkspaceEntitlement(transaction, workspaceId, now) : null;
+  if (!await transaction.instagramConnection.count(waiting) && !await transaction.facebookPageConnection.count(waiting)) return NOTHING;
+  await lockPlanCounts(transaction, workspaceId);
+  const config = await readWorkspaceEntitlement(transaction, workspaceId, now);
   if (!config) return NOTHING;
   const limits = runningLimits(effectiveEntitlements(config));
   const accounts = await resumeAccounts(transaction, workspaceId, { instagram: limits.instagram, facebook: limits.facebook });

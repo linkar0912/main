@@ -174,7 +174,7 @@ describe("billing service", () => {
     vi.spyOn(provider, "updateSubscription").mockImplementation(async () => {
       order.push("razorpay");
       const { RazorpayError } = await import("./razorpay-client");
-      throw new RazorpayError("razorpay_rejected", 400, false, "refused", "payment_method");
+      throw new RazorpayError("razorpay_request_failed", 400, false, "refused", "payment_method");
     });
 
     await expect(service.changePlan("ws_1", "growth", "MONTHLY")).rejects.toMatchObject({ code: "change_refused" });

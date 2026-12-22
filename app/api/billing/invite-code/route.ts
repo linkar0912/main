@@ -8,7 +8,7 @@ import { getEntitlementService } from "@/src/lib/entitlements/service";
 import { getServerEnv } from "@/src/lib/env";
 
 const Input = z.object({ code: z.string().trim().min(6).max(80) }).strict();
-const conflicts = new Set(["invite_code_used", "premium_access_already_active"]);
+const conflicts = new Set(["invite_code_used", "premium_access_already_active", "invite_code_not_needed"]);
 const invalid = new Set(["invite_code_invalid", "invite_code_expired", "invite_code_revoked"]);
 
 // Ten redemption attempts per workspace per hour: plenty for typos, and it

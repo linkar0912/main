@@ -4,7 +4,6 @@ const mocks = vi.hoisted(() => ({
   getValidatedSession: vi.fn(),
   getAutomation: vi.fn(),
   createAutomation: vi.fn(),
-  listAutomations: vi.fn(),
   assertEntitled: vi.fn(),
 }));
 
@@ -16,7 +15,6 @@ vi.mock("@/src/lib/repository-provider", () => ({
   getRepository: () => ({
     getAutomation: mocks.getAutomation,
     createAutomation: mocks.createAutomation,
-    listAutomations: mocks.listAutomations,
   }),
 }));
 vi.mock("@/src/lib/entitlements/service", async (importOriginal) => ({
@@ -38,8 +36,7 @@ describe("POST /api/automations/[id]/duplicate", () => {
     mocks.getValidatedSession.mockReset().mockResolvedValue(null);
     mocks.getAutomation.mockReset();
     mocks.createAutomation.mockReset().mockResolvedValue({ id: "automation_copy" });
-    mocks.listAutomations.mockReset().mockResolvedValue([{ id: "automation_1" }]);
-    mocks.assertEntitled.mockReset().mockResolvedValue(undefined);
+    mocks.assertEntitled.mockReset().mockResolvedValue(20);
   });
 
   it("rejects a revoked session before duplicating an automation", async () => {
@@ -65,14 +62,14 @@ describe("POST /api/automations/[id]/duplicate", () => {
     const response = await duplicate();
 
     expect(response.status).toBe(201);
-    expect(mocks.assertEntitled).toHaveBeenCalledWith("workspace_1", "automations", 1);
+    expect(mocks.assertEntitled).toHaveBeenCalledWith("workspace_1", "automations", 0);
     expect(mocks.createAutomation).toHaveBeenCalledWith("workspace_1", {
       provider: "FACEBOOK",
       facebookPageId: "page_1",
       name: "Page reply (copy)",
       definition: { version: 1 },
       priority: 7,
-    });
+    }, { limit: 20 });
   });
 
   it("enforces the automation plan limit like creating does", async () => {
@@ -82,12 +79,13 @@ describe("POST /api/automations/[id]/duplicate", () => {
       id: "automation_1", workspaceId: "workspace_1", provider: "INSTAGRAM", instagramAccountId: "ig_1",
       name: "Reply", definition: { version: 1 }, priority: 0,
     });
-    mocks.assertEntitled.mockRejectedValue(new EntitlementError("limit_reached", "automations", 1, 1));
+    mocks.createAutomation.mockRejectedValue(new EntitlementError("limit_reached", "automations", 20, 20));
 
     const response = await duplicate();
 
     expect(response.status).toBe(409);
-    await expect(response.json()).resolves.toEqual({ error: "limit_reached", capability: "automations", used: 1, limit: 1 });
-    expect(mocks.createAutomation).not.toHaveBeenCalled();
+    await expect(response.json()).resolves.toEqual({
+      error: "limit_reached", capability: "automations", used: 20, limit: 20, plan: { key: "growth", name: "Growth" },
+    });
   });
 });

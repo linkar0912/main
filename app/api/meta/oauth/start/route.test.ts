@@ -88,9 +88,7 @@ describe("GET /api/meta/oauth/start", () => {
     expect(mocks.assertEntitled).toHaveBeenCalledWith("w1", "instagram", 0);
   });
 
-  it("still counts the workspace's other accounts for a Reconnect, before sending anyone to Instagram", async () => {
-    // Over the limit (after a downgrade, say): the callback would refuse this
-    // after Instagram's dialog, so the start refuses it first.
+  it("lets Reconnect renew an account after a downgrade, when there are more than the plan allows", async () => {
     onFreePlan();
     mocks.listConnections.mockResolvedValue([
       EXPIRED_ROW,
@@ -99,7 +97,8 @@ describe("GET /api/meta/oauth/start", () => {
 
     const response = await GET(start(`?reconnect=${EXPIRED_ROW.id}`));
 
-    expect(response.headers.get("location")).toBe("https://app.linkar.in/settings?meta=limit-reached");
+    expect(response.headers.get("location")).toMatch(/^https:\/\/www\.instagram\.com\/oauth\/authorize\?/);
+    expect((await GET(start())).headers.get("location")).toBe("https://app.linkar.in/settings?meta=limit-reached");
   });
 
   it("still applies the limit when the Reconnect id is not one of this workspace's accounts", async () => {

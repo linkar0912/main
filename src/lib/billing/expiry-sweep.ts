@@ -2,6 +2,7 @@ import "server-only";
 
 import { AdminAuditPhase, Prisma, type PrismaClient } from "@prisma/client";
 
+import { lockPlanCounts } from "@/src/lib/entitlements/plan-room";
 import { readWorkspaceEntitlement } from "@/src/lib/entitlements/repository";
 import { effectiveEntitlements, getEntitlementService } from "@/src/lib/entitlements/service";
 import { createId } from "@/src/lib/id";
@@ -119,6 +120,7 @@ async function applyLimitsAfterInvites(client: SweepClient, scope: { workspaceId
   });
   for (const { workspaceId, expiresAt } of ended) {
     await client.$transaction(async (transaction) => {
+      await lockPlanCounts(transaction, workspaceId);
       const before = await readWorkspaceEntitlement(transaction, workspaceId, new Date(expiresAt.getTime() - 1));
       const after = await readWorkspaceEntitlement(transaction, workspaceId, now);
       if (before && after) await followPlanLimits(transaction, workspaceId, effectiveEntitlements(before), effectiveEntitlements(after), now);

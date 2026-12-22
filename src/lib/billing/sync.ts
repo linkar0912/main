@@ -9,7 +9,7 @@ import { observeSubscription } from "./observe";
 import type { RazorpayClient, RazorpaySubscription } from "./razorpay-client";
 import { paidUntil, type SubscriptionObservation } from "./subscription-state";
 
-const TRANSACTION_ATTEMPTS = 4;
+const TRANSACTION_ATTEMPTS = 20;
 
 /**
  * Serializable conflicts (P2034) are expected when several things about one

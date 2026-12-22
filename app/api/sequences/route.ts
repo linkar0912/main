@@ -30,16 +30,12 @@ export async function POST(request: Request) {
   try {
     const input = parseSequenceInput(await request.json());
     const repository = getRepository();
-    await getEntitlementService().assertEntitled(
-      session.workspaceId,
-      "sequences",
-      (await repository.listSequences(session.workspaceId)).length,
-    );
+    const limit = await getEntitlementService().assertEntitled(session.workspaceId, "sequences", 0);
     if (input.sourceAutomationId) {
       const source = await repository.getAutomation(session.workspaceId, input.sourceAutomationId);
       if (!source) return NextResponse.json({ error: "Source automation not found" }, { status: 400 });
     }
-    const record = await repository.createSequence(session.workspaceId, input);
+    const record = await repository.createSequence(session.workspaceId, input, { limit });
     return NextResponse.json({ data: record }, { status: 201 });
   } catch (error) {
     const entitlementResponse = entitlementErrorResponse(error);

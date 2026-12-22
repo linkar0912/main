@@ -53,7 +53,8 @@ async function startConnect(request: Request, toOnboarding: boolean): Promise<Ne
     await getEntitlementService().assertEntitled(
       session.workspaceId,
       "facebook",
-      pages.filter((page) => page.id !== reconnectId).length,
+      // Also after a downgrade: one that waits for a bigger plan stays connected.
+      pages.some((page) => page.id === reconnectId) ? 0 : pages.length,
     );
   } catch (error) {
     if (error instanceof EntitlementError) {

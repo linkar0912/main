@@ -2,23 +2,14 @@ import { createPrismaEntitlementRepository, type EntitlementRepository, type Mon
 import { createMemoryEntitlementRepository } from "./memory-repository";
 import { getServerEnv } from "@/src/lib/env";
 import { parseCustomExtras, withCustomLimits } from "./effective";
+import { assertRoom, EntitlementError } from "./error";
 import {
   EntitlementOverridesSchema,
   type EffectiveEntitlements,
   type EntitlementCapability,
 } from "./types";
 
-export class EntitlementError extends Error {
-  constructor(
-    public readonly code: "entitlement_required" | "limit_reached",
-    public readonly capability: EntitlementCapability | "deliveries",
-    public readonly used?: number,
-    public readonly limit?: number,
-  ) {
-    super(code);
-    this.name = "EntitlementError";
-  }
-}
+export { EntitlementError };
 
 const capabilityRules: Record<EntitlementCapability, {
   feature?: keyof Pick<EffectiveEntitlements,
@@ -96,20 +87,26 @@ export function createEntitlementService(
     return (await getEffectiveEntitlements(workspaceId)).monthlyDeliveryLimit;
   }
 
+  /**
+   * Refuses what the plan does not include or has no room for. Answers with the
+   * limit, so that whoever creates something can check it again while counting.
+   * Always reads the plan as it is now: a customer who has just upgraded should
+   * not be refused because of an answer kept from before.
+   */
   async function assertEntitled(
     workspaceId: string,
     capability: EntitlementCapability,
     currentUsage: number,
-  ): Promise<void> {
+  ): Promise<number | null> {
+    invalidateWorkspace(workspaceId);
     const entitlements = await getEffectiveEntitlements(workspaceId);
     const rule = capabilityRules[capability];
     if (rule.feature && !entitlements[rule.feature]) {
       throw new EntitlementError("entitlement_required", capability);
     }
     const limit = rule.limit ? entitlements[rule.limit] : null;
-    if (typeof limit === "number" && currentUsage >= limit) {
-      throw new EntitlementError("limit_reached", capability, currentUsage, limit);
-    }
+    assertRoom(capability, currentUsage, limit);
+    return limit;
   }
 
   async function reserveMonthlyDelivery(workspaceId: string, deliveryKey: string): Promise<MonthlyReservationResult> {
