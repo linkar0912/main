@@ -64,6 +64,10 @@ jobs:
           sh ops/dokploy/forced-deploy.test.sh
           sh ops/dokploy/release-linkar.test.sh
 
+      # Makes, encrypts and restores a copy with the runner's own PostgreSQL.
+      - name: Backup tests
+        run: sh ops/backup/linkar-backup.test.sh
+
       # The same `next build` + worker bundle the image runs. Runtime secrets
       # are injected by Dokploy, not at build time, and the build must not
       # need them.

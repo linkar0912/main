@@ -1,0 +1,10 @@
+[Unit]
+Description=Nightly copy of the Linkar database
+
+[Timer]
+# 02:47 in India, a quiet hour. A night missed during a restart is made up for.
+OnCalendar=*-*-* 21:17:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target
