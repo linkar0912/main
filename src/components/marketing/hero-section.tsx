@@ -48,7 +48,7 @@ export function HeroSection() {
               <ButtonRoll label="Create your first reply" />
             </a>
           </div>
-          <p className={styles.proof}>Free to start. Paid plans from ₹{BILLING_PLANS.creator.monthlyPaise / 100} a month, GST included.</p>
+          <p className={styles.proof}>Free to start. Paid plans from ₹{BILLING_PLANS.creator.monthlyPaise / 100} a month, including applicable GST.</p>
         </div>
 
         <figure

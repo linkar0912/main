@@ -294,21 +294,37 @@ describe("PricingPage billing sections", () => {
     expect(within(section).getByText(/Automations stop sending and report the limit/)).toBeTruthy();
   });
 
-  it("shows an invoice and states how payment and cancellation work", () => {
+  it("shows an order and states how payment and cancellation work", () => {
     render(<PricingPage />);
-    const section = screen.getByRole("region", { name: "No surprises on the invoice" });
+    const section = screen.getByRole("region", { name: "The price you see is the price you pay" });
 
     const factTerms = [...section.querySelectorAll("dt")]
       .filter((node) => !node.closest("[aria-hidden='true']"))
       .map((node) => node.textContent);
 
-    expect(factTerms).toEqual(["Secure checkout", "Pay how you already pay", "Cancel anytime"]);
+    expect(factTerms).toEqual(["Secure checkout", "Pay in rupees", "Cancel anytime"]);
+    // No invoice is sent, and recurring UPI and netbanking are not confirmed yet.
+    expect(section.textContent).not.toMatch(/invoice|\bUPI\b|netbanking/i);
     expect([...section.querySelectorAll("li img")].map((node) => node.getAttribute("alt")))
       .toEqual(["Razorpay", "Visa", "Mastercard"]);
     expect(within(section).getByText(/end of the period you paid for/)).toBeTruthy();
-    // GST is shown as a line on the invoice rather than asserted in a tile.
+    // GST is shown as a line of the order rather than asserted in a tile.
     expect(within(section).getByText("Applicable GST")).toBeTruthy();
     expect(within(section).getByText("Included")).toBeTruthy();
+  });
+
+  it("answers when a changed plan starts and what a cancelled one keeps", () => {
+    render(<PricingPage />);
+    const faq = screen.getByRole("region", { name: "Before you pay for anything" });
+    const answer = (question: string) => {
+      const trigger = within(faq).getByRole("button", { name: question });
+      if (trigger.getAttribute("aria-expanded") !== "true") fireEvent.click(trigger);
+      return document.getElementById(trigger.getAttribute("aria-controls") ?? "")?.textContent;
+    };
+    const change = answer("Can I change plans in the middle of a cycle?");
+    expect(change).toMatch(/A larger plan starts right away, and you pay the difference/);
+    expect(change).toMatch(/A smaller plan starts when the period you already paid for ends/);
+    expect(answer("What happens if I cancel?")).toMatch(/nothing is deleted/);
   });
 
   it("answers whether Instagram automation is free first, from the billing catalog", () => {
@@ -429,7 +445,7 @@ describe("PricingPage first paint", () => {
     }
     const comparison = screen.getByRole("region", { name: "Every plan, side by side" });
     expect(within(comparison).getByText("₹9,990/yr").hasAttribute("data-swap")).toBe(true);
-    const invoice = screen.getByRole("region", { name: "No surprises on the invoice" });
-    expect(invoice.querySelector("p strong[data-swap]")?.textContent).toBe("₹4,990");
+    const order = screen.getByRole("region", { name: "The price you see is the price you pay" });
+    expect(order.querySelector("p strong[data-swap]")?.textContent).toBe("₹4,990");
   });
 });

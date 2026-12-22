@@ -32,7 +32,7 @@ import styles from "./pricing-page.module.css";
 
 /*
  * Server component. The static bulk of the page - plan limits, the comparison
- * table, the delivery explainer, the invoice - renders on the server; the
+ * table, the delivery explainer, the order - renders on the server; the
  * client islands are the billing-period toggle and the leaves that read it
  * (pricing-interval.tsx), the plan finder, the FAQ accordion, and the jump
  * link.
@@ -88,10 +88,14 @@ const meterSegments = [
   { kind: "broadcast", label: "Broadcast messages", value: "1,250", share: "5%" },
 ];
 
-/** GST is demonstrated on the invoice itself rather than claimed in a tile. */
+/**
+ * GST is shown on the order itself rather than claimed in a tile. No UPI or
+ * netbanking here until the owner confirms that Razorpay takes them for
+ * subscriptions, and no invoice until Linkar sends one.
+ */
 const paymentFacts = [
   { term: "Secure checkout", detail: "Subscriptions and payments run on Razorpay, so your card never reaches us." },
-  { term: "Pay how you already pay", detail: "UPI, cards, and netbanking, all at Indian rates in rupees." },
+  { term: "Pay in rupees", detail: "By card, or another payment method that Razorpay offers for subscriptions." },
   { term: "Cancel anytime", detail: "Your plan runs to the end of the period you paid for, then stops. No exit fee." },
 ];
 
@@ -150,12 +154,12 @@ const pricingFaq = [
   {
     id: "change",
     question: "Can I change plans in the middle of a cycle?",
-    answer: "Yes. The change is scheduled against your Razorpay subscription from the workspace billing settings and takes effect on the next cycle.",
+    answer: "Yes, in the workspace's billing settings. A larger plan starts right away, and you pay the difference for the rest of the period. A smaller plan starts when the period you already paid for ends.",
   },
   {
     id: "cancel",
     question: "What happens if I cancel?",
-    answer: "Your plan stays active until the end of the period you already paid for. After that the workspace moves to Free and nothing is charged again.",
+    answer: "Your plan stays active until the end of the period you already paid for. After that the workspace moves to Free and nothing is charged again. What goes beyond the Free limits waits, and nothing is deleted.",
   },
   {
     id: "card",
@@ -213,12 +217,12 @@ function PaymentsStrip() {
   return (
     <section className={styles.payments} aria-labelledby="payments-title">
       <Reveal className={styles.paymentsGrid}>
-        {/* An invoice rather than a row of claims: GST and the payment marks
-            are more convincing shown on the document they appear on. */}
+        {/* An order rather than a row of claims: GST and the payment marks
+            are more convincing shown where they appear. */}
         <figure className={styles.invoice} aria-hidden="true">
           <figcaption className={styles.invoiceHead}>
             <span className={styles.invoiceBrand}>Linkar</span>
-            <span className={styles.invoiceKind}>Tax invoice</span>
+            <span className={styles.invoiceKind}>Your order</span>
           </figcaption>
 
           <dl className={styles.invoiceLines}>
@@ -241,7 +245,7 @@ function PaymentsStrip() {
           </p>
 
           <div className={styles.invoicePaid}>
-            <span className={styles.invoicePaidLabel}>Paid with</span>
+            <span className={styles.invoicePaidLabel}>Pay with</span>
             <ul>
               {paymentMarks.map((brand) => (
                 <li key={brand.name}>
@@ -254,7 +258,7 @@ function PaymentsStrip() {
 
         <div className={styles.paymentsCopy}>
           <p className={styles.sectionEyebrow}>Checkout</p>
-          <h2 id="payments-title">No surprises on the invoice</h2>
+          <h2 id="payments-title">The price you see is the price you pay</h2>
           <dl className={styles.paymentsFacts}>
             {paymentFacts.map((fact) => (
               <div key={fact.term}>

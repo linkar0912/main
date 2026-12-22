@@ -407,7 +407,7 @@ export function BillingSettings({ usage, back, preselect, paymentPageFailed = fa
     <PrefsSectionHead
       id="billing-section-title"
       title="Billing"
-      description="Your plan, what this workspace has used this month, and the other plans. Prices include GST."
+      description="Your plan, what this workspace has used this month, and the other plans. Prices include applicable GST."
       back={back}
     />
   );
