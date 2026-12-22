@@ -65,6 +65,7 @@ import {
   setMonthlyDeliveryLimit,
   WORKSPACE_ID,
 } from "./harness";
+import { recordAccountThrottle, resetAccountPauseStateForTests } from "../account-pause";
 import type { AutomationRecord, AutomationRepository } from "../../repository";
 import type { FlowDefinitionV1, FlowDefinitionV2 } from "../types";
 
@@ -77,6 +78,8 @@ let repository: AutomationRepository;
 beforeEach(async () => {
   repository = await resetWorld();
   await seedWorkspace(repository);
+  // Account pauses and cool-downs live in process memory when Redis is faked.
+  resetAccountPauseStateForTests();
 });
 
 const MINUTE = 60_000;
@@ -469,7 +472,7 @@ describe("the daily limit", () => {
     expect(refused).toMatchObject({
       publicReplyStatus: "SKIPPED",
       openingStatus: "SKIPPED",
-      openingError: "daily_send_limit_reached",
+      openingError: "This automation reached its limit for the day",
     });
   });
 
@@ -583,5 +586,196 @@ describe("two versions of a message", () => {
     // Both versions of both messages are in use, independently of each other.
     const pairs = new Set(recorded.map((row) => `${row.variantLabel}${row.deliveryVariantLabel}`));
     expect(pairs).toEqual(new Set(["AA", "AB", "BA", "BB"]));
+  });
+});
+
+describe("“Retry delivery”", () => {
+  const start = Date.now();
+  const isPublicReply = (call: MetaCall) => call.kind === "public_reply";
+
+  async function retry(automation: AutomationRecord, participantId: string) {
+    const { POST } = await import("@/app/api/automations/[id]/activity/retry/route");
+    const response = await POST(
+      new Request(`https://app.linkar.test/api/automations/${automation.id}/activity/retry`, {
+        method: "POST",
+        body: JSON.stringify({ participantId }),
+      }),
+      { params: Promise.resolve({ id: automation.id }) },
+    );
+    expect(response.status).toBe(200);
+    return ((await response.json()) as { data: { outcome: string; message: string } }).data;
+  }
+
+  /** Someone who tapped, and whose link Instagram refused. */
+  async function refusedLink(definition = campaign(NO_GATE)) {
+    const automation = await addAutomation(repository, "Launch", definition);
+    const from = person();
+    await comment(from);
+    fakeMeta.fail(isLink, refuse);
+    await tap(from, button(isOpening));
+    expect(await only(automation)).toMatchObject({ state: "FAILED", finalDeliveryStatus: "FAILED" });
+    return { automation, from, id: (await only(automation)).id };
+  }
+
+  it("sends the first message, and not the public reply that is there already", async () => {
+    const automation = await addAutomation(repository, "Launch", campaign());
+    fakeMeta.fail(isOpening, refuse);
+    await comment(person());
+    const { id } = await only(automation);
+
+    expect(await retry(automation, id)).toEqual({ outcome: "sent", message: "Sent. They have the first message now." });
+    expect(count(isOpening)).toBe(2);
+    expect(count(isPublicReply)).toBe(1);
+    expect(await only(automation)).toMatchObject({ state: "OPENING_SENT", openingStatus: "SENT" });
+
+    await tap((await only(automation)).igScopedUserId!, button(isOpening));
+    expect(count(isPrompt)).toBe(1);
+  });
+
+  it("sends a refused public reply too", async () => {
+    const automation = await addAutomation(repository, "Launch", campaign());
+    fakeMeta.fail(isOpening, refuse);
+    fakeMeta.fail(isPublicReply, refuse);
+    await comment(person());
+    await retry(automation, (await only(automation)).id);
+    expect(count(isPublicReply)).toBe(2);
+    expect(await only(automation)).toMatchObject({ state: "OPENING_SENT", publicReplyStatus: "SENT" });
+  });
+
+  it("sends the link, and moves nobody back a step", async () => {
+    const { automation, id } = await refusedLink();
+    expect(await retry(automation, id)).toEqual({ outcome: "sent", message: "Sent. They have the link now." });
+    expect(count(isLink)).toBe(2);
+    expect(count(isOpening)).toBe(1);
+    expect(await only(automation)).toMatchObject({ state: "LINK_SENT", finalDeliveryStatus: "SENT" });
+    expect(await retry(automation, id)).toEqual({ outcome: "refused", message: "Only failed deliveries can be retried." });
+  });
+
+  it("checks again whether they follow, and says what happened", async () => {
+    const automation = await addAutomation(repository, "Launch", campaign());
+    const from = person();
+    await comment(from);
+    fakeMeta.fail((call) => call.kind === "follow_check", { status: 400, error: { message: "Unsupported get request", code: 100 } });
+    await tap(from, button(isOpening));
+    const { id } = await only(automation);
+    expect(await retry(automation, id)).toEqual({
+      outcome: "sent",
+      message: "They don't follow you yet, so Linkar asked them to follow first.",
+    });
+    expect(count(isPrompt)).toBe(1);
+    expect(await only(automation)).toMatchObject({ state: "FOLLOW_REQUIRED" });
+  });
+
+  it("works after moving to a plan with more messages", async () => {
+    const automation = await addAutomation(repository, "Launch", campaign({ publicReplies: [] }));
+    await setMonthlyDeliveryLimit(1);
+    await comment(person());
+    const from = person();
+    await comment(from);
+    const waiting = (await people(automation)).find(({ state }) => state === "FAILED")!;
+    expect(waiting.openingError).toBe("Monthly delivery limit reached");
+    expect(await retry(automation, waiting.id)).toEqual({
+      outcome: "failed",
+      message: "It didn't go out: Monthly delivery limit reached.",
+    });
+
+    await setMonthlyDeliveryLimit(100);
+    expect(await retry(automation, waiting.id)).toMatchObject({ outcome: "sent" });
+    expect(count(isOpening)).toBe(2);
+  });
+
+  it("says why when it fails again, and can be asked once more", async () => {
+    const { automation, id } = await refusedLink();
+    fakeMeta.fail(isLink, refuse);
+    const again = await retry(automation, id);
+    expect(again).toMatchObject({ outcome: "failed" });
+    expect(again.message).toMatch(/^It didn't go out: .+\.$/);
+    expect(await only(automation)).toMatchObject({ state: "FAILED", finalDeliveryStatus: "FAILED" });
+    expect(await retry(automation, id)).toMatchObject({ outcome: "sent" });
+    expect(count(isLink)).toBe(3);
+  });
+
+  it("never sends again what may have arrived", async () => {
+    const automation = await addAutomation(repository, "Launch", campaign(NO_GATE));
+    const [first, second] = [person(), person()];
+    fakeMeta.fail(isOpening, { status: 0, network: true });
+    await comment(first);
+    await comment(second);
+    fakeMeta.fail(isLink, { status: 0, network: true });
+    await tap(second, button(isOpening));
+    const before = fakeMeta.calls.length;
+    for (const { id, state } of await people(automation)) {
+      expect(state).toBe("FAILED");
+      expect(await retry(automation, id)).toEqual({
+        outcome: "refused",
+        message: "Instagram may have delivered this message already, so Linkar won't send it twice.",
+      });
+    }
+    expect(fakeMeta.calls).toHaveLength(before);
+  });
+
+  it("does not write to someone whose day is over, but does when they wrote since", async () => {
+    const { automation, from, id } = await refusedLink();
+    expect(await at(start + 25 * HOUR, () => retry(automation, id))).toEqual({
+      outcome: "refused",
+      message: "Instagram only lets Linkar write to someone within 24 hours of their last message or tap. The button in their chat still works: when they tap it, the link goes out.",
+    });
+    await at(start + 26 * HOUR, () => deliverInstagram(messagePayload({ from, text: "where is my link?", at: start + 26 * HOUR })));
+    expect(await at(start + 27 * HOUR, () => retry(automation, id))).toMatchObject({ outcome: "sent" });
+  });
+
+  it("does not answer a comment that is more than 7 days old", async () => {
+    const automation = await addAutomation(repository, "Launch", campaign());
+    fakeMeta.fail(isOpening, refuse);
+    await at(start, () => comment(person()));
+    const { id } = await only(automation);
+    expect(await at(start + 8 * 24 * HOUR, () => retry(automation, id))).toEqual({
+      outcome: "refused",
+      message: "Instagram only allows a private reply within 7 days of the comment.",
+    });
+    expect(count(isOpening)).toBe(1);
+  });
+
+  it("goes through on a day whose limit is reached: the owner asked for this person", async () => {
+    const automation = await addAutomation(repository, "Launch", campaign({ publicReplies: [], dailySendLimit: 1 }));
+    fakeMeta.fail(isOpening, refuse);
+    await comment(person());
+    await comment(person());
+    const waiting = (await people(automation)).find(({ state }) => state === "FAILED")!;
+    expect(await retry(automation, waiting.id)).toMatchObject({ outcome: "sent" });
+  });
+
+  it("leaves people alone who said stop, and campaigns that are off", async () => {
+    const { automation, from, id } = await refusedLink();
+    await repository.updateAutomation(WORKSPACE_ID, automation.id, { status: "PAUSED" });
+    expect(await retry(automation, id)).toEqual({ outcome: "refused", message: "Turn this automation on, then retry." });
+    await repository.updateAutomation(WORKSPACE_ID, automation.id, { status: "ACTIVE" });
+    await deliverInstagram(messagePayload({ from, text: "STOP" }));
+    const before = fakeMeta.calls.length;
+    expect(await retry(automation, id)).toEqual({ outcome: "refused", message: "This person asked not to get automated messages." });
+    expect(fakeMeta.calls).toHaveLength(before);
+  });
+
+  it("says when Instagram has slowed the account down, and works afterwards", async () => {
+    const { automation, id } = await refusedLink();
+    for (let strike = 0; strike < 5; strike += 1) await recordAccountThrottle({ channel: "instagram", accountId: IG_ACCOUNT });
+    // Instagram is not even asked while the account rests.
+    const asked = count(isLink);
+    const held = await retry(automation, id);
+    expect(held).toMatchObject({ outcome: "failed" });
+    expect(held.message).toMatch(/^It didn't go out: .+ Try again in about \d+ minutes?\.$/);
+    expect(count(isLink)).toBe(asked);
+    expect(await only(automation)).toMatchObject({ state: "FAILED", finalDeliveryError: expect.stringContaining("Try again in about") });
+
+    expect(await at(Date.now() + 2 * HOUR, () => retry(automation, id))).toMatchObject({ outcome: "sent" });
+    expect(count(isLink)).toBe(asked + 1);
+  });
+
+  it("sends once when it is clicked twice", async () => {
+    const { automation, id } = await refusedLink();
+    const answers = await Promise.all([retry(automation, id), retry(automation, id), retry(automation, id)]);
+    expect(answers.map(({ outcome }) => outcome).sort()).toEqual(["refused", "refused", "sent"]);
+    expect(count(isLink)).toBe(2);
+    expect(await only(automation)).toMatchObject({ state: "LINK_SENT" });
   });
 });

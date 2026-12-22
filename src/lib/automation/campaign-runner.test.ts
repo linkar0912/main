@@ -321,7 +321,7 @@ describe("follow-gated campaign runner", () => {
     );
     expect(participants.map(({ state, openingError }) => ({ state, openingError }))).toEqual(expect.arrayContaining([
       { state: "LINK_SENT", openingError: undefined },
-      { state: "COMMENT_MATCHED", openingError: "daily_send_limit_reached" },
+      { state: "COMMENT_MATCHED", openingError: "This automation reached its limit for the day" },
     ]));
   });
 

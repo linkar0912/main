@@ -42,7 +42,7 @@ import { logger } from "../logger";
 import type { DeliveryTimingObserver } from "./delivery-timing";
 
 const RECHECK_COOLDOWN_MS = 10_000;
-const MAX_RECHECKS = 10;
+export const MAX_RECHECKS = 10;
 
 const DEFAULT_DISPATCH_LEASE_MS = 30_000;
 
@@ -52,9 +52,16 @@ const DEFAULT_DISPATCH_LEASE_MS = 30_000;
  * runner makes. A drained backlog, a long outage or a replay can surface
  * older comments; sending those only adds rejected calls against the account.
  */
-const PRIVATE_REPLY_WINDOW_MS = 7 * 24 * 60 * 60 * 1_000;
+export const PRIVATE_REPLY_WINDOW_MS = 7 * 24 * 60 * 60 * 1_000;
 // Stored as the opening reply's reason, which owners read in Activity.
-const PRIVATE_REPLY_EXPIRED_ERROR = "Instagram only allows a private reply within 7 days of the comment";
+export const PRIVATE_REPLY_EXPIRED_ERROR = "Instagram only allows a private reply within 7 days of the comment";
+
+const DAILY_LIMIT_REASON = "This automation reached its limit for the day";
+
+/** Whether a step failed without a clear answer from Meta: the person may have the message. */
+export function mayHaveArrived(reason: string | undefined): boolean {
+  return reason?.includes("outcome is ambiguous") ?? false;
+}
 
 // Why a public reply held by the account gate was skipped. Owners read these
 // in Activity after the "Skipped" status, like publicReplySkipMessage.
@@ -68,7 +75,7 @@ const INTERACTION_EVENT_TYPES = new Set<NormalizedEvent["type"]>([
   "referral.received",
 ]);
 
-const OPEN_STATES: ParticipantState[] = [
+export const OPEN_STATES: ParticipantState[] = [
   "COMMENT_MATCHED",
   "OPENING_SENT",
   "OPTED_IN",
@@ -149,7 +156,7 @@ export type CampaignRunnerOptions = {
   runAlongside?: (work: Promise<unknown>) => void;
   /** The commenter's participants whose first message went out, newest first, when the caller has read them. */
   reachedBefore?: AutomationParticipantRecord[];
-  /** The owner asked for this person's step again; the pause between two taps does not apply. */
+  /** The owner asked for this person's step again: no daily limit, no pause between two taps. */
   ownerRetry?: boolean;
 };
 
@@ -171,7 +178,7 @@ async function loadParticipantAutomation(
  * PAUSED; archivedAt is read as well because the database row carries it even
  * though AutomationRecord does not declare it.
  */
-function automationIsLive(automation: AutomationRecord): boolean {
+export function automationIsLive(automation: AutomationRecord): boolean {
   const archivedAt = (automation as AutomationRecord & { archivedAt?: unknown }).archivedAt;
   return automation.status === "ACTIVE" && (archivedAt === undefined || archivedAt === null);
 }
@@ -1410,8 +1417,9 @@ export async function processExistingCampaignParticipant(
   };
 
   // The daily limit counts people: the public reply and the first DM share one
-  // place, and whoever has had either of them may finish, today or later.
-  const { dailySendLimit } = automation.definition;
+  // place, and whoever has had either of them may finish, today or later. An
+  // owner who asks for one person by name is not held up by it.
+  const dailySendLimit = options.ownerRetry ? undefined : automation.definition.dailySendLimit;
   const hasTheirPlace = participant.publicReplyStatus === "SENT" || participant.openingStatus === "SENT";
   const place = hasTheirPlace
     ? undefined
@@ -1423,7 +1431,7 @@ export async function processExistingCampaignParticipant(
       lastReplyAt: async () => options.reachedBefore?.find((reached) => reached.automationId === automation.id)?.openingSentAt,
     }, 1);
   if (place && !place.allowed) {
-    const reason = "daily_send_limit_reached";
+    const reason = DAILY_LIMIT_REASON;
     await repository.transitionParticipant(participant.id, ["COMMENT_MATCHED"], {
       publicReplyStatus: "SKIPPED",
       publicReplyError: reason,
@@ -1653,7 +1661,7 @@ function tappedLate(participant: AutomationParticipantRecord, tappedAt: number):
  * ended after a day, or one that failed on the way. Null when there is nothing
  * left to send them, or when the link may have reached them after all.
  */
-async function reopenForTap(
+export async function reopenForTap(
   participant: AutomationParticipantRecord,
   event: NormalizedEvent,
   repository: AutomationRepository,
@@ -1671,7 +1679,7 @@ async function reopenForTap(
 }
 
 /** Lets a step that certainly never reached the person be tried again; false when it did, or may have. */
-function reopenStep(
+export function reopenStep(
   participant: AutomationParticipantRecord,
   action: string,
   repository: AutomationRepository,

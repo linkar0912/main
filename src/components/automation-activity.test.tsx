@@ -173,6 +173,31 @@ describe("AutomationActivity", () => {
     expect(screen.getByText(/meta rate limit/i)).toBeTruthy();
   });
 
+  it.each([
+    ["sent", "Sent. They have the link now.", "form-success"],
+    ["failed", "It didn't go out: Monthly delivery limit reached.", "form-error"],
+    ["refused", "Instagram may have delivered this message already, so Linkar won't send it twice.", "form-error"],
+  ])("says in the person's row what became of a retry (%s)", async (outcome, message, className) => {
+    const failed = participant({ id: "failed", state: "FAILED", finalDeliveryStatus: "FAILED" });
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => ({
+      ok: true,
+      json: async () => ({ data: url.endsWith("/retry") ? { outcome, message } : [failed, participant({ id: "other" })] }),
+    }) as unknown as Response));
+    render(<AutomationActivity automationId="automation_1" />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Retry delivery" }));
+    const note = await screen.findByRole("status");
+    expect(note.textContent).toBe(message);
+    expect(note.className).toContain(className);
+    expect(note.closest("article")).toBe(screen.getByRole("button", { name: "Retry delivery" }).closest("article"));
+  });
+
+  it("shows a follow check that failed as the reason", async () => {
+    stubFetch([participant({ state: "FAILED", followCheckFailed: true })]);
+    render(<AutomationActivity automationId="automation_1" />);
+    expect(await screen.findByText("Instagram didn't say whether they follow you")).toBeTruthy();
+  });
+
   it("filters the feed with status chips, search, and refresh", async () => {
     stubFetch([
       participant({ state: "LINK_SENT", followStatus: true, finalDeliveryStatus: "SENT" }),
