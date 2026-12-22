@@ -22,7 +22,7 @@ import type {
 } from "../repository";
 import type { ParticipantPatch } from "../repository";
 import { unsealSecret } from "../security/secrets";
-import { personalize } from "./personalize";
+import { personalize, personalizeAboveButton } from "./personalize";
 import { releaseDailySendSlots, renderTemplate, reserveDailySendSlots } from "./send-limits";
 import { deliveryKeys, executeOutboundDelivery, providerAccountSignal } from "./outbound-delivery";
 import {
@@ -1030,7 +1030,7 @@ async function deliverOpeningReply(
   const pickedOpening = pickVariant(participant.id, "opening", definition.openingMessage.text, definition.openingMessage.textVariants);
   const vars = templateVars(participant);
   const openingMessage = {
-    text: personalize(pickedOpening.text, vars),
+    text: personalizeAboveButton(pickedOpening.text, vars),
     buttons: [{
       type: "postback" as const,
       title: renderButtonLabel(definition.openingMessage.optInButtonLabel, vars),
@@ -1121,7 +1121,7 @@ async function promptForFollow(
   const vars = templateVars(participant);
   const followMessage: MetaMessage = {
     type: "button_template",
-    text: personalize(definition.followGate.notFollowingMessage, vars),
+    text: personalizeAboveButton(definition.followGate.notFollowingMessage, vars),
     buttons: [
       { type: "web_url", title: "Visit Profile", url: ctx.profileUrl },
       {
@@ -1274,7 +1274,7 @@ async function deliverFinalMessage(
 ): Promise<AutomationParticipantRecord> {
   const picked = pickVariant(verified.id, "delivery", definition.delivery.text, definition.delivery.textVariants);
   const vars = templateVars(verified);
-  const deliveryText = personalize(picked.text, vars);
+  const deliveryText = personalizeAboveButton(picked.text, vars);
   // Deliveries point at the click-tracking redirect so link performance is
   // measurable per participant; the redirect forwards to the real target.
   const deliveryUrl = trackedDeliveryUrl(verified.id, definition.delivery.url);
