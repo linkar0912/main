@@ -2757,6 +2757,8 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       // Apart from the contact, which may be deleted one day, and before it: a
       // retry looks at the contact to see whether this was done.
       await this.recordMessagingOptOut({ workspaceId, instagramAccountId, igScopedUserId, source: "stop", optedOutAt: atIso });
+      const at = new Date(atIso);
+      await client.messagingOptOut.updateMany({ where: { workspaceId, instagramAccountId, igScopedUserId, optedOutAt: { lt: at } }, data: { optedOutAt: at } });
       const current = await client.automationContact.findUniqueOrThrow({
         where: {
           workspaceId_instagramAccountId_igScopedUserId: { workspaceId, instagramAccountId, igScopedUserId },
@@ -2765,13 +2767,13 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       const updated = await client.automationContact.update({
         where: { id: current.id },
         data: {
-          suppressedAt: current.suppressedAt ?? new Date(atIso),
+          suppressedAt: current.suppressedAt && current.suppressedAt > at ? current.suppressedAt : at,
           state: current.email ? "CAPTURED" : "NONE",
           awaitingAutomationId: null,
           awaitingSince: null,
           awaitingFields: Prisma.DbNull,
           tags: current.tags.includes("opted_out") ? undefined : { push: "opted_out" },
-          lastSeenAt: new Date(Math.max(new Date(atIso).getTime(), current.lastSeenAt.getTime())),
+          lastSeenAt: new Date(Math.max(at.getTime(), current.lastSeenAt.getTime())),
         },
       });
       await client.sequenceEnrollment.updateMany({

@@ -1,6 +1,6 @@
 import { createId } from "../id";
 import { logger } from "../logger";
-import type { AutomationContactRecord, AutomationRepository } from "../repository";
+import type { AutomationRepository } from "../repository";
 import { unsealSecret } from "../security/secrets";
 import { checkAccountSendGate } from "./account-pause";
 import type { CampaignMapping, CampaignRunnerOptions } from "./campaign-runner";
@@ -116,16 +116,13 @@ export async function liftOwnOptOut(workspaceId: string, event: NormalizedEvent,
 export async function processOptIn(
   event: NormalizedEvent,
   mapping: CampaignMapping,
-  contact: AutomationContactRecord | null,
+  optedOut: boolean,
   repository: AutomationRepository,
   options: CampaignRunnerOptions,
 ): Promise<{ matched: number; sent: number; skipped: number; failed: number } | null> {
   const { accountId, recipientId } = event;
-  if (!recipientId || !isOptIn(event)) return null;
+  if (!optedOut || !recipientId || !isOptIn(event)) return null;
   const { workspaceId } = mapping;
-  // The contact may have been deleted since the STOP; that is remembered apart from it.
-  if (!contact?.suppressedAt && !await repository.findMessagingOptOut(workspaceId, accountId, recipientId)) return null;
-
   if (!await liftOwnOptOut(workspaceId, event, repository)) return { matched: 0, sent: 0, skipped: 0, failed: 0 };
   await confirmOptIn(event, recipientId, mapping, repository, options).catch((error: unknown) => {
     logger.error("Opt-in confirmation DM failed", { accountId, error: error instanceof Error ? error.message : String(error) });
