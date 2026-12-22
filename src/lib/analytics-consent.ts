@@ -5,8 +5,8 @@ import { MARKETING_HOST } from "./site-routing";
  * localStorage: the site spans two hosts (linkar.in for the marketing pages,
  * app.linkar.in for sign-in and sign-up) and a cookie on the parent domain is
  * the only browser storage both can read, so nobody is asked twice. "denied"
- * keeps Google Analytics from loading at all; with no choice yet, the
- * Consent Mode defaults in site-analytics.tsx apply.
+ * keeps Google Analytics from loading at all, and so does having made no
+ * choice yet for a visitor who is asked (timeZoneRequiresConsent).
  */
 export const ANALYTICS_CONSENT_COOKIE = "linkar_analytics_consent";
 export const ANALYTICS_CONSENT_EVENT = "linkar:analytics-consent";
@@ -74,11 +74,12 @@ export const CONSENT_REQUIRED_REGIONS = [
 const europeanAtlanticZones = new Set(["Atlantic/Reykjavik", "Atlantic/Canary", "Atlantic/Madeira", "Atlantic/Azores", "Atlantic/Faroe", "Arctic/Longyearbyen"]);
 
 /**
- * Whether to show this visitor the cookie notice. The browser's time zone is
- * the only location signal a statically rendered page has; it decides who is
- * asked. Who is tracked before answering is decided separately, and more
- * strictly, by CONSENT_REQUIRED_REGIONS above. An unknown zone counts as
- * European, so the notice errs towards asking.
+ * Whether to show this visitor the cookie notice, and to load nothing from
+ * Google until they accept. The browser's time zone is the only location
+ * signal a statically rendered page has. An unknown zone counts as European,
+ * so the notice errs towards asking. Someone in Europe whose browser reports
+ * another zone is not asked; Google then sets no cookies for them, because of
+ * CONSENT_REQUIRED_REGIONS above.
  */
 export function timeZoneRequiresConsent(timeZone: string | undefined): boolean {
   if (!timeZone) return true;
