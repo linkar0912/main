@@ -240,6 +240,11 @@ export const adminMcpToolCatalog: readonly AdminMcpToolSpec[] = [
     input: { queue: Queue, jobIds: z.array(z.string().min(1).max(200)).min(1).max(100) },
     request: ({ jobIds }) => ({ body: { action: "retry_failed_jobs", jobIds } }),
   }),
+  routeTool({
+    name: "discard_failed_queue_jobs", destructive: true, title: "Discard failed jobs", description: "Removes reviewed failed jobs from a queue's list for good; they can't be retried afterwards. Give either jobIds (from list_failed_queue_jobs) or failedBefore, which removes every job that had failed by that time. Records in the console are not changed.", access: "write", method: "PATCH", route: "/api/admin/system/queues/[queue]", handler: queueRoute.PATCH,
+    input: { queue: Queue, jobIds: z.array(z.string().min(1).max(200)).min(1).max(100).optional(), failedBefore: z.iso.datetime().optional() },
+    request: ({ jobIds, failedBefore }) => ({ body: { action: "discard_failed_jobs", jobIds, failedBefore } }),
+  }),
 
   // Users
   routeTool({ name: "search_users", title: "Search users", description: "Lists Supabase Auth users with their Linkar access and workspace memberships. search matches email or id. Reads at most the first 5,000 identities and says when it stops early.", access: "read", method: "GET", route: "/api/admin/users", handler: usersRoute.GET, input: { search: z.string().trim().min(1).max(200).optional(), limit: Limit, cursor: Cursor } }),

@@ -41,6 +41,7 @@ const SENTENCES: Record<string, string> = {
   "system.queue.pause": "Paused a job queue",
   "system.queue.resume": "Resumed a job queue",
   "system.queue.retry_failed_jobs": "Retried failed background jobs",
+  "system.queue.discard_failed_jobs": "Discarded failed background jobs",
   "system.run_delivery_reconciliation": "Re-checked stuck message deliveries",
   "system.run_usage_reconciliation": "Recounted plan usage",
 

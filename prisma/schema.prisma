@@ -1020,7 +1020,11 @@ model AdminIncident {
   acknowledgedAt     DateTime?
   acknowledgedBy     String?
   resolvedAt         DateTime?
+  // The severity the last alert email was sent for, and when the incident last
+  // got worse. Together they say whether another email is due.
   notificationSentAt DateTime?
+  notifiedSeverity   AdminIncidentSeverity?
+  escalatedAt        DateTime?
   recoverySentAt     DateTime?
   createdAt          DateTime              @default(now())
   updatedAt          DateTime              @updatedAt

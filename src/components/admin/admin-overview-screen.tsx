@@ -14,6 +14,8 @@ function healthBadge(state: HealthState): { tone: StatusTone; label: string } {
   if (state === "ok") return { tone: "success", label: "Healthy" };
   if (state === "configured") return { tone: "success", label: "Set up" };
   if (state === "not_configured") return { tone: "neutral", label: "Not set up" };
+  if (state === "degraded") return { tone: "warning", label: "Needs attention" };
+  if (state === "unknown") return { tone: "warning", label: "Could not be checked" };
   return { tone: "danger", label: "Down" };
 }
 
@@ -44,10 +46,15 @@ export function AdminOverviewScreen({ overview }: { overview: AdminOverviewDTO }
   const queueDepth = overview.queue.waiting + overview.queue.active + overview.queue.delayed;
   // Counts are zero-filled when the queue cannot be read; do not present that as an empty queue.
   const queueKnown = overview.queue.state === "ok";
-  const healthy = overview.health.status === "ok";
+  // The badge counts what Service health lists, so the two pages always agree.
+  const problems = overview.health.problems.length;
+  const badge: { tone: StatusTone; label: string } = problems > 0
+    ? { tone: "warning", label: `${problems.toLocaleString("en-IN")} ${problems === 1 ? "thing needs" : "things need"} attention` }
+    : overview.health.status === "ok" ? { tone: "success", label: "All systems healthy" } : { tone: "warning", label: "Needs attention" };
   const services = [
     ["Database", overview.health.database],
     ["Job queue (Redis)", overview.health.redis],
+    ["Background worker", overview.health.worker],
     ["Instagram app", overview.health.instagram],
     ["Facebook app", overview.health.facebook],
   ] as const;
@@ -59,7 +66,7 @@ export function AdminOverviewScreen({ overview }: { overview: AdminOverviewDTO }
         description="Everything across Linkar right now."
         actions={(
           <>
-            <StatusBadge tone={healthy ? "success" : "warning"} label={healthy ? "All systems healthy" : "Needs attention"} />
+            <StatusBadge tone={badge.tone} label={badge.label} />
             {overview.health.release ? <IdChip id={overview.health.release} prefix="Version" /> : <span className="admin-hint">Version unknown</span>}
           </>
         )}
@@ -69,7 +76,7 @@ export function AdminOverviewScreen({ overview }: { overview: AdminOverviewDTO }
         <Stat label="Active workspaces" value={overview.workspaces.active} note={overview.workspaces.suspended ? `${overview.workspaces.suspended} suspended` : "None suspended"} />
         <Stat label="Active users" value={overview.users.active} note="People with workspace access" />
         <Stat label="Connected accounts" value={connectionTotal} note={`${overview.connections.instagram} Instagram, ${overview.connections.facebook} Facebook`} />
-        <Stat label="Live automations" value={overview.automations.active} note="Across every workspace" />
+        <Stat label="Live automations" value={overview.automations.active} note="In active workspaces" />
       </section>
 
       <div className="admin-columns is-wide-left">
@@ -119,11 +126,11 @@ export function AdminOverviewScreen({ overview }: { overview: AdminOverviewDTO }
           </div>
           <ul className="admin-health-list">
             {services.map(([name, state]) => {
-              const badge = healthBadge(state);
+              const service = healthBadge(state);
               return (
                 <li key={name}>
                   <span>{name}</span>
-                  <StatusBadge tone={badge.tone} label={badge.label} />
+                  <StatusBadge tone={service.tone} label={service.label} />
                 </li>
               );
             })}
