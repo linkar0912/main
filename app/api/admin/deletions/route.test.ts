@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
-const mocks = vi.hoisted(() => ({ write: vi.fn(), prepare: vi.fn(), request: vi.fn(), append: vi.fn() }));
+const mocks = vi.hoisted(() => ({ write: vi.fn(), prepare: vi.fn(), request: vi.fn(), append: vi.fn(), earlier: vi.fn() }));
 vi.mock("@/src/lib/admin/request-guard", () => ({ requireAdminWrite: mocks.write, requireAdminRead: vi.fn() }));
 vi.mock("@/src/lib/admin/audit", () => ({ appendAdminAuditEvent: mocks.append }));
 vi.mock("@/src/lib/admin/deletion/service", () => ({ prepareDeletion: mocks.prepare, requestPermanentDeletion: mocks.request }));
-vi.mock("@/src/lib/admin/deletion/repository", () => ({ listDeletionJobs: vi.fn() }));
+vi.mock("@/src/lib/admin/deletion/repository", () => ({ listDeletionJobs: vi.fn(), getDeletionJobByIdempotencyKey: mocks.earlier }));
 
 import { POST as preview } from "./preview/route";
 import { POST as create } from "./route";
@@ -49,5 +49,16 @@ describe("deletion routes", () => {
     }));
     expect(response.status).toBe(422);
     expect(mocks.append.mock.calls.at(-1)?.[0]).toMatchObject({ phase: "FAILURE", errorCode: "confirmation_mismatch", action: "deletion.create" });
+  });
+
+  it("says that a request sent again is a repeat of the first", async () => {
+    mocks.request.mockResolvedValue({ id: "del_1", state: "QUEUED", targetKind: "WORKSPACE", targetId: "workspace_1" });
+    const send = () => create(post("https://app.linkar.in/api/admin/deletions", {
+      target: { kind: "WORKSPACE", id: "workspace_8b6f3c1e-2d4a-4f5b-9c7d-1a2b3c4d5e6f" },
+      impactDigest: "d".repeat(64), confirmation: "DELETE WORKSPACE", challengeToken: "challenge-token-long-enough",
+    }));
+    expect(await (await send()).json()).toEqual({ data: expect.objectContaining({ id: "del_1" }) });
+    mocks.earlier.mockResolvedValue({ id: "del_1" });
+    expect(await (await send()).json()).toEqual({ data: expect.objectContaining({ id: "del_1" }), repeat: true });
   });
 });

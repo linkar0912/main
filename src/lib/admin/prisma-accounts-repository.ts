@@ -16,6 +16,7 @@ import {
   type AdminWorkspaceSummary,
 } from "./accounts-repository";
 import { AdminCursorError, decodeAdminCursor, encodeAdminCursor } from "./cursor";
+import { isAdminUserId } from "./ids";
 
 const withPlans = { include: { plan: true, grantPlan: true } } as const;
 
@@ -95,6 +96,12 @@ export function createPrismaAdminAccountsRepository(
       nextCursor: hasMore ? encodeAdminCursor({ id: `page:${page + 1}`, createdAt: PAGE_CURSOR_EPOCH }, cursorSecret) : null,
       searchLimited: false,
     };
+  }
+
+  async function authUserWithId(id: string) {
+    const result = await authAdmin.auth.admin.getUserById(id);
+    if (result.error && result.error.status !== 404) throw result.error;
+    return { users: result.data.user?.email ? [result.data.user] : [], nextCursor: null, searchLimited: false };
   }
 
   async function searchAuthUsers(search: string, limit: number, cursorValue: string | null | undefined) {
@@ -204,9 +211,9 @@ export function createPrismaAdminAccountsRepository(
     async listAdminUsers(query) {
       const limit = boundedAdminLimit(query.limit);
       const search = query.search?.trim().toLowerCase();
-      const { users: selected, nextCursor, searchLimited } = search
-        ? await searchAuthUsers(search, limit, query.cursor)
-        : await pageAuthUsers(limit, query.cursor);
+      const { users: selected, nextCursor, searchLimited } = !search
+        ? await pageAuthUsers(limit, query.cursor)
+        : isAdminUserId(search) ? await authUserWithId(search) : await searchAuthUsers(search, limit, query.cursor);
       const ids = selected.map((user) => user.id);
       const [controls, memberships] = await Promise.all([
         client.platformUserControl.findMany({ where: { userId: { in: ids } }, select: { userId: true, status: true } }),

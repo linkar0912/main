@@ -7,6 +7,7 @@ vi.mock("server-only", () => ({}));
 vi.mock("@/src/lib/admin/accounts-provider", () => ({ getAdminAccountsRepository: () => ({ getAdminUser: mocks.getAdminUser }) }));
 vi.mock("@/src/lib/admin/user-service", () => ({ updateAdminUser: mocks.update, setAdminUserAccess: mocks.access }));
 vi.mock("@/src/lib/admin/audit", () => ({ appendAdminAuditEvent: mocks.audit }));
+vi.mock("@/src/lib/admin/challenges", () => ({ consumeAdminChallenge: async () => undefined }));
 const { PATCH } = await import("./route");
 const { POST } = await import("./access/route");
 

@@ -40,6 +40,7 @@ const SENTENCES: Record<string, string> = {
   "security.factor.unenroll": "Removed a two-factor app",
   "mcp_key.create": "Created a Claude MCP key",
   "mcp_key.revoke": "Revoked a Claude MCP key",
+  "mcp.prepare_change": "Asked for a go-ahead before a change",
 
   "system.queue.pause": "Paused a job queue",
   "system.queue.resume": "Resumed a job queue",
