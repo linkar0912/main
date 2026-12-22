@@ -40,6 +40,8 @@ export class InstagramPermissionError extends Error {
 export function buildInstagramAuthorizeUrl(
   state: string,
   config: Pick<OAuthConfig, "metaAppId" | "metaRedirectUri" | "metaScopes">,
+  /** Asks for an Instagram sign-in even when the browser is signed in already, so the right account can be chosen. */
+  { forceReauth = false }: { forceReauth?: boolean } = {},
 ): string {
   if (!config.metaAppId) throw new Error("Meta app is not configured");
   const url = new URL("https://www.instagram.com/oauth/authorize");
@@ -48,6 +50,7 @@ export function buildInstagramAuthorizeUrl(
   url.searchParams.set("response_type", "code");
   url.searchParams.set("scope", config.metaScopes.join(","));
   url.searchParams.set("state", state);
+  if (forceReauth) url.searchParams.set("force_reauth", "true");
   return url.toString();
 }
 

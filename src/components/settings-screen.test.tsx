@@ -2,9 +2,10 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+const push = vi.fn();
 vi.mock("next/navigation", () => ({
   usePathname: () => "/settings",
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => ({ push }),
   useSearchParams: () => new URLSearchParams(window.location.search),
 }));
 
@@ -534,7 +535,7 @@ describe("SettingsScreen confirmations and team feedback", () => {
       // One click only opens the confirmation; nothing is deleted yet.
       expect(fetchMock.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false);
       const confirm = screen.getByRole("group", { name: "Confirm disconnecting @creator" });
-      expect(confirm.textContent).toMatch(/automation on this account stops/i);
+      expect(confirm.textContent).toMatch(/automations stop replying to comments and messages\. They come back on when you connect the same account again/);
       expect(document.activeElement?.textContent).toBe("Cancel");
 
       fireEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
@@ -905,6 +906,32 @@ describe("SettingsScreen connect banners and Reconnect links", () => {
     await renderAt(`?facebook=${state}`);
     expect(banner()).toMatch(copy);
     expect(banner()).not.toContain("Facebook connection status updated.");
+  });
+
+  it("names the account that came back, and the one still waiting when another one did", async () => {
+    await renderAt("?meta=connected&name=shop.main&back=2");
+    expect(banner()).toMatch(/@shop\.main is connected\. 2 automations that stopped when it was disconnected are back on\./);
+    cleanup();
+
+    await renderAt("?meta=different-account&name=my.other&wanted=shop.main");
+    expect(banner()).toMatch(/signed you in as @my\.other, so nothing was changed\. To reconnect @shop\.main, press Reconnect again/);
+    expect(banner()).not.toContain("Connection status updated.");
+  });
+
+  it("carries on what came back with a Page to the banner", async () => {
+    await renderAt("?facebook=select-page", {}, (url, init) => {
+      if (url.startsWith("/api/facebook/oauth/pages")) return { body: { data: [{ id: "page_1", name: "Acme Co" }] } };
+      if (url.startsWith("/api/facebook/oauth/select") && init?.method === "POST") return { body: { connected: true, restored: 1, overLimit: 0 } };
+      return undefined;
+    });
+    const connect = await screen.findByRole("button", { name: "Connect selected Page" });
+    await vi.waitFor(() => expect((screen.getByLabelText("Choose Facebook Page") as HTMLSelectElement).value).toBe("page_1"));
+    await act(async () => { fireEvent.click(connect); });
+    await vi.waitFor(() => expect(push).toHaveBeenCalledWith("/settings?facebook=connected&back=1"));
+    cleanup();
+
+    await renderAt("?facebook=connected&back=1");
+    expect(banner()).toMatch(/ready to reply to comments\. The automation that stopped when it was disconnected is back on\./);
   });
 
   it("says a Page needs full control when none was found", async () => {

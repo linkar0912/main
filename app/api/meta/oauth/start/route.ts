@@ -41,6 +41,8 @@ async function startConnect(request: Request, toOnboarding: boolean): Promise<Ne
   const role = await getRepository().getMemberRole(session.workspaceId, session.email);
   if (role !== "OWNER" && role !== "ADMIN") return settingsRedirect(env, "forbidden", toOnboarding);
   if (!env.metaAppId) return settingsRedirect(env, "missing-config", toOnboarding);
+  let reconnectAccountId: string | undefined;
+  let forceReauth = false;
   try {
     const connections = await getRepository().listConnections(session.workspaceId);
     // Settings' Reconnect sends ?reconnect=<connection id>. Renewing an
@@ -48,6 +50,10 @@ async function startConnect(request: Request, toOnboarding: boolean): Promise<Ne
     // left out of the count; the callback counts again once it knows which
     // account came back.
     const reconnectId = new URL(request.url).searchParams.get("reconnect");
+    reconnectAccountId = connections.find((connection) => connection.id === reconnectId)?.igUserId;
+    // Instagram hands back whichever account the browser is signed in as. With
+    // more than one to choose from, that has to be asked.
+    forceReauth = connections.length > 0;
     await getEntitlementService().assertEntitled(
       session.workspaceId,
       "instagram",
@@ -64,13 +70,13 @@ async function startConnect(request: Request, toOnboarding: boolean): Promise<Ne
     return settingsRedirect(env, "error", toOnboarding);
   }
 
-  const state = createOAuthState(session.workspaceId, session.userId, env.authSessionSecret);
+  const state = createOAuthState(session.workspaceId, session.userId, env.authSessionSecret, new Date(), reconnectAccountId);
   const response = NextResponse.redirect(
     buildInstagramAuthorizeUrl(state, {
       metaAppId: env.metaAppId,
       metaRedirectUri: env.metaRedirectUri,
       metaScopes: env.metaScopes,
-    }),
+    }, { forceReauth }),
   );
   response.cookies.set({
     name: META_OAUTH_STATE_COOKIE,

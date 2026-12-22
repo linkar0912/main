@@ -7,6 +7,8 @@ type OAuthStatePayload = {
   workspaceId: string;
   /** Who started the connect; the callback refuses to finish for anyone else. */
   userId: string;
+  /** The Instagram account or Facebook Page a Reconnect is for. */
+  accountId?: string;
   expiresAt: number;
   nonce: string;
 };
@@ -15,10 +17,11 @@ function sign(payload: string, secret: string): Buffer {
   return createHmac("sha256", secret).update(payload).digest();
 }
 
-export function createOAuthState(workspaceId: string, userId: string, secret: string, now = new Date()): string {
+export function createOAuthState(workspaceId: string, userId: string, secret: string, now = new Date(), accountId?: string): string {
   const payload = Buffer.from(JSON.stringify({
     workspaceId,
     userId,
+    accountId,
     expiresAt: now.getTime() + OAUTH_STATE_TTL_MS,
     nonce: randomBytes(16).toString("hex"),
   } satisfies OAuthStatePayload)).toString("base64url");
@@ -29,7 +32,11 @@ export function createOAuthState(workspaceId: string, userId: string, secret: st
  * userId is absent on a state signed before it carried one (they live for 10
  * minutes); a callback that needs the user treats that as an invalid state.
  */
-export function readOAuthState(value: string, secret: string, now = new Date()): { workspaceId: string; userId?: string } | null {
+export function readOAuthState(
+  value: string,
+  secret: string,
+  now = new Date(),
+): { workspaceId: string; userId?: string; accountId?: string } | null {
   const [payload, encodedSignature] = value.split(".");
   if (!payload || !encodedSignature || secret.length < 32) return null;
 
@@ -47,9 +54,11 @@ export function readOAuthState(value: string, secret: string, now = new Date()):
     }
     const decoded = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as Partial<OAuthStatePayload>;
     if (typeof decoded.workspaceId !== "string" || !decoded.workspaceId || typeof decoded.expiresAt !== "number" || decoded.expiresAt <= now.getTime()) return null;
-    return typeof decoded.userId === "string" && decoded.userId
-      ? { workspaceId: decoded.workspaceId, userId: decoded.userId }
-      : { workspaceId: decoded.workspaceId };
+    return {
+      workspaceId: decoded.workspaceId,
+      ...(typeof decoded.userId === "string" && decoded.userId ? { userId: decoded.userId } : {}),
+      ...(typeof decoded.accountId === "string" && decoded.accountId ? { accountId: decoded.accountId } : {}),
+    };
   } catch {
     return null;
   }

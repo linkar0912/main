@@ -1,10 +1,12 @@
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { checkValidatedSession } from "@/src/lib/auth/session";
+import { restoreChannelAutomations } from "@/src/lib/automation/channel-return";
 import { getServerEnv } from "@/src/lib/env";
 import { logger } from "@/src/lib/logger";
 import { exchangeInstagramCode, InstagramPermissionError, MetaOAuthError } from "@/src/lib/meta/oauth";
 import { MetaClient, MetaApiError } from "@/src/lib/meta/client";
+import type { ConnectResult } from "@/src/lib/meta/connect-result";
 import { META_OAUTH_STATE_COOKIE, readOAuthState } from "@/src/lib/meta/oauth-state";
 import { sealSecret } from "@/src/lib/security/secrets";
 import { clearProfilePictureCache } from "@/src/lib/meta/profile-picture";
@@ -20,8 +22,8 @@ export const runtime = "nodejs";
  * connect was started there (oauth-return.ts). The return cookie is cleared
  * on the way out either way.
  */
-function settingsRedirect(env: ReturnType<typeof getServerEnv>, status: string, toOnboarding: boolean): NextResponse {
-  return clearOnboardingReturnCookie(NextResponse.redirect(new URL(connectResultPath("meta", status, toOnboarding), env.appUrl)));
+function settingsRedirect(env: ReturnType<typeof getServerEnv>, status: string, toOnboarding: boolean, result?: ConnectResult): NextResponse {
+  return clearOnboardingReturnCookie(NextResponse.redirect(new URL(connectResultPath("meta", status, toOnboarding, result), env.appUrl)));
 }
 
 function withoutStateCookie(response: NextResponse): NextResponse {
@@ -32,7 +34,7 @@ function withoutStateCookie(response: NextResponse): NextResponse {
 export async function GET(request: Request) {
   const env = getServerEnv();
   const toOnboarding = readsOnboardingReturn((await cookies()).get(OAUTH_RETURN_COOKIE)?.value);
-  const redirectTo = (status: string) => settingsRedirect(env, status, toOnboarding);
+  const redirectTo = (status: string, result?: ConnectResult) => settingsRedirect(env, status, toOnboarding, result);
   const url = new URL(request.url);
   const code = url.searchParams.get("code");
   const state = url.searchParams.get("state");
@@ -107,6 +109,16 @@ export async function GET(request: Request) {
         error.responseReceived,
       );
     }
+    const connections = await repository.listConnections(responseState.workspaceId);
+    // Reconnect is for one account, but Instagram may be signed in as another.
+    // Adding that one would leave the account they asked for expired while the
+    // page says that it worked.
+    if (responseState.accountId && responseState.accountId !== profile.id) {
+      const wanted = connections.find((candidate) => candidate.igUserId === responseState.accountId);
+      return withoutStateCookie(redirectTo("different-account", { name: profile.username, wanted: wanted?.username }));
+    }
+    const known = !responseState.accountId
+      && connections.some((candidate) => candidate.igUserId === profile.id && candidate.status === "CONNECTED");
     const connection = { igUserId: profile.id, accessToken: token.accessToken };
     // Best-effort: a rejected/degraded subscription must not undo a successful sign-in.
     // The settings health check reports whatever Meta is (not) sending.
@@ -146,8 +158,9 @@ export async function GET(request: Request) {
       tokenExpiresAt,
       status: "CONNECTED",
     });
+    const returned = await restoreChannelAutomations(responseState.workspaceId, { provider: "INSTAGRAM", instagramAccountId: profile.id }, repository);
     clearProfilePictureCache(profile.id);
-    const response = redirectTo("connected");
+    const response = redirectTo("connected", { name: profile.username, known, ...returned });
     response.cookies.delete(META_OAUTH_STATE_COOKIE);
     return response;
   } catch (error) {

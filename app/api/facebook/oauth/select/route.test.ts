@@ -16,7 +16,10 @@ const mocks = vi.hoisted(() => ({
   deleteCookie: vi.fn(),
   assertEntitled: vi.fn(),
   getMemberRole: vi.fn(),
+  restoreChannelAutomations: vi.fn(),
 }));
+
+vi.mock("@/src/lib/automation/channel-return", () => ({ restoreChannelAutomations: mocks.restoreChannelAutomations }));
 
 vi.mock("@/src/lib/auth/session", () => ({
   getValidatedSession: mocks.getValidatedSession,
@@ -89,6 +92,17 @@ describe("POST /api/facebook/oauth/select", () => {
     mocks.upsertFacebookPage.mockReset();
     mocks.deleteCookie.mockReset();
     mocks.assertEntitled.mockReset().mockResolvedValue(undefined);
+    mocks.restoreChannelAutomations.mockReset().mockResolvedValue({ restored: 0, overLimit: 0 });
+  });
+
+  it("brings back the Page's automations and says how many", async () => {
+    mocks.restoreChannelAutomations.mockResolvedValue({ restored: 2, overLimit: 1 });
+
+    const response = await POST(selectRequest());
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ connected: true, restored: 2, overLimit: 1 });
+    expect(mocks.restoreChannelAutomations).toHaveBeenCalledWith("workspace_1", { provider: "FACEBOOK", facebookPageId: "page_1" }, expect.anything());
   });
 
   it("refuses a plain member before reading the selection or calling Meta", async () => {
@@ -160,7 +174,7 @@ describe("POST /api/facebook/oauth/select", () => {
     const response = await POST(selectRequest("page_1"));
 
     expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual({ connected: true });
+    await expect(response.json()).resolves.toMatchObject({ connected: true });
     expect(mocks.assertEntitled).toHaveBeenCalledWith("workspace_1", "facebook", 0);
     expect(mocks.upsertFacebookPage).toHaveBeenCalledWith(expect.objectContaining({
       workspaceId: "workspace_1",

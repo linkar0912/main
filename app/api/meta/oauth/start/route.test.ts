@@ -134,6 +134,21 @@ describe("GET /api/meta/oauth/start", () => {
     expect((await GET(start("?return=onboarding"))).headers.get("location")).toBe("https://app.linkar.in/onboarding?meta=error");
   });
 
+  it("asks Instagram for a fresh sign-in, and remembers which account a Reconnect is for", async () => {
+    mocks.listConnections.mockResolvedValue([EXPIRED_ROW]);
+    const authorizeUrl = async (query: string) => {
+      const location = new URL((await GET(start(query))).headers.get("location") ?? "");
+      return { forced: location.searchParams.get("force_reauth"), state: readOAuthState(location.searchParams.get("state") ?? "", "test-secret-at-least-32-characters") };
+    };
+
+    expect(await authorizeUrl(`?reconnect=${EXPIRED_ROW.id}`)).toEqual({ forced: "true", state: { workspaceId: "w1", userId: "u1", accountId: EXPIRED_ROW.igUserId } });
+    // Another account beside the first: without a fresh sign-in, Instagram hands back the one it is signed in as.
+    expect(await authorizeUrl("")).toEqual({ forced: "true", state: { workspaceId: "w1", userId: "u1" } });
+    // The very first account: whoever is signed in to Instagram is who they mean.
+    mocks.listConnections.mockResolvedValue([]);
+    expect(await authorizeUrl("")).toEqual({ forced: null, state: { workspaceId: "w1", userId: "u1" } });
+  });
+
   it("deletes a return cookie left by an abandoned onboarding connect when Settings starts one", async () => {
     const response = await GET(start("", "linkar_oauth_return=onboarding"));
 
