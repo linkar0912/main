@@ -383,6 +383,9 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       for (const invitation of [...invitationsById.values()]) {
         if (invitation.workspaceId === workspaceId && invitation.email === member.email && invitation.acceptedAt) invitationsById.delete(invitation.id);
       }
+      for (const [id, contact] of contacts) {
+        if (member.userId && contact.workspaceId === workspaceId && contact.assigneeUserId === member.userId) contacts.set(id, { ...contact, assigneeUserId: undefined });
+      }
       return true;
     },
 

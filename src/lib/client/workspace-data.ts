@@ -72,8 +72,8 @@ export type FacebookPageSummary = {
 };
 
 export type TeamOverview = {
-  /** `id` is what PATCH /api/team/members/:id takes; older payloads may lack it. */
-  members: Array<{ id?: string; email: string; role: string }>;
+  /** `id` is what /api/team/members/:id takes; older payloads may lack it. `joined`: they have signed in here. */
+  members: Array<{ id?: string; email: string; role: string; joined?: boolean }>;
   invitations: Array<{ id: string; email: string; role: string; expiresAt: string }>;
 };
 

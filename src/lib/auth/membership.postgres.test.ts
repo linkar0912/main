@@ -119,6 +119,19 @@ describe.each(stores)("workspace membership %s", (_name, createStore) => {
       expect(await store.removeMember(ws, email("sam"))).toBe(false);
     });
 
+    it("gives the conversations they had back to the team", async () => {
+      await store.addMember(ws, email("sam"), "MEMBER", user("sam"));
+      const assigned = async (person: string, to: string) => {
+        const { record } = await store.touchContact(ws, "ig_1", person, new Date().toISOString());
+        await store.updateContactProfile(ws, record.id, { assigneeUserId: to });
+      };
+      await assigned("customer-1", user("sam"));
+      await assigned("customer-2", owner);
+      expect(await store.removeMember(ws, email("sam"))).toBe(true);
+      expect((await store.getContact(ws, "ig_1", "customer-1"))?.assigneeUserId).toBeUndefined();
+      expect((await store.getContact(ws, "ig_1", "customer-2"))?.assigneeUserId).toBe(owner);
+    });
+
     it("never removes the owner", async () => {
       expect(await store.removeMember(ws, email("owner"))).toBe(false);
       expect(await store.listMembers(ws)).toHaveLength(1);

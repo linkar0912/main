@@ -9392,6 +9392,13 @@ th[aria-sort="none"] .ins-sort svg { opacity: .5; }
 .prefs-invite-email { flex: 1 1 260px; }
 .prefs-invite-role { flex: 0 0 140px; }
 .prefs-invite > .button { min-height: 44px; }
+.prefs-invite-link { display: grid; gap: 10px; padding: 16px 20px; }
+.prefs-invite-link p { color: var(--slate); font-size: .875rem; line-height: 1.5; margin: 0; overflow-wrap: anywhere; }
+.prefs-invite-link p strong { color: var(--ink); }
+.prefs-invite-link .prefs-invite-link-state:empty { display: none; }
+.prefs-invite-link-row { display: flex; gap: 10px; }
+.prefs-invite-link-row input { background: var(--panel); border: 1px solid var(--line-strong); border-radius: var(--radius-control, 8px); color: var(--ink); flex: 1 1 auto; font: inherit; font-size: .875rem; min-height: 44px; min-width: 0; padding: 0 12px; text-overflow: ellipsis; }
+.prefs-invite-link-row .button { flex: 0 0 auto; min-height: 44px; }
 .prefs-person { flex-wrap: wrap; min-height: 60px; }
 .prefs-person-who { align-items: center; display: flex; flex: 1 1 240px; gap: 12px; min-width: 0; }
 .prefs-person-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }

@@ -16,7 +16,7 @@ export function workspaceName(workspaces: Workspaces, id: string | null | undefi
 }
 
 /** What this browser keeps for one workspace must not follow into the next. */
-function forgetThisWorkspace(): void {
+export function forgetThisWorkspace(): void {
   clearOnboardingTabFlags();
   try {
     window.localStorage.removeItem(WORKSPACE_RECENT_KEY);

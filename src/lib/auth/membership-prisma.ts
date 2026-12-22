@@ -83,13 +83,23 @@ export async function acceptInvitation(client: PrismaClient, id: string, nowIso:
   });
 }
 
-/** Never the owner. Their name, focus and used invitation go too, so nothing of them stays behind. */
+/**
+ * Never the owner. Their name, focus and used invitation go too, so nothing of
+ * them stays behind, and their conversations count as unassigned again.
+ */
 export async function removeMember(client: PrismaClient, workspaceId: string, email: string): Promise<boolean> {
   return client.$transaction(async (transaction) => {
-    const removed = await transaction.workspaceMember.deleteMany({ where: { workspaceId, email, NOT: { role: "OWNER" } } });
-    if (removed.count !== 1) return false;
+    const [removed] = await transaction.$queryRaw<Array<{ userId: string | null }>>`
+      DELETE FROM "WorkspaceMember"
+      WHERE "workspaceId" = ${workspaceId} AND "email" = ${email} AND "role" <> 'OWNER'
+      RETURNING "userId"
+    `;
+    if (!removed) return false;
     await transaction.memberOnboarding.deleteMany({ where: { workspaceId, email } });
     await transaction.workspaceInvitation.deleteMany({ where: { workspaceId, email, acceptedAt: { not: null } } });
+    if (removed.userId) {
+      await transaction.automationContact.updateMany({ where: { workspaceId, assigneeUserId: removed.userId }, data: { assigneeUserId: null } });
+    }
     return true;
   });
 }
