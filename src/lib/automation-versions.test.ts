@@ -152,13 +152,13 @@ describe("automation version history", () => {
     expect(missing).toBeNull();
   });
 
-  it("deletes version history when the automation is deleted", async () => {
+  it("keeps the saved versions of a deleted automation, with its last state, for the links it sent", async () => {
     const repository = createMemoryRepository();
     const automation = await seed(repository);
     await repository.snapshotAutomation("workspace_versions", automation.id);
     await repository.deleteAutomation("workspace_versions", automation.id);
     const list = await repository.listAutomationVersions("workspace_versions", automation.id, 10);
-    expect(list).toHaveLength(0);
+    expect(list.map((version) => version.snapshotBy)[0]).toBe("deleted");
   });
 
   it("treats Automation.version as a write counter, never the definition version", async () => {

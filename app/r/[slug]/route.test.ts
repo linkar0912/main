@@ -90,6 +90,25 @@ describe("GET /r/[slug]", () => {
     expect(recordClick).toHaveBeenCalledTimes(1);
   });
 
+  it("opens a link typed with capitals", async () => {
+    await repository.createTrackedLink("workspace_1", { slug: "diwali-sale", destination: "https://example.com/" });
+    const response = await GET(new Request("http://localhost/r/Diwali-Sale"), context("Diwali-Sale"));
+    expect(response.status).toBe(302);
+  });
+
+  it("forwards a link preview or a bare check without counting it or calling the customer's page", async () => {
+    await repository.createTrackedLink("workspace_1", { slug: "good", destination: "https://example.com/", conversionUrl: "https://hooks.example.com/conversion" });
+    const recordClick = vi.spyOn(repository, "recordTrackedLinkClick");
+
+    const preview = await GET(new Request("http://localhost/r/good", { headers: { "user-agent": "WhatsApp/2.23.20.0 A" } }), context("good"));
+    const check = await GET(new Request("http://localhost/r/good", { method: "HEAD" }), context("good"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect([preview.status, check.status]).toEqual([302, 302]);
+    expect(recordClick).not.toHaveBeenCalled();
+    expect(mocks.postJson).not.toHaveBeenCalled();
+  });
+
   it("stops counting clicks from one visitor past the per-minute cap but still redirects", async () => {
     vi.stubEnv("TRUSTED_PROXY_HOPS", "1");
     try {

@@ -495,6 +495,8 @@ export type TrackedLinkRecord = {
   createdByUserId?: string;
   /** Set by the owner console to take a link offline; public lookups skip it. */
   disabledAt?: string;
+  /** Set when the workspace deleted the link: offline, but its clicks and its name stay. */
+  deletedAt?: string;
   createdAt: string;
   updatedAt: string;
 };
@@ -1165,7 +1167,8 @@ export interface AutomationRepository extends BroadcastStartStore {
     snapshotBy?: string,
   ): Promise<AutomationVersionRecord | null>;
   /** Lists version snapshots, newest first. */
-  listAutomationVersions(workspaceId: string, automationId: string, limit: number): Promise<AutomationVersionRecord[]>;
+  /** Newest first; `beforeVersion` continues a list after that version number. */
+  listAutomationVersions(workspaceId: string, automationId: string, limit: number, beforeVersion?: number): Promise<AutomationVersionRecord[]>;
   /** Returns one specific version, or null if not found. */
   getAutomationVersion(workspaceId: string, automationId: string, versionId: string): Promise<AutomationVersionRecord | null>;
   /**
@@ -1322,9 +1325,10 @@ export interface AutomationRepository extends BroadcastStartStore {
   updateInboxState(workspaceId: string, contactId: string, patch: InboxStatePatch): Promise<AutomationContactRecord | null>;
   deleteContactsByWorkspaceIds(workspaceIds: string[]): Promise<number>;
   // Tracked short links.
+  /** A name this workspace deleted earlier is taken up again, with its clicks; any other taken name is refused. */
   createTrackedLink(
     workspaceId: string,
-    input: Omit<TrackedLinkRecord, "id" | "workspaceId" | "createdAt" | "updatedAt"> & { id?: string },
+    input: Omit<TrackedLinkRecord, "id" | "workspaceId" | "createdAt" | "updatedAt" | "deletedAt"> & { id?: string },
   ): Promise<TrackedLinkRecord>;
   getTrackedLinkBySlug(workspaceId: string, slug: string): Promise<TrackedLinkRecord | null>;
   /**
@@ -1333,7 +1337,10 @@ export interface AutomationRepository extends BroadcastStartStore {
    * the owner console, and its workspace is ACTIVE).
    */
   getTrackedLinkBySlugPublic(slug: string): Promise<TrackedLinkRecord | null>;
-  listTrackedLinks(workspaceId: string, limit: number): Promise<TrackedLinkRecord[]>;
+  /** Newest first: the links in use, or with `deleted` the deleted ones. */
+  listTrackedLinks(workspaceId: string, limit: number, options?: { offset?: number; deleted?: boolean }): Promise<TrackedLinkRecord[]>;
+  countTrackedLinks(workspaceId: string): Promise<{ inUse: number; deleted: number }>;
+  /** Takes the link offline for good; the row, its clicks and its name stay. */
   deleteTrackedLink(workspaceId: string, id: string): Promise<boolean>;
   /** Records a single click. Returns the inserted row. */
   recordTrackedLinkClick(

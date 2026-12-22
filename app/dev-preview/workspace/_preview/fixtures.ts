@@ -592,10 +592,15 @@ function abTests(scenario: PreviewScenario) {
 
 // --------------------------------------------------------------------- links
 
-function links(scenario: PreviewScenario) {
-  if (scenario === "empty") return { data: [] };
+function links(scenario: PreviewScenario, url: URL) {
+  if (scenario === "empty") return { data: [], total: 0, deletedCount: 0 };
   const now = Date.now();
+  if (url.searchParams.get("deleted") === "1") {
+    return { data: [{ id: "lnk_rakhi", slug: "rakhi-edit", destination: "https://studiokavya.in/collections/rakhi-edit", createdAt: ago(120 * DAY, now), deletedAt: ago(20 * DAY, now) }], total: 1, deletedCount: 1 };
+  }
   return {
+    total: 4,
+    deletedCount: 1,
     data: [
       { id: "lnk_diwali", slug: "diwali-edit", destination: "https://studiokavya.in/collections/diwali-edit", utmSource: "instagram", utmMedium: "dm", utmCampaign: "diwali_2026", createdAt: ago(4 * DAY, now) },
       { id: "lnk_price", slug: "price-list", destination: "https://studiokavya.in/price-list", utmSource: "instagram", utmMedium: "dm", utmCampaign: "price_keyword", createdAt: ago(41 * DAY, now) },
@@ -1121,7 +1126,7 @@ export function answer(method: string, url: URL, requested: PreviewScenario, raw
       case "/api/automations": return json({ data: scenario === "empty" ? [] : automations() });
       case "/api/automations/deliveries": return json(scenario === "empty" ? { data: [] } : deliveries());
       case "/api/automations/suggest-keywords": return json({ data: ["PRICE", "LINK", "DIWALI", "SIZE", "COD"] });
-      case "/api/links": return json(links(scenario));
+      case "/api/links": return json(links(scenario, url));
       case "/api/contacts": return json(contactsList(scenario, url));
       case "/api/inbox": return json(inboxContacts(scenario));
       case "/api/activity": return json(facebookActivity(scenario));

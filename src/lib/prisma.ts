@@ -3410,6 +3410,10 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
     },
 
     async deleteAutomation(workspaceId, id) {
+      // Links in messages already delivered keep forwarding: the last saved
+      // version says where to (delivered-link.ts). A version saved by an edit
+      // at this very moment says the same, so that clash is no reason to stop.
+      await this.snapshotAutomation(workspaceId, id, "deleted").catch(() => null);
       const result = await client.automation.deleteMany({ where: { workspaceId, id } });
       return result.count > 0;
     },
@@ -3444,9 +3448,9 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       return mapAutomationVersion(created);
     },
 
-    async listAutomationVersions(workspaceId, automationId, limit) {
+    async listAutomationVersions(workspaceId, automationId, limit, beforeVersion) {
       const records = await client.automationVersion.findMany({
-        where: { automationId, workspaceId },
+        where: { automationId, workspaceId, ...(beforeVersion === undefined ? {} : { version: { lt: beforeVersion } }) },
         orderBy: [{ version: "desc" }, { id: "asc" }],
         take: limit,
       });
@@ -3945,28 +3949,33 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
     },
 
     async createTrackedLink(workspaceId, input) {
+      const data = {
+        destination: input.destination,
+        expiresAt: input.expiresAt ? new Date(input.expiresAt) : null,
+        utmSource: input.utmSource ?? null,
+        utmMedium: input.utmMedium ?? null,
+        utmCampaign: input.utmCampaign ?? null,
+        utmTerm: input.utmTerm ?? null,
+        utmContent: input.utmContent ?? null,
+        conversionUrl: input.conversionUrl ?? null,
+        notes: input.notes ?? null,
+        createdByUserId: input.createdByUserId ?? null,
+        disabledAt: input.disabledAt ? new Date(input.disabledAt) : null,
+      };
       const record = await client.trackedLink.create({
-        data: {
-          id: input.id ?? createId("tlink"),
-          workspaceId,
-          slug: input.slug,
-          destination: input.destination,
-          expiresAt: input.expiresAt ? new Date(input.expiresAt) : null,
-          utmSource: input.utmSource ?? null,
-          utmMedium: input.utmMedium ?? null,
-          utmCampaign: input.utmCampaign ?? null,
-          utmTerm: input.utmTerm ?? null,
-          utmContent: input.utmContent ?? null,
-          conversionUrl: input.conversionUrl ?? null,
-          notes: input.notes ?? null,
-          createdByUserId: input.createdByUserId ?? null,
-          disabledAt: input.disabledAt ? new Date(input.disabledAt) : null,
-        },
-      }).catch((error: unknown) => {
+        data: { ...data, id: input.id ?? createId("tlink"), workspaceId, slug: input.slug },
+      }).catch(async (error: unknown) => {
         // Slugs are globally unique (one public /r/ namespace). Surface the
         // unique violation with the same message the memory repository uses so
         // /api/links maps it to 409 instead of a generic 500.
         if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+          const taken = await client.trackedLink.findUnique({ where: { slug: input.slug } });
+          if (taken?.workspaceId === workspaceId && deletedByWorkspace(taken)) {
+            return client.trackedLink.update({
+              where: { id: taken.id },
+              data: { ...data, deletedAt: null, createdAt: new Date(), version: { increment: 1 } },
+            });
+          }
           throw new Error(`Slug "${input.slug}" is already used`);
         }
         throw error;
@@ -3986,17 +3995,32 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       return record ? mapTrackedLink(record) : null;
     },
 
-    async listTrackedLinks(workspaceId, limit) {
+    async listTrackedLinks(workspaceId, limit, options = {}) {
       const records = await client.trackedLink.findMany({
-        where: { workspaceId },
+        where: { workspaceId, ...(options.deleted ? DELETED_LINK : { NOT: DELETED_LINK }) },
         orderBy: [{ createdAt: "desc" }, { id: "asc" }],
+        skip: options.offset ?? 0,
         take: limit,
       });
       return records.map(mapTrackedLink);
     },
 
+    async countTrackedLinks(workspaceId) {
+      const [all, deleted] = await Promise.all([
+        client.trackedLink.count({ where: { workspaceId } }),
+        client.trackedLink.count({ where: { workspaceId, ...DELETED_LINK } }),
+      ]);
+      return { inUse: all - deleted, deleted };
+    },
+
     async deleteTrackedLink(workspaceId, id) {
-      const result = await client.trackedLink.deleteMany({ where: { workspaceId, id } });
+      const link = await client.trackedLink.findFirst({ where: { workspaceId, id, NOT: DELETED_LINK }, select: { disabledAt: true } });
+      if (!link) return false;
+      const now = new Date();
+      const result = await client.trackedLink.updateMany({
+        where: { workspaceId, id },
+        data: { deletedAt: now, disabledAt: link.disabledAt ?? now, version: { increment: 1 } },
+      });
       return result.count > 0;
     },
 
@@ -4047,6 +4071,17 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
   };
 }
 
+/** Deleted by its workspace. The owner console brings such a link back by enabling it. */
+const DELETED_LINK = { deletedAt: { not: null }, disabledAt: { not: null } } satisfies Prisma.TrackedLinkWhereInput;
+
+/**
+ * Whether it was the deletion that took the link offline. One that the owner
+ * console took offline, before or after, does not come back by reusing its name.
+ */
+function deletedByWorkspace(link: { deletedAt: Date | null; disabledAt: Date | null }): boolean {
+  return link.deletedAt !== null && link.disabledAt?.getTime() === link.deletedAt.getTime();
+}
+
 function mapTrackedLink(record: {
   id: string;
   workspaceId: string;
@@ -4062,6 +4097,7 @@ function mapTrackedLink(record: {
   notes: string | null;
   createdByUserId: string | null;
   disabledAt: Date | null;
+  deletedAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }): TrackedLinkRecord {
@@ -4080,6 +4116,7 @@ function mapTrackedLink(record: {
     ...(record.notes ? { notes: record.notes } : {}),
     ...(record.createdByUserId ? { createdByUserId: record.createdByUserId } : {}),
     ...(record.disabledAt ? { disabledAt: record.disabledAt.toISOString() } : {}),
+    ...(record.disabledAt && record.deletedAt ? { deletedAt: record.deletedAt.toISOString() } : {}),
     createdAt: record.createdAt.toISOString(),
     updatedAt: record.updatedAt.toISOString(),
   };

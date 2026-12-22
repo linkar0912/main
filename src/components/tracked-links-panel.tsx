@@ -20,6 +20,7 @@ type Link = {
   conversionUrl?: string;
   notes?: string;
   createdAt: string;
+  deletedAt?: string;
 };
 
 type Stats = {
@@ -67,6 +68,38 @@ function tagLine(link: Link): string {
   return text ? text.charAt(0).toUpperCase() + text.slice(1) : "No tracking tags";
 }
 
+const PAGE_SIZE = 50;
+
+type LinksPage = { data?: Link[]; total?: number; deletedCount?: number; error?: string };
+
+async function fetchLinks(query: string): Promise<LinksPage & { data: Link[] }> {
+  const response = await fetch(`/api/links?limit=${PAGE_SIZE}${query}`);
+  const payload = (await response.json().catch(() => ({}))) as LinksPage;
+  if (!response.ok || !payload.data) throw new Error(payload.error ?? "Could not load tracked links");
+  return { ...payload, data: payload.data };
+}
+
+/** Adds a page after what is shown; a link made meanwhile shifts the pages, so one can come twice. */
+function addPage(shown: Link[], page: Link[]): Link[] {
+  const known = new Set(shown.map((link) => link.id));
+  return [...shown, ...page.filter((link) => !known.has(link.id))];
+}
+
+function LinkStats({ entry }: { entry: Stats }) {
+  return (
+    <div className="tracked-link-stats">
+      <span className="tracked-link-stat"><strong>{plural(entry.totalClicks, "click", "clicks")}</strong></span>
+      <span className="tracked-link-stat"><strong>{plural(entry.uniqueClicks, "person", "people")}</strong></span>
+      <span className="muted">{entry.lastClickedAt ? `Last click ${lowerFirst(formatWhen(entry.lastClickedAt))}` : formatWhen(undefined)}</span>
+      {entry.topCountries.length > 0 && (
+        <p className="muted activity-summary">
+          Top countries: {entry.topCountries.map((country) => `${countryName(country.country)} (${country.count.toLocaleString("en-IN")})`).join(", ")}
+        </p>
+      )}
+    </div>
+  );
+}
+
 const EMPTY_FORM = {
   slug: "",
   destination: "",
@@ -93,6 +126,12 @@ export function TrackedLinksPanel() {
   const [statsFor, setStatsFor] = useState<string | null>(null);
   const [copiedSlug, setCopiedSlug] = useState<string | null>(null);
   const [stats, setStats] = useState<Record<string, Stats>>({});
+  const [formError, setFormError] = useState("");
+  const [total, setTotal] = useState(0);
+  const [deletedCount, setDeletedCount] = useState(0);
+  /** Loaded when they are asked for; null while they are hidden. */
+  const [deletedLinks, setDeletedLinks] = useState<Link[] | null>(null);
+  const [loadingMore, setLoadingMore] = useState<"" | "links" | "deleted">("");
 
   useEffect(() => {
     let active = true;
@@ -103,12 +142,12 @@ export function TrackedLinksPanel() {
         setLoadError("");
       }
       try {
-        const response = await fetch("/api/links?limit=50");
-        const payload = (await response.json().catch(() => ({}))) as { data?: Link[]; error?: string };
+        const page = await fetchLinks("");
         if (cancelled) return;
-        if (!response.ok || !payload.data) throw new Error(payload.error ?? "Could not load tracked links");
         if (!active) return;
-        setLinks(payload.data);
+        setLinks(page.data);
+        setTotal(page.total ?? page.data.length);
+        setDeletedCount(page.deletedCount ?? 0);
       } catch (caught: unknown) {
         if (!cancelled) setLoadError(caught instanceof Error ? caught.message : "Could not load tracked links");
       } finally {
@@ -121,6 +160,41 @@ export function TrackedLinksPanel() {
     };
   }, [reloadKey]);
 
+  // On a phone the field is far above the button. Going to it once its error is
+  // on screen brings it into view, and a screen reader says what is wrong.
+  useEffect(() => {
+    const field = fieldErrors.slug ? "tracked-link-slug" : fieldErrors.destination ? "tracked-link-destination" : "";
+    if (field) document.getElementById(field)?.focus();
+  }, [fieldErrors]);
+
+  async function loadMore() {
+    setError("");
+    setLoadingMore("links");
+    try {
+      const page = await fetchLinks(`&offset=${links.length}`);
+      setLinks((current) => addPage(current, page.data));
+      setTotal(page.total ?? 0);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not load tracked links");
+    } finally {
+      setLoadingMore("");
+    }
+  }
+
+  async function loadDeleted(shown: Link[] = []) {
+    setError("");
+    setLoadingMore("deleted");
+    try {
+      const page = await fetchLinks(`&deleted=1&offset=${shown.length}`);
+      setDeletedLinks(addPage(shown, page.data));
+      setDeletedCount(page.total ?? page.data.length);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not load tracked links");
+    } finally {
+      setLoadingMore("");
+    }
+  }
+
   async function createLink(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     // Each problem sits under its own field, where the eye already is.
@@ -129,10 +203,11 @@ export function TrackedLinksPanel() {
     if (!slug) nextErrors.slug = "Give the link a short name, like summer-sale.";
     else if (!SLUG_PATTERN.test(slug)) nextErrors.slug = "Use only letters, numbers and dashes.";
     if (!form.destination.trim()) nextErrors.destination = "Add the page this link should open.";
+    else if (!/^https?:\/\//i.test(form.destination.trim())) nextErrors.destination = "Start the address with https://, like https://example.com/sale.";
+    setFormError("");
     setFieldErrors(nextErrors);
     if (nextErrors.slug || nextErrors.destination) return;
     setSaving(true);
-    setError("");
     try {
       const response = await fetch("/api/links", {
         method: "POST",
@@ -149,13 +224,24 @@ export function TrackedLinksPanel() {
         }),
       });
       const payload = (await response.json().catch(() => ({}))) as { data?: Link; error?: string };
+      if (response.status === 409) {
+        setFieldErrors({ slug: payload.error ?? "That short link is already taken. Choose another name." });
+        return;
+      }
       if (!response.ok || !payload.data) throw new Error(payload.error ?? "Could not create the link");
-      setLinks((current) => [payload.data!, ...current]);
+      const created = payload.data;
+      setLinks((current) => [created, ...current]);
+      setTotal((count) => count + 1);
+      // A name that was deleted earlier comes back with its clicks.
+      if (deletedCount > 0) {
+        setDeletedLinks(null);
+        void fetchLinks("").then((page) => setDeletedCount(page.deletedCount ?? 0)).catch(() => undefined);
+      }
       setForm(EMPTY_FORM);
       setFieldErrors({});
       setShowForm(false);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not create the link");
+      setFormError(caught instanceof Error ? caught.message : "Could not create the link");
     } finally {
       setSaving(false);
     }
@@ -186,6 +272,9 @@ export function TrackedLinksPanel() {
         throw new Error(payload.error ?? "Could not delete the link");
       }
       setLinks((current) => current.filter((link) => link.id !== id));
+      setTotal((count) => Math.max(0, count - 1));
+      setDeletedCount((count) => count + 1);
+      setDeletedLinks(null);
       setConfirmDeleteId("");
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Could not delete the link");
@@ -204,7 +293,7 @@ export function TrackedLinksPanel() {
         <button
           type="button"
           className="button button-secondary button-small"
-          onClick={() => { setShowForm((value) => !value); setFieldErrors({}); }}
+          onClick={() => { setShowForm((value) => !value); setFieldErrors({}); setFormError(""); }}
           aria-expanded={showForm}
         >
           {showForm ? "Cancel" : (<><Plus size={14} aria-hidden /> New link</>)}
@@ -309,6 +398,7 @@ export function TrackedLinksPanel() {
               maxLength={240}
             />
           </label>
+          {formError ? <p className="form-error" role="alert">{formError}</p> : null}
           <div className="tracked-link-form-actions">
             <button type="submit" className="button button-primary" disabled={saving}>
               {saving ? "Creating…" : "Create link"}
@@ -378,7 +468,7 @@ export function TrackedLinksPanel() {
                 {confirmDeleteId === link.id ? (
                   <InlineConfirm
                     label={`Confirm deleting /r/${link.slug}`}
-                    message={<>Delete <strong>/r/{link.slug}</strong>? The short link stops working. Past clicks stay in your reports.</>}
+                    message={<>Delete <strong>/r/{link.slug}</strong>? The short link stops working. Its clicks stay under “Deleted links”, and nobody else can take its name.</>}
                     confirmLabel="Delete link"
                     busyLabel="Deleting…"
                     busy={deletingId === link.id}
@@ -386,23 +476,60 @@ export function TrackedLinksPanel() {
                     onCancel={() => setConfirmDeleteId("")}
                   />
                 ) : null}
-                <Collapse open={Boolean(statsFor === link.slug && statsEntry)}>{statsFor === link.slug && statsEntry && (
-                  <div className="tracked-link-stats">
-                    <span className="tracked-link-stat"><strong>{plural(statsEntry.totalClicks, "click", "clicks")}</strong></span>
-                    <span className="tracked-link-stat"><strong>{plural(statsEntry.uniqueClicks, "person", "people")}</strong></span>
-                    <span className="muted">{statsEntry.lastClickedAt ? `Last click ${lowerFirst(formatWhen(statsEntry.lastClickedAt))}` : formatWhen(undefined)}</span>
-                    {statsEntry.topCountries.length > 0 && (
-                      <p className="muted activity-summary">
-                        Top countries: {statsEntry.topCountries.map((entry) => `${countryName(entry.country)} (${entry.count.toLocaleString("en-IN")})`).join(", ")}
-                      </p>
-                    )}
-                  </div>
-                )}</Collapse>
+                <Collapse open={Boolean(statsFor === link.slug && statsEntry)}>{statsFor === link.slug && statsEntry && <LinkStats entry={statsEntry} />}</Collapse>
               </li>
             );
           })}
         </ul>
       )}
+      {!loading && !loadError && links.length < total ? (
+        <button className="button button-secondary button-small" type="button" disabled={loadingMore !== ""} onClick={() => void loadMore()}>
+          {loadingMore === "links" ? "Loading…" : `Load more (showing ${links.length.toLocaleString("en-IN")} of ${total.toLocaleString("en-IN")})`}
+        </button>
+      ) : null}
+      {!loading && !loadError && deletedCount > 0 ? (
+        <button
+          className="button button-ghost button-small"
+          type="button"
+          aria-expanded={deletedLinks !== null}
+          disabled={loadingMore !== ""}
+          onClick={() => { if (deletedLinks) setDeletedLinks(null); else void loadDeleted(); }}
+        >
+          {deletedLinks ? "Hide deleted links" : `Deleted links (${deletedCount.toLocaleString("en-IN")})`}
+        </button>
+      ) : null}
+      {deletedLinks ? (
+        <>
+          <ul className="tracked-link-list" aria-label="Deleted links">
+            {deletedLinks.map((link) => (
+              <li key={link.id} className="tracked-link-row">
+                <div className="tracked-link-copy">
+                  <strong>/r/{link.slug}</strong>
+                  <span className="tracked-link-destination" title={link.destination}>{link.destination}</span>
+                  <small>Deleted{link.deletedAt ? <> <LocalRelativeTime value={link.deletedAt} /></> : null}. It no longer opens. Create it again to use the name.</small>
+                </div>
+                <div className="tracked-link-actions">
+                  <button
+                    className="button button-ghost button-small"
+                    type="button"
+                    onClick={() => void loadStats(link.slug)}
+                    aria-expanded={statsFor === link.slug}
+                    aria-label={`View stats for deleted link /r/${link.slug}`}
+                  >
+                    View stats
+                  </button>
+                </div>
+                <Collapse open={Boolean(statsFor === link.slug && stats[link.slug])}>{statsFor === link.slug && stats[link.slug] && <LinkStats entry={stats[link.slug]} />}</Collapse>
+              </li>
+            ))}
+          </ul>
+          {deletedLinks.length < deletedCount ? (
+            <button className="button button-secondary button-small" type="button" disabled={loadingMore !== ""} onClick={() => void loadDeleted(deletedLinks)}>
+              {loadingMore === "deleted" ? "Loading…" : `Load more (showing ${deletedLinks.length.toLocaleString("en-IN")} of ${deletedCount.toLocaleString("en-IN")})`}
+            </button>
+          ) : null}
+        </>
+      ) : null}
       </div>
     </div>
   );

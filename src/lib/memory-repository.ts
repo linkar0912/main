@@ -2384,6 +2384,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
     async deleteAutomation(workspaceId, id) {
       const current = automations.get(id);
       if (!current || current.workspaceId !== workspaceId) return false;
+      await this.snapshotAutomation(workspaceId, id, "deleted");
       automations.delete(id);
       // Mirror the Prisma cascade so both repositories expose identical semantics.
       for (const [participantId, participant] of [...participants.entries()]) {
@@ -2394,7 +2395,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       for (const [executionId, execution] of [...executions.entries()]) {
         if (execution.automationId === id) executions.delete(executionId);
       }
-      automationVersions.delete(id);
+      // Saved versions stay, as in Postgres (no foreign key to the automation).
       return true;
     },
 
@@ -2425,11 +2426,11 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return copy(record);
     },
 
-    async listAutomationVersions(workspaceId, automationId, limit) {
+    async listAutomationVersions(workspaceId, automationId, limit, beforeVersion = Infinity) {
       const records = automationVersions.get(automationId) ?? [];
       return copy(
         records
-          .filter((record) => record.workspaceId === workspaceId)
+          .filter((record) => record.workspaceId === workspaceId && record.version < beforeVersion)
           .sort((a, b) => b.version - a.version)
           .slice(0, limit),
       );
@@ -2859,12 +2860,15 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
     async createTrackedLink(workspaceId, input) {
       // Slugs are globally unique, mirroring the TrackedLink_slug_key index.
       const slugKey = input.slug;
-      if (trackedLinkSlugs.has(slugKey)) {
+      const taken = trackedLinks.get(trackedLinkSlugs.get(slugKey) ?? "");
+      // As in Postgres: a name this workspace deleted earlier is taken up again.
+      const reused = taken?.workspaceId === workspaceId && taken.deletedAt && taken.deletedAt === taken.disabledAt ? taken : undefined;
+      if (taken && !reused) {
         throw new Error(`Slug "${input.slug}" is already used`);
       }
       const timestamp = now();
       const record: TrackedLinkRecord = {
-        id: input.id ?? createId("tlink"),
+        id: reused?.id ?? input.id ?? createId("tlink"),
         workspaceId,
         slug: input.slug,
         destination: input.destination,
@@ -2901,21 +2905,27 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return copy(record);
     },
 
-    async listTrackedLinks(workspaceId, limit) {
+    async listTrackedLinks(workspaceId, limit, options = {}) {
+      const offset = options.offset ?? 0;
       return copy(
         [...trackedLinks.values()]
-          .filter((record) => record.workspaceId === workspaceId)
+          .filter((record) => record.workspaceId === workspaceId && Boolean(record.deletedAt) === Boolean(options.deleted))
           .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id))
-          .slice(0, limit),
+          .slice(offset, offset + limit),
       );
+    },
+
+    async countTrackedLinks(workspaceId) {
+      const own = [...trackedLinks.values()].filter((record) => record.workspaceId === workspaceId);
+      const deleted = own.filter((record) => record.deletedAt).length;
+      return { inUse: own.length - deleted, deleted };
     },
 
     async deleteTrackedLink(workspaceId, id) {
       const record = trackedLinks.get(id);
-      if (!record || record.workspaceId !== workspaceId) return false;
-      trackedLinks.delete(id);
-      trackedLinkSlugs.delete(record.slug);
-      trackedLinkClicks.delete(id);
+      if (!record || record.workspaceId !== workspaceId || record.deletedAt) return false;
+      const timestamp = now();
+      trackedLinks.set(id, { ...record, deletedAt: timestamp, disabledAt: record.disabledAt ?? timestamp, updatedAt: timestamp });
       return true;
     },
 

@@ -641,6 +641,9 @@ model TrackedLink {
   notes           String?
   version         Int       @default(1)
   disabledAt      DateTime?
+  // Set together with disabledAt when the workspace deletes the link. The row
+  // stays: its clicks can still be read and nobody else can take its name.
+  deletedAt       DateTime?
   createdByUserId String?
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
