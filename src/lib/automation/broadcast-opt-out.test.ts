@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   BROADCAST_OPT_OUT_LINE,
-  MAX_BROADCAST_TEXT_WITH_OPT_OUT,
-  MAX_DM_TEXT_LENGTH,
   withBroadcastOptOutLine,
   withoutBroadcastOptOutLine,
 } from "./broadcast-opt-out";
@@ -47,15 +45,17 @@ describe("withBroadcastOptOutLine", () => {
     }
   });
 
-  it("does not push a message past the 1,000 character cap", () => {
-    expect(MAX_DM_TEXT_LENGTH).toBe(1_000);
-    expect(MAX_BROADCAST_TEXT_WITH_OPT_OUT).toBe(1_000 - BROADCAST_OPT_OUT_LINE.length - 2);
+  it("does not push a message past the 1,000 bytes Instagram accepts", () => {
+    const room = 1_000 - BROADCAST_OPT_OUT_LINE.length - 2;
     const full = "a".repeat(1_000);
     expect(withBroadcastOptOutLine(full)).toBe(full);
-    const tooLong = "a".repeat(MAX_BROADCAST_TEXT_WITH_OPT_OUT + 1);
-    expect(withBroadcastOptOutLine(tooLong)).toBe(tooLong);
-    const roomy = "a".repeat(MAX_BROADCAST_TEXT_WITH_OPT_OUT);
-    expect(withBroadcastOptOutLine(roomy)).toHaveLength(1_000);
+    const noRoom = "a".repeat(room + 1);
+    expect(withBroadcastOptOutLine(noRoom)).toBe(noRoom);
+    expect(withBroadcastOptOutLine("a".repeat(room))).toHaveLength(1_000);
+    // 325 Hindi letters are 975 bytes: over with the line, and sent as they are.
+    const hindi = "न".repeat(325);
+    expect(withBroadcastOptOutLine(hindi)).toBe(hindi);
+    expect(withBroadcastOptOutLine("न".repeat(321))).toBe(`${"न".repeat(321)}\n\n${BROADCAST_OPT_OUT_LINE}`);
   });
 
   it("names a keyword the opt-out handling recognises", () => {

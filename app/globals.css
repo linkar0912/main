@@ -4844,7 +4844,7 @@ select:where(:not([multiple]):not([size])):disabled { cursor: not-allowed; opaci
   .ibx-rows { padding-inline: 6px; }
   .ibx-thread-head { padding: 8px 10px; }
   .ibx-composer { padding: 6px 10px max(10px, env(safe-area-inset-bottom)); }
-  .ibx-composer-hint { display: none; }
+  .ibx-composer-hint:not(.is-length) { display: none; }
   .ibx-fb-head, .ibx-fb-tools { padding-inline: 14px; }
   .ibx-fb-tools { flex-direction: column; }
   .ibx-fb-tools :is(.ibx-search, .ibx-select) { max-width: none; }
@@ -6225,7 +6225,7 @@ select:where(:not([multiple]):not([size])):disabled { cursor: not-allowed; opaci
 .panel-state { align-items: flex-start; display: grid; gap: 12px; justify-items: start; }
 .panel-state p { color: var(--slate); font-size: .875rem; line-height: 1.5; margin: 0; }
 /* Holds an icon's column in rows that have no such action, so icons line up. */
-:is(.tracked-link-form, .sequence-composer) .field-error { color: var(--danger); font-size: .8125rem; font-weight: 600; line-height: 1.45; }
+:is(.tracked-link-form, .sequence-composer, .composer-card) .field-error { color: var(--danger); font-size: .8125rem; font-weight: 600; line-height: 1.45; }
 :is(.tracked-link-form, .sequence-composer) :is(input, textarea)[aria-invalid="true"] { border-color: var(--danger); }
 .ws-page .empty-state[role="alert"] h3 { margin: 0; }
 

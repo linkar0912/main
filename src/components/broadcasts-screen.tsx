@@ -5,11 +5,14 @@ import { Megaphone } from "lucide-react";
 import { InlineConfirm } from "./inline-confirm";
 import { ErrorText } from "./error-text";
 import { PlanNotice, RoleNotice, useCanManage, usePlanRefusal } from "./plan-notice";
+import { MessageRoom } from "./message-room";
 import { InlineContentSkeleton } from "./skeleton";
 import { useHashSection } from "./use-hash-section";
 import { LocalStatusBadge, type StatusTone } from "./workspace-primitives";
 import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
 import { timeLimit } from "@/src/lib/client/time-limit";
+import { BROADCAST_OPT_OUT_LINE, fullBroadcastText } from "@/src/lib/automation/broadcast-opt-out";
+import { tooLong } from "@/src/lib/meta/message-limits";
 import { BroadcastCheckText, broadcastBlocked, broadcastStartLabel, countPeople as people, type BroadcastCheck } from "./broadcast-check";
 
 type BroadcastRow = {
@@ -358,6 +361,7 @@ export function BroadcastsScreen() {
     event.preventDefault();
     setError("");
     if (!name.trim() || !text.trim()) return setError("Give the broadcast a name and a message.");
+    if (tooLong(fullBroadcastText(text))) return setError("Shorten the message first.");
     const scheduledFor = scheduleStart ? new Date(scheduleStart) : null;
     if (scheduledFor && Number.isNaN(scheduledFor.getTime())) return setError("Pick a valid schedule date.");
     // A past time used to fall through and send immediately.
@@ -587,6 +591,8 @@ export function BroadcastsScreen() {
               <label className="field field-spaced">
                 <span>Message</span>
                 <textarea disabled={sending} value={text} onChange={(e) => { setText(e.target.value); edited(); }} rows={3} maxLength={1000} placeholder="Write the message everyone will get" />
+                <MessageRoom text={fullBroadcastText(text)} />
+                <small className="muted">Linkar adds “{BROADCAST_OPT_OUT_LINE}” at the end, unless your message already says so.</small>
                 {/* Non-blocking: a broadcast is one text for many people, so nudge toward fewer, more useful ones. */}
                 <small className="muted" role="note">
                   Sending the same text to many people can look repetitive. Keep broadcasts relevant to the

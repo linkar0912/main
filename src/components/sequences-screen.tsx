@@ -7,11 +7,13 @@ import { InlineConfirm } from "./inline-confirm";
 import { ErrorText } from "./error-text";
 import { PlanNotice, useCanManage, usePlanRefusal } from "./plan-notice";
 import { InlineContentSkeleton } from "./skeleton";
+import { MessageRoom } from "./message-room";
 import { prefersReducedMotion } from "./ui/use-presence";
 import { mayLeave, useUnsavedChangesGuard } from "./unsaved-changes";
 import { LocalStatusBadge, lifecycleStatus } from "./workspace-primitives";
 import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
 import { timeLimit } from "@/src/lib/client/time-limit";
+import { tooLong } from "@/src/lib/meta/message-limits";
 
 type SequenceStepView = { id: string; delayHours: number | string; text: string };
 type SequenceRow = {
@@ -190,7 +192,7 @@ export function SequencesScreen() {
     });
     setNameError(nextNameError);
     setStepErrors(nextStepErrors);
-    if (nextNameError || Object.keys(nextStepErrors).length > 0) return;
+    if (nextNameError || Object.keys(nextStepErrors).length > 0 || steps.some((step) => tooLong(step.text))) return;
 
     const payload = {
       name: name.trim(),
@@ -436,7 +438,7 @@ export function SequencesScreen() {
                       aria-invalid={stepErrors[index]?.text ? true : undefined}
                     />
                   </label>
-                  {stepErrors[index]?.text ? <small className="field-error" role="alert">{stepErrors[index].text}</small> : null}
+                  <MessageRoom text={step.text} error={stepErrors[index]?.text} />
                 </div>
               ))}
               <div className="sequence-form-actions">
