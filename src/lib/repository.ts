@@ -452,6 +452,10 @@ export type InboxContactQuery = {
   favorite?: boolean;
   label?: string;
   reminder?: "due" | "scheduled";
+  /** Only chats with this connected Instagram account. */
+  accountId?: string;
+  /** Only this person, also when they have not written yet. */
+  contactId?: string;
   sort: InboxContactSort;
   now: string;
 };
@@ -485,6 +489,13 @@ export function contactMatchesSearch(
   if (!needle) return true;
   if (contact.assigneeUserId && search.assigneeUserIds?.includes(contact.assigneeUserId)) return true;
   return [contact.instagramUsername ?? "", contact.email ?? "", ...contact.tags].some((value) => value.toLowerCase().includes(needle));
+}
+
+/** What an inbox search looks for: `name` in the person's own details ("@aanya" as shown), `text` in their latest message. */
+export function inboxSearchTerms(query: string | undefined): { name: string; text: string } | null {
+  const text = query?.trim() ?? "";
+  const name = text.replace(/^@+/, "").trim();
+  return name ? { name, text } : null;
 }
 
 /** `text` as an ILIKE pattern: %, _ and \ match themselves (ESCAPE '\'). */
@@ -1228,6 +1239,12 @@ export interface AutomationRepository extends WorkspaceMembershipStore {
   setUnsentDeliveryPayload(deliveryKey: string, payload: Record<string, unknown>): Promise<void>;
   /** Atomically creates/claims the delivery and reserves its monthly usage slot. */
   prepareOutboundDelivery(input: PrepareOutboundDeliveryInput): Promise<PrepareOutboundDeliveryResult>;
+  /**
+   * Lets a reply typed by hand be sent again under the same key, after Meta
+   * definitely refused it. False for every other outcome: what may have
+   * arrived is never sent twice.
+   */
+  reopenRefusedReply(deliveryKey: string, atIso: string): Promise<boolean>;
   /** Releases an idempotent monthly reservation after a known provider rejection. */
   releaseOutboundDeliveryReservation(deliveryKey: string): Promise<boolean>;
   claimOutboundDelivery(
@@ -1398,13 +1415,19 @@ export interface AutomationRepository extends WorkspaceMembershipStore {
   /** Records one invalid reply; returns the updated attempts count. `atIso` is when the question was asked again. */
   bumpContactEmailAttempt(workspaceId: string, instagramAccountId: string, igScopedUserId: string, atIso?: string): Promise<number>;
   clearContactAwaitingEmail(workspaceId: string, instagramAccountId: string, igScopedUserId: string): Promise<void>;
-  /** Marks the person as opted out; idempotent. All automated sends skip them afterwards. */
   /** Remembers an opt-out even if the contact is deleted later. Keeps the first date. */
   recordMessagingOptOut(record: MessagingOptOutRecord): Promise<void>;
   /** Forgets an opt-out, when the person asks to hear from the account again. */
   clearMessagingOptOut(workspaceId: string, instagramAccountId: string, igScopedUserId: string): Promise<boolean>;
   findMessagingOptOut(workspaceId: string, instagramAccountId: string, igScopedUserId: string): Promise<MessagingOptOutRecord | null>;
+  /** Marks the person as opted out; idempotent. All automated sends skip them afterwards. */
   suppressContact(workspaceId: string, instagramAccountId: string, igScopedUserId: string, atIso: string): Promise<AutomationContactRecord>;
+  /**
+   * Undoes an opt-out made before `atIso`, on the contact and in the lasting
+   * list. Only for a person who asked for messages again themselves. False
+   * when there was none to undo.
+   */
+  liftOptOut(workspaceId: string, instagramAccountId: string, igScopedUserId: string, atIso: string): Promise<boolean>;
   /** Starts the conversational field queue after the email is stored. */
   beginContactFieldCollection(
     workspaceId: string,

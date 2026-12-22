@@ -61,7 +61,7 @@ import { broadcastSegmentCutoff, InstagramAccountOwnershipError, FacebookPageOwn
 import { CAPTURED_STATES, EXECUTION_CLAIM_LEASE_MS, isAbandonedExecutionClaim, isStaleExecutionClaim } from "./repository";
 import { LEAD_FORM_CLOSINGS } from "./automation/lead-form-keys";
 import { cutText } from "./automation/cut-text";
-import { contactMatchesSearch } from "./repository";
+import { contactMatchesSearch, inboxSearchTerms } from "./repository";
 import { applyContactPatch, baseStillHolds } from "./contact-changes";
 import { answeredQuestion, answerShapes, rememberAnswer } from "./contact-answers";
 import type { EmailCaptureField } from "./automation/types";
@@ -1367,6 +1367,13 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return { status: "CLAIMED" as const, record: copy(claimed) };
     },
 
+    async reopenRefusedReply(deliveryKey, atIso) {
+      const record = outboundDeliveries.get(deliveryKey);
+      if (record?.kind !== "MANUAL_INBOX" || record.state !== "FAILED") return false;
+      outboundDeliveries.set(deliveryKey, { ...record, retryable: true, createdAt: atIso, updatedAt: now() });
+      return true;
+    },
+
     async releaseOutboundDeliveryReservation(deliveryKey) {
       const usageKey = outboundUsageReservations.get(deliveryKey);
       if (!usageKey) return false;
@@ -1950,6 +1957,18 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
             && LEAD_FORM_CLOSINGS.some((closing) => delivery.deliveryKey.endsWith(closing)))));
     },
 
+    async liftOptOut(workspaceId, instagramAccountId, igScopedUserId, atIso) {
+      const person = `${workspaceId}:${instagramAccountId}:${igScopedUserId}`;
+      const remembered = messagingOptOuts.get(person);
+      const forgotten = remembered !== undefined && remembered.optedOutAt < atIso && messagingOptOuts.delete(person);
+      const current = contacts.get(contactIdsBySender.get(person) ?? "");
+      if (!current?.suppressedAt || current.suppressedAt >= atIso) return forgotten;
+      contacts.set(current.id, {
+        ...current, suppressedAt: undefined, tags: current.tags.filter((tag) => tag !== "opted_out"), updatedAt: now(),
+      });
+      return true;
+    },
+
     async listCaptureQuestions(workspaceId, automationIds) {
       const mine = [...automations.values()].filter((automation) => automation.workspaceId === workspaceId);
       const older = [...automationVersions.values()].flat()
@@ -2161,10 +2180,12 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
             ...(lastMessageDirection ? { lastMessageDirection } : {}),
           };
         });
-      const normalizedQuery = query.query?.trim().toLowerCase();
+      const search = inboxSearchTerms(query.query);
+      const contains = (value: string, needle: string) => value.toLowerCase().includes(needle.toLowerCase());
       const filtered = rows.filter((row) => {
-        if (!row.latestInboundAt) return false;
         const contact = row.record;
+        if (query.contactId ? contact.id !== query.contactId : !row.latestInboundAt) return false;
+        if (query.accountId && contact.instagramAccountId !== query.accountId) return false;
         if (query.status && contact.inboxStatus !== query.status) return false;
         if (query.unread !== undefined && row.unread !== query.unread) return false;
         if (query.assignment === "mine" && contact.assigneeUserId !== query.currentUserId) return false;
@@ -2173,11 +2194,10 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
         if (query.label && !contact.tags.includes(query.label.toLowerCase())) return false;
         if (query.reminder === "due" && (!contact.inboxReminderAt || contact.inboxReminderAt > query.now)) return false;
         if (query.reminder === "scheduled" && (!contact.inboxReminderAt || contact.inboxReminderAt <= query.now)) return false;
-        if (normalizedQuery) {
-          const haystack = [contact.igScopedUserId, contact.email, ...contact.tags, row.preview].filter(Boolean).join(" ").toLowerCase();
-          if (!haystack.includes(normalizedQuery)) return false;
-        }
-        return true;
+        return !search
+          || contains(row.preview, search.text)
+          || contains(contact.igScopedUserId, search.name)
+          || contactMatchesSearch(contact, { text: search.name });
       });
       filtered.sort((left, right) => {
         if (query.sort === "unread" && left.unread !== right.unread) return left.unread ? -1 : 1;

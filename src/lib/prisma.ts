@@ -56,7 +56,7 @@ import { broadcastSegmentCutoff, InstagramAccountOwnershipError, FacebookPageOwn
 import { CAPTURED_STATES, EXECUTION_CLAIM_LEASE_MS } from "./repository";
 import { LEAD_FORM_CLOSINGS } from "./automation/lead-form-keys";
 import { cutText } from "./automation/cut-text";
-import { containsPattern, type ContactSearch } from "./repository";
+import { containsPattern, inboxSearchTerms, type ContactSearch } from "./repository";
 import { addTagsSql, bumpScoreSql, contactBaseSql, contactChangesSql, contactKeySql } from "./contact-changes-sql";
 import { answeredQuestion, rememberAnswer, type CaptureQuestion, type ContactAnswer } from "./contact-answers";
 import { answerShapesSql, captureQuestionsSql, readAnswerShapes, type AnswerShapeRow } from "./contact-answers-sql";
@@ -2107,6 +2107,15 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       return { status: "QUOTA_REJECTED" as const, record: mapOutboundDelivery(rejected) };
     },
 
+    async reopenRefusedReply(deliveryKey, atIso) {
+      // It counts as written now, so it shows below what was said meanwhile.
+      const { count } = await client.outboundDelivery.updateMany({
+        where: { deliveryKey, kind: "MANUAL_INBOX", state: "FAILED" },
+        data: { retryable: true, createdAt: new Date(atIso) },
+      });
+      return count === 1;
+    },
+
     async releaseOutboundDeliveryReservation(deliveryKey) {
       // One statement, so the shared counter row is locked only while it runs.
       const [row] = await client.$queryRaw<Array<{ released: boolean }>>(Prisma.sql`
@@ -2774,6 +2783,20 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       return Boolean(lead ?? closing);
     },
 
+    async liftOptOut(workspaceId, instagramAccountId, igScopedUserId, atIso) {
+      const person = { workspaceId, instagramAccountId, igScopedUserId };
+      const [contacts, remembered] = await client.$transaction([
+        client.$executeRaw(Prisma.sql`
+          UPDATE "AutomationContact"
+          SET "suppressedAt" = NULL, "tags" = array_remove("tags", 'opted_out'), "updatedAt" = (NOW() AT TIME ZONE 'UTC')
+          WHERE ${contactKeySql(workspaceId, instagramAccountId, igScopedUserId)}
+            AND "suppressedAt" < (${atIso}::timestamptz AT TIME ZONE 'UTC')
+        `),
+        client.messagingOptOut.deleteMany({ where: { ...person, optedOutAt: { lt: new Date(atIso) } } }),
+      ]);
+      return contacts + remembered.count > 0;
+    },
+
     async listCaptureQuestions(workspaceId, automationIds) {
       return client.$queryRaw<CaptureQuestion[]>(captureQuestionsSql(workspaceId, automationIds));
     },
@@ -3000,7 +3023,11 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       // indexed scan of AutomationContact.
       const unreadSql = Prisma.sql`(c."lastInboundAt" IS NOT NULL AND (c."inboxLastReadAt" IS NULL OR c."lastInboundAt" > c."inboxLastReadAt"))`;
       const activitySql = Prisma.sql`c."lastInboundAt"`;
-      const conditions: Prisma.Sql[] = [Prisma.sql`c."workspaceId" = ${workspaceId}`, Prisma.sql`c."lastInboundAt" IS NOT NULL`];
+      const conditions: Prisma.Sql[] = [
+        Prisma.sql`c."workspaceId" = ${workspaceId}`,
+        query.contactId ? Prisma.sql`c."id" = ${query.contactId}` : Prisma.sql`c."lastInboundAt" IS NOT NULL`,
+      ];
+      if (query.accountId) conditions.push(Prisma.sql`c."instagramAccountId" = ${query.accountId}`);
       if (query.status) conditions.push(Prisma.sql`c."inboxStatus" = ${query.status}`);
       if (query.unread !== undefined) conditions.push(query.unread ? unreadSql : Prisma.sql`NOT ${unreadSql}`);
       if (query.assignment === "mine") conditions.push(Prisma.sql`c."assigneeUserId" = ${query.currentUserId ?? ""}`);
@@ -3009,13 +3036,12 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       if (query.label) conditions.push(Prisma.sql`${query.label.toLowerCase()} = ANY(c."tags")`);
       if (query.reminder === "due") conditions.push(Prisma.sql`c."inboxReminderAt" IS NOT NULL AND c."inboxReminderAt" <= ${new Date(query.now)}`);
       if (query.reminder === "scheduled") conditions.push(Prisma.sql`c."inboxReminderAt" > ${new Date(query.now)}`);
-      if (query.query?.trim()) {
-        const pattern = `%${query.query.trim()}%`;
+      const search = inboxSearchTerms(query.query);
+      if (search) {
         conditions.push(Prisma.sql`(
-          c."igScopedUserId" ILIKE ${pattern}
-          OR COALESCE(c."email", '') ILIKE ${pattern}
-          OR c."tags"::text ILIKE ${pattern}
-          OR COALESCE(c."lastInboundPreview", '') ILIKE ${pattern}
+          COALESCE(c."lastInboundPreview", '') ILIKE ${containsPattern(search.text)}
+          OR c."igScopedUserId" ILIKE ${containsPattern(search.name)}
+          OR ${contactSearchSql({ text: search.name })}
         )`);
       }
       if (cursor) {
