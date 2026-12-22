@@ -134,6 +134,12 @@ describe("LoginScreen host routing", () => {
     }
   });
 
+  it("drops the customers the last account found with search", () => {
+    window.localStorage.setItem("linkar.palette.recent", JSON.stringify({ owner: "first@example.com", items: [{ id: "contact:1", kind: "contact", label: "Priya Shah", hint: "Is this still available?", href: "/contacts?contact=1" }] }));
+    render(<LoginScreen nextPath="/dashboard" />);
+    expect(window.localStorage.getItem("linkar.palette.recent")).toBeNull();
+  });
+
   it("still renders when the browser blocks storage", () => {
     const blocked = vi.spyOn(window, "sessionStorage", "get").mockImplementation(() => { throw new Error("blocked"); });
     try {

@@ -570,6 +570,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
             actions={paletteActions}
             sources={paletteSearch.sources}
             recentKey={WORKSPACE_RECENT_KEY}
+            recentOwner={email}
             onAction={(action) => {
               if (action === "template") setTemplateOpen(true);
             }}

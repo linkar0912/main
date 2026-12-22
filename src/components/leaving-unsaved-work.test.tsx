@@ -71,6 +71,7 @@ describe("leaving the builder with something unsaved", () => {
       label="Search"
       placeholder="Search"
       recentKey="test.recent"
+      recentOwner="maya@acme.test"
       actions={[]}
       sources={[]}
       onClose={onClose}
