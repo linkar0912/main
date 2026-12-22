@@ -117,6 +117,8 @@ if (!env.redisUrl) {
         if (result.status === "FAILED" && result.retryable) {
           throw new Error(result.error);
         }
+        // Another worker has it, or had it when it stopped: look again later.
+        if (result.status === "BUSY") throw new Error("lead_delivery_busy");
         return result;
       }
       if (job.name === "broadcast-send") {

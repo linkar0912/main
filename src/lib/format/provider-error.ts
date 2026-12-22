@@ -35,8 +35,20 @@ const KNOWN_PATTERNS: Array<{ match: RegExp; text: string }> = [
     text: "This person can't receive messages right now - they may have limited who can message them.",
   },
   {
-    match: /webhook responded with http \d{3}/i,
+    match: /webhook (responded with|returned) http \d{3}/i,
     text: "Your lead webhook didn't accept the data - check that its address is right and the service is up.",
+  },
+  {
+    match: /^lead webhook could not be reached/i,
+    text: "Linkar couldn't reach your lead webhook - check that its address is right and the service is up.",
+  },
+  {
+    match: /^lead webhook did not answer/i,
+    text: "Your lead webhook took the data but didn't answer in time - check there whether the lead arrived.",
+  },
+  {
+    match: /^outbound destination is not publicly routable/i,
+    text: "Your lead webhook's address is not on the public internet, so Linkar can't send leads to it.",
   },
 ];
 

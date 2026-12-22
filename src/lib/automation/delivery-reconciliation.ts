@@ -1,4 +1,5 @@
 import type { AutomationRepository } from "../repository";
+import { reopenInterruptedLead } from "./lead-delivery";
 
 const EXPIRED_CLAIM_REASON = "Delivery claim expired before confirmation";
 
@@ -13,6 +14,8 @@ export async function reconcileExpiredDeliveryClaims(
   for (const delivery of expired) {
     // Expired claims are terminal, so their usage reservation must not outlive them.
     await repository.releaseOutboundDeliveryReservation(delivery.deliveryKey).catch(() => false);
+    // A lead is still wanted: its job is waiting to try again.
+    if (await reopenInterruptedLead(delivery, repository)) continue;
     const marked = await repository.markOutboundDeliveryUnknown(
       delivery.deliveryKey,
       undefined,
