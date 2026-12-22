@@ -60,6 +60,20 @@ describe("system incident evaluation", () => {
     ]));
   });
 
+  it("reports confirmation and password emails that did not go out, and worse when it is not one unlucky person", () => {
+    const at = new Date("2026-09-05T06:00:30.000Z");
+    expect(evaluateSystemIncidents({ ...healthySnapshot, authEmails: { lastHour: 0, latest: null } }, at)).toEqual([]);
+    expect(evaluateSystemIncidents({ ...healthySnapshot, authEmails: { lastHour: 1, latest: "confirmation: over_email_send_rate_limit" } }, at)).toEqual([{
+      fingerprint: "auth:emails", source: "auth", severity: "WARNING", title: "Sign-in emails are not going out",
+      detail: "1 confirmation or password email was not sent in the last hour (last one: confirmation: over_email_send_rate_limit). Check the email settings and limits of Supabase Auth.",
+    }]);
+    expect(evaluateSystemIncidents({ ...healthySnapshot, authEmails: { lastHour: 5, latest: null } }, at)).toEqual([expect.objectContaining({ fingerprint: "auth:emails", severity: "CRITICAL" })]);
+    // Not knowing is not the same as recovered.
+    expect(evaluateSystemIncidents({ ...healthySnapshot, authEmails: null }, at)).toEqual([]);
+    expect(unobservedIncidentFingerprints({ ...healthySnapshot, authEmails: null }).has("auth:emails")).toBe(true);
+    expect(unobservedIncidentFingerprints({ ...healthySnapshot, authEmails: { lastHour: 0, latest: null } }).has("auth:emails")).toBe(false);
+  });
+
   it("flags a stale snapshot but leaves a healthy fresh snapshot empty", () => {
     expect(evaluateSystemIncidents(healthySnapshot, new Date("2026-09-05T06:00:30.000Z"))).toEqual([]);
     expect(evaluateSystemIncidents(healthySnapshot, new Date("2026-09-05T06:01:01.000Z")))

@@ -1,6 +1,7 @@
 import "server-only";
 
 import { getHealth, readWorkerHeartbeat, WORKER_HEARTBEAT_STALE_MS, type WorkerHeartbeat } from "@/src/lib/health";
+import { authEmailFailures } from "@/src/lib/auth/auth-email-failures";
 import { getServerEnv } from "@/src/lib/env";
 import { prisma } from "@/src/lib/prisma";
 import { ADMIN_QUEUE_NAMES, getAdminQueueSnapshot } from "@/src/lib/queue";
@@ -159,6 +160,7 @@ export function createAdminSystemService(dependencies: {
         queues,
         stuckClaims: operational?.stuckClaims ?? null,
         webhookThroughput: { lastHour: operational?.webhookLastHour ?? null },
+        authEmails: await bounded(() => authEmailFailures(now)).catch(() => null),
         deletionJobs: operational?.deletionJobs ?? { queued: null, running: null, failed: null },
         billing: {
           configured: billingConfigured,
