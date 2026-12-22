@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
+import { safariClick } from "@/src/test/safari-click";
 import { AutomationList, triggerChips } from "./automation-list";
 import type { AutomationRecord } from "@/src/lib/repository";
 import type { AutomationAttention } from "@/src/lib/automation-attention";
@@ -268,31 +269,45 @@ describe("AutomationList delete confirmation", () => {
     expect(screen.getByRole("group", { name: "Actions for Follow-gated Reel automation" })).toBeTruthy();
   });
 
-  it("asks with an explicit text item and deletes only on the second click", async () => {
+  it("asks in the menu's place and deletes only from there, also in Safari", async () => {
+    const deleted: string[] = [];
+    renderWithDelete(async (id) => { deleted.push(id); });
+
+    safariClick(screen.getByRole("menuitem", { name: "Delete Follow-gated Reel automation" }));
+    const question = screen.getByRole("group", { name: "Confirm deleting Follow-gated Reel automation" });
+    expect(question.textContent).toContain("This can’t be undone.");
+    expect(deleted).toEqual([]);
+
+    safariClick(within(question).getByRole("button", { name: "Delete automation" }));
+    await waitFor(() => expect(deleted).toEqual(["automation_v2"]));
+  });
+
+  it("backs out of the confirmation on Cancel without deleting", () => {
     const deleted: string[] = [];
     renderWithDelete(async (id) => { deleted.push(id); });
 
     fireEvent.click(screen.getByRole("menuitem", { name: "Delete Follow-gated Reel automation" }));
-    const confirm = screen.getByRole("menuitem", { name: "Confirm delete Follow-gated Reel automation" });
-    expect(confirm.textContent).toBe("Confirm delete?");
-    expect(document.activeElement).toBe(confirm);
-    expect(deleted).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
-    fireEvent.click(confirm);
-    await waitFor(() => expect(deleted).toEqual(["automation_v2"]));
+    expect(screen.queryByRole("group", { name: /confirm deleting/i })).toBeNull();
+    expect(screen.getByRole("menuitem", { name: "Delete Follow-gated Reel automation" })).toBeTruthy();
+    expect(deleted).toEqual([]);
   });
 
-  it("backs out of the confirmation on Escape and on blur", () => {
-    renderWithDelete();
+  it("draws the menu outside the status groups, which clip what they hold", () => {
+    render(
+      <AutomationList
+        automations={[v2Automation(), v1Automation({ status: "DRAFT" })]}
+        loading={false}
+        onStatusChange={async () => {}}
+        onDelete={async () => {}}
+      />,
+    );
 
-    fireEvent.click(screen.getByRole("menuitem", { name: "Delete Follow-gated Reel automation" }));
-    fireEvent.keyDown(screen.getByRole("menuitem", { name: /confirm delete/i }), { key: "Escape" });
-    expect(screen.queryByRole("menuitem", { name: /confirm delete/i })).toBeNull();
+    const menu = openMenu("Follow-gated Reel automation");
 
-    fireEvent.click(screen.getByRole("menuitem", { name: "Delete Follow-gated Reel automation" }));
-    fireEvent.blur(screen.getByRole("menuitem", { name: /confirm delete/i }));
-    expect(screen.queryByRole("menuitem", { name: /confirm delete/i })).toBeNull();
-    expect(screen.getByRole("menuitem", { name: "Delete Follow-gated Reel automation" })).toBeTruthy();
+    expect(menu.closest(".collapse")).toBeNull();
+    expect(menu.closest(".auto-group")).toBeNull();
   });
 });
 

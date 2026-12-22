@@ -473,6 +473,24 @@ describe("DashboardScreen", () => {
     expect(screen.queryByRole("img", { name: /daily replies sent and people reached/i })).toBeNull();
   });
 
+  it("does not say that nothing needs you when the failed messages did not load", async () => {
+    automationState.automations = [automation()];
+    stubDashboardFetch();
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    let asked = false;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (!String(input).startsWith("/api/insights/failures")) return answer(input, init);
+      asked = true;
+      return new Response(null, { status: 503 });
+    });
+    render(<DashboardScreen />);
+
+    expect(await screen.findByText(/^Replying on/)).toBeTruthy();
+    await waitFor(() => expect(asked).toBe(true));
+    await screen.findByRole("img", { name: /daily replies sent and people reached/i });
+    expect(screen.queryByText("Nothing needs you right now.")).toBeNull();
+  });
+
   it("lists what needs attention below the numbers and expands failures in place", async () => {
     automationState.automations = [automation(), automation({ id: "automation_paused", name: "Kurta restock", status: "PAUSED" })];
     stubDashboardFetch({

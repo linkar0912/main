@@ -6,8 +6,12 @@ import { Check, RefreshCw } from "lucide-react";
 import { AutomationSummary } from "./automation-summary";
 import { AutomationFunnel } from "./automation-funnel";
 import { useDeliveryProblems, useWorkspaceConnections } from "./automation-signals";
+import { DeliveryProblemsFailed } from "./delivery-diagnostics";
 import { attemptsLabel, DeliveryIssueRow, deliveryKindLabel, deliveryStateLabel } from "./delivery-issue-row";
 import { hasActivityLog } from "./automation-detail-frame";
+import { LoadFailed } from "./load-failed";
+import { useSharedAutomation } from "./automation-record";
+import { NextPostBeat } from "./next-post-beat";
 import { FiguresNote, PerformanceFigure, PeriodChangeNote } from "./performance-figures";
 import { RangeSwitch } from "./range-switch";
 import { SectionCard } from "./page-header";
@@ -32,7 +36,9 @@ import {
   type AutomationAnalyticsPayload,
   type AutomationFigures,
 } from "@/src/lib/automation-analytics";
+import { isNextPostCampaign } from "@/src/lib/automation/next-post";
 import type { AnalyticsRange } from "@/src/lib/analytics-range";
+import { timeLimit } from "@/src/lib/client/time-limit";
 import { formatDateTime } from "@/src/lib/format-date";
 
 const RECENT_COUNT = 5;
@@ -141,7 +147,7 @@ function useAutomationAnalytics(automationId: string, range: AnalyticsRange, rea
         setState({ shown: { days: range, data: cached.value }, failed: null });
         if (Date.now() - cached.fetchedAt < ANALYTICS_FRESH_FOR_MS) return;
       }
-      fetch(automationAnalyticsUrl(automationId, range), { signal: controller.signal })
+      fetch(automationAnalyticsUrl(automationId, range), { signal: timeLimit(controller.signal) })
         .then(async (response) => {
           if (!response.ok) throw new Error("Numbers unavailable");
           const data = normalizeAutomationAnalytics((await response.json()) as AutomationAnalyticsPayload, range);
@@ -160,23 +166,32 @@ function useAutomationAnalytics(automationId: string, range: AnalyticsRange, rea
   return { ...state, retry: () => setAttempt((value) => value + 1) };
 }
 
-function useRecentActivity(automation: AutomationRecord, enabled: boolean): ActivityRow[] | null {
+function useRecentActivity(automation: AutomationRecord, enabled: boolean) {
   const [rows, setRows] = useState<ActivityRow[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const facebook = isFacebookAutomation(automation);
   useEffect(() => {
     if (!enabled) return;
     const controller = new AbortController();
-    fetch(`/api/automations/${encodeURIComponent(automation.id)}/activity`, { signal: controller.signal })
+    fetch(`/api/automations/${encodeURIComponent(automation.id)}/activity`, { signal: timeLimit(controller.signal) })
       .then(async (response) => {
         if (!response.ok) throw new Error("Activity unavailable");
         setRows(recentActivityRows((await response.json()) as ActivityPayload, facebook));
       })
       .catch(() => {
-        if (!controller.signal.aborted) setRows([]);
+        if (!controller.signal.aborted) setFailed(true);
       });
     return () => controller.abort();
-  }, [automation.id, enabled, facebook]);
-  return rows;
+  }, [automation.id, enabled, facebook, attempt]);
+  return {
+    rows,
+    failed,
+    retry: () => {
+      setFailed(false);
+      setAttempt((value) => value + 1);
+    },
+  };
 }
 
 /** What this view will show once there is something to count, in this automation's terms. */
@@ -232,16 +247,19 @@ function FiguresRow({ figures }: { figures: AutomationFigures }) {
  * the app already has: /api/insights?include=automation, the deliveries list
  * and the Activity feed.
  */
-export function AutomationOverview({ automation, basePath = "/automations", initialRange }: {
+export function AutomationOverview({ automation, basePath = "/automations", initialRange, onChanged = () => undefined }: {
   automation: AutomationRecord;
   basePath?: string;
+  /** Hands back the automation after a change made here. */
+  onChanged?: (automation: AutomationRecord) => void;
   /** `?range=` as the server read it. */
   initialRange?: AnalyticsRange | null;
 }) {
   const { range, setRange, ready } = useRangePreference(AUTOMATION_RANGE_KEY, initialRange);
   const analytics = useAutomationAnalytics(automation.id, range, ready);
   const connections = useWorkspaceConnections();
-  const problems = useDeliveryProblems();
+  const deliveries = useDeliveryProblems();
+  const { problems } = deliveries;
   const facebook = isFacebookAutomation(automation);
   const campaign = isCampaign(automation);
   const withActivity = hasActivityLog(automation);
@@ -268,7 +286,8 @@ export function AutomationOverview({ automation, basePath = "/automations", init
   const emailFunnel = shown && figures && !figures.empty ? captureFunnel(shown.data.capture) : null;
   const posts = shown && campaign && figures && !figures.empty ? shown.data.mediaPerformance : [];
   const ownAutomation = useMemo(() => [automation], [automation]);
-  const media = usePostMedia(ownAutomation, posts.length > 0);
+  const attachedPost = isNextPostCampaign(automation.definition) ? automation.boundMediaId : undefined;
+  const media = usePostMedia(ownAutomation, posts.length > 0 || Boolean(attachedPost));
   const empty = figures?.empty ? emptyExplanation(automation, campaign, shownDays) : null;
   const leftOut = shown ? leftOutSentence(shown.data.outcome, shownDays) : null;
 
@@ -383,15 +402,17 @@ export function AutomationOverview({ automation, basePath = "/automations", init
                 <div className="surface-head-action"><Link className="text-link" href={`${href}/activity`}>View all activity</Link></div>
               </div>
               <div className="surface-body">
-                {recent === null ? (
+                {recent.failed ? (
+                  <LoadFailed onRetry={recent.retry}>The latest activity didn’t load.</LoadFailed>
+                ) : recent.rows === null ? (
                   <ul className="auto-recent-list" aria-busy="true" aria-label="Loading recent activity">
                     {[0, 1, 2].map((index) => <li key={index}><span className="skeleton-block auto-recent-skeleton" /></li>)}
                   </ul>
-                ) : recent.length === 0 ? (
+                ) : recent.rows.length === 0 ? (
                   <p className="auto-quiet">Nobody has triggered it yet. The people it answers show up here, newest first.</p>
                 ) : (
                   <ul className="auto-recent-list">
-                    {recent.map((row) => (
+                    {recent.rows.map((row) => (
                       <li key={row.id}>
                         <p className="auto-recent-who"><strong>{row.who}</strong> <span>{row.what}</span></p>
                         <p className="auto-recent-meta">
@@ -411,7 +432,9 @@ export function AutomationOverview({ automation, basePath = "/automations", init
               <div className="surface-head-copy"><h2 id="automation-problems-title">Delivery issues</h2></div>
             </div>
             <div className="surface-body">
-              {problems === null ? (
+              {deliveries.failed ? (
+                <DeliveryProblemsFailed onRetry={deliveries.retry} />
+              ) : problems === null ? (
                 <span className="skeleton-block auto-recent-skeleton" aria-label="Loading delivery issues" />
               ) : failures.length === 0 ? (
                 <p className="auto-quiet is-ok"><Check size={15} aria-hidden /> No messages waiting on a retry.</p>
@@ -450,7 +473,12 @@ export function AutomationOverview({ automation, basePath = "/automations", init
             </div>
           </div>
           <div className="surface-body">
-            <AutomationSummary automation={automation} accountName={accountName} pageName={pageName} />
+            <AutomationSummary
+              automation={automation}
+              accountName={accountName}
+              pageName={pageName}
+              nextPost={<NextPostBeat automation={automation} post={attachedPost ? media.get(attachedPost) : undefined} onChanged={onChanged} />}
+            />
           </div>
         </section>
       </div>
@@ -468,13 +496,16 @@ export function AutomationOverviewScreen({ automationId, initialAutomation, base
   basePath?: string;
   initialRange?: AnalyticsRange | null;
 }) {
-  const [automation, setAutomation] = useState<AutomationRecord | null>(initialAutomation ?? null);
+  const shared = useSharedAutomation();
+  const adopt = shared?.adopt;
+  const [loaded, setLoaded] = useState<AutomationRecord | null>(initialAutomation ?? null);
+  const automation = shared?.automation ?? loaded;
   const [failed, setFailed] = useState<"missing" | "failed" | null>(null);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (initialAutomation) return;
     const controller = new AbortController();
-    fetch(`/api/automations/${encodeURIComponent(automationId)}`, { signal: controller.signal })
+    fetch(`/api/automations/${encodeURIComponent(automationId)}`, { signal: timeLimit(controller.signal) })
       .then(async (response) => {
         if (response.status === 404) {
           setFailed("missing");
@@ -482,15 +513,25 @@ export function AutomationOverviewScreen({ automationId, initialAutomation, base
         }
         const payload = (await response.json().catch(() => ({}))) as { data?: AutomationRecord };
         if (!response.ok || !payload.data) throw new Error("Could not load this automation");
-        setAutomation(payload.data);
+        setLoaded(payload.data);
+        adopt?.(payload.data);
       })
       .catch(() => {
         if (!controller.signal.aborted) setFailed("failed");
       });
     return () => controller.abort();
-  }, [automationId, initialAutomation, attempt]);
+  }, [automationId, initialAutomation, attempt, adopt]);
 
-  if (automation) return <AutomationOverview automation={automation} basePath={basePath} initialRange={initialRange} />;
+  if (automation) {
+    return (
+      <AutomationOverview
+        automation={automation}
+        basePath={basePath}
+        initialRange={initialRange}
+        onChanged={(next) => { setLoaded(next); adopt?.(next); }}
+      />
+    );
+  }
   if (failed === "missing") {
     return (
       <section className="surface auto-load-error" role="alert">

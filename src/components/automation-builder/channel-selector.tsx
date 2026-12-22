@@ -11,6 +11,16 @@ type InstagramConnectionSummary = {
   status?: string;
 };
 
+/** Not the same as "none connected": the accounts could not be read just now. */
+export function AccountsFailed({ what, onRetry }: { what: string; onRetry: () => void }) {
+  return (
+    <p className="builder-callout is-warning" role="status">
+      <AlertTriangle size={16} aria-hidden />
+      <span>Your {what} didn’t load. <button className="text-link" type="button" onClick={onRetry}>Try again</button></span>
+    </p>
+  );
+}
+
 export function ChannelSelector({
   channel,
   instagramAccountId,
@@ -19,6 +29,7 @@ export function ChannelSelector({
   instagramLoaded = true,
   facebookPages,
   facebookLoaded = true,
+  onRetry = false,
   error,
   onChannelChange,
   onInstagramAccountChange,
@@ -32,6 +43,8 @@ export function ChannelSelector({
   instagramLoaded?: boolean;
   facebookPages: FacebookPageSummary[];
   facebookLoaded?: boolean;
+  /** Asks again for the accounts or Pages of this channel; only when they did not load. */
+  onRetry?: false | (() => void);
   /** Inline validation for the account/Page choice. */
   error?: string | null;
   onChannelChange: (channel: "INSTAGRAM" | "FACEBOOK") => void;
@@ -109,6 +122,8 @@ export function ChannelSelector({
           <span>No Facebook Page is connected yet. <Link className="text-link" href="/settings">Connect a Facebook Page</Link> to build Page automations.</span>
         </p>
       )}
+
+      {onRetry && <AccountsFailed what={channel === "FACEBOOK" ? "Facebook Pages" : "Instagram accounts"} onRetry={onRetry} />}
       <FieldError message={error} />
     </div>
   );

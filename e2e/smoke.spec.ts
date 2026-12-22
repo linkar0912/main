@@ -1,4 +1,5 @@
 import { expect, test, type Owner } from "./fixtures";
+import { showPaidPlan } from "./plan";
 
 // Pages that render from the database on the server (the automation list,
 // Home, an automation's own pages) are exercised in a workspace of their own
@@ -271,7 +272,7 @@ test("guided builder creates a follow-gated Reel campaign", async ({ owner }) =>
   );
 
   await page.getByRole("button", { name: "Save draft" }).click();
-  await expect(page.getByRole("status")).toContainText("Saved to your workspace.");
+  await expect(page.getByRole("status")).toContainText("Saved to your workspace as a draft.");
 
   await page.goto("/automations");
   const row = page.getByRole("article").filter({ hasText: automationName });
@@ -326,6 +327,7 @@ test("sequence source links can be cleared explicitly", async ({ page }) => {
 test("activity export stays scoped to the selected automation", async ({ owner }) => {
   const { page } = owner;
   const automation = await createAutomation(owner, "Export scope");
+  await showPaidPlan(page);
 
   await page.goto(`/automations/${automation.id}/activity`);
 

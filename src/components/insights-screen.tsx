@@ -1,23 +1,28 @@
 "use client";
 
-import { ArrowDown, ArrowUp, ArrowUpDown, Download, Plus, RefreshCw } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, Plus, RefreshCw } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { CSSProperties } from "react";
 import { useAutomations } from "./automation-list";
 import { slidingThumbRef } from "./ui/use-sliding-thumb";
 import { CreateAutomationButton } from "./create-automation-button";
+import { ExportCsvButton } from "./export-csv-button";
 import { FacebookGlyph } from "./facebook-glyph";
 import { InstagramGlyph } from "./instagram-glyph";
 import { PageHeader, SectionCard } from "./page-header";
 import { FiguresNote, PerformanceFigure, PeriodChangeNote } from "./performance-figures";
+import { LoadFailed } from "./load-failed";
 import { InsightsContentSkeleton } from "./skeleton";
 import { TrackedLinksPanel } from "./tracked-links-panel";
+import { useHashSection } from "./use-hash-section";
 import { TrendChart } from "./trend-chart";
 import { TopPosts, usePostMedia } from "./top-posts";
 import { LocalStatusBadge, lifecycleStatus } from "./workspace-primitives";
+import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
 import { chartLabelCount } from "@/src/lib/analytics-range";
 import type { MediaPerformance } from "@/src/lib/automation-analytics";
+import { timeLimit } from "@/src/lib/client/time-limit";
 import {
   biggestDrop,
   journeySteps,
@@ -214,15 +219,18 @@ export function InsightsScreen() {
   const [shownKey, setShownKey] = useState<string | null>(() => readCache(cacheKey(14, "")) ? cacheKey(14, "") : null);
   const [error, setError] = useState("");
   const [drawn, setDrawn] = useState(false);
-  const { automations, loading: automationsLoading, error: automationsError } = useAutomations();
+  const { automations, loading: automationsLoading, error: automationsError, reload: reloadAutomations } = useAutomations();
+  // Without them, "no automations" would be a guess.
+  const automationsUnknown = automations.length === 0 && (automationsLoading || automationsError !== "");
 
   const load = useCallback(async (nextRange: Range, nextAutomation: string, signal?: AbortSignal) => {
     const nextKey = cacheKey(nextRange, nextAutomation);
     setError("");
     try {
-      const response = await fetch(insightsUrl(nextRange, nextAutomation), { signal });
-      const payload = (await response.json().catch(() => ({}))) as Partial<InsightsPayload> & { funnel?: Record<string, number>; error?: string };
-      if (!response.ok) throw new Error(payload.error ?? "Could not load insights");
+      const response = await fetch(insightsUrl(nextRange, nextAutomation), { signal: timeLimit(signal) });
+      // An answer that breaks off is a failure, not a workspace without numbers.
+      const payload = (response.ok ? await response.json() : await response.json().catch(() => ({}))) as Partial<InsightsPayload> & { funnel?: Record<string, number>; error?: string };
+      if (!response.ok) throw new Error(toReadableApiError(payload.error, "Could not load insights"));
       const next: InsightsPayload = {
         journey: payload.journey ?? journeyFromStates(payload.funnel),
         timeseries: {
@@ -244,7 +252,7 @@ export function InsightsScreen() {
       setShownKey(nextKey);
     } catch (caught: unknown) {
       if (signal?.aborted) return;
-      setError(caught instanceof Error ? caught.message : "Could not load insights");
+      setError(requestErrorMessage(caught, "Could not load insights"));
       setShownKey(nextKey);
     }
   }, []);
@@ -273,6 +281,7 @@ export function InsightsScreen() {
   const mediaInfo = usePostMedia(automations, hasPosts);
 
   const loading = data === null && !error;
+  useHashSection(!loading);
   const refreshing = data !== null && shownKey !== key;
   const days = data?.timeseries.days ?? range;
   const sent = sumPoints(data?.timeseries.sentPerDay ?? []);
@@ -324,7 +333,7 @@ export function InsightsScreen() {
         className="insights-page-header home-enter"
         title="Insights"
         description="What your automations did, and where people drop off."
-        actions={<a className="button button-secondary" href={exportHref} download><Download size={16} aria-hidden /> Export CSV</a>}
+        actions={<ExportCsvButton href={exportHref} />}
       />
 
       <div className="ins-toolbar home-enter" style={enterStyle(45)}>
@@ -357,7 +366,7 @@ export function InsightsScreen() {
       {error && !refreshing ? (
         <section className="surface insights-error" role="alert">
           <h2>Insights didn’t load</h2>
-          <p>{error}. Check your connection and try again.</p>
+          <p>{error}</p>
           <button className="button button-secondary" type="button" onClick={() => void load(range, automationId)}><RefreshCw size={15} aria-hidden /> Try again</button>
         </section>
       ) : null}
@@ -371,7 +380,7 @@ export function InsightsScreen() {
                 Once your automations start replying, this page shows replies per day, how far people get from comment to link,
                 and which posts bring in the most comments.
               </p>
-              {automations.length > 0 ? (
+              {automations.length > 0 || automationsUnknown ? (
                 <Link className="button button-secondary" href="/automations">Check your automations</Link>
               ) : (
                 <CreateAutomationButton className="button button-primary"><Plus size={16} aria-hidden /> Create an automation</CreateAutomationButton>
@@ -439,6 +448,8 @@ export function InsightsScreen() {
                 >
                   <AutomationTable rows={rows} days={days} />
                 </SectionCard>
+              ) : automationsUnknown && !automationsLoading ? (
+                <LoadFailed onRetry={() => void reloadAutomations()}>Your automations didn’t load, so what each one sent is missing here.</LoadFailed>
               ) : null}
             </>
           )}

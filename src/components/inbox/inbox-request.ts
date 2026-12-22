@@ -32,7 +32,7 @@ export async function ask<Data>(url: string, { fallback, limitMs = 30_000, signa
     return {
       status: response.status,
       ...(payload.data ? { [response.ok ? "data" : "current"]: payload.data } : {}),
-      error: toReadableApiError(payload.error, fallback),
+      error: toReadableApiError(payload, fallback),
       ...(typeof payload.outcome === "string" ? { outcome: payload.outcome } : {}),
     };
   } catch {

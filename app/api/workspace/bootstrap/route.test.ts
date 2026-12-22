@@ -21,6 +21,12 @@ describe("workspace bootstrap plan", () => { beforeEach(() => { mocks.session.mo
     expect((await (await GET(request())).json()).data).toMatchObject({ email: "owner@acme.test", workspaceId: "w1", workspaces: [] });
   });
 
+  it("carries what the plan allows, so a screen can say no before any work is done", async () => {
+    mocks.entitlements.mockResolvedValue({ planKey: "partner", planName: "Partner", automationLimit: null, exportsEnabled: true });
+    const response = await GET(new Request("https://app.linkar.in/api/workspace/bootstrap"));
+    expect((await response.json()).data).toMatchObject({ plan: "partner", planName: "Partner", limits: { automationLimit: null, exportsEnabled: true } });
+  });
+
   // /help and Home both used to pay a request-time server render or an
   // /api/health probe for these two fields. They ride the shell payload now, so
   // they must actually be on it.

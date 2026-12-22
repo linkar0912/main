@@ -623,13 +623,13 @@ export function DashboardScreen({ initialAutomations, initialInsights, initialHa
   }, [loadConnections]);
 
   // Failures and plan use only feed "Needs you"; a failure to load either
-  // simply means no row, never a false alarm.
+  // simply means no row, never a false alarm, nor "Nothing needs you".
   useEffect(() => {
     if (!showsActivity) return;
     let active = true;
     fetchRecentFailures()
       .then((data) => { if (active) setFailures(data); })
-      .catch(() => { if (active) setFailures([]); });
+      .catch(() => undefined);
     fetchPlanUsage()
       .then((data) => { if (active) setUsage(data); })
       .catch(() => undefined);

@@ -2,20 +2,27 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, Copy, Download, History, Pencil, Trash2 } from "lucide-react";
-import { AutomationOverflowMenu, type OverflowMenuItem } from "./automation-overflow-menu";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ArrowLeft, Copy, History, Pencil, Trash2 } from "lucide-react";
+import { ActionNotice } from "./action-notice";
+import { AutomationOverflowMenu, deleteQuestion, type OverflowMenuItem } from "./automation-overflow-menu";
+import { SharedAutomationContext, forgetTurnedOn, wasJustTurnedOn, type SharedAutomation } from "./automation-record";
 import { AutomationVersionsModal } from "./automation-versions-modal";
+import { ErrorText } from "./error-text";
+import { ExportCsvButton } from "./export-csv-button";
 import { FacebookGlyph } from "./facebook-glyph";
 import { InstagramGlyph } from "./instagram-glyph";
 import { clearAutomationsCache, removeAutomationFromCache, syncAutomationInCache } from "./automation-list";
+import { useCanManage } from "./plan-notice";
 import { Presence } from "./ui/use-presence";
 import { RelativeTime } from "./ui/relative-time";
 import { StatusBadge, type StatusTone } from "./ui/status-badge";
 import { slidingThumbRef } from "./ui/use-sliding-thumb";
+import { mayLeave } from "./unsaved-changes";
 import type { AutomationRecord, AutomationStatus } from "@/src/lib/repository";
 import { isFacebookAutomation } from "@/src/lib/automation-attention";
-import { toReadableApiError } from "@/src/lib/api-error-message";
+import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
+import { timeLimit } from "@/src/lib/client/time-limit";
 
 export type AutomationDetailTab = "overview" | "activity" | "edit";
 
@@ -41,8 +48,8 @@ export function hasActivityLog(automation: Pick<AutomationRecord, "definition" |
  * One header for an automation, shared by its Overview, Activity and Edit
  * tabs (the [id] route layout): channel, name, status with its switch, Edit
  * and a "…" menu, then the view tabs. It stays mounted while the tabs swap,
- * and re-reads the automation on each switch so a rename or status change
- * made in Edit shows up here.
+ * holds the copy of the automation they all read (automation-record.ts) and
+ * re-reads it on each switch.
  */
 export function AutomationDetailFrame({ automationId, initialAutomation, basePath = "/automations", children }: {
   automationId: string;
@@ -56,13 +63,35 @@ export function AutomationDetailFrame({ automationId, initialAutomation, basePat
   const router = useRouter();
   const tab = detailTabFor(pathname);
   const [automation, setAutomation] = useState<AutomationRecord | null>(initialAutomation ?? null);
+  const [restored, setRestored] = useState<SharedAutomation["restored"]>(null);
+  const [turnedOn, setTurnedOn] = useState(() => wasJustTurnedOn(automationId));
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState("");
   const [historyOpen, setHistoryOpen] = useState(false);
+  const canManage = useCanManage();
   const [pendingTab, setPendingTab] = useState<{ tab: AutomationDetailTab; from: string } | null>(null);
   const skipFirstFetch = useRef(initialAutomation !== undefined);
   const shownTab = pendingTab && pendingTab.from === pathname ? pendingTab.tab : tab;
   const href = `${basePath}/${encodeURIComponent(automationId)}`;
+
+  useEffect(forgetTurnedOn, []);
+
+  const lookup = useRef<AbortController | null>(null);
+  const adopt = useCallback((next: AutomationRecord) => {
+    // A lookup still out was asked before this answer, so it may only be older.
+    lookup.current?.abort();
+    setAutomation(next);
+    syncAutomationInCache(next);
+  }, []);
+  const showTurnedOn = useCallback((next: AutomationRecord) => {
+    adopt(next);
+    setTurnedOn(true);
+    router.push(href);
+  }, [adopt, href, router]);
+  const shared = useMemo<SharedAutomation>(
+    () => ({ automation, adopt, restored, showTurnedOn }),
+    [automation, adopt, restored, showTurnedOn],
+  );
 
   useEffect(() => {
     if (skipFirstFetch.current) {
@@ -70,11 +99,12 @@ export function AutomationDetailFrame({ automationId, initialAutomation, basePat
       return;
     }
     const controller = new AbortController();
-    fetch(`/api/automations/${encodeURIComponent(automationId)}`, { signal: controller.signal })
+    lookup.current = controller;
+    fetch(`/api/automations/${encodeURIComponent(automationId)}`, { signal: timeLimit(controller.signal) })
       .then(async (response) => {
         if (!response.ok) return;
         const payload = (await response.json().catch(() => ({}))) as { data?: AutomationRecord };
-        if (payload.data) setAutomation(payload.data);
+        if (payload.data && !controller.signal.aborted) setAutomation(payload.data);
       })
       .catch(() => undefined);
     return () => controller.abort();
@@ -92,27 +122,28 @@ export function AutomationDetailFrame({ automationId, initialAutomation, basePat
       });
       const payload = (await response.json().catch(() => ({}))) as { data?: AutomationRecord; error?: string };
       // A refused activation (409) explains what to fix - surface it as-is.
-      if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload.error, "Could not update automation"));
-      setAutomation(payload.data);
-      syncAutomationInCache(payload.data);
+      if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload, "Could not update automation"));
+      adopt(payload.data);
       router.refresh();
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : "That didn’t work. Try again.");
+      setActionError(requestErrorMessage(error, "That didn’t work. Try again."));
     } finally {
       setBusy(false);
     }
   }
 
   async function duplicate() {
+    // The copy opens in the editor, in place of this one.
+    if (!mayLeave()) return;
     setActionError("");
     try {
       const response = await fetch(`/api/automations/${encodeURIComponent(automationId)}/duplicate`, { method: "POST" });
       const payload = (await response.json().catch(() => ({}))) as { data?: AutomationRecord; error?: string };
-      if (!response.ok || !payload.data) throw new Error(payload.error ?? "Could not duplicate this automation.");
+      if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload, "Could not duplicate this automation."));
       clearAutomationsCache();
       router.push(`${basePath}/${payload.data.id}/edit`);
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : "Could not duplicate this automation.");
+      setActionError(requestErrorMessage(error, "Could not duplicate this automation."));
     }
   }
 
@@ -127,7 +158,7 @@ export function AutomationDetailFrame({ automationId, initialAutomation, basePat
       removeAutomationFromCache(automationId);
       router.push(basePath);
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : "Could not delete this automation.");
+      setActionError(requestErrorMessage(error, "Could not delete this automation."));
     }
   }
 
@@ -145,15 +176,16 @@ export function AutomationDetailFrame({ automationId, initialAutomation, basePat
   const menuItems: OverflowMenuItem[] = [
     { key: "duplicate", label: "Duplicate", icon: <Copy size={16} aria-hidden />, onSelect: () => void duplicate() },
     { key: "history", label: "Version history", icon: <History size={16} aria-hidden />, onSelect: () => setHistoryOpen(true) },
-    {
+    // Deleting is for owners and admins; the server refuses everyone else.
+    ...(canManage ? [{
       key: "delete",
       label: "Delete",
       icon: <Trash2 size={16} aria-hidden />,
       danger: true,
       ariaLabel: `Delete ${name}`,
-      confirm: { label: "Confirm delete?", ariaLabel: `Confirm delete ${name}` },
+      confirm: deleteQuestion(name),
       onSelect: () => void remove(),
-    },
+    }] : []),
   ];
 
   return (
@@ -198,9 +230,7 @@ export function AutomationDetailFrame({ automationId, initialAutomation, basePat
               )
             ) : null}
             {tab === "activity" ? (
-              <a className="button button-secondary" href={`/api/insights/export?automationId=${encodeURIComponent(automationId)}`} download>
-                <Download size={15} aria-hidden /> Export CSV
-              </a>
+              <ExportCsvButton href={`/api/insights/export?automationId=${encodeURIComponent(automationId)}`} iconSize={15} />
             ) : null}
             {tab !== "edit" ? (
               <Link className="button button-primary" href={`${href}/edit`}><Pencil size={15} aria-hidden /> Edit</Link>
@@ -208,7 +238,7 @@ export function AutomationDetailFrame({ automationId, initialAutomation, basePat
             <AutomationOverflowMenu label={`More actions for ${name}`} items={menuItems} />
           </div>
         </div>
-        {actionError ? <p className="form-error auto-detail-error" role="alert">{actionError}</p> : null}
+        {actionError ? <p className="form-error auto-detail-error" role="alert"><ErrorText>{actionError}</ErrorText></p> : null}
         <nav ref={slidingThumbRef} className="page-tabs auto-view-tabs is-detail" aria-label="Automation views">
           {tabs.map((item) => (
             <Link
@@ -223,13 +253,22 @@ export function AutomationDetailFrame({ automationId, initialAutomation, basePat
           ))}
         </nav>
       </header>
-      <div className="auto-detail-body">{children}</div>
+      <div className="auto-detail-body">
+        <SharedAutomationContext.Provider value={shared}>{children}</SharedAutomationContext.Provider>
+      </div>
+      <Presence>{turnedOn ? (
+        <ActionNotice tone="success" message={`“${name}” is saved and turned on.`} onDismiss={() => setTurnedOn(false)} />
+      ) : null}</Presence>
       <Presence>{historyOpen ? (
         <AutomationVersionsModal
           automationId={automationId}
           onClose={() => setHistoryOpen(false)}
-          onRestored={() => {
+          onRestored={(next) => {
             clearAutomationsCache();
+            if (next) {
+              adopt(next);
+              setRestored((current) => ({ automation: next, count: (current?.count ?? 0) + 1 }));
+            }
             router.refresh();
           }}
         />

@@ -88,3 +88,25 @@ describe("theme contrast", () => {
     });
   }
 });
+
+describe("phone previews and demos", () => {
+  // Drawn as Instagram is, in both themes alike, so the page's own greys do not fit them.
+  const colour = (source: string, rule: RegExp) => {
+    const match = rule.exec(source);
+    expect(match, `${rule} not found`).toBeTruthy();
+    return match![1]!;
+  };
+
+  it("keeps the builder phone's helper text readable on its black screen", () => {
+    expect(contrast(colour(css, /\.ig-phone \.muted \{ color: (#[0-9a-f]{6});/), "#000000")).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(colour(css, /\.ig-dm-image \{[^}]* color: (#[0-9a-f]{6});/), "#262626")).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it("keeps “Add a comment…” readable in the home page demos", () => {
+    const story = readFileSync(new URL("../components/marketing/automation-story.module.css", import.meta.url), "utf8");
+    const zigzag = readFileSync(new URL("../components/marketing/seo/sections/overview/zigzag-visual.module.css", import.meta.url), "utf8");
+    expect(contrast(colour(story, /--ig-tertiary: (#[0-9a-f]{6});/), "#ffffff")).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(colour(zigzag, /\.composer \{[^}]* color: (#[0-9a-f]{6});/), "#ffffff")).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(colour(zigzag, /\.when \{[^}]* color: (#[0-9a-f]{6});/), "#ffffff")).toBeGreaterThanOrEqual(4.5);
+  });
+});

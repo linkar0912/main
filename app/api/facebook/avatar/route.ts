@@ -7,6 +7,14 @@ import { unsealSecret } from "@/src/lib/security/secrets";
 
 export const runtime = "nodejs";
 
+/**
+ * The browser keeps a picture's address for an hour, and the word that there
+ * is none for ten minutes. Without this, every commenter's picture asked
+ * Facebook again each time the Activity tab was opened.
+ */
+const KEEP_PICTURE = { "Cache-Control": "private, max-age=3600" };
+const KEEP_NONE = { "Cache-Control": "private, max-age=600" };
+
 export async function GET(request: Request) {
   const session = await getValidatedSession(request);
   if (!session) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
@@ -33,8 +41,8 @@ export async function GET(request: Request) {
       pageId: page.pageId,
       accessToken: unsealSecret(page.accessTokenEncrypted, env.facebookTokenEncryptionKey),
     }, profileId);
-    if (!pictureUrl) return new Response(null, { status: 404 });
-    return NextResponse.redirect(pictureUrl, { status: 307 });
+    if (!pictureUrl) return new Response(null, { status: 404, headers: KEEP_NONE });
+    return NextResponse.redirect(pictureUrl, { status: 307, headers: KEEP_PICTURE });
   } catch {
     return new Response(null, { status: 404 });
   }

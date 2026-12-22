@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Collapse } from "./collapse";
@@ -96,5 +97,20 @@ describe("Collapse", () => {
     expect(wrapper.textContent).toBe("Replies go out within a minute.");
     act(() => { vi.advanceTimersByTime(EXIT_MS); });
     expect(view.container.querySelector("#faq-1")).toBeNull();
+  });
+
+  it("unfolds what someone opens, not what is open when the page appears", () => {
+    stubMotionPreference(false);
+    const show = (open: boolean) => <Collapse open={open} id="group">{open && <p>Rows</p>}</Collapse>;
+    const group = () => view.container.querySelector("#group") as HTMLElement;
+    const view = render(show(true));
+    expect(group().hasAttribute("data-from-start")).toBe(true);
+    view.rerender(show(false));
+    act(() => { vi.advanceTimersByTime(EXIT_MS); });
+    view.rerender(show(true));
+    expect(group().hasAttribute("data-from-start")).toBe(false);
+
+    const css = readFileSync("app/globals.css", "utf8");
+    expect(css).toContain("@starting-style { .collapse:not([data-from-start]) {");
   });
 });

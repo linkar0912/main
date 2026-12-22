@@ -22,10 +22,14 @@ export function Collapse({ open, children, id, className = "" }: {
 }) {
   const [last, setLast] = useState<ReactNode>(children);
   if (open && children !== last) setLast(children);
+  // What is open from the start is there at its full height: unfolding it too
+  // made a page grow while Back was looking for its place on it.
+  const [fromStart, setFromStart] = useState(open);
+  if (fromStart && !open) setFromStart(false);
   const { mounted, state } = usePresence(open);
   if (!mounted) return null;
   return (
-    <div className={`collapse ${className}`.trim()} id={id} data-state={state} inert={state === "closing" || undefined}>
+    <div className={`collapse ${className}`.trim()} id={id} data-state={state} data-from-start={fromStart ? "" : undefined} inert={state === "closing" || undefined}>
       <div className="collapse-inner">{open ? children : last}</div>
     </div>
   );

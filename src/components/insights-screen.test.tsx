@@ -3,11 +3,11 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AutomationRecord } from "@/src/lib/repository";
 
-const automationState = vi.hoisted(() => ({ automations: [] as AutomationRecord[] }));
+const automationState = vi.hoisted(() => ({ automations: [] as AutomationRecord[], error: "", reload: vi.fn() }));
 
-vi.mock("next/navigation", () => ({ usePathname: () => "/insights" }));
+vi.mock("next/navigation", () => ({ usePathname: () => "/insights", useSearchParams: () => new URLSearchParams() }));
 vi.mock("./automation-list", () => ({
-  useAutomations: () => ({ automations: automationState.automations, loading: false, error: "", reload: () => undefined }),
+  useAutomations: () => ({ automations: automationState.automations, loading: false, error: automationState.error, reload: automationState.reload }),
 }));
 
 const { InsightsScreen } = await import("./insights-screen");
@@ -241,6 +241,27 @@ describe("InsightsScreen", () => {
     expect(await screen.findByText(/Insights are unavailable/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /try again/i }));
     expect(await screen.findByRole("img", { name: /last 14 days/ })).toBeTruthy();
+  });
+
+  it("says that the automations did not load, instead of leaving their results out", async () => {
+    automationState.automations = [];
+    automationState.error = "Could not load automations";
+    try {
+      stubFetch(() => new Response(JSON.stringify(payload())));
+      render(<InsightsScreen />);
+      expect((await screen.findByRole("alert")).textContent).toContain("Your automations didn’t load");
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      expect(automationState.reload).toHaveBeenCalledOnce();
+
+      // Nor is somebody without numbers told to make a first automation.
+      cleanup();
+      stubFetch(() => new Response(JSON.stringify({ journey: { commented: 0, openingSent: 0, optedIn: 0, followed: 0, linkSent: 0 } })));
+      render(<InsightsScreen />);
+      expect(await screen.findByRole("link", { name: "Check your automations" })).toBeTruthy();
+      expect(screen.queryByText("Create an automation")).toBeNull();
+    } finally {
+      automationState.error = "";
+    }
   });
 
   it("keeps tracked link management on the page", async () => {

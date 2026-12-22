@@ -1,4 +1,5 @@
 import { expect, test, type Owner } from "./fixtures";
+import { showPaidPlan } from "./plan";
 
 // Authenticated surfaces exercising the newer campaign tooling: the builder's
 // phone preview, the template picker, activity feed filtering, and avatars.
@@ -101,6 +102,7 @@ test("template picker tiles show example flows and search narrows them", async (
 test("campaign activity filters by status chips and offers retries", async ({ owner }) => {
   const { page } = owner;
   const automationId = await createCampaign(owner, "Launch campaign");
+  await showPaidPlan(page);
   const retries: unknown[] = [];
   await page.route(`**/api/automations/${automationId}/activity/retry`, (route) => {
     retries.push(route.request().postDataJSON());

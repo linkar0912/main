@@ -53,12 +53,15 @@ export async function GET(request: Request) {
         }
     }
 
+    const { planKey: plan, planName, ...limits } = entitlements;
     return NextResponse.json({
         data: {
             email: session.email,
             role: role ?? "MEMBER",
-            plan: entitlements.planKey,
-            planName: entitlements.planName,
+            plan,
+            planName,
+            // What the plan allows, so a screen can say no before any work is done.
+            limits,
             igAvatarUrl,
             platformOwner: env.platformOwnerUserIds.includes(session.userId.toLowerCase()),
             // Read at request time (never baked into the image build) so the

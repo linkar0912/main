@@ -24,6 +24,7 @@ import { FacebookGlyph } from "./facebook-glyph";
 import { useFocusTrap } from "./use-focus-trap";
 import { InstagramGlyph } from "./instagram-glyph";
 import { navigateFromLayer, useBackToClose, useNarrowScreen } from "@/src/lib/client/back-to-close";
+import { mayOpen } from "./unsaved-changes";
 import { basicAutomationTemplates, getCompatibleTemplates, triggerLabel, type PremadeTemplate, type TemplateTriggerType } from "@/src/lib/automation/templates";
 import type { Goal } from "@/src/lib/onboarding/answers";
 import { CAMPAIGN_START, FOLLOW_GATE_ID, rankTemplates } from "@/src/lib/onboarding/recommendations";
@@ -179,7 +180,7 @@ export function TemplatePickerModal({ onClose, goals = [] }: {
 
   function go(href: string) {
     onClose();
-    navigateFromLayer(router, href);
+    if (mayOpen(href)) navigateFromLayer(router, href);
   }
 
   function chooseProvider(next: Provider) {

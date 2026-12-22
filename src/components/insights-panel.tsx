@@ -1,9 +1,11 @@
 "use client";
 
-import { Download } from "lucide-react";
 import { useEffect, useState } from "react";
+import { ExportCsvButton } from "./export-csv-button";
 import { SectionCard } from "./page-header";
 import { InlineContentSkeleton } from "./skeleton";
+import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
+import { timeLimit } from "@/src/lib/client/time-limit";
 
 type InsightsPayload = {
   /** Workspace-wide: messages sent this month against the plan's allowance (null = unlimited). */
@@ -17,14 +19,14 @@ export function InsightsPanel({ automationId, showExport = true }: { automationI
 
   useEffect(() => {
     let active = true;
-    fetch(`/api/insights${query}${query ? "&" : "?"}include=usage`)
+    fetch(`/api/insights${query}${query ? "&" : "?"}include=usage`, { signal: timeLimit() })
       .then(async (response) => {
         const payload = (await response.json().catch(() => ({}))) as InsightsPayload & { error?: string };
-        if (!response.ok) throw new Error(payload.error ?? "Could not load insights");
+        if (!response.ok) throw new Error(toReadableApiError(payload.error, "Could not load insights"));
         if (active) setInsights(payload);
       })
       .catch((caught: unknown) => {
-        if (active) setError(caught instanceof Error ? caught.message : "Could not load insights");
+        if (active) setError(requestErrorMessage(caught, "Could not load insights"));
       });
     return () => {
       active = false;
@@ -69,9 +71,7 @@ export function InsightsPanel({ automationId, showExport = true }: { automationI
 
       {showExport && (
         <SectionCard className="side-panel" title="Export" description="Every matched comment, delivery and click for this campaign." aria-label="Campaign export">
-          <a className="button button-secondary button-small" href={`/api/insights/export${query}`} download>
-            <Download size={14} /> Export CSV
-          </a>
+          <ExportCsvButton className="button button-secondary button-small" href={`/api/insights/export${query}`} iconSize={14} />
         </SectionCard>
       )}
 
@@ -93,7 +93,7 @@ function AbTestReport({ automationId }: { automationId: string }) {
 
   useEffect(() => {
     let active = true;
-    fetch(`/api/insights/ab-tests?automationId=${encodeURIComponent(automationId)}`)
+    fetch(`/api/insights/ab-tests?automationId=${encodeURIComponent(automationId)}`, { signal: timeLimit() })
       .then(async (response) => {
         const payload = (await response.json().catch(() => ({}))) as { data?: VariantRow[]; delivery?: VariantRow[] };
         if (!response.ok) throw new Error("Could not load A/B results");

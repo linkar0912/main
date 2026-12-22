@@ -2,10 +2,15 @@
 
 import { Collapse } from "@/src/components/ui/collapse";
 import { Check, Copy, Link as LinkIcon, Plus, RefreshCw, Trash2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { Suspense, useCallback, useEffect, useState } from "react";
 import { InlineConfirm } from "./inline-confirm";
+import { ErrorText } from "./error-text";
+import { PlanNotice, useCanManage, usePlanRefusal } from "./plan-notice";
 import { InlineContentSkeleton } from "./skeleton";
 import { LocalRelativeTime, relativeTimeLabel } from "./workspace-primitives";
+import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
+import { timeLimit } from "@/src/lib/client/time-limit";
 
 type Link = {
   id: string;
@@ -73,9 +78,9 @@ const PAGE_SIZE = 50;
 type LinksPage = { data?: Link[]; total?: number; deletedCount?: number; error?: string };
 
 async function fetchLinks(query: string): Promise<LinksPage & { data: Link[] }> {
-  const response = await fetch(`/api/links?limit=${PAGE_SIZE}${query}`);
+  const response = await fetch(`/api/links?limit=${PAGE_SIZE}${query}`, { signal: timeLimit() });
   const payload = (await response.json().catch(() => ({}))) as LinksPage;
-  if (!response.ok || !payload.data) throw new Error(payload.error ?? "Could not load tracked links");
+  if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload.error, "Could not load tracked links"));
   return { ...payload, data: payload.data };
 }
 
@@ -111,7 +116,24 @@ const EMPTY_FORM = {
   notes: "",
 };
 
+/** "New tracked link" in search and the + menu (?new=link) opens the page with the form ready. */
+function OpenNewLink({ onOpen }: { onOpen: () => void }) {
+  const wanted = useSearchParams()?.get("new") === "link";
+  useEffect(() => {
+    if (!wanted) return;
+    onOpen();
+    // Gone from the address, so choosing it again opens the form again. Next
+    // follows the change because the state is not its own.
+    const url = new URL(window.location.href);
+    url.searchParams.delete("new");
+    window.history.replaceState(null, "", url);
+  }, [wanted, onOpen]);
+  return null;
+}
+
 export function TrackedLinksPanel() {
+  const canManage = useCanManage();
+  const refusal = usePlanRefusal("tracked_links");
   const [links, setLinks] = useState<Link[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -132,6 +154,10 @@ export function TrackedLinksPanel() {
   /** Loaded when they are asked for; null while they are hidden. */
   const [deletedLinks, setDeletedLinks] = useState<Link[] | null>(null);
   const [loadingMore, setLoadingMore] = useState<"" | "links" | "deleted">("");
+  const openForm = useCallback(() => {
+    setShowForm(true);
+    window.requestAnimationFrame(() => document.querySelector<HTMLInputElement>(".tracked-link-form input")?.focus({ preventScroll: true }));
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -149,7 +175,7 @@ export function TrackedLinksPanel() {
         setTotal(page.total ?? page.data.length);
         setDeletedCount(page.deletedCount ?? 0);
       } catch (caught: unknown) {
-        if (!cancelled) setLoadError(caught instanceof Error ? caught.message : "Could not load tracked links");
+        if (!cancelled) setLoadError(requestErrorMessage(caught, "Could not load tracked links"));
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -175,7 +201,7 @@ export function TrackedLinksPanel() {
       setLinks((current) => addPage(current, page.data));
       setTotal(page.total ?? 0);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not load tracked links");
+      setError(requestErrorMessage(caught, "Could not load tracked links"));
     } finally {
       setLoadingMore("");
     }
@@ -189,7 +215,7 @@ export function TrackedLinksPanel() {
       setDeletedLinks(addPage(shown, page.data));
       setDeletedCount(page.total ?? page.data.length);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not load tracked links");
+      setError(requestErrorMessage(caught, "Could not load tracked links"));
     } finally {
       setLoadingMore("");
     }
@@ -228,7 +254,7 @@ export function TrackedLinksPanel() {
         setFieldErrors({ slug: payload.error ?? "That short link is already taken. Choose another name." });
         return;
       }
-      if (!response.ok || !payload.data) throw new Error(payload.error ?? "Could not create the link");
+      if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload, "Could not create the link"));
       const created = payload.data;
       setLinks((current) => [created, ...current]);
       setTotal((count) => count + 1);
@@ -241,7 +267,7 @@ export function TrackedLinksPanel() {
       setFieldErrors({});
       setShowForm(false);
     } catch (caught) {
-      setFormError(caught instanceof Error ? caught.message : "Could not create the link");
+      setFormError(requestErrorMessage(caught, "Could not create the link"));
     } finally {
       setSaving(false);
     }
@@ -252,11 +278,11 @@ export function TrackedLinksPanel() {
     try {
       const response = await fetch(`/api/links/${encodeURIComponent(slug)}/stats`);
       const payload = (await response.json().catch(() => ({}))) as { data?: Stats; error?: string };
-      if (!response.ok || !payload.data) throw new Error(payload.error ?? "Could not load stats");
+      if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload.error, "Could not load stats"));
       setStats((current) => ({ ...current, [slug]: payload.data! }));
       setStatsFor(slug);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not load stats");
+      setError(requestErrorMessage(caught, "Could not load stats"));
     }
   }
 
@@ -269,7 +295,7 @@ export function TrackedLinksPanel() {
       const response = await fetch(`/api/links/${encodeURIComponent(slug)}`, { method: "DELETE" });
       if (!response.ok) {
         const payload = (await response.json().catch(() => ({}))) as { error?: string };
-        throw new Error(payload.error ?? "Could not delete the link");
+        throw new Error(toReadableApiError(payload, "Could not delete the link"));
       }
       setLinks((current) => current.filter((link) => link.id !== id));
       setTotal((count) => Math.max(0, count - 1));
@@ -277,7 +303,7 @@ export function TrackedLinksPanel() {
       setDeletedLinks(null);
       setConfirmDeleteId("");
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not delete the link");
+      setError(requestErrorMessage(caught, "Could not delete the link"));
     } finally {
       setDeletingId("");
     }
@@ -285,23 +311,25 @@ export function TrackedLinksPanel() {
 
   return (
     <div className="tracked-links-stack">
+      <Suspense fallback={null}><OpenNewLink onOpen={openForm} /></Suspense>
       <div className="surface-head">
         <div className="surface-head-copy">
           <h2 id="tracked-links-heading">Tracked links</h2>
           <p>Short links that count clicks and tag where visitors came from.</p>
         </div>
-        <button
+        {refusal ? null : <button
           type="button"
           className="button button-secondary button-small"
           onClick={() => { setShowForm((value) => !value); setFieldErrors({}); setFormError(""); }}
           aria-expanded={showForm}
         >
           {showForm ? "Cancel" : (<><Plus size={14} aria-hidden /> New link</>)}
-        </button>
+        </button>}
       </div>
       <div className="surface-body">
-      {error && <p className="form-error" role="alert">{error}</p>}
-      <Collapse open={showForm}>{showForm && (
+      {error && <p className="form-error" role="alert"><ErrorText>{error}</ErrorText></p>}
+      {refusal ? <PlanNotice refusal={refusal} /> : null}
+      <Collapse open={showForm && !refusal}>{showForm && !refusal && (
         <form className="tracked-link-form" onSubmit={createLink} noValidate>
           <div className="field-grid">
             <div className="field">
@@ -410,12 +438,12 @@ export function TrackedLinksPanel() {
         <InlineContentSkeleton label="Loading tracked links" rows={3} />
       ) : loadError ? (
         <div className="panel-state" role="alert">
-          <p>Tracked links didn’t load: {loadError}</p>
+          <p>{loadError}</p>
           <button className="button button-secondary button-small" type="button" onClick={() => setReloadKey((key) => key + 1)}>
             <RefreshCw size={15} aria-hidden /> Try again
           </button>
         </div>
-      ) : links.length === 0 ? (
+      ) : links.length === 0 ? refusal ? null : (
         <p className="all-clear is-neutral">
           <LinkIcon size={15} aria-hidden /> No tracked links yet. Create one to count clicks from your DMs.
         </p>
@@ -455,7 +483,7 @@ export function TrackedLinksPanel() {
                   >
                     {statsFor === link.slug ? "Refresh stats" : "View stats"}
                   </button>
-                  <button
+                  {canManage ? <button
                     className="button button-ghost button-small tracked-link-delete"
                     type="button"
                     onClick={() => setConfirmDeleteId(link.id)}
@@ -463,7 +491,7 @@ export function TrackedLinksPanel() {
                     aria-expanded={confirmDeleteId === link.id}
                   >
                     <Trash2 size={14} aria-hidden /> Delete
-                  </button>
+                  </button> : null}
                 </div>
                 {confirmDeleteId === link.id ? (
                   <InlineConfirm

@@ -172,8 +172,8 @@
 .caption { flex: 0 0 auto; margin: 0; padding: 4px 14px 0; font-size: .875rem; font-weight: 500; line-height: 1.45; text-wrap: pretty; }
 .caption strong { font-weight: 700; }
 /* The feed's comment field and the post's age under the caption: where the comment lands. */
-.composer { display: flex; flex: 0 0 auto; align-items: center; gap: 9px; margin: 0; padding: 12px 14px 0; color: #8e8f97; font-size: .8125rem; font-weight: 500; line-height: 1.2; }
-.when { flex: 0 0 auto; margin: 0; padding: 10px 14px 0; color: #8e8f97; font-size: .6875rem; font-weight: 500; line-height: 1.2; }
+.composer { display: flex; flex: 0 0 auto; align-items: center; gap: 9px; margin: 0; padding: 12px 14px 0; color: #6e6f77; font-size: .8125rem; font-weight: 500; line-height: 1.2; }
+.when { flex: 0 0 auto; margin: 0; padding: 10px 14px 0; color: #6e6f77; font-size: .6875rem; font-weight: 500; line-height: 1.2; }
 /* A full-size square has room for a taller graphic, so the post fills the panel down to the request. */
 @container zigzag-scene (min-width: 480px) {
   .card[data-kind="post"][data-frame="card"] .art { block-size: 44cqi; }
@@ -208,7 +208,7 @@
   inline-size: max-content;
   max-inline-size: 140px;
   padding: 6px 10px;
-  color: #8e8f97;
+  color: #6e6f77;
   background: #ffffff;
   border-radius: 14px;
   box-shadow: 0 4px 14px rgb(16 17 22 / 14%), inset 0 0 0 1px rgb(16 17 22 / 6%);

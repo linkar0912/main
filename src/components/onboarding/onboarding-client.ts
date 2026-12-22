@@ -1,3 +1,5 @@
+import { toReadableApiError } from "@/src/lib/api-error-message";
+import { timeLimit } from "@/src/lib/client/time-limit";
 import type { OnboardingPlan } from "@/src/lib/onboarding/build-plan";
 import type { OnboardingAction, OnboardingView } from "@/src/lib/onboarding/view";
 
@@ -63,7 +65,7 @@ function selectFacebookPageMessage(status: number, error: string | undefined, co
 
 async function readJson<T>(response: Response, fallback: string): Promise<T> {
   const payload = (await response.json().catch(() => ({}))) as { data?: T; error?: string };
-  if (!response.ok || payload.data === undefined) throw new Error(payload.error ?? fallback);
+  if (!response.ok || payload.data === undefined) throw new Error(toReadableApiError(payload, fallback));
   return payload.data;
 }
 
@@ -78,10 +80,10 @@ export function createOnboardingClient(navigate: (href: string) => void): Onboar
       return readJson<OnboardingView>(response, "Could not save your answers");
     },
     async loadPlan() {
-      return readJson<OnboardingPlan>(await fetch("/api/onboarding/plan"), "Could not build your plan");
+      return readJson<OnboardingPlan>(await fetch("/api/onboarding/plan", { signal: timeLimit() }), "Could not build your plan");
     },
     async listFacebookPages() {
-      return readJson<FacebookPageChoice[]>(await fetch("/api/facebook/oauth/pages"), "Could not load your Facebook Pages");
+      return readJson<FacebookPageChoice[]>(await fetch("/api/facebook/oauth/pages", { signal: timeLimit() }), "Could not load your Facebook Pages");
     },
     async selectFacebookPage(pageId) {
       const response = await fetch("/api/facebook/oauth/select", {

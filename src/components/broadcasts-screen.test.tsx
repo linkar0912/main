@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BroadcastPreview } from "@/src/lib/automation/broadcast-start";
 import { BroadcastsScreen } from "./broadcasts-screen";
@@ -49,7 +49,7 @@ describe("BroadcastsScreen", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Cancel Weekend offer" }));
     expect(fetchMock).not.toHaveBeenCalledWith("/api/broadcasts/broadcast_1", expect.anything());
-    fireEvent.click(screen.getByRole("button", { name: "Confirm cancelling Weekend offer" }));
+    fireEvent.click(within(screen.getByRole("group", { name: "Confirm cancelling Weekend offer" })).getByRole("button", { name: "Cancel broadcast" }));
 
     await waitFor(() => expect(screen.getByText("Cancelled")).toBeTruthy());
     expect(fetchMock).toHaveBeenCalledWith("/api/broadcasts/broadcast_1", expect.objectContaining({

@@ -97,7 +97,7 @@ describe("PATCH /api/automations/[id] activation", () => {
     await expect(repository.getAutomation("workspace_a", automation.id)).resolves.toMatchObject({ name: "Protected" });
   });
 
-  it("timestamps and unbinds a non-active next-media automation when it becomes active", async () => {
+  it("timestamps a next-media automation when it is switched on again, and keeps the post it is attached to", async () => {
     // Activation requires a CONNECTED pin.
     await repository.upsertConnection({
       workspaceId: "workspace_a", igUserId: "ig_1", username: "creator", accessTokenEncrypted: "sealed", status: "CONNECTED",
@@ -107,7 +107,7 @@ describe("PATCH /api/automations/[id] activation", () => {
     });
     await repository.updateAutomation("workspace_a", automation.id, {
       activatedAt: "2026-08-21T09:00:00.000Z",
-      boundMediaId: "media_stale",
+      boundMediaId: "media_won",
     });
 
     const response = await activate(automation.id);
@@ -116,7 +116,7 @@ describe("PATCH /api/automations/[id] activation", () => {
     expect(response.status).toBe(200);
     expect(body.data.status).toBe("ACTIVE");
     expect(body.data.activatedAt).not.toBe("2026-08-21T09:00:00.000Z");
-    expect(body.data.boundMediaId).toBeUndefined();
+    expect(body.data.boundMediaId).toBe("media_won");
   });
 
   it("preserves the activation timestamp and bound media on repeated active PATCH", async () => {
@@ -138,12 +138,12 @@ describe("PATCH /api/automations/[id] activation", () => {
     });
   });
 
-  it("re-arms next_media binding when editing the definition of an already-ACTIVE campaign", async () => {
+  it("keeps the next_media binding and its start when editing an already-ACTIVE campaign", async () => {
     const automation = await repository.createAutomation("workspace_a", { name: "Next Reel", definition: campaignDefinition });
     await repository.updateAutomation("workspace_a", automation.id, {
       status: "ACTIVE",
       activatedAt: "2026-08-21T09:00:00.000Z",
-      boundMediaId: "media_stale",
+      boundMediaId: "media_won",
     });
 
     const editedDefinition = {
@@ -155,8 +155,8 @@ describe("PATCH /api/automations/[id] activation", () => {
 
     expect(response.status).toBe(200);
     expect(body.data.status).toBe("ACTIVE");
-    expect(body.data.boundMediaId).toBeUndefined();
-    expect(body.data.activatedAt).not.toBe("2026-08-21T09:00:00.000Z");
+    expect(body.data.boundMediaId).toBe("media_won");
+    expect(body.data.activatedAt).toBe("2026-08-21T09:00:00.000Z");
   });
 
   it("re-arms next_media binding when switching an ACTIVE campaign's trigger source back to next_media", async () => {

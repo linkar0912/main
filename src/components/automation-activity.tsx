@@ -16,11 +16,14 @@ import {
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { CampaignPerformanceSkeleton } from "./skeleton";
 import { SectionCard } from "./page-header";
+import { useCanManage, usePlanRefusal } from "./plan-notice";
 import { StatusBadge, type StatusTone } from "./ui/status-badge";
 import { AutomationFunnel } from "./automation-funnel";
 import { PerformanceFigure } from "./performance-figures";
+import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
 import { funnelSteps } from "@/src/lib/automation-analytics";
 import type { ParticipantState } from "@/src/lib/repository";
+import { timeLimit } from "@/src/lib/client/time-limit";
 import { formatDateTime, formatRelativeTime } from "@/src/lib/format-date";
 import {
   FOLLOWED_STATES,
@@ -491,6 +494,8 @@ export function AutomationActivity({ automationId, aside }: { automationId: stri
   const [feedFilter, setFeedFilter] = useState<FeedFilter>("all");
   const [query, setQuery] = useState("");
   const [visibleCount, setVisibleCount] = useState(25);
+  const exportRefusal = usePlanRefusal("exports");
+  const mayExport = useCanManage() && !exportRefusal;
 
   async function retryParticipant(participantId: string) {
     setRetryingId(participantId);
@@ -503,12 +508,12 @@ export function AutomationActivity({ automationId, aside }: { automationId: stri
         body: JSON.stringify({ participantId }),
       });
       const payload = (await response.json().catch(() => ({}))) as { error?: string };
-      if (!response.ok) throw new Error(payload.error ?? "Could not retry the delivery");
+      if (!response.ok) throw new Error(toReadableApiError(payload, "Could not retry the delivery"));
       setReloadKey((key) => key + 1);
       const { data } = payload as { data?: { outcome: string; message: string } };
       if (data) setRetryOutcome({ participantId, message: data.message, failed: data.outcome === "failed" || data.outcome === "refused" });
     } catch (caught: unknown) {
-      setError(caught instanceof Error ? caught.message : "Could not retry the delivery");
+      setError(requestErrorMessage(caught, "Could not retry the delivery"));
     } finally {
       setRetryingId("");
     }
@@ -517,7 +522,7 @@ export function AutomationActivity({ automationId, aside }: { automationId: stri
   useEffect(() => {
     let active = true;
     const controller = new AbortController();
-    fetch(`/api/automations/${automationId}/activity`, { signal: controller.signal })
+    fetch(`/api/automations/${automationId}/activity`, { signal: timeLimit(controller.signal) })
       .then(async (response) => {
         const payload = (await response.json().catch(() => ({}))) as {
           data?: ParticipantActivitySummary[] | FacebookPageActivitySummary[];
@@ -526,7 +531,7 @@ export function AutomationActivity({ automationId, aside }: { automationId: stri
           needsProfileEnrichment?: boolean;
           error?: string;
         };
-        if (!response.ok || !payload.data) throw new Error(payload.error ?? "Could not load activity");
+        if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload.error, "Could not load activity"));
         if (active) {
           if (payload.channel?.provider === "FACEBOOK") {
             setFacebookActivity(payload.data as FacebookPageActivitySummary[]);
@@ -540,7 +545,7 @@ export function AutomationActivity({ automationId, aside }: { automationId: stri
           setError("");
         }
         if (active && payload.needsProfileEnrichment) {
-          void fetch(`/api/automations/${automationId}/activity?enrich=1`, { signal: controller.signal })
+          void fetch(`/api/automations/${automationId}/activity?enrich=1`, { signal: timeLimit(controller.signal) })
             .then(async (response) => response.ok ? response.json() as Promise<{ data?: ParticipantActivitySummary[] }> : null)
             .then((enriched) => {
               if (!active || !enriched?.data) return;
@@ -554,7 +559,7 @@ export function AutomationActivity({ automationId, aside }: { automationId: stri
         }
       })
       .catch((caught: unknown) => {
-        if (active) setError(caught instanceof Error ? caught.message : "Could not load activity");
+        if (active) setError(requestErrorMessage(caught, "Could not load activity"));
       })
       .finally(() => {
         if (active) setRefreshing(false);
@@ -609,7 +614,7 @@ export function AutomationActivity({ automationId, aside }: { automationId: stri
     return (
       <div className="empty-state" role="alert">
         <h3>Activity didn’t load</h3>
-        <p>{error}. Check your connection and try again.</p>
+        <p>{error}</p>
         <button className="button button-secondary button-small" type="button" onClick={() => { setError(""); setReloadKey((key) => key + 1); }}>
           <RefreshCw size={15} aria-hidden /> Try again
         </button>
@@ -653,7 +658,7 @@ export function AutomationActivity({ automationId, aside }: { automationId: stri
         className="campaign-participants"
         title="Participants"
         description={truncated
-          ? `Latest ${participants.length.toLocaleString()} of ${summary.comments.toLocaleString()} comments. Export CSV for the full history.`
+          ? `Latest ${participants.length.toLocaleString()} of ${summary.comments.toLocaleString()} comments.${mayExport ? " Export CSV for the full history." : ""}`
           : "Everyone who matched this campaign, newest first."}
         action={(
           <button
