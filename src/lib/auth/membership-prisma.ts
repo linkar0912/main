@@ -205,5 +205,32 @@ export function prismaMembershipStore(client: PrismaClient): WorkspaceMembership
         return true;
       });
     },
+
+    async closeWorkspace({ workspaceId, ownerUserId, at, deleteAt }) {
+      return client.$transaction(async (transaction) => {
+        if (await lockWorkspace(transaction, workspaceId) !== "ACTIVE") return false;
+        const closed = await transaction.workspace.updateMany({
+          where: { id: workspaceId, deletionScheduledAt: null, members: { some: { userId: ownerUserId, role: "OWNER" } } },
+          data: { status: "DELETION_PENDING", closedAt: new Date(at), closedByUserId: ownerUserId, deletionScheduledAt: new Date(deleteAt), version: { increment: 1 } },
+        });
+        return closed.count === 1;
+      });
+    },
+
+    async reopenWorkspace({ workspaceId, ownerUserId, at }) {
+      return client.$transaction(async (transaction) => {
+        if (await lockWorkspace(transaction, workspaceId) !== "DELETION_PENDING") return false;
+        // Linkar's own team can begin the deletion before the day has come.
+        const begun = await transaction.adminDeletionJob.count({
+          where: { targetKind: "WORKSPACE", targetId: workspaceId, state: { in: ["QUEUED", "RUNNING", "CANCELLING"] } },
+        });
+        if (begun) return false;
+        const reopened = await transaction.workspace.updateMany({
+          where: { id: workspaceId, closedAt: { not: null }, deletionScheduledAt: { gt: new Date(at) }, members: { some: { userId: ownerUserId, role: "OWNER" } } },
+          data: { status: "ACTIVE", closedAt: null, closedByUserId: null, deletionScheduledAt: null, version: { increment: 1 } },
+        });
+        return reopened.count === 1;
+      });
+    },
   };
 }

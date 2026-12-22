@@ -30,6 +30,7 @@ export function memoryMembershipStore({ members, workspaces, connections }: Tabl
       .sort((a, b) => a.connectedAt.localeCompare(b.connectedAt) || a.id.localeCompare(b.id))[0]?.username,
     ownerEmail: inWorkspace(workspaceId).find((member) => member.role === "OWNER")?.email,
   });
+  const isOwner = (workspaceId: string, userId: string) => inWorkspace(workspaceId).some((member) => member.userId === userId && member.role === "OWNER");
   const byWorkspaceId = (a: MemberRecord, b: MemberRecord) => a.workspaceId.localeCompare(b.workspaceId) || a.id.localeCompare(b.id);
   const keyOf = (member: MemberRecord) => `${member.workspaceId}:${member.email}`;
 
@@ -90,6 +91,21 @@ export function memoryMembershipStore({ members, workspaces, connections }: Tabl
       if (!next || !owner) return false;
       members.set(keyOf(owner), { ...owner, role: "ADMIN" });
       members.set(keyOf(next), { ...next, role: "OWNER" });
+      return true;
+    },
+
+    async closeWorkspace({ workspaceId, ownerUserId, at, deleteAt }) {
+      const workspace = workspaces.get(workspaceId);
+      if (workspace?.status !== "ACTIVE" || !isOwner(workspaceId, ownerUserId)) return false;
+      workspaces.set(workspaceId, { name: workspace.name, status: "DELETION_PENDING", closedAt: at, closedByUserId: ownerUserId, deletionScheduledAt: deleteAt });
+      return true;
+    },
+
+    async reopenWorkspace({ workspaceId, ownerUserId, at }) {
+      const workspace = workspaces.get(workspaceId);
+      if (workspace?.status !== "DELETION_PENDING" || !workspace.closedAt || !isOwner(workspaceId, ownerUserId)) return false;
+      if (!workspace.deletionScheduledAt || workspace.deletionScheduledAt <= at) return false;
+      workspaces.set(workspaceId, { name: workspace.name, status: "ACTIVE" });
       return true;
     },
   };

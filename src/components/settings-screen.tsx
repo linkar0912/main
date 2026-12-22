@@ -105,7 +105,7 @@ const SECTION_HINTS: Record<(typeof SETTINGS_SECTIONS)[number], string> = {
   connections: "Instagram accounts and Facebook Pages",
   delivery: "Quiet hours and safeguards",
   team: "Members and invitations",
-  general: "Workspace name, and leaving it",
+  general: "Workspace name, leaving and closing",
   billing: "Plan, usage and invite codes",
   policies: "Support, terms and privacy",
   security: "Password and sign-in",

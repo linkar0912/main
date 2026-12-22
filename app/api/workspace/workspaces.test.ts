@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createMemoryRepository } from "@/src/lib/memory-repository";
 import { hashToken } from "@/src/lib/auth/tokens";
 
-/** The three things a signed-in person can do on the workspaces page: open one, join one, start one. */
+/** What a signed-in person can do on the workspaces page: open one, join one, start one, reopen one they closed. */
 const mocks = vi.hoisted(() => ({ check: vi.fn(), seats: null as number | null }));
 let repository = createMemoryRepository();
 
@@ -23,6 +23,7 @@ vi.mock("@/src/lib/logger", () => ({ logger: { error: vi.fn(), warn: vi.fn(), in
 const { POST: accept } = await import("@/app/api/team/invitations/accept/route");
 const { POST: choose } = await import("./choice/route");
 const { POST: start } = await import("./start/route");
+const { POST: reopen } = await import("./reopen/route");
 
 const signedInAs = (userId: string, email: string, denied?: string) => mocks.check.mockResolvedValue({
   person: { userId, email, issuedAt: null, signedInAt: null },
@@ -124,6 +125,7 @@ describe("opening another workspace", () => {
     expect((await choose(post({ workspaceId: "ws_team" }, { "sec-fetch-site": "cross-site", origin: "https://evil.example" }))).status).toBe(403);
     expect((await accept(post({ invite: "raw-token" }, { "sec-fetch-site": "cross-site", origin: "https://evil.example" }))).status).toBe(403);
     expect((await start(post({}, { "sec-fetch-site": "cross-site", origin: "https://evil.example" }))).status).toBe(403);
+    expect((await reopen(post({ workspaceId: "ws_own" }, { "sec-fetch-site": "cross-site", origin: "https://evil.example" }))).status).toBe(403);
   });
 });
 
@@ -147,5 +149,38 @@ describe("starting a workspace", () => {
     signedInAs("user-busy", "busy@example.com", "no-workspace");
     for (let attempt = 0; attempt < 5; attempt += 1) expect(location(await start(post()))).toBe("/dashboard");
     expect(location(await start(post()))).toBe("/workspaces?error=locked");
+  });
+});
+
+describe("reopening a workspace", () => {
+  const closeFor = (days: number) => repository.closeWorkspace({
+    workspaceId: "ws_own", ownerUserId: "user-sam", at: new Date().toISOString(), deleteAt: new Date(Date.now() + days * 86_400_000).toISOString(),
+  });
+  beforeEach(async () => {
+    await repository.ensureWorkspace("ws_own", "sam@example.com", "user-sam");
+    await repository.addMember("ws_own", "founder@example.com", "ADMIN", "user-founder");
+    signedInAs("user-sam", "sam@example.com", "workspace-closing");
+  });
+
+  it("opens it for its owner, at the page where the accounts are connected again", async () => {
+    await closeFor(7);
+    const response = await reopen(post({ workspaceId: "ws_own" }));
+    expect([response.status, location(response), chosen(response)]).toEqual([303, "/settings", "ws_own"]);
+    expect(await repository.getWorkspaceStatus("ws_own")).toBe("ACTIVE");
+  });
+
+  it("opens nothing for anybody else, nor once its day has come", async () => {
+    await closeFor(7);
+    signedInAs("user-founder", "founder@example.com");
+    expect(location(await reopen(post({ workspaceId: "ws_own" })))).toBe("/workspaces?error=not-reopened");
+    signedInAs("user-sam", "sam@example.com", "person-suspended");
+    expect(location(await reopen(post({ workspaceId: "ws_own" })))).toBe("/workspaces");
+    expect(await repository.getWorkspaceStatus("ws_own")).toBe("DELETION_PENDING");
+
+    signedInAs("user-sam", "sam@example.com", "workspace-closing");
+    await repository.reopenWorkspace({ workspaceId: "ws_own", ownerUserId: "user-sam", at: new Date().toISOString() });
+    await closeFor(-1);
+    const late = await reopen(post({ workspaceId: "ws_own" }));
+    expect([location(late), chosen(late)]).toEqual(["/workspaces?error=not-reopened", undefined]);
   });
 });

@@ -190,6 +190,55 @@ describe.each(stores)("workspace membership %s", (_name, createStore) => {
     });
   });
 
+  describe("closing a workspace", () => {
+    const inAWeek = () => new Date(Date.now() + 7 * 24 * HOUR).toISOString();
+    const close = (deleteAt = inAWeek(), ownerUserId = owner) => store.closeWorkspace({ workspaceId: ws, ownerUserId, at: new Date().toISOString(), deleteAt });
+    const reopen = (ownerUserId = owner) => store.reopenWorkspace({ workspaceId: ws, ownerUserId, at: new Date().toISOString() });
+    const access = async (name: string) => (await store.listWorkspaceAccess(user(name))).find(({ workspaceId }) => workspaceId === ws);
+
+    it("closes it at once, also for an owner who is alone in it, and opens it again as it was", async () => {
+      const deleteAt = inAWeek();
+      expect(await close(deleteAt)).toBe(true);
+      expect(await store.getWorkspaceStatus(ws)).toBe("DELETION_PENDING");
+      expect(await store.getSessionAccessSnapshot(owner, ws)).toMatchObject({ workspaceStatus: "DELETION_PENDING" });
+      expect(await access("owner")).toMatchObject({ status: "DELETION_PENDING", closedAt: expect.any(String), deletionScheduledAt: deleteAt });
+      // Meanwhile the same person can start the next one.
+      expect(await store.startWorkspace({ workspaceId: `ws_next_${run}`, email: email("owner"), userId: owner, unless: "owner" })).toMatchObject({ created: true });
+
+      expect(await reopen()).toBe(true);
+      expect(await access("owner")).toMatchObject({ status: "ACTIVE", role: "OWNER", closedAt: null, deletionScheduledAt: null });
+      expect(await reopen()).toBe(false);
+    });
+
+    it("listens to nobody but its owner", async () => {
+      await store.addMember(ws, email("sam"), "ADMIN", user("sam"));
+      await store.ensureWorkspace(`ws_b_${run}`, email("other"), user("other"));
+      for (const name of ["sam", "other", "nobody"]) expect(await close(inAWeek(), user(name)), name).toBe(false);
+      expect(await store.getWorkspaceStatus(ws)).toBe("ACTIVE");
+      expect(await close()).toBe(true);
+      for (const name of ["sam", "other", "nobody"]) expect(await reopen(user(name)), name).toBe(false);
+      expect(await store.getWorkspaceStatus(ws)).toBe("DELETION_PENDING");
+    });
+
+    it("closes only an open workspace, and does not move the day when it is asked again", async () => {
+      await store.setWorkspaceLifecycle(ws, { status: "SUSPENDED", reason: "test", actorUserId: "admin", at: new Date().toISOString() });
+      expect(await close()).toBe(false);
+      await store.setWorkspaceLifecycle(ws, { status: "ACTIVE", reason: "test", actorUserId: "admin", at: new Date().toISOString() });
+      const deleteAt = inAWeek();
+      expect(await close(deleteAt)).toBe(true);
+      expect(await close(new Date(Date.now() + HOUR).toISOString())).toBe(false);
+      expect(await access("owner")).toMatchObject({ deletionScheduledAt: deleteAt });
+    });
+
+    it("cannot be undone once the day has come, and undoes nothing its owner did not do", async () => {
+      expect(await close(new Date(Date.now() - 1_000).toISOString())).toBe(true);
+      expect(await reopen()).toBe(false);
+      await store.ensureWorkspace(`ws_b_${run}`, email("other"), user("other"));
+      await store.setWorkspaceLifecycle(`ws_b_${run}`, { status: "DELETION_PENDING", reason: "test", actorUserId: "admin", at: new Date().toISOString(), deletionScheduledAt: inAWeek() });
+      expect(await store.reopenWorkspace({ workspaceId: `ws_b_${run}`, ownerUserId: user("other"), at: new Date().toISOString() })).toBe(false);
+    });
+  });
+
   describe("choosing between workspaces", () => {
     it("lists them all, named so they can be told apart, and opens the chosen one", async () => {
       await store.addMember(ws, email("sam"), "MEMBER", user("sam"));

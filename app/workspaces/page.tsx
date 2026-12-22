@@ -4,6 +4,7 @@ import { WorkspacesScreen, WorkspacesUnavailable, type WorkspacesScreenProps } f
 import type { AccessDenial } from "@/src/lib/auth/application-access";
 import { authPageUrl, sanitizeInvite } from "@/src/lib/auth/auth-redirect";
 import { viewInvitation } from "@/src/lib/auth/invitation-view";
+import { queryText, type QueryValue } from "@/src/lib/auth/page-params";
 import { checkSignedInPerson, safeNextPath } from "@/src/lib/auth/session";
 import { PRODUCT_NAME } from "@/src/lib/branding";
 import { getServerEnv } from "@/src/lib/env";
@@ -19,7 +20,7 @@ export const metadata: Metadata = {
 };
 
 type WorkspacesPageProps = {
-  searchParams: Promise<{ invite?: string; next?: string; error?: string }>;
+  searchParams: Promise<{ invite?: QueryValue; next?: QueryValue; error?: QueryValue }>;
 };
 
 type Loaded = Pick<WorkspacesScreenProps, "email" | "denied" | "workspaces" | "invitation"> | "signed-out" | "unavailable";
@@ -43,9 +44,9 @@ async function load(inviteRaw: string): Promise<Loaded> {
 
 export default async function WorkspacesPage({ searchParams }: WorkspacesPageProps) {
   const params = await searchParams;
-  const invite = sanitizeInvite(params.invite);
+  const invite = sanitizeInvite(queryText(params.invite));
   // This page itself is no place to go on to.
-  const requested = safeNextPath(params.next);
+  const requested = safeNextPath(queryText(params.next));
   const next = requested.startsWith(WORKSPACES_PATH) ? safeNextPath(null) : requested;
 
   const loaded = await load(invite).catch((error: unknown): Loaded => {
@@ -59,5 +60,5 @@ export default async function WorkspacesPage({ searchParams }: WorkspacesPagePro
   };
   if (loaded === "signed-out") redirect(page("/login"));
   if (loaded === "unavailable") return <WorkspacesUnavailable retry={page(WORKSPACES_PATH)} />;
-  return <WorkspacesScreen {...loaded} inviteRaw={invite} next={next} error={params.error} />;
+  return <WorkspacesScreen {...loaded} inviteRaw={invite} next={next} error={queryText(params.error)} />;
 }

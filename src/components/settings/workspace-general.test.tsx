@@ -79,4 +79,63 @@ describe("Settings > General", () => {
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Retry" })); });
     expect((screen.getByLabelText("Workspace name") as HTMLInputElement).value).toBe("Priya's bakery");
   });
+
+  describe("closing the workspace", () => {
+    const closing = (answer: { status?: number; body?: unknown }) => answers("OWNER", (url) => (url === "/api/workspace/close" ? answer : url === "/api/workspace/name" ? { body: {} } : undefined));
+    const start = async () => {
+      await open();
+      fireEvent.click(screen.getByRole("button", { name: "Close workspace" }));
+      return screen.getByRole("group", { name: "Confirm closing the workspace" });
+    };
+    const confirm = async (group: HTMLElement, typed: string) => {
+      fireEvent.change(within(group).getByRole("textbox"), { target: { value: typed } });
+      await act(async () => { fireEvent.submit(group.closest("form")!); });
+    };
+
+    it("closes it once the owner has typed its name, and shows where to undo that", async () => {
+      const requests = closing({ body: { data: { closed: true } } });
+      window.localStorage.setItem("linkar.palette.recent", "[]");
+      const group = await start();
+      for (const consequence of [/everyone in the team/i, /automations and tracked links stop working/, /accounts are disconnected/, /no longer renews/, /7 days/]) expect(group.textContent).toMatch(consequence);
+
+      await confirm(group, "Priya's cakes");
+      expect(screen.getByRole("alert").textContent).toBe("Type the name exactly: Priya's bakery");
+      expect(requests).not.toHaveBeenCalledWith("/api/workspace/close", expect.anything());
+
+      await confirm(group, " priya's bakery");
+      expect(requests).toHaveBeenCalledWith("/api/workspace/close", expect.objectContaining({ method: "POST", body: JSON.stringify({ name: " priya's bakery" }) }));
+      expect(openPage).toHaveBeenCalledWith("/workspaces");
+      expect(window.localStorage.getItem("linkar.palette.recent")).toBeNull();
+    });
+
+    it("asks for the name the workspace has now", async () => {
+      closing({ body: { data: { closed: true } } });
+      await open();
+      const input = screen.getByLabelText("Workspace name");
+      fireEvent.change(input, { target: { value: "Priya's cakes" } });
+      await act(async () => { fireEvent.submit(input.closest("form")!); });
+      fireEvent.click(screen.getByRole("button", { name: "Close workspace" }));
+      await confirm(screen.getByRole("group", { name: "Confirm closing the workspace" }), "Priya's cakes");
+      expect(openPage).toHaveBeenCalledWith("/workspaces");
+    });
+
+    it.each([
+      [503, "renewal_unavailable", "We could not stop your plan from renewing just now, so the workspace is still open. Try again in a few minutes."],
+      [409, "renewal_refused", "We could not stop your plan from renewing, so the workspace is still open. Cancel the plan under Billing, or write to support."],
+      [403, "forbidden", "Only the owner can close this workspace. Reload to see who that is now."],
+      [503, "close_failed", "Could not close the workspace. Try again in a moment."],
+      [502, undefined, "Could not close the workspace. Try again in a moment."],
+    ])("stays and says why when it could not be closed (%s %s)", async (status, error, message) => {
+      closing({ status, body: { error } });
+      await confirm(await start(), "Priya's bakery");
+      expect(screen.getByRole("alert").textContent).toBe(message);
+      expect(openPage).not.toHaveBeenCalled();
+    });
+
+    it.each(["ADMIN", "MEMBER"])("is not offered to a person who is %s", async (role) => {
+      answers(role);
+      await open();
+      expect(screen.queryByRole("button", { name: "Close workspace" })).toBeNull();
+    });
+  });
 });

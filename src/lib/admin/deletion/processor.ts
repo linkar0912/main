@@ -40,9 +40,10 @@ function syntheticWorkspaceIds(impact: DeletionImpact): string[] {
 
 async function markCancelled(jobId: string, targetKind: "USER" | "WORKSPACE" | "SYNTHETIC_ACCOUNTS", targetId: string, impact: DeletionImpact) {
   if (targetKind === "WORKSPACE") {
-    // A workspace that was already suspended when deletion was requested stays suspended.
+    // A workspace that was already suspended when deletion was requested stays
+    // suspended. One that its owner had closed opens again.
     const status = impact.structure?.workspaceStatus === "SUSPENDED" ? "SUSPENDED" : "ACTIVE";
-    await prisma.workspace.updateMany({ where: { id: targetId, deletionScheduledAt: { not: null } }, data: { status, deletionScheduledAt: null, version: { increment: 1 } } });
+    await prisma.workspace.updateMany({ where: { id: targetId, deletionScheduledAt: { not: null } }, data: { status, deletionScheduledAt: null, closedAt: null, closedByUserId: null, version: { increment: 1 } } });
   } else if (targetKind === "SYNTHETIC_ACCOUNTS") {
     await prisma.workspace.updateMany({
       where: { id: { in: syntheticWorkspaceIds(impact) }, deletionScheduledAt: { not: null } },
@@ -97,6 +98,11 @@ export async function processAdminDeletion(jobId: string): Promise<{ state: "COM
               : { id: { in: workspaceIds }, status: "ACTIVE" },
             data: { status: "SUSPENDED", deletionScheduledAt: new Date(), version: { increment: 1 } },
           });
+          // One that its owner closed is locked already. Its day has now come, so that can't be undone any more.
+          await prisma.workspace.updateMany({
+            where: { id: { in: workspaceIds }, status: "DELETION_PENDING", closedAt: { not: null } },
+            data: { deletionScheduledAt: new Date(), version: { increment: 1 } },
+          });
           await deleteQueuedWorkspaceEventsBatch([...workspaceIds, ...providerIds]);
         } else if (stage === "DISCONNECT_PROVIDERS" && current.targetKind === "WORKSPACE") {
           // The suspended workspace cannot dispatch. Provider credentials remain
@@ -125,7 +131,7 @@ export async function processAdminDeletion(jobId: string): Promise<{ state: "COM
             if (getServerEnv().platformOwnerUserIds.includes(current.targetId.toLowerCase())) throw new Error("protected_target");
             if (await prisma.workspaceMember.count({ where: { userId: current.targetId, role: "OWNER" } })) throw new Error("owner_transfer_required");
           } else {
-            if (await prisma.workspaceMember.count({ where: { workspaceId: current.targetId, userId: { in: getServerEnv().platformOwnerUserIds } } })) throw new Error("protected_target");
+            if (await prisma.workspaceMember.count({ where: { workspaceId: current.targetId, userId: { in: getServerEnv().platformOwnerUserIds }, workspace: { closedAt: null } } })) throw new Error("protected_target");
           }
           if (!current.irreversibleAt) {
             // Cancellation and the irreversible boundary compete on the same row.

@@ -5,6 +5,7 @@ import { SubmitButton } from "@/src/components/auth/submit-button";
 import type { AccessDenial } from "@/src/lib/auth/application-access";
 import type { InvitationView } from "@/src/lib/auth/invitation-view";
 import type { WorkspaceAccessRecord } from "@/src/lib/auth/membership";
+import { messageFor } from "@/src/lib/auth/page-params";
 import { getServerEnv } from "@/src/lib/env";
 import { formatDateParts } from "@/src/lib/format-date";
 
@@ -13,6 +14,7 @@ const ROLE = { OWNER: "Owner", ADMIN: "Admin", MEMBER: "Member" } as const;
 const ERRORS: Record<string, string> = {
   full: "This team has no free place right now. Ask its owner to make room, then try again.",
   locked: "You have started several workspaces today. Try again tomorrow.",
+  "not-reopened": "This workspace can no longer be reopened, because its data is being deleted.",
   unavailable: "That did not work just now. Try again in a minute.",
 };
 
@@ -73,17 +75,26 @@ function SignedInAs({ email, invite }: { email: string; invite?: string }) {
   );
 }
 
-function closesOn(workspace: WorkspaceAccessRecord): string | null {
-  return workspace.deletionScheduledAt
-    ? formatDateParts(workspace.deletionScheduledAt, { day: "numeric", month: "long", timeZone: "Asia/Kolkata" })
+/** The day the data of a workspace goes that its owner closed; null for any other, and once that day has come. */
+function deletedOn({ closedAt, deletionScheduledAt }: WorkspaceAccessRecord): string | null {
+  return closedAt && deletionScheduledAt && Date.parse(deletionScheduledAt) > Date.now()
+    ? formatDateParts(deletionScheduledAt, { day: "numeric", month: "long", timeZone: "Asia/Kolkata" })
     : null;
 }
 
 function describe(workspace: WorkspaceAccessRecord): string {
   if (workspace.status === "SUSPENDED") return `${ROLE[workspace.role]} · Suspended`;
   if (workspace.status === "ACTIVE") return ROLE[workspace.role];
-  const date = closesOn(workspace);
-  return `${ROLE[workspace.role]} · ${date ? `Closed, deleted for good on ${date}` : "Being deleted"}`;
+  const day = deletedOn(workspace);
+  return `${ROLE[workspace.role]} · ${day ? `Closed, deleted on ${day}` : "Being deleted"}`;
+}
+
+function closedLede(workspaces: readonly WorkspaceAccessRecord[]): React.ReactNode {
+  const closed = workspaces.filter(deletedOn);
+  const own = closed.find(({ role }) => role === "OWNER");
+  if (own) return `Its automations have stopped, and its data is deleted on ${deletedOn(own)}. Until then you can reopen it and connect your accounts again.`;
+  if (closed[0]) return `Its owner closed it, and its data is deleted on ${deletedOn(closed[0])}. Until then only the owner can reopen it.`;
+  return <>Its automations have stopped and its data is being deleted. If this is a mistake, write to <Support /> right away.</>;
 }
 
 function heading({ denied, workspaces }: Pick<WorkspacesScreenProps, "denied" | "workspaces">): { title: string; lede: React.ReactNode } {
@@ -94,7 +105,7 @@ function heading({ denied, workspaces }: Pick<WorkspacesScreenProps, "denied" | 
     case "workspace-suspended":
       return { title: "Your workspace is suspended", lede: <>Its automations are paused and nobody in the team can open it. Nothing has been deleted. Write to <Support /> to sort it out.</> };
     case "workspace-closing":
-      return { title: "Your workspace is closed", lede: <>Its automations have stopped. If this is a mistake, write to <Support /> before its data is deleted.</> };
+      return { title: "Your workspace is closed", lede: closedLede(workspaces) };
     case "other-account":
       return { title: "We could not open your workspace", lede: <>Your place in it belongs to an earlier sign-in with the same email address. Write to <Support /> and we will connect the two.</> };
     default:
@@ -150,7 +161,7 @@ export function WorkspacesScreen({ email, denied, workspaces, invitation, invite
   const note = invitation ? invitationNote(invitation) : null;
   const { title, lede } = heading({ denied, workspaces });
   const ownsOne = workspaces.some(({ role, status }) => role === "OWNER" && status !== "DELETION_PENDING");
-  const problem = error ? ERRORS[error] ?? ERRORS.unavailable : null;
+  const problem = messageFor(ERRORS, error ?? "");
 
   return (
     <Page>
@@ -179,6 +190,11 @@ export function WorkspacesScreen({ email, denied, workspaces, invitation, invite
                     <input type="hidden" name="workspaceId" value={workspace.workspaceId} />
                     <input type="hidden" name="next" value={next} />
                     <SubmitButton className="button button-secondary" pendingLabel="Opening...">Open</SubmitButton>
+                  </form>
+                ) : workspace.role === "OWNER" && deletedOn(workspace) ? (
+                  <form action="/api/workspace/reopen" method="post">
+                    <input type="hidden" name="workspaceId" value={workspace.workspaceId} />
+                    <SubmitButton className="button button-secondary" pendingLabel="Reopening...">Reopen</SubmitButton>
                   </form>
                 ) : null}
               </li>

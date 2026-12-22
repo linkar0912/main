@@ -149,6 +149,64 @@ describe("the workspaces page", () => {
     expect(screen.queryByRole("link", { name: "Back to Linkar" })).toBeNull();
   });
 
+  describe("a closed workspace", () => {
+    const DAY = 24 * HOUR;
+    const close = (daysLeft: number, workspaceId = "ws_team", ownerUserId = "user-founder") => repository.closeWorkspace({
+      workspaceId, ownerUserId, at: new Date().toISOString(), deleteAt: new Date(Date.now() + daysLeft * DAY).toISOString(),
+    });
+    const dayMonth = (daysLeft: number) => new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "long", timeZone: "Asia/Kolkata" }).format(new Date(Date.now() + daysLeft * DAY));
+
+    it("can be reopened by its owner until its day, who can also start a new one", async () => {
+      await close(5);
+      signedInAs("user-founder", "founder@example.com", "workspace-closing");
+      await open();
+      expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Your workspace is closed");
+      expect(document.body.textContent).toContain(`Its automations have stopped, and its data is deleted on ${dayMonth(5)}. Until then you can reopen it and connect your accounts again.`);
+      expect(row("Priya's bakery").textContent).toContain(`Owner · Closed, deleted on ${dayMonth(5)}`);
+      const form = within(row("Priya's bakery")).getByRole("button", { name: "Reopen" }).closest("form");
+      expect([form?.getAttribute("action"), field(form, "workspaceId")]).toEqual(["/api/workspace/reopen", "ws_team"]);
+      expect(screen.getByRole("button", { name: "Start your own workspace" })).toBeTruthy();
+    });
+
+    it("sends the rest of the team to its owner", async () => {
+      await repository.addMember("ws_team", "sam@example.com", "ADMIN", "user-sam");
+      await close(5);
+      signedInAs("user-sam", "sam@example.com", "workspace-closing");
+      await open();
+      expect(document.body.textContent).toContain(`Its owner closed it, and its data is deleted on ${dayMonth(5)}. Until then only the owner can reopen it.`);
+      expect(screen.queryByRole("button", { name: "Reopen" })).toBeNull();
+    });
+
+    it("says that its data is going once the day has come", async () => {
+      await close(-1);
+      signedInAs("user-founder", "founder@example.com", "workspace-closing");
+      await open({ error: "not-reopened" });
+      expect(screen.getByRole("alert").textContent).toBe("This workspace can no longer be reopened, because its data is being deleted.");
+      expect(document.body.textContent).toContain("Its automations have stopped and its data is being deleted.");
+      expect(row("Priya's bakery").textContent).toContain("Owner · Being deleted");
+      expect(screen.queryByRole("button", { name: "Reopen" })).toBeNull();
+    });
+
+    it("stands in the list beside the ones that are open", async () => {
+      await repository.ensureWorkspace("ws_own", "founder@example.com", "user-founder");
+      await close(5);
+      signedInAs("user-founder", "founder@example.com");
+      await open();
+      expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Your workspaces");
+      expect(within(row("Priya's bakery")).getByRole("button", { name: "Reopen" })).toBeTruthy();
+      expect(within(row("founder@example.com")).getByRole("button", { name: "Open" })).toBeTruthy();
+    });
+  });
+
+  it.each([
+    [{ error: "constructor" }],
+    [{ error: ["full", "full"], next: ["/automations", "/x"], invite: ["a", "b"] }],
+  ])("opens with an address nobody at Linkar wrote (%o)", async (params) => {
+    signedInAs("user-founder", "founder@example.com");
+    await open(params as Record<string, string>);
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Your workspaces");
+  });
+
   it("finds a place a manager added for the address before the person had an account", async () => {
     await repository.addMember("ws_team", "sam@example.com", "MEMBER");
     signedInAs("user-sam", "sam@example.com", "no-workspace");
