@@ -19,11 +19,16 @@ export function replyProblem(state: "FAILED" | "UNKNOWN", error: string | undefi
   return error.replace(" It will be retried.", " Try again in a few minutes.");
 }
 
+const REPLY_KEY = "manual-inbox:";
+
 export function manualReplyKey(workspaceId: string, contactId: string, clientKey: string): string {
-  return `manual-inbox:${workspaceId}:${contactId}:${clientKey}`;
+  return `${REPLY_KEY}${workspaceId}:${contactId}:${clientKey}`;
 }
 
-/** The key the browser gave a reply, so its own bubble and the stored message are known to be one. */
-export function clientKeyOf(delivery: Pick<OutboundDeliveryRecord, "kind" | "deliveryKey">): string | undefined {
-  return delivery.kind === "MANUAL_INBOX" ? delivery.deliveryKey.split(":").at(-1) : undefined;
+/**
+ * The key the browser gave a reply, so its own bubble and the stored message
+ * are known to be one. A reply typed in the Instagram app has none.
+ */
+export function clientKeyOf({ deliveryKey }: Pick<OutboundDeliveryRecord, "deliveryKey">): string | undefined {
+  return deliveryKey.startsWith(REPLY_KEY) ? deliveryKey.split(":").at(-1) : undefined;
 }

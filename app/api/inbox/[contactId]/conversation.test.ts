@@ -14,6 +14,7 @@ vi.mock("@/src/lib/meta/client", async (original) => ({
   ...await original<typeof import("@/src/lib/meta/client")>(), MetaClient: class { sendDirectMessage = mocks.send; },
 }));
 
+import { processManualReplyEcho } from "@/src/lib/automation/manual-reply";
 import { createMemoryRepository } from "@/src/lib/memory-repository";
 import { MetaApiError } from "@/src/lib/meta/client";
 import { META_ERROR_REASONS } from "@/src/lib/meta/errors";
@@ -119,6 +120,20 @@ describe("a reply that did not go out", () => {
     await connect("EXPIRED");
     expect((await reply()).data!.message).toEqual(sent.data!.message);
     expect(mocks.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("is one message once Instagram reports it after all, and one typed there is not taken for it", async () => {
+    mocks.send.mockRejectedValueOnce(new MetaApiError("Meta API request failed", 0));
+    await reply("Yes, it is back", "key_1");
+    const appears = (text: string, messageId: string, receivedAt = Date.now()) => processManualReplyEcho({
+      accountId: "ig_1", recipientId: "person_1", messageId, text, timestamp: receivedAt, receivedAt,
+    }, repository);
+    await appears("Yes, it is back", "mid_late");
+    await appears("In every size", "mid_app", Date.now() + 1_000);
+    expect((await read()).messages.slice(1)).toMatchObject([
+      { text: "Yes, it is back", status: "sent", clientKey: "key_1" }, { text: "In every size", status: "sent" },
+    ]);
+    expect((await read()).messages.at(-1)).not.toHaveProperty("clientKey");
   });
 
   it("says so when the saved connection cannot be read, without calling Instagram", async () => {
