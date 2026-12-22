@@ -2,41 +2,45 @@ import "server-only";
 
 import { AdminAuditPhase, Prisma, type PrismaClient } from "@prisma/client";
 
-import { getEntitlementService } from "@/src/lib/entitlements/service";
+import { lockPlanCounts } from "@/src/lib/entitlements/plan-room";
+import { readWorkspaceEntitlement } from "@/src/lib/entitlements/repository";
+import { effectiveEntitlements, getEntitlementService } from "@/src/lib/entitlements/service";
 import { createId } from "@/src/lib/id";
 import { prisma } from "@/src/lib/prisma";
-import { BILLING_PLANS } from "./catalog";
+import { setBilledPlan } from "./billed-plan";
+import { followPlanLimits } from "./plan-limits";
+import { FREE_PLAN_ID, planAccess } from "./subscription-state";
 import { PAID_ACCESS_STATUSES } from "./subscription-status";
 
-const FREE_PLAN_ID = "plan_free";
-const BILLING_PLAN_IDS = new Set(Object.keys(BILLING_PLANS).map((key) => `plan_${key}`));
 const SWEEP_BATCH_SIZE = 100;
+const DAY_MS = 24 * 60 * 60 * 1_000;
 
-type SweepClient = Pick<PrismaClient, "$transaction" | "billingSubscription">;
+type SweepClient = Pick<PrismaClient, "$transaction" | "billingSubscription" | "premiumInviteRedemption">;
 
 export type BillingExpirySweepResult = { examined: number; downgraded: number; conflicts: number };
 
 /**
- * Webhooks keep the paid plan for a lapsed subscription (cancelled, halted,
- * paused, pending, completed, expired) until currentPeriodEnd, but Razorpay
- * sends nothing when that moment passes. This sweep downgrades those
- * workspaces to Free. It is idempotent: a downgraded workspace no longer
- * holds a billing plan, so a re-run skips it.
+ * A lapsed subscription (cancelled, halted, paused, pending, completed,
+ * expired, or one that was set to end) keeps its plan until the paid period is
+ * over, but nothing is sent when that moment passes. This sweep moves those
+ * workspaces to Free, where the Free plan's limits apply. It is idempotent: a
+ * workspace that is on Free already is skipped.
  *
- * Only a catalog plan last written at or before the period end is revoked, so
- * an admin who assigns a plan after the subscription lapsed (or a custom plan)
- * is left alone. A webhook that re-activates the subscription regrants it.
+ * Only the billed plan ends. A plan the owner gave by hand stays.
  */
 export async function sweepLapsedBillingEntitlements(dependencies: {
   client?: SweepClient;
   now?: Date;
   invalidate?: (workspaceId: string) => void;
   batchSize?: number;
+  /** Only this workspace. */
+  workspaceId?: string;
 } = {}): Promise<BillingExpirySweepResult> {
   const client = dependencies.client ?? prisma;
   const now = dependencies.now ?? new Date();
   const invalidate = dependencies.invalidate ?? ((workspaceId: string) => getEntitlementService().invalidateWorkspace(workspaceId));
   const batchSize = dependencies.batchSize ?? SWEEP_BATCH_SIZE;
+  const scope = dependencies.workspaceId ? { workspaceId: dependencies.workspaceId } : {};
   const result: BillingExpirySweepResult = { examined: 0, downgraded: 0, conflicts: 0 };
   let cursor: string | undefined;
 
@@ -45,9 +49,12 @@ export async function sweepLapsedBillingEntitlements(dependencies: {
       // Keyset pagination (id > last) rather than Prisma's cursor+skip: rows
       // downgraded in the previous page no longer match the filter.
       where: {
+        ...scope,
         ...(cursor ? { id: { gt: cursor } } : {}),
-        status: { notIn: [...PAID_ACCESS_STATUSES] },
-        currentPeriodEnd: { lte: now },
+        AND: [
+          { OR: [{ status: { notIn: [...PAID_ACCESS_STATUSES] } }, { status: "ACTIVE", cancelAtPeriodEnd: true }] },
+          { OR: [{ paidThroughAt: { lte: now } }, { paidThroughAt: null, currentPeriodEnd: null }, { paidThroughAt: null, currentPeriodEnd: { lte: now } }] },
+        ],
         workspace: { entitlement: { is: { planId: { not: FREE_PLAN_ID } } } },
       },
       select: { id: true },
@@ -71,9 +78,11 @@ export async function sweepLapsedBillingEntitlements(dependencies: {
         result.conflicts += 1;
       }
     }
-    if (candidates.length < batchSize) return result;
+    if (candidates.length < batchSize) break;
     cursor = candidates[candidates.length - 1].id;
   }
+  await applyLimitsAfterInvites(client, scope, now, invalidate);
+  return result;
 }
 
 async function downgradeLapsedSubscription(
@@ -81,32 +90,41 @@ async function downgradeLapsedSubscription(
   subscriptionId: string,
   now: Date,
 ): Promise<string | null> {
-  const subscription = await transaction.billingSubscription.findUnique({
-    where: { id: subscriptionId },
-    select: { workspaceId: true, providerSubscriptionId: true, status: true, currentPeriodEnd: true },
-  });
-  if (!subscription?.currentPeriodEnd || subscription.currentPeriodEnd > now) return null;
-  if (PAID_ACCESS_STATUSES.includes(subscription.status)) return null;
-  const entitlement = await transaction.workspaceEntitlement.findUnique({
-    where: { workspaceId: subscription.workspaceId },
-    select: { planId: true, updatedAt: true },
-  });
-  if (!entitlement || !BILLING_PLAN_IDS.has(entitlement.planId)) return null;
-  if (entitlement.updatedAt > subscription.currentPeriodEnd) return null;
-  await transaction.workspaceEntitlement.update({
-    where: { workspaceId: subscription.workspaceId },
-    data: { planId: FREE_PLAN_ID, version: { increment: 1 } },
-  });
+  const subscription = await transaction.billingSubscription.findUnique({ where: { id: subscriptionId } });
+  if (!subscription || planAccess(subscription, now) !== "ended") return null;
+  const { workspaceId } = subscription;
+  const plan = await setBilledPlan(transaction, { workspaceId, planId: FREE_PLAN_ID, hadSubscription: true, now });
+  if (plan.before === plan.after) return null;
   await transaction.adminAuditEvent.create({
     data: {
       id: createId("audit"), requestId: `billing-sweep:${subscriptionId}:${now.getTime()}`, phase: AdminAuditPhase.SUCCESS,
       actorUserId: "billing-sweep", actorEmail: "system@linkar.in", sessionId: "billing-sweep",
       action: "billing.subscription.lapse", targetType: "billing_subscription",
-      targetId: subscription.providerSubscriptionId ?? subscriptionId, workspaceId: subscription.workspaceId,
+      targetId: subscription.providerSubscriptionId ?? subscriptionId, workspaceId,
       reason: `Paid-through period ended (${subscription.status.toLowerCase()})`,
-      before: { planId: entitlement.planId }, after: { planId: FREE_PLAN_ID, status: subscription.status },
+      before: { planId: plan.before }, after: { planId: plan.after, status: subscription.status },
       ipHash: "system", userAgent: "Linkar worker",
     },
   });
-  return subscription.workspaceId;
+  return workspaceId;
+}
+
+/**
+ * An invite code simply runs out, without anything being written. For a day
+ * after that, this brings the workspace back within the limits it has now;
+ * once that is done, running it again finds nothing to do.
+ */
+async function applyLimitsAfterInvites(client: SweepClient, scope: { workspaceId?: string }, now: Date, invalidate: (workspaceId: string) => void): Promise<void> {
+  const ended = await client.premiumInviteRedemption.findMany({
+    where: { ...scope, expiresAt: { gt: new Date(now.getTime() - DAY_MS), lte: now } }, select: { workspaceId: true, expiresAt: true },
+  });
+  for (const { workspaceId, expiresAt } of ended) {
+    await client.$transaction(async (transaction) => {
+      await lockPlanCounts(transaction, workspaceId);
+      const before = await readWorkspaceEntitlement(transaction, workspaceId, new Date(expiresAt.getTime() - 1));
+      const after = await readWorkspaceEntitlement(transaction, workspaceId, now);
+      if (before && after) await followPlanLimits(transaction, workspaceId, effectiveEntitlements(before), effectiveEntitlements(after), now);
+    });
+    invalidate(workspaceId);
+  }
 }

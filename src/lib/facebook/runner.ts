@@ -23,6 +23,7 @@ import {
   recordAccountThrottle,
   type SendPauseTarget,
 } from "../automation/account-pause";
+import { currentPeriodStart, markUnknown, notifyMonthlyLimitReached } from "../automation/outbound-delivery";
 import { SendDeferredError } from "../automation/send-deferral";
 
 /**
@@ -138,14 +139,14 @@ function isKnownNotPostedRetryable(error: unknown): error is FacebookApiError {
   return error instanceof FacebookApiError && error.retryable && error.responseReceived && error.status > 0;
 }
 
-type PublicReplyDelivery = { status: "SENT"; providerMessageId?: string } | { status: "UNKNOWN" };
+type PublicReplyDelivery = { status: "SENT"; providerMessageId?: string } | { status: "UNKNOWN" } | { status: "OVER_PLAN" };
 
 /**
  * Posts the public reply through the outbound ledger so the same reply can
  * never be posted twice: a SENT row is reused on retry, an in-flight claim
  * defers to its holder, and an ambiguous provider outcome is recorded UNKNOWN
- * and never retried. Ledger rows only - Facebook replies are not metered
- * against the monthly delivery allowance, so no usage is reserved here.
+ * and never retried. Each reply counts as one of the plan's messages this
+ * month, like an Instagram one, and is given back when nothing was posted.
  */
 async function deliverPublicReply(
   repository: AutomationRepository,
@@ -163,21 +164,29 @@ async function deliverPublicReply(
   post: (text: string) => Promise<{ id?: string }>,
   timingObserver?: DeliveryTimingObserver,
 ): Promise<PublicReplyDelivery> {
-  await repository.ensureOutboundDelivery({
+  const { getEntitlementService } = await import("../entitlements/service");
+  const now = new Date();
+  const monthlyLimit = await getEntitlementService().getMonthlyDeliveryLimit(request.workspaceId).catch(() => {
+    throw new RetryableFacebookError("Delivery usage could not be reserved");
+  });
+  const owner = createId("delivery_claim");
+  const claim = await repository.prepareOutboundDelivery({
     deliveryKey: request.deliveryKey,
     workspaceId: request.workspaceId,
     automationId: request.automationId,
     ...(request.recipientId ? { recipientId: request.recipientId } : {}),
     kind: "CLASSIC_ACTION",
     payload: { type: "facebook_comment_reply", commentId: request.commentId, text: request.text },
-  });
-  const owner = createId("delivery_claim");
-  const claim = await repository.claimOutboundDelivery(
-    request.deliveryKey,
     owner,
-    new Date(Date.now() + request.claimLeaseMs).toISOString(),
-  );
-  if (!claim.claimed) {
+    leaseUntil: new Date(now.getTime() + request.claimLeaseMs).toISOString(),
+    periodStart: currentPeriodStart(now),
+    monthlyLimit,
+  });
+  if (claim.status === "QUOTA_REJECTED") {
+    void notifyMonthlyLimitReached(request.workspaceId, monthlyLimit);
+    return { status: "OVER_PLAN" };
+  }
+  if (claim.status !== "CLAIMED") {
     const record = claim.record;
     if (record.state === "SENT") return { status: "SENT", providerMessageId: record.providerMessageId };
     if (record.state === "UNKNOWN") return { status: "UNKNOWN" };
@@ -208,6 +217,7 @@ async function deliverPublicReply(
         ? (await pauseAccountAfterBlock(repository, request.pauseTarget)).reason
         : message;
       if (signal === "rate_limited") await recordAccountThrottle(request.pauseTarget, { usage: error.usage });
+      await repository.releaseOutboundDeliveryReservation(request.deliveryKey).catch(() => false);
       await repository.failOutboundDelivery(
         request.deliveryKey,
         owner,
@@ -217,7 +227,7 @@ async function deliverPublicReply(
       ).catch(() => false);
       throw error;
     }
-    await repository.markOutboundDeliveryUnknown(request.deliveryKey, owner, message).catch(() => false);
+    await markUnknown(repository, request.deliveryKey, owner, message);
     return { status: "UNKNOWN" };
   } finally {
     timingObserver?.providerFinished(performance.now() - providerStartedAt, posted);
@@ -230,7 +240,7 @@ async function deliverPublicReply(
   ).catch(() => false);
   if (!completed) {
     // The reply is live but the ledger missed it; UNKNOWN keeps it from being posted again.
-    await repository.markOutboundDeliveryUnknown(request.deliveryKey, owner, "Facebook accepted the reply but it could not be recorded").catch(() => false);
+    await markUnknown(repository, request.deliveryKey, owner, "Facebook accepted the reply but it could not be recorded");
   }
   return { status: "SENT", providerMessageId: sendResult.id };
 }
@@ -316,6 +326,9 @@ export async function processNormalizedFacebookEvent(
       error: error instanceof Error ? error.message : String(error),
     });
   });
+
+  // More Pages than the plan allows: this one waits until the plan has room.
+  if (mapping.page.planLimitedAt) return { matched: 0, sent: 0, skipped: 0, failed: 0 };
 
   const automations = pageAutomations
     .filter(
@@ -514,6 +527,11 @@ export async function processNormalizedFacebookEvent(
         pauseTarget: pageTarget,
       }, (payloadText) => options.client!.postCommentReply(connection, event.commentId, payloadText), options.timingObserver);
 
+      if (delivery.status === "OVER_PLAN") {
+        await repository.completeExecution(mapping.workspaceId, dedupeKey, { status: "FAILED", reason: "monthly_limit" });
+        result.failed += 1;
+        continue;
+      }
       if (delivery.status === "SENT") {
         await repository.completeExecution(mapping.workspaceId, dedupeKey, {
           status: "SENT",

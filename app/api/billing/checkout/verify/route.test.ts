@@ -10,7 +10,10 @@ describe("POST /api/billing/checkout/verify", () => {
     mocks.verify.mockResolvedValue({ status: "processing" });
     const body = { razorpay_payment_id: "pay_1", razorpay_subscription_id: "sub_1", razorpay_signature: "a".repeat(64) };
     const response = await POST(new Request("https://app.linkar.in/api/billing/checkout/verify", { method: "POST", body: JSON.stringify(body) }));
-    expect(response.status).toBe(200);
+    // Accepted, and not confirmed by Razorpay yet.
+    expect(response.status).toBe(202);
     expect(mocks.verify).toHaveBeenCalledWith("ws_1", { paymentId: "pay_1", subscriptionId: "sub_1", signature: "a".repeat(64) });
+    mocks.verify.mockResolvedValue({ status: "active" });
+    expect((await POST(new Request("https://app.linkar.in/api/billing/checkout/verify", { method: "POST", body: JSON.stringify(body) }))).status).toBe(200);
   });
 });

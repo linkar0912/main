@@ -48,7 +48,7 @@ describe("POST /api/team/invitations", () => {
     }));
 
     expect(response.status).toBe(409);
-    await expect(response.json()).resolves.toEqual({ error: "limit_reached", capability: "members", used: 2, limit: 2 });
+    await expect(response.json()).resolves.toEqual({ error: "limit_reached", capability: "members", used: 2, limit: 2, plan: { key: "growth", name: "Growth" } });
     expect(mocks.createInvitation).not.toHaveBeenCalled();
     expect(mocks.sendEmail).not.toHaveBeenCalled();
   });

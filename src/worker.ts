@@ -32,6 +32,8 @@ import {
 } from "./lib/worker-health";
 import { reconcileUsageReservations } from "./lib/admin/system/usage-reconciliation";
 import { sweepLapsedBillingEntitlements } from "./lib/billing/expiry-sweep";
+import { answerFromFreedRoom } from "./lib/billing/freed-accounts";
+import { reconcileProductionBilling } from "./lib/billing/reconcile";
 import { processAdminDeletion } from "./lib/admin/deletion/processor";
 import { createDeliveryTiming, instrumentRepository } from "./lib/automation/delivery-timing";
 import { createSystemMonitor } from "./lib/admin/system/monitor";
@@ -41,6 +43,7 @@ import { createBackgroundTasks } from "./lib/automation/background-tasks";
 
 const DELIVERY_RECONCILIATION_INTERVAL_MS = 5 * 60 * 1_000;
 const SYSTEM_MONITOR_INTERVAL_MS = 5 * 60 * 1_000;
+const BILLING_CHECK_INTERVAL_MS = 5 * 60 * 1_000;
 const INBOX_RECONCILE_INTERVAL_MS = 2 * 60 * 1_000;
 const INBOX_RECONCILE_WINDOW_MS = 10 * 60 * 1_000;
 const SEQUENCE_SWEEP_INTERVAL_MS = 60 * 1_000;
@@ -321,15 +324,20 @@ if (!env.redisUrl) {
     }
   }, { firstRunDelayMs: SWEEP_FIRST_RUN_DELAY_MS });
 
-  // Razorpay sends no event when a cancelled/halted subscription's paid period
-  // ends, so lapsed paid plans are downgraded here (within 15 minutes).
+  // Razorpay's events can be late or lost, and it sends none when a paid period
+  // simply ends. So ask it about whatever is due first, then end what is over.
   if (env.databaseUrl) {
-    const sweepLapsedBilling = async () => {
+    background.every("Billing check", BILLING_CHECK_INTERVAL_MS, async () => {
+      const asked = await reconcileProductionBilling({}, env).catch((error) => {
+        logger.error("Billing reconciliation failed", { error: error instanceof Error ? error.message : String(error) });
+        return null;
+      });
+      if (asked && (asked.changed || asked.problems || asked.unavailable)) logger.info("Billing reconciliation", asked);
       const result = await sweepLapsedBillingEntitlements();
       if (result.downgraded || result.conflicts) logger.info("Billing paid-through sweep", result);
-    };
-    void sweepLapsedBilling().catch((error) => logger.error("Billing paid-through sweep failed", { error: error instanceof Error ? error.message : String(error) }));
-    setInterval(() => void sweepLapsedBilling().catch((error) => logger.error("Billing paid-through sweep failed", { error: error instanceof Error ? error.message : String(error) })), 15 * 60 * 1_000).unref();
+      const freed = await answerFromFreedRoom();
+      if (freed.accounts) logger.info("Accounts answer again after a disconnect made room", freed);
+    });
   }
 
   // Closes the rare window where an inbound event and its new contact commit at

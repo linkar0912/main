@@ -1,5 +1,6 @@
 import type { ConnectionStatus, MemberRole } from "../repository";
 import type { BillingCatalogPlan } from "../billing/types";
+import type { EffectiveEntitlements } from "../entitlements/types";
 import type { OnboardingSummary } from "../onboarding/status";
 import type { PlanIntent } from "../billing/plan-intent";
 import { DEFAULT_RANGE, parseRange, type AnalyticsRange } from "../analytics-range";
@@ -55,6 +56,8 @@ export type InstagramConnectionSummary = {
   username: string;
   status: ConnectionStatus;
   connectedAt: string;
+  /** More accounts than the plan allows: this one stays connected but does not answer. */
+  planLimited?: boolean;
   profilePictureUrl?: string | null;
 };
 
@@ -64,6 +67,7 @@ export type FacebookPageSummary = {
   pageName: string;
   status: ConnectionStatus;
   connectedAt: string;
+  planLimited?: boolean;
   avatarUrl?: string;
 };
 
@@ -85,15 +89,38 @@ export type BillingView = {
   billingConfigured: boolean;
   billingMissing?: string[];
   entitlementPlanKey: string;
+  /** The plan in force by name; it can be one the owner made that is not in the catalog. */
+  entitlementPlanName?: string;
+  /** What the workspace may use, custom limits included. Null is unlimited. */
+  limits?: Partial<Omit<EffectiveEntitlements, "planKey" | "planName">>;
+  /** Switched off because the plan has no room; back by themselves once it has. */
+  waiting?: Record<"accounts" | "automations" | "sequences", Array<{ id: string; name: string }>>;
+  inviteAccess?: { planName: string; expiresAt: string } | null;
+  /** A payment was made and Razorpay has not confirmed it yet. */
+  paymentProcessing?: boolean;
   deliveriesUsed: number;
-  subscription: null | {
-    status: string;
-    planId?: string;
-    interval?: "MONTHLY" | "ANNUAL";
-    currentPeriodEnd?: string | null;
-    cancelAtPeriodEnd?: boolean;
-    pendingPlanId?: string | null;
-  };
+  subscription: null | BillingSubscriptionView;
+};
+
+export type BillingSubscriptionView = {
+  status: string;
+  planId?: string;
+  planName?: string | null;
+  interval?: "MONTHLY" | "ANNUAL";
+  /** What Razorpay charges each time. */
+  pricePaise?: number | null;
+  currentPeriodStart?: string | null;
+  currentPeriodEnd?: string | null;
+  paidThroughAt?: string | null;
+  /** When paid features stop; null while nothing says they will. */
+  accessEndsAt?: string | null;
+  cancelAtPeriodEnd?: boolean;
+  pendingPlanId?: string | null;
+  pendingPlanName?: string | null;
+  pendingInterval?: "MONTHLY" | "ANNUAL" | null;
+  /** Asked of Razorpay, and its answer was lost: `cancel`, `change_now` or `change_later`. */
+  unconfirmedAction?: string | null;
+  paymentMethod?: string | null;
 };
 
 export type InsightsDayPoint = { day: string; count: number };
@@ -307,6 +334,18 @@ export function getMessagingSettings(signal?: AbortSignal): Promise<MessagingSet
 
 export function getBillingView(signal?: AbortSignal): Promise<BillingView> {
   return cachedRequest(billingCache, "/api/billing", signal);
+}
+
+/** Billing after the server has asked Razorpay how things stand. Replaces the cached view. */
+export async function refreshBillingView(): Promise<BillingView> {
+  const response = await fetch("/api/billing/refresh", { method: "POST" });
+  if (!response.ok) throw new Error(`Billing could not be refreshed (${response.status})`);
+  const { data } = await response.json() as { data: BillingView };
+  resetCache(billingCache);
+  billingCache.value = data;
+  billingCache.fetchedAt = Date.now();
+  billingCache.fetcher = fetch;
+  return data;
 }
 
 /** Home's request for one window. 14 days keeps the plain URL older clients and tests know. */

@@ -76,7 +76,7 @@ describe("GET /api/contacts/export", () => {
     const response = await GET(new Request("https://app.linkar.in/api/contacts/export"));
 
     expect(response.status).toBe(403);
-    await expect(response.json()).resolves.toEqual({ error: "entitlement_required", capability: "exports" });
+    await expect(response.json()).resolves.toEqual({ error: "entitlement_required", capability: "exports", plan: { key: "growth", name: "Growth" } });
     expect(mocks.listContactsByLeadStatus).not.toHaveBeenCalled();
   });
 

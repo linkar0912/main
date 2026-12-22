@@ -119,23 +119,10 @@ export async function GET(request: Request) {
         error: subscription.error,
       });
     }
-    // Deliberately checked here, immediately before the write, rather than at
-    // the top of the handler before the Meta network round-trips above - that
-    // used to leave a multi-second window where two concurrent connects could
-    // both read the same pre-connection count and both pass. This is a
-    // narrowing mitigation, not a full fix: the read-then-write gap here is
-    // still not atomic without a DB-level lock or reservation row, but it
-    // shrinks the race window from "the whole OAuth exchange" to "one
-    // in-process count query."
-    //
-    // The account that just came back is left out of the count: reconnecting
-    // an account the workspace already has (an expired one, say) renews its
-    // row instead of adding one.
-    await getEntitlementService().assertEntitled(
-      responseState.workspaceId,
-      "instagram",
-      (await repository.listConnections(responseState.workspaceId)).filter((c) => c.igUserId !== profile.id).length,
-    );
+    // The store counts the accounts in the same step that adds this one.
+    // Reconnecting an account the workspace already has (an expired one, say)
+    // renews its row instead of adding one, so that is never refused.
+    const limit = await getEntitlementService().assertEntitled(responseState.workspaceId, "instagram", 0);
     await repository.upsertConnection({
       workspaceId: responseState.workspaceId,
       igUserId: profile.id,
@@ -143,7 +130,7 @@ export async function GET(request: Request) {
       accessTokenEncrypted: sealSecret(token.accessToken, env.metaTokenEncryptionKey),
       tokenExpiresAt,
       status: "CONNECTED",
-    });
+    }, { limit });
     clearProfilePictureCache(profile.id);
     const response = redirectTo("connected");
     response.cookies.delete(META_OAUTH_STATE_COOKIE);

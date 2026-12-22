@@ -57,6 +57,7 @@ import type {
   InboxContactQuery,
   InboxContactRow,
 } from "./repository";
+import { assertRoom, EntitlementError } from "./entitlements/error";
 import { broadcastSegmentCutoff, InstagramAccountOwnershipError, FacebookPageOwnershipError, AUTOMATIC_CONTACT_TAGS, LEAD_STATUS_SCORE_DELTA, resolveSnapshotProvider } from "./repository";
 import { EXECUTION_CLAIM_LEASE_MS, isAbandonedExecutionClaim, isStaleExecutionClaim } from "./repository";
 import { contactMatchesSearch } from "./repository";
@@ -249,6 +250,34 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
     }
     workspaceOnboarding.set(workspaceId, next);
     return copy(next);
+  }
+
+  /** How many of these a workspace has. */
+  function countIn(rows: Map<string, { workspaceId: string }>, workspaceId: string): number {
+    return [...rows.values()].filter((row) => row.workspaceId === workspaceId).length;
+  }
+
+  /** The rule of assertAutomationMayRun (entitlements/plan-room.ts) for this store. */
+  function assertMayRun(
+    workspaceId: string,
+    before: AutomationRecord | null,
+    after: Pick<AutomationRecord, "status" | "instagramAccountId" | "facebookPageId">,
+    limit: number | null,
+  ): void {
+    if (after.status !== "ACTIVE") return;
+    const wasOn = before?.status === "ACTIVE";
+    if (!wasOn && limit !== null) {
+      assertRoom("automations", [...automations.values()].filter((row) => row.workspaceId === workspaceId && row.status === "ACTIVE" && row.id !== before?.id).length, limit);
+    }
+    const account = after.facebookPageId ?? after.instagramAccountId;
+    if (!account || (wasOn && account === (before.facebookPageId ?? before.instagramAccountId))) return;
+    const accounts = (after.facebookPageId
+      ? [...facebookPages.values()].map((row) => ({ ...row, account: row.pageId }))
+      : [...connections.values()].map((row) => ({ ...row, account: row.igUserId }))).filter((row) => row.workspaceId === workspaceId);
+    const waiting = accounts.filter((row) => row.planLimitedAt);
+    if (waiting.some((row) => row.account === account)) {
+      throw new EntitlementError("account_over_limit", after.facebookPageId ? "facebook" : "instagram", accounts.length, accounts.length - waiting.length);
+    }
   }
 
   return {
@@ -690,7 +719,9 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return automation?.workspaceId === workspaceId ? copy(automation) : null;
     },
 
-    async createAutomation(workspaceId, input: CreateAutomationInput) {
+    async createAutomation(workspaceId, input: CreateAutomationInput, options) {
+      if (typeof options?.limit === "number") assertRoom("automations", countIn(automations, workspaceId), options.limit);
+      if (options?.limit !== undefined) assertMayRun(workspaceId, null, { ...input, status: input.status ?? "DRAFT" }, null);
       if (input.id && automations.has(input.id)) throw uniqueViolation("Automation", "id");
       const timestamp = now();
       const automation: AutomationRecord = {
@@ -714,14 +745,23 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return copy(automation);
     },
 
-    async updateAutomation(workspaceId, id, patch: UpdateAutomationInput, options?: { snapshotBy?: string }) {
+    async updateAutomation(workspaceId, id, patch: UpdateAutomationInput, options) {
       const current = automations.get(id);
       if (!current || current.workspaceId !== workspaceId) return null;
+      const { boundMediaId, instagramAccountId, facebookPageId, provider, pausedReason, ...rest } = patch;
+      if (options?.activeLimit !== undefined) {
+        assertMayRun(workspaceId, current, {
+          status: patch.status ?? current.status,
+          instagramAccountId: (instagramAccountId === undefined && !facebookPageId ? current.instagramAccountId : instagramAccountId) ?? undefined,
+          facebookPageId: (facebookPageId === undefined && !instagramAccountId ? current.facebookPageId : facebookPageId) ?? undefined,
+        }, options.activeLimit);
+      }
       if (options?.snapshotBy) {
         await this.snapshotAutomation(workspaceId, id, options.snapshotBy);
       }
-      const { boundMediaId, instagramAccountId, facebookPageId, provider, pausedReason, ...rest } = patch;
-      const pause = pauseColumnsFor(patch.status, pausedReason, new Date());
+      // Saving a paused one again says nothing new about why it is paused.
+      const stillPaused = current.status === "PAUSED" && patch.status === "PAUSED" && pausedReason === undefined;
+      const pause = stillPaused ? {} : pauseColumnsFor(patch.status, pausedReason, new Date());
       // Mutual exclusion: clearing one channel implicitly unpins the other so
       // a single PATCH never leaves an automation pinned to two channels at
       // once. The route layer also rejects explicit dual-pins; this is the
@@ -807,15 +847,17 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       );
       return page ? { workspaceId: page.workspaceId, page: copy(page) } : null;
     },
-    async upsertFacebookPage(input) {
+    async upsertFacebookPage(input, options) {
       const existing = [...facebookPages.values()].find((page) => page.pageId === input.pageId);
       if (existing && existing.workspaceId !== input.workspaceId) {
         throw new FacebookPageOwnershipError();
       }
+      if (!existing && typeof options?.limit === "number") assertRoom("facebook", countIn(facebookPages, input.workspaceId), options.limit);
       const record: FacebookPageConnectionRecord = {
         id: existing?.id ?? createId("facebook_page"),
         ...input,
         connectedAt: existing?.connectedAt ?? now(),
+        ...(existing?.planLimitedAt ? { planLimitedAt: existing.planLimitedAt } : {}),
       };
       facebookPages.set(record.id, record);
       return copy(record);
@@ -1049,14 +1091,16 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return record ? copy(record) : null;
     },
 
-    async upsertConnection(input) {
+    async upsertConnection(input, options) {
       // Several professional accounts may live in one workspace; keep siblings.
       const existing = [...connections.values()].find((connection) => connection.igUserId === input.igUserId);
       if (existing && existing.workspaceId !== input.workspaceId) throw new InstagramAccountOwnershipError();
+      if (!existing && typeof options?.limit === "number") assertRoom("instagram", countIn(connections, input.workspaceId), options.limit);
       const connection: InstagramConnectionRecord = {
         id: existing?.id ?? createId("connection"),
         ...input,
         connectedAt: existing?.connectedAt ?? now(),
+        ...(existing?.planLimitedAt ? { planLimitedAt: existing.planLimitedAt } : {}),
       };
       connections.set(connection.id, connection);
       return copy(connection);
@@ -2440,12 +2484,13 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return record ? copy(record) : null;
     },
 
-    async restoreAutomationVersion(workspaceId, automationId, versionId, restoredBy) {
+    async restoreAutomationVersion(workspaceId, automationId, versionId, restoredBy, options) {
       const current = automations.get(automationId);
       if (!current || current.workspaceId !== workspaceId) return null;
       const records = automationVersions.get(automationId) ?? [];
       const target = records.find((record) => record.id === versionId && record.workspaceId === workspaceId);
       if (!target) return null;
+      if (options?.activeLimit !== undefined) assertMayRun(workspaceId, current, target, options.activeLimit);
       // Capture the pre-restore state so it stays in the history forever.
       await this.snapshotAutomation(workspaceId, automationId, restoredBy ?? "restore");
       // Restore the full state, not just name + definition. Without
@@ -2458,6 +2503,10 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
         name: target.name,
         definition: copy(target.definition),
         status: target.status,
+        // Why it is paused belongs to now, not to the version that comes back.
+        ...(target.status === "PAUSED"
+          ? { pausedAt: current.status === "PAUSED" ? current.pausedAt : now(), pausedReason: current.status === "PAUSED" ? current.pausedReason : "customer" as const }
+          : { pausedAt: undefined, pausedReason: undefined }),
         priority: target.priority,
         activatedAt: target.activatedAt,
         boundMediaId: target.boundMediaId,
@@ -2471,7 +2520,8 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return copy(restored);
     },
 
-    async createSequence(workspaceId, input) {
+    async createSequence(workspaceId, input, options) {
+      if (typeof options?.limit === "number") assertRoom("sequences", countIn(sequences, workspaceId), options.limit);
       const timestamp = now();
       const record: AutomationSequenceRecord = {
         id: createId("sequence"),
@@ -2492,13 +2542,19 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return record?.workspaceId === workspaceId ? copy(record) : null;
     },
 
-    async updateSequence(workspaceId, id, patch) {
+    async updateSequence(workspaceId, id, patch, options) {
       const current = sequences.get(id);
       if (!current || current.workspaceId !== workspaceId) return null;
+      if (typeof options?.activeLimit === "number" && patch.status === "ACTIVE" && current.status !== "ACTIVE") {
+        assertRoom("sequences", [...sequences.values()].filter((row) => row.workspaceId === workspaceId && row.status === "ACTIVE").length, options.activeLimit);
+      }
+      // Saving a paused one again says nothing new about why it is paused.
+      const pause = patch.status === current.status ? {} : pauseColumnsFor(patch.status, undefined, new Date());
       const updated: AutomationSequenceRecord = {
         ...current,
         ...(patch.name !== undefined ? { name: patch.name.trim() } : {}),
         ...(patch.status !== undefined ? { status: patch.status satisfies SequenceStatus } : {}),
+        ...("pausedAt" in pause ? { pausedAt: pause.pausedAt?.toISOString(), pausedReason: pause.pausedReason ?? undefined } : {}),
         ...(patch.steps !== undefined ? { steps: copy(patch.steps) } : {}),
         updatedAt: now(),
       };

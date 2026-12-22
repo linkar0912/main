@@ -68,28 +68,17 @@ export async function POST(request: Request) {
   if (!subscription.subscribed) {
     return NextResponse.json({ error: subscription.error ?? "Facebook webhook subscription failed" }, { status: 502 });
   }
-  // Deliberately checked here, immediately before the write, rather than
-  // before the Graph API calls above - that used to leave a window where two
-  // concurrent selections could both read the same pre-connection count and
-  // both pass. This is a narrowing mitigation, not a full fix: the
-  // read-then-write gap here is still not atomic without a DB-level lock or
-  // reservation row, but it shrinks the race window from "the whole page
-  // listing + webhook subscribe round-trip" to one in-process count query.
+  let limit: number | null;
   try {
-    const storedPages = await repository.listFacebookPages(session.workspaceId);
-    // Reconnecting a Page the workspace already has (an expired one, say)
-    // renews its row instead of adding one, so that Page is left out of the
-    // count. The plan's Facebook switch still applies.
-    await getEntitlementService().assertEntitled(
-      session.workspaceId,
-      "facebook",
-      storedPages.filter((stored) => stored.pageId !== page.id).length,
-    );
+    limit = await getEntitlementService().assertEntitled(session.workspaceId, "facebook", 0);
   } catch (error) {
     return entitlementErrorResponse(error)
       ?? NextResponse.json({ error: "entitlement_check_failed" }, { status: 500 });
   }
   try {
+    // The store counts the Pages in the same step that adds this one.
+    // Reconnecting a Page the workspace already has (an expired one, say)
+    // renews its row instead of adding one, so that is never refused.
     await repository.upsertFacebookPage({
       workspaceId: session.workspaceId,
       pageId: page.id,
@@ -98,8 +87,10 @@ export async function POST(request: Request) {
       accessTokenEncrypted: sealSecret(page.accessToken, env.facebookTokenEncryptionKey),
       tokenExpiresAt: selection.tokenExpiresAt,
       status: "CONNECTED",
-    });
+    }, { limit });
   } catch (error) {
+    const refusal = entitlementErrorResponse(error);
+    if (refusal) return refusal;
     if (!(error instanceof FacebookPageOwnershipError)) throw error;
     const response = NextResponse.json({ error: error.message, code: "already-connected" }, { status: 409 });
     response.cookies.delete(FACEBOOK_PAGE_SELECTION_COOKIE);

@@ -3,6 +3,8 @@ import { getRepository } from "@/src/lib/repository-provider";
 import { getValidatedSession } from "@/src/lib/auth/session";
 import { sequencePatchSchema } from "@/src/lib/automation/sequence";
 import { toReadableValidationError } from "@/src/lib/validation-error";
+import { getEntitlementService } from "@/src/lib/entitlements/service";
+import { entitlementErrorResponse } from "@/src/lib/entitlements/http";
 
 export const runtime = "nodejs";
 
@@ -18,10 +20,16 @@ export async function PATCH(request: Request, context: RouteContext) {
       const source = await getRepository().getAutomation(session.workspaceId, patch.sourceAutomationId);
       if (!source) return NextResponse.json({ error: "Source automation not found" }, { status: 400 });
     }
-    const record = await getRepository().updateSequence(session.workspaceId, id, patch);
+    const current = patch.status === "ACTIVE" ? await getRepository().getSequence(session.workspaceId, id) : null;
+    const options = current && current.status !== "ACTIVE"
+      ? { activeLimit: await getEntitlementService().assertEntitled(session.workspaceId, "sequences", 0) }
+      : undefined;
+    const record = await getRepository().updateSequence(session.workspaceId, id, patch, options);
     if (!record) return NextResponse.json({ error: "Sequence not found" }, { status: 404 });
     return NextResponse.json({ data: record });
   } catch (error) {
+    const refusal = entitlementErrorResponse(error);
+    if (refusal) return refusal;
     return NextResponse.json({ error: toReadableValidationError(error, "Invalid update") }, { status: 400 });
   }
 }

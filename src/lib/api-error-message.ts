@@ -8,6 +8,7 @@ const API_ERROR_MESSAGES: Record<string, string> = {
   invalid_channel_definition: "This automation has settings that are not supported by the selected channel.",
   forbidden: "Only workspace owners and admins can do this. Ask one of them to make the change.",
   limit_reached: "Your plan's limit for this has been reached. Upgrade or wait for the next billing month.",
+  account_over_limit: "This account is over your plan's limit, so its automations wait. Upgrade, or disconnect another account.",
 };
 
 export function toReadableApiError(error: unknown, fallback: string): string {

@@ -10,6 +10,7 @@ import { checkSendRateLimit } from "./send-rate-limiter";
 import { findSendDeferral, SendDeferredError } from "./send-deferral";
 import { lastInboundDmAt } from "./last-inbound-dm";
 import { withBroadcastOptOutLine } from "./broadcast-opt-out";
+import { ACCOUNT_OVER_LIMIT } from "../entitlements/error";
 
 export type BroadcastRunnerOptions = {
   client?: {
@@ -161,6 +162,10 @@ async function deliverBroadcastRecipient(
   const mapping = await repository.findWorkspaceByInstagramAccount(job.igAccountId);
   if (!mapping || mapping.workspaceId !== job.workspaceId) {
     await skipRecipient(repository, job, "Instagram account mapping is unavailable", "PROVIDER_REJECTED");
+    return;
+  }
+  if (mapping.connection.planLimitedAt) {
+    await skipRecipient(repository, job, ACCOUNT_OVER_LIMIT, "SUPPRESSED");
     return;
   }
 

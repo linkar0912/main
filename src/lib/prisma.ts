@@ -61,6 +61,8 @@ import { MESSAGING_WINDOW_MS, toMessagingWindow } from "./messaging-window";
 import { FOLLOWED_STATES, OPTED_IN_OR_LATER_STATES } from "./automation/activity-summary";
 import { normalizeHelpQuery } from "./help-search";
 import { decodeInboxCursor, encodeInboxCursor } from "./inbox-cursor";
+import { assertRoom } from "./entitlements/error";
+import { assertAutomationMayRun, createWithinLimit, lockPlanCounts } from "./entitlements/plan-room";
 
 type WorkspaceOnboardingRow = {
   workspaceId: string;
@@ -512,6 +514,7 @@ function mapFacebookPage(record: {
   tokenExpiresAt: Date | null;
   status: "CONNECTED" | "DISCONNECTED" | "EXPIRED";
   connectedAt: Date;
+  planLimitedAt: Date | null;
 }): FacebookPageConnectionRecord {
   return {
     id: record.id,
@@ -523,6 +526,7 @@ function mapFacebookPage(record: {
     tokenExpiresAt: record.tokenExpiresAt?.toISOString(),
     status: record.status,
     connectedAt: record.connectedAt.toISOString(),
+    ...(record.planLimitedAt ? { planLimitedAt: record.planLimitedAt.toISOString() } : {}),
   };
 }
 
@@ -533,6 +537,8 @@ function mapSequenceRow(record: {
   status: string;
   steps: unknown;
   sourceAutomationId: string | null;
+  pausedAt: Date | null;
+  pausedReason: string | null;
   createdAt: Date;
   updatedAt: Date;
 }): AutomationSequenceRecord {
@@ -543,6 +549,8 @@ function mapSequenceRow(record: {
     status: record.status as AutomationSequenceRecord["status"],
     steps: record.steps as SequenceStep[],
     ...(record.sourceAutomationId ? { sourceAutomationId: record.sourceAutomationId } : {}),
+    ...(record.pausedAt ? { pausedAt: record.pausedAt.toISOString() } : {}),
+    ...(toPauseReason(record.pausedReason) ? { pausedReason: toPauseReason(record.pausedReason) } : {}),
     createdAt: record.createdAt.toISOString(),
     updatedAt: record.updatedAt.toISOString(),
   };
@@ -619,11 +627,13 @@ function mapConnection(record: {
   tokenExpiresAt: Date | null;
   status: "CONNECTED" | "DISCONNECTED" | "EXPIRED";
   connectedAt: Date;
+  planLimitedAt: Date | null;
 }): InstagramConnectionRecord {
   return {
     ...record,
     tokenExpiresAt: record.tokenExpiresAt?.toISOString(),
     connectedAt: record.connectedAt.toISOString(),
+    planLimitedAt: record.planLimitedAt?.toISOString(),
   };
 }
 
@@ -661,6 +671,8 @@ function mergeDayCounts(rows: { day: string; count: number }[], days: number): {
 }
 
 const SERIALIZATION_RETRIES = 3;
+/** Several switched on at the same moment take turns, and each turn sends the others round again. */
+const SWITCH_ON_RETRIES = 20;
 
 /**
  * Runs a Serializable transaction, retrying up to three times when Postgres
@@ -669,13 +681,13 @@ const SERIALIZATION_RETRIES = 3;
  * catch; the loser should simply re-run against the winner's state rather
  * than surface a 500.
  */
-async function withSerializationRetry<T>(operation: () => Promise<T>): Promise<T> {
+async function withSerializationRetry<T>(operation: () => Promise<T>, retries = SERIALIZATION_RETRIES): Promise<T> {
   for (let attempt = 0; ; attempt += 1) {
     try {
       return await operation();
     } catch (error) {
       const code = (error as { code?: unknown } | null)?.code;
-      if (code === "P2034" && attempt < SERIALIZATION_RETRIES) continue;
+      if (code === "P2034" && attempt < retries) continue;
       throw error;
     }
   }
@@ -1392,9 +1404,12 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       return record ? mapAutomation(record) : null;
     },
 
-    async createAutomation(workspaceId, input: CreateAutomationInput) {
-      const record = await client.automation.create({
-        data: {
+    async createAutomation(workspaceId, input: CreateAutomationInput, options) {
+      const record = await createWithinLimit(client, {
+        workspaceId, capability: "automations", limit: options?.limit, count: (transaction) => transaction.automation.count({ where: { workspaceId } }),
+      }, async (writer) => {
+        if (options?.limit !== undefined) await assertAutomationMayRun(writer, workspaceId, null, { ...input, status: input.status ?? "DRAFT" }, null);
+        return writer.automation.create({ data: {
           id: input.id ?? createId("automation"),
           workspaceId,
           provider: input.provider ?? (input.facebookPageId ? "FACEBOOK" : "INSTAGRAM"),
@@ -1410,12 +1425,12 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
           status: input.status ?? "DRAFT",
           activatedAt: input.activatedAt ? new Date(input.activatedAt) : null,
           boundMediaId: input.boundMediaId ?? null,
-        },
+        } });
       });
       return mapAutomation(record);
     },
 
-    async updateAutomation(workspaceId, id, patch: UpdateAutomationInput, options?: { snapshotBy?: string }) {
+    async updateAutomation(workspaceId, id, patch: UpdateAutomationInput, options) {
       // Transaction keeps the existence check and the update atomic so a concurrent
       // delete cannot turn the findFirst/update pair into a spurious P2025 failure.
       // For the channel pins we strip them out of the spread and apply explicit
@@ -1445,9 +1460,18 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
           data.instagramAccountId = null;
         }
       }
+      const activeLimit = options?.activeLimit;
       const record = await withSerializationRetry(() => client.$transaction(async (transaction) => {
+        if (activeLimit !== undefined) await lockPlanCounts(transaction, workspaceId);
         const existing = await transaction.automation.findFirst({ where: { workspaceId, id } });
         if (!existing) return null;
+        if (activeLimit !== undefined) {
+          const pins = {
+            instagramAccountId: "instagramAccountId" in data ? data.instagramAccountId as string | null : existing.instagramAccountId,
+            facebookPageId: "facebookPageId" in data ? data.facebookPageId as string | null : existing.facebookPageId,
+          };
+          await assertAutomationMayRun(transaction, workspaceId, existing, { status: patch.status ?? existing.status, ...pins }, activeLimit);
+        }
         if (options?.snapshotBy) {
           const aggregate = await transaction.automationVersion.aggregate({
             where: { automationId: id },
@@ -1472,8 +1496,10 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
             },
           });
         }
-        return transaction.automation.update({ where: { id }, data });
-      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }));
+        // Saving a paused one again says nothing new about why it is paused.
+        const stillPaused = existing.status === "PAUSED" && patch.status === "PAUSED" && pausedReason === undefined;
+        return transaction.automation.update({ where: { id }, data: stillPaused ? { ...data, pausedAt: undefined, pausedReason: undefined } : data });
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }), activeLimit === undefined ? undefined : SWITCH_ON_RETRIES);
       return record ? mapAutomation(record) : null;
     },
 
@@ -1609,7 +1635,7 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       return record ? mapDeletionRequest(record) : null;
     },
 
-    async upsertConnection(input) {
+    async upsertConnection(input, options) {
       // The ownership check lives in the UPDATE's own WHERE clause, so it holds
       // under READ COMMITTED: a row owned by another workspace never matches,
       // and nothing writes by igUserId alone. No row matched: insert. A unique
@@ -1625,7 +1651,10 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       const existing = await updateOwned();
       if (existing) return existing;
       try {
-        return mapConnection(await client.instagramConnection.create({ data: { id: createId("connection"), ...input } }));
+        return mapConnection(await createWithinLimit(client, {
+          workspaceId: input.workspaceId, capability: "instagram", limit: options?.limit,
+          count: (transaction) => transaction.instagramConnection.count({ where: { workspaceId: input.workspaceId } }),
+        }, (writer) => writer.instagramConnection.create({ data: { id: createId("connection"), ...input } })));
       } catch (error) {
         if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P2002") throw error;
         const winner = await updateOwned();
@@ -1648,7 +1677,7 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       });
       return record ? { workspaceId: record.workspaceId, page: mapFacebookPage(record) } : null;
     },
-    async upsertFacebookPage(input) {
+    async upsertFacebookPage(input, options) {
       // Same conditional update, insert, then conditional update on P2002 as
       // upsertConnection: nothing writes by pageId alone.
       const updateOwned = async () => {
@@ -1661,7 +1690,10 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       const existing = await updateOwned();
       if (existing) return existing;
       try {
-        return mapFacebookPage(await client.facebookPageConnection.create({ data: { id: createId("facebook_page"), ...input } }));
+        return mapFacebookPage(await createWithinLimit(client, {
+          workspaceId: input.workspaceId, capability: "facebook", limit: options?.limit,
+          count: (transaction) => transaction.facebookPageConnection.count({ where: { workspaceId: input.workspaceId } }),
+        }, (writer) => writer.facebookPageConnection.create({ data: { id: createId("facebook_page"), ...input } })));
       } catch (error) {
         if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P2002") throw error;
         const winner = await updateOwned();
@@ -3455,17 +3487,20 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       return record ? mapAutomationVersion(record) : null;
     },
 
-    async restoreAutomationVersion(workspaceId, automationId, versionId, restoredBy) {
+    async restoreAutomationVersion(workspaceId, automationId, versionId, restoredBy, options) {
+      const activeLimit = options?.activeLimit;
       // One Serializable transaction: the pre-restore snapshot, its version
       // number and the overwrite either all land or none do, and a concurrent
       // edit or restore forces a retry instead of interleaving.
       const updated = await withSerializationRetry(() => client.$transaction(async (transaction) => {
+        if (activeLimit !== undefined) await lockPlanCounts(transaction, workspaceId);
         const current = await transaction.automation.findFirst({ where: { id: automationId, workspaceId } });
         if (!current) return null;
         const target = await transaction.automationVersion.findFirst({
           where: { id: versionId, automationId, workspaceId },
         });
         if (!target) return null;
+        if (activeLimit !== undefined) await assertAutomationMayRun(transaction, workspaceId, current, target, activeLimit);
         // Capture the pre-restore state so the history remains append-only.
         const aggregate = await transaction.automationVersion.aggregate({
           where: { automationId },
@@ -3505,6 +3540,8 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
             version: { increment: 1 },
             provider: resolveSnapshotProvider(mapAutomationVersion(target), current.provider),
             status: target.status,
+            // Why it is paused belongs to now, not to the version that comes back.
+            ...(target.status === "PAUSED" && current.status === "PAUSED" ? {} : pauseColumnsFor(target.status, undefined, new Date())),
             priority: target.priority,
             ...(target.activatedAt ? { activatedAt: target.activatedAt } : { activatedAt: null }),
             ...(target.boundMediaId ? { boundMediaId: target.boundMediaId } : { boundMediaId: null }),
@@ -3512,12 +3549,14 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
             ...(target.facebookPageId ? { facebookPageId: target.facebookPageId } : { facebookPageId: null }),
           },
         });
-      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }));
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }), activeLimit === undefined ? undefined : SWITCH_ON_RETRIES);
       return updated ? mapAutomation(updated) : null;
     },
 
-    async createSequence(workspaceId, input) {
-      const created = await client.automationSequence.create({
+    async createSequence(workspaceId, input, options) {
+      const created = await createWithinLimit(client, {
+        workspaceId, capability: "sequences", limit: options?.limit, count: (transaction) => transaction.automationSequence.count({ where: { workspaceId } }),
+      }, (writer) => writer.automationSequence.create({
         data: {
           id: createId("sequence"),
           workspaceId,
@@ -3526,7 +3565,7 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
           steps: input.steps,
           ...(input.sourceAutomationId ? { sourceAutomationId: input.sourceAutomationId } : {}),
         },
-      });
+      }));
       return mapSequenceRow(created);
     },
 
@@ -3536,18 +3575,29 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       return mapSequenceRow(record);
     },
 
-    async updateSequence(workspaceId, id, patch) {
-      const updated = await client.automationSequence.updateMany({
-        where: { workspaceId, id },
-        data: {
-          ...(patch.name !== undefined ? { name: patch.name.trim() } : {}),
-          ...(patch.status !== undefined ? { status: patch.status } : {}),
-          ...(patch.steps !== undefined ? { steps: patch.steps } : {}),
-          ...(patch.sourceAutomationId !== undefined ? { sourceAutomationId: patch.sourceAutomationId || null } : {}),
-        },
+    async updateSequence(workspaceId, id, patch, options) {
+      const activeLimit = options?.activeLimit;
+      const updated = await client.$transaction(async (transaction) => {
+        if (activeLimit !== undefined) await lockPlanCounts(transaction, workspaceId);
+        const [existing] = await transaction.$queryRaw<Array<{ status: string }>>`
+          SELECT "status" FROM "AutomationSequence" WHERE "workspaceId" = ${workspaceId} AND "id" = ${id} FOR UPDATE`;
+        if (!existing) return null;
+        if (typeof activeLimit === "number" && patch.status === "ACTIVE" && existing.status !== "ACTIVE") {
+          assertRoom("sequences", await transaction.automationSequence.count({ where: { workspaceId, status: "ACTIVE" } }), activeLimit);
+        }
+        return transaction.automationSequence.update({
+          where: { id },
+          data: {
+            ...(patch.name !== undefined ? { name: patch.name.trim() } : {}),
+            ...(patch.status !== undefined ? { status: patch.status } : {}),
+            // Saving a paused one again says nothing new about why it is paused.
+            ...(patch.status === existing.status ? {} : pauseColumnsFor(patch.status, undefined, new Date())),
+            ...(patch.steps !== undefined ? { steps: patch.steps } : {}),
+            ...(patch.sourceAutomationId !== undefined ? { sourceAutomationId: patch.sourceAutomationId || null } : {}),
+          },
+        });
       });
-      if (updated.count === 0) return null;
-      return this.getSequence(workspaceId, id);
+      return updated && mapSequenceRow(updated);
     },
 
     async deleteSequence(workspaceId, id) {

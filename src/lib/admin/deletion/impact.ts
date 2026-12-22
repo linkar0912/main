@@ -5,6 +5,8 @@ import { Prisma } from "@prisma/client";
 import { getServerEnv } from "@/src/lib/env";
 import { prisma } from "@/src/lib/prisma";
 import { createSupabaseAdminClient } from "@/src/lib/supabase/admin";
+import { loadBillingSummary } from "../billing-summary";
+import { describeBilling } from "../billing-words";
 import { AdminWorkspaceError } from "../workspace-service";
 import type { DeletionImpact, DeletionPreview, DeletionStructure, DeletionTarget } from "./types";
 
@@ -30,7 +32,13 @@ export function digestDeletionImpact(impact: DeletionImpact): string {
  */
 export function deletionImpactMatches(stored: { impact: unknown; impactDigest: string }, fresh: DeletionPreview): boolean {
   const impact = stored.impact as Partial<DeletionImpact> | null;
-  if (impact?.version === 2) return stored.impactDigest === fresh.impactDigest;
+  if (impact?.version === 2) {
+    // A subscription that ended since then is one consequence less, not another deletion.
+    const { subscriptionId } = impact.structure ?? {};
+    const structure = fresh.impact.structure;
+    const ended = subscriptionId && structure && !structure.subscriptionId;
+    return stored.impactDigest === (ended ? digestDeletionImpact({ ...fresh.impact, structure: { ...structure, subscriptionId } }) : fresh.impactDigest);
+  }
   const sorted = (ids: unknown) => Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string").sort() : [];
   return impact?.target?.kind === fresh.impact.target.kind
     && impact.target.id === fresh.impact.target.id
@@ -66,7 +74,7 @@ async function previewUser(id: string): Promise<DeletionImpact> {
 }
 
 async function previewWorkspace(id: string): Promise<DeletionImpact> {
-  // Thirteen statements in one snapshot: Prisma's 5 s default ran out on a
+  // Fourteen statements in one snapshot: Prisma's 5 s default ran out on a
   // 1,000-row workspace at production round-trip times.
   return prisma.$transaction(async (transaction) => {
     const workspace = await transaction.workspace.findUnique({ where: { id }, select: { name: true, status: true, deletionScheduledAt: true } });
@@ -94,14 +102,19 @@ async function previewWorkspace(id: string): Promise<DeletionImpact> {
       transaction.broadcast.count({ where: { workspaceId: id } }),
       transaction.trackedLink.count({ where: { workspaceId: id } }),
     ]);
+    const billing = await loadBillingSummary(transaction, id);
     return {
       version: 2,
-      structure: { target: { kind: "WORKSPACE", id }, memberUserIds: userIds, protected: false, workspaceStatus: workspace.status },
+      structure: { target: { kind: "WORKSPACE", id }, memberUserIds: userIds, protected: false, workspaceStatus: workspace.status, ...(billing?.live ? { subscriptionId: billing.subscriptionId } : {}) },
       target: { kind: "WORKSPACE", id },
       identity: { label: workspace.name },
       counts: { members: members.length, automations, contacts, participants, executions, webhookEvents, deliveries, integrations, sequences, broadcasts, trackedLinks },
       memberUserIds: userIds,
-      warnings: ["All workspace-owned data and connected-provider state will be permanently removed."],
+      ...(billing ? { billing } : {}),
+      warnings: [
+        ...(billing?.live ? [`This customer has a paid plan: ${describeBilling(billing)}. Linkar first cancels it at Razorpay, right away and without a refund. If Razorpay does not confirm that, nothing is deleted.`] : []),
+        "All workspace-owned data and connected-provider state will be permanently removed.",
+      ],
     };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, maxWait: 5_000, timeout: 30_000 });
 }

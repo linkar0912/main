@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getValidatedSession } from "@/src/lib/auth/session";
 import { requireManager } from "@/src/lib/auth/require-role";
+import { answerAfterDisconnect } from "@/src/lib/billing/freed-accounts";
 import { getRepository } from "@/src/lib/repository-provider";
 import { logger } from "@/src/lib/logger";
 import { getServerEnv } from "@/src/lib/env";
@@ -25,6 +26,7 @@ export async function GET(request: Request) {
       pageName: page.pageName,
       status: page.status,
       connectedAt: page.connectedAt,
+      ...(page.planLimitedAt ? { planLimited: true } : {}),
       avatarUrl: `/api/facebook/avatar?pageId=${encodeURIComponent(page.pageId)}&profileId=${encodeURIComponent(page.pageId)}`,
     })),
   });
@@ -61,6 +63,7 @@ export async function DELETE(request: Request) {
     }
     const ok = await repository.deleteFacebookPage(session.workspaceId, body.id);
     if (!ok) return NextResponse.json({ error: "Page not found" }, { status: 404 });
+    await answerAfterDisconnect(session.workspaceId);
     return NextResponse.json({ disconnected: true, remoteUnsubscribed });
   } catch (error) {
     // If the remote unsubscribe above already succeeded, Meta has stopped

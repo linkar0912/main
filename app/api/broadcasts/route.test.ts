@@ -184,7 +184,7 @@ describe("/api/broadcasts", () => {
     const response = await create();
 
     expect(response.status).toBe(409);
-    await expect(response.json()).resolves.toEqual({ error: "limit_reached", capability: "broadcasts", used: 4, limit: 4 });
+    await expect(response.json()).resolves.toEqual({ error: "limit_reached", capability: "broadcasts", used: 4, limit: 4, plan: { key: "growth", name: "Growth" } });
     expect(mocks.reserveMonthlyBroadcast).toHaveBeenCalledWith("workspace_1", expect.stringMatching(/^\d{4}-\d{2}-01$/), 4);
     expect(mocks.createBroadcast).not.toHaveBeenCalled();
     expect(mocks.listBroadcasts).not.toHaveBeenCalled();
@@ -553,7 +553,7 @@ describe("/api/broadcasts", () => {
     const response = await create();
 
     expect(response.status).toBe(403);
-    await expect(response.json()).resolves.toEqual({ error: "entitlement_required", capability: "broadcasts" });
+    await expect(response.json()).resolves.toEqual({ error: "entitlement_required", capability: "broadcasts", plan: { key: "growth", name: "Growth" } });
   });
 });
 

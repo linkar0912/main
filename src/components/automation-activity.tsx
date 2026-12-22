@@ -113,6 +113,7 @@ const FACEBOOK_REASONS: Record<string, string> = {
   facebook_delivery_failed: "The reply couldn't be posted.",
   delivery_failed: "The reply couldn't be posted.",
   daily_send_limit: "Today's reply limit was reached.",
+  monthly_limit: "Your plan's messages for this month are used up.",
   // Same words as publicReplySkipMessage in src/lib/automation/send-rate-limiter.ts.
   public_reply_hourly_limit: "Hourly limit for public replies reached. No more are posted this hour, to keep the account safe.",
   public_reply_tapered: "Busy hour. Fewer comments get a public reply as volume rises, to keep the account safe.",

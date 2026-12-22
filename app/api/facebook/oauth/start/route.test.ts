@@ -90,7 +90,7 @@ describe("GET /api/facebook/oauth/start", () => {
     expect(mocks.assertEntitled).toHaveBeenCalledWith("w1", "facebook", 0);
   });
 
-  it("keeps the plan's Facebook switch, and the other Pages' count, for a Reconnect", async () => {
+  it("keeps the plan's Facebook switch for a Reconnect, but not the number of Pages, which a downgrade can leave higher", async () => {
     mocks.assertEntitled.mockImplementation(
       createEntitlementService(createMemoryEntitlementRepository({ overrides: { facebookEnabled: false } })).assertEntitled,
     );
@@ -104,8 +104,8 @@ describe("GET /api/facebook/oauth/start", () => {
       EXPIRED_PAGE_ROW,
       { id: "fb_row_2", workspaceId: "w1", pageId: "page_2", pageName: "Second Page", status: "CONNECTED" },
     ]);
-    expect((await GET(start(`?reconnect=${EXPIRED_PAGE_ROW.id}`))).headers.get("location"))
-      .toBe("https://app.linkar.in/settings?facebook=limit-reached");
+    expect((await GET(start(`?reconnect=${EXPIRED_PAGE_ROW.id}`))).headers.get("location")).toMatch(FACEBOOK_DIALOG);
+    expect((await GET(start())).headers.get("location")).toBe("https://app.linkar.in/settings?facebook=limit-reached");
   });
 
   it("sends a refusal at the plan limit back as a banner, in Settings or in onboarding", async () => {

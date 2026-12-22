@@ -40,7 +40,7 @@ describe("POST /api/automations", () => {
     mocks.listAutomations.mockReset().mockResolvedValue([]);
     mocks.listConnections.mockReset().mockResolvedValue([]);
     mocks.listFacebookPages.mockReset().mockResolvedValue([]);
-    mocks.assertEntitled.mockReset().mockResolvedValue(undefined);
+    mocks.assertEntitled.mockReset().mockResolvedValue(20);
   });
 
   it("rejects a new automation without an explicit provider and connection pin", async () => {
@@ -99,7 +99,7 @@ describe("POST /api/automations", () => {
     expect(mocks.createAutomation).toHaveBeenCalledWith("workspace_1", expect.objectContaining({
       provider: "FACEBOOK",
       facebookPageId: "page_1",
-    }));
+    }), { limit: 20 });
   });
 
   it("creates an active automation with its activation timestamp in one operation", async () => {
@@ -123,7 +123,7 @@ describe("POST /api/automations", () => {
     expect(mocks.createAutomation).toHaveBeenCalledWith("workspace_1", expect.objectContaining({
       status: "ACTIVE",
       activatedAt: expect.any(String),
-    }));
+    }), { limit: 20 });
   });
 
   it("rejects a Messenger definition on the Facebook Page-comment channel with field-addressable issues", async () => {
@@ -202,8 +202,7 @@ describe("POST /api/automations", () => {
     const { EntitlementError } = await import("@/src/lib/entitlements/service");
     mocks.getValidatedSession.mockResolvedValue({ userId: "user_1", workspaceId: "workspace_1" });
     mocks.listConnections.mockResolvedValue([{ igUserId: "ig_1", status: "CONNECTED" }]);
-    mocks.listAutomations.mockResolvedValue([{}, {}, {}]);
-    mocks.assertEntitled.mockRejectedValue(new EntitlementError("limit_reached", "automations", 3, 3));
+    mocks.createAutomation.mockRejectedValue(new EntitlementError("limit_reached", "automations", 20, 20));
 
     const response = await POST(new Request("http://localhost/api/automations", {
       method: "POST",
@@ -217,7 +216,9 @@ describe("POST /api/automations", () => {
     }));
 
     expect(response.status).toBe(409);
-    await expect(response.json()).resolves.toEqual({ error: "limit_reached", capability: "automations", used: 3, limit: 3 });
+    await expect(response.json()).resolves.toEqual({
+      error: "limit_reached", capability: "automations", used: 20, limit: 20, plan: { key: "growth", name: "Growth" },
+    });
   });
 
   it("answers an invalid definition with a readable 400", async () => {
@@ -328,25 +329,23 @@ describe("POST /api/automations", () => {
       // The other attempt's lookup ran before the winner stored its row, and
       // by its plan count the winner's row fills the limit.
       mocks.getAutomation.mockResolvedValueOnce(null);
-      mocks.assertEntitled.mockRejectedValueOnce(new EntitlementError("limit_reached", "automations", 1, 1));
+      mocks.createAutomation.mockRejectedValueOnce(new EntitlementError("limit_reached", "automations", 1, 1));
       const loser = await createWithKey("create-key-4");
 
       expect(loser.status).toBe(200);
       await expect(loser.json()).resolves.toMatchObject({ replayed: true, data: { id: winnerId } });
-      expect(mocks.createAutomation).toHaveBeenCalledTimes(1);
     });
 
     it("still refuses at the limit when no same-key automation exists", async () => {
       const { EntitlementError } = await import("@/src/lib/entitlements/service");
       useStoredAutomations();
-      mocks.assertEntitled.mockRejectedValue(new EntitlementError("limit_reached", "automations", 1, 1));
+      mocks.createAutomation.mockRejectedValue(new EntitlementError("limit_reached", "automations", 1, 1));
 
       const response = await createWithKey("create-key-5");
 
       expect(response.status).toBe(409);
       await expect(response.json()).resolves.toMatchObject({ error: "limit_reached" });
       expect(mocks.getAutomation).toHaveBeenCalledTimes(2);
-      expect(mocks.createAutomation).not.toHaveBeenCalled();
     });
 
     it("hands back the winner's automation when a same-key attempt loses the create race", async () => {

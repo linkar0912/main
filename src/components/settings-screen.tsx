@@ -55,7 +55,7 @@ import {
   type TeamOverview,
 } from "@/src/lib/client/workspace-data";
 
-type Connection = { id: string; igUserId: string; username: string; status: ConnectionStatus; connectedAt: string; profilePictureUrl?: string | null };
+type Connection = { id: string; igUserId: string; username: string; status: ConnectionStatus; connectedAt: string; planLimited?: boolean; profilePictureUrl?: string | null };
 type ConnectionHealth = {
   id: string;
   username: string;
@@ -74,10 +74,17 @@ const WEBHOOK_FIELD_LABELS: Record<string, string> = {
   messaging_referral: "Referrals",
 };
 
+/** "2", or "1 of 2" when the plan has no room for all of them. */
+function replyingCount(accounts: Array<{ planLimited?: boolean }>): string {
+  const replying = accounts.filter((account) => !account.planLimited).length;
+  return replying === accounts.length ? `${replying}` : `${replying} of ${accounts.length}`;
+}
+
 /** One status word per account: the record's state, then what the health check found. */
-function accountStatus(status: ConnectionStatus, health?: { checkError?: string; missingFields: string[] }): { tone: StatusTone; label: string } {
+function accountStatus(status: ConnectionStatus, health?: { checkError?: string; missingFields: string[] }, planLimited?: boolean): { tone: StatusTone; label: string } {
   if (status === "EXPIRED") return { tone: "danger", label: "Expired" };
   if (status === "DISCONNECTED") return { tone: "danger", label: "Disconnected" };
+  if (planLimited) return { tone: "warning", label: "Over your plan" };
   if (health?.checkError) return { tone: "warning", label: "Not checked" };
   if (health && health.missingFields.length > 0) return { tone: "warning", label: "Needs reconnect" };
   return { tone: "success", label: "Connected" };
@@ -798,7 +805,7 @@ export function SettingsScreen() {
                     <PrefsGroupHead
                       id="instagram-group-title"
                       title={<><InstagramGlyph size={18} brand /> Instagram</>}
-                      description={connections.length > 0 ? `${connections.length} ${connections.length === 1 ? "account" : "accounts"} replying to comments and direct messages` : undefined}
+                      description={connections.length > 0 ? `${replyingCount(connections)} ${connections.length === 1 ? "account" : "accounts"} replying to comments and direct messages` : undefined}
                       action={connections.length > 0 ? <a className="button button-secondary button-small" href="/api/meta/oauth/start"><Plus size={14} aria-hidden="true" /> Connect another account</a> : null}
                     />
                     <div className="prefs-card">
@@ -826,6 +833,7 @@ export function SettingsScreen() {
                                 description={<>Instagram account, connected {formatDate(connection.connectedAt)}</>}
                                 idTitle={`Instagram account ID ${connection.igUserId}`}
                                 status={connection.status}
+                                planLimited={connection.planLimited}
                                 health={accountHealth ? {
                                   checkError: accountHealth.checkError,
                                   missingFields: accountHealth.missingFields,
@@ -862,7 +870,7 @@ export function SettingsScreen() {
                     <PrefsGroupHead
                       id="facebook-group-title"
                       title={<><FacebookGlyph size={18} brand /> Facebook Pages</>}
-                      description={facebookPages.length > 0 ? `${facebookPages.length} ${facebookPages.length === 1 ? "Page" : "Pages"} replying to public comments` : undefined}
+                      description={facebookPages.length > 0 ? `${replyingCount(facebookPages)} ${facebookPages.length === 1 ? "Page" : "Pages"} replying to public comments` : undefined}
                       action={facebookPages.length > 0 && canConnectFacebook ? <a className="button button-secondary button-small" href="/api/facebook/oauth/start"><Plus size={14} aria-hidden="true" /> Connect another Page</a> : null}
                     />
                     <div className="prefs-card">
@@ -918,6 +926,7 @@ export function SettingsScreen() {
                                 description={<>Facebook Page, connected {formatDate(page.connectedAt)}</>}
                                 idTitle={`Facebook Page ID ${page.pageId}`}
                                 status={page.status}
+                                planLimited={page.planLimited}
                                 health={pageHealth ? {
                                   checkError: pageHealth.checkError,
                                   missingFields: pageHealth.missingFields,
@@ -1196,6 +1205,7 @@ export function SettingsScreen() {
               <BillingSettings
                 back={back}
                 preselect={billingPreselect}
+                paymentPageFailed={searchParams.get("billing") === "payment-page-unavailable"}
                 usage={connectionsLoading || connectionsLoadError ? undefined : {
                   instagram: connections.length,
                   facebook: facebookPages.length,
@@ -1334,7 +1344,7 @@ type AccountHealthView = { checkError?: string; missingFields: string[]; fields:
  * disclosure (open from the start when something needs a reconnect).
  */
 function AccountRow({
-  id, channel, name, avatarUrl, description, idTitle, status, health, healthLabel, reconnectHref, reconnectHint,
+  id, channel, name, avatarUrl, description, idTitle, status, planLimited, health, healthLabel, reconnectHref, reconnectHint,
   focused, busy, confirming, onAskDisconnect, confirm,
 }: {
   id: string;
@@ -1344,6 +1354,7 @@ function AccountRow({
   description: ReactNode;
   idTitle: string;
   status: ConnectionStatus;
+  planLimited?: boolean;
   health?: AccountHealthView;
   healthLabel: string;
   /** Left out when the viewer cannot reconnect this account. */
@@ -1371,7 +1382,7 @@ function AccountRow({
           <small title={idTitle}>{description}</small>
         </div>
         <div className="prefs-account-actions">
-          <StatusBadge {...accountStatus(status, health)} />
+          <StatusBadge {...accountStatus(status, health, planLimited)} />
           {reconnectHref ? <a className={`button ${problem ? "button-secondary" : "button-ghost"} button-small`} href={reconnectHref}>Reconnect</a> : null}
           <button
             className="button button-ghost button-small prefs-danger-text"
@@ -1385,6 +1396,13 @@ function AccountRow({
         </div>
       </div>
       {confirming ? confirm : null}
+      {planLimited ? (
+        <div className="prefs-account-health">
+          <p className="prefs-health-note">
+            Your plan has room for fewer accounts, so this one doesn’t reply for now. Its automations come back by themselves when you <Link className="text-link" href="/settings?section=billing">upgrade</Link> or disconnect another account.
+          </p>
+        </div>
+      ) : null}
       {health ? (
         <div className="prefs-account-health" role="group" data-channel-health={channel} data-state={healthState} aria-label={healthLabel}>
           <button className="prefs-health-toggle" type="button" aria-expanded={open} aria-controls={detailId} onClick={() => setOpen((current) => !current)}>

@@ -197,12 +197,37 @@ describe("PlansScreen retirement", () => {
     expect(fetchMock).toHaveBeenCalledWith("/api/admin/plans/p_growth", expect.objectContaining({ method: "DELETE", body: JSON.stringify({ version: 2 }) }));
   });
 
-  it("keeps a retired plan read-only", () => {
+  it("keeps a retired plan read-only until it is brought back", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ data: {} }));
+    vi.stubGlobal("fetch", fetchMock);
     render(<PlansScreen plans={[retiredPlan]} />);
     const dialog = openPlan("View Retired Agency");
     expect(within(dialog).queryByRole("button", { name: "Save plan" })).toBeNull();
-    expect(within(dialog).getByText(/Retired plans are read-only/)).toBeTruthy();
+    expect(within(dialog).getByText(/nobody can buy it or be given it/)).toBeTruthy();
     expect(within(dialog).getByLabelText("Plan name").matches(":disabled")).toBe(true);
+
+    const back = within(dialog).getByRole("button", { name: "Bring back plan" }) as HTMLButtonElement;
+    expect(back.disabled).toBe(true);
+    fireEvent.change(within(dialog).getByLabelText(/^Reason/), { target: { value: "Retired by mistake" } });
+    fireEvent.click(back);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/admin/plans/p_retired", expect.objectContaining({ method: "POST", body: JSON.stringify({ action: "bring_back", version: 2 }) })));
+    expect(await screen.findByText("Retired Agency is back.")).toBeTruthy();
+  });
+
+  it("says what retiring a plan does not end", () => {
+    const code = { label: "Launch cohort", durationDays: 30, expiresAt: null, revokedAt: null, createdAt: "2026-09-05T00:00:00.000Z", plan: { key: "growth", name: "Growth" }, redemption: null };
+    render(<PlansScreen plans={[growthPlan]} inviteCodes={[{ ...code, id: "i1" }, { ...code, id: "i2", revokedAt: "2026-10-05T00:00:00.000Z" }, { ...code, id: "i3", plan: { key: "creator", name: "Creator" } }]} />);
+    const dialog = openPlan("Edit Growth");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Retire plan" }));
+    const text = within(dialog).getByText(/Nobody can buy this plan/).textContent;
+    expect(text).toContain("The 7 workspaces already on it keep it, and whoever pays for it goes on paying.");
+    expect(text).toContain("One unused invite code for it still works until you revoke it below.");
+    expect(text).toContain("The public pricing page is part of the website and goes on listing it.");
+  });
+
+  it("does not take a limit the database can't hold", () => {
+    render(<PlansScreen plans={[growthPlan]} />);
+    expect((within(openPlan("Edit Growth")).getByLabelText("Messages a month") as HTMLInputElement).max).toBe("2147483647");
   });
 });
 

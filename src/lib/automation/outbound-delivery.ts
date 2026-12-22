@@ -1,3 +1,4 @@
+import { neededPlan } from "../entitlements/needed-plan";
 import { createId } from "../id";
 import { logger } from "../logger";
 import { MetaApiError } from "../meta/client";
@@ -14,6 +15,7 @@ import type {
   EnsureOutboundDeliveryInput,
   OutboundDeliveryKind,
   OutboundDeliveryRecord,
+  PrepareOutboundDeliveryResult,
 } from "../repository";
 import {
   checkAccountSendGate,
@@ -115,7 +117,11 @@ export function classifyProviderFailure(
   return "KNOWN_PERMANENT";
 }
 
-/** Lead emails and lead webhooks never reach Meta, so an account pause does not hold them. */
+/**
+ * Lead emails and lead webhooks go to the business itself, not to a customer.
+ * They never reach Meta, so an account pause does not hold them, and they are
+ * neither counted as messages nor stopped by the plan's monthly limit.
+ */
 const NON_META_KINDS: ReadonlySet<OutboundDeliveryKind> = new Set(["LEAD_EMAIL", "LEAD_WEBHOOK"]);
 
 /**
@@ -213,7 +219,7 @@ async function expireInvalidInstagramConnection(
  * delivery can never be re-claimed to confirm or release it - so every path
  * that marks a delivery UNKNOWN must release the reservation first.
  */
-async function markUnknown(
+export async function markUnknown(
   repository: AutomationRepository,
   deliveryKey: string,
   owner: string | undefined,
@@ -227,8 +233,36 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function currentPeriodStart(now: Date): string {
+/** First day of the UTC month, which is when the plan's messages start again. */
+export function currentPeriodStart(now: Date): string {
   return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}-01`;
+}
+
+/** Claims a delivery the plan does not count. */
+async function claimUncounted(
+  repository: AutomationRepository,
+  input: EnsureOutboundDeliveryInput,
+  owner: string,
+  leaseUntil: string,
+): Promise<PrepareOutboundDeliveryResult> {
+  await repository.ensureOutboundDelivery(input);
+  const { claimed, record } = await repository.claimOutboundDelivery(input.deliveryKey, owner, leaseUntil);
+  return { status: claimed ? "CLAIMED" : record.state === "CLAIMED" ? "BUSY" : "TERMINAL", record };
+}
+
+/**
+ * Tells the owners once a month that the plan's messages are used up. Home
+ * shows it too; the email reaches an owner who isn't looking, and does nothing
+ * until email is configured.
+ */
+export async function notifyMonthlyLimitReached(workspaceId: string, limit: number | null): Promise<void> {
+  const canUpgrade = neededPlan("deliveries", limit ?? undefined) !== null;
+  await notifyWorkspaceManagers(
+    workspaceId,
+    `plan-limit:${workspaceId}:${currentPeriodStart(new Date())}`,
+    "Your monthly message limit was reached",
+    `Linkar has sent every message your plan includes this month, so automated replies are paused until the limit resets next month.${canUpgrade ? " Upgrade your plan in Settings → Billing to resume them now." : ""}`,
+  ).catch(() => undefined);
 }
 
 function existingResult(record: OutboundDeliveryRecord): DeliveryExecutionResult | null {
@@ -305,16 +339,21 @@ export async function executeOutboundDelivery<
   const leaseUntil = new Date(Date.now() + claimLeaseMs).toISOString();
   const entitlementService = suppliedEntitlementService
     ?? (await import("../entitlements/service")).getEntitlementService();
-  let preparation: Awaited<ReturnType<typeof repository.prepareOutboundDelivery>>;
+  let preparation: PrepareOutboundDeliveryResult;
+  let monthlyLimit: number | null = null;
   try {
-    const monthlyLimit = await entitlementService.getMonthlyDeliveryLimit(request.workspaceId);
-    preparation = await repository.prepareOutboundDelivery({
-      ...deliveryInput,
-      owner,
-      leaseUntil,
-      periodStart: currentPeriodStart(new Date()),
-      monthlyLimit,
-    });
+    if (NON_META_KINDS.has(request.kind)) {
+      preparation = await claimUncounted(repository, deliveryInput, owner, leaseUntil);
+    } else {
+      monthlyLimit = await entitlementService.getMonthlyDeliveryLimit(request.workspaceId);
+      preparation = await repository.prepareOutboundDelivery({
+        ...deliveryInput,
+        owner,
+        leaseUntil,
+        periodStart: currentPeriodStart(new Date()),
+        monthlyLimit,
+      });
+    }
   } catch {
     const error = "Delivery usage could not be reserved";
     return { status: "FAILED", retryable: true, error };
@@ -324,15 +363,7 @@ export async function executeOutboundDelivery<
   }
   if (preparation.status === "BUSY") return { status: "BUSY" };
   if (preparation.status === "QUOTA_REJECTED") {
-    // Home shows this too; the email reaches an owner who isn't looking.
-    // Deduped per workspace and month, and a no-op until email is configured.
-    const periodStart = currentPeriodStart(new Date());
-    void notifyWorkspaceManagers(
-      request.workspaceId,
-      `plan-limit:${request.workspaceId}:${periodStart}`,
-      "Your monthly message limit was reached",
-      "Linkar has sent every message your plan includes this month, so automated replies are paused until the limit resets next month. Upgrade your plan in Settings → Billing to resume them now.",
-    ).catch(() => undefined);
+    void notifyMonthlyLimitReached(request.workspaceId, monthlyLimit);
     return { status: "FAILED", retryable: false, error: "Monthly delivery limit reached", reason: "QUOTA_REJECTED" };
   }
   if (pauseTarget && blockedUntil !== undefined) {

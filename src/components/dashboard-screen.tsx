@@ -576,8 +576,8 @@ export function DashboardScreen({ initialAutomations, initialInsights, initialHa
     Promise.all([getInstagramConnections(), getFacebookPages()]).then(([instagram, pages]) => {
       if (!isActive()) return;
       setConnections([
-        ...instagram.map((connection) => ({ kind: "instagram" as const, name: connection.username ?? "", status: connection.status ?? "CONNECTED" })),
-        ...pages.map((page) => ({ kind: "facebook" as const, name: page.pageName ?? "", status: page.status ?? "CONNECTED" })),
+        ...instagram.map((connection) => ({ kind: "instagram" as const, name: connection.username ?? "", status: connection.status ?? "CONNECTED", planLimited: connection.planLimited })),
+        ...pages.map((page) => ({ kind: "facebook" as const, name: page.pageName ?? "", status: page.status ?? "CONNECTED", planLimited: page.planLimited })),
       ]);
       setConnectionsFailed(false);
     }, () => {

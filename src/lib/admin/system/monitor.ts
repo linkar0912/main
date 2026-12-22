@@ -3,6 +3,7 @@ import "server-only";
 import { dispatchConfiguredIncidentAlerts } from "./alerts";
 import { evaluateSystemIncidents, prismaIncidentRepository, reconcileSystemIncidents, unobservedIncidentFingerprints } from "./incidents";
 import { getAdminSystemService } from "./service";
+import { reconcileWithBilling } from "./billing-incidents";
 
 export function createSystemMonitor(dependencies: {
   snapshot: () => Promise<Awaited<ReturnType<ReturnType<typeof getAdminSystemService>["snapshot"]>>>;
@@ -13,7 +14,7 @@ export function createSystemMonitor(dependencies: {
 } = {
   snapshot: () => getAdminSystemService().snapshot(),
   evaluate: evaluateSystemIncidents,
-  reconcile: reconcileSystemIncidents,
+  reconcile: reconcileWithBilling,
   dispatch: dispatchConfiguredIncidentAlerts,
   now: () => new Date(),
 }) {
