@@ -78,6 +78,26 @@ describe("SequencesScreen", () => {
     expect(deletes()).toBe(1);
   });
 
+  it("leaves on or off as it is when an edit is saved, so a pause made meanwhile holds", async () => {
+    const saved: Record<string, unknown>[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method) saved.push({ method: init.method, ...JSON.parse(String(init.body)) as object });
+      if (String(input) === "/api/sequences" && !init?.method) {
+        return Response.json({ data: [{ id: "sequence_1", name: "Nurture", status: "ACTIVE", enrolledCount: 0, steps: [{ id: "step_1", delayHours: 0, text: "Hello" }] }] });
+      }
+      return Response.json({ data: init?.method ? { id: "sequence_1" } : [] });
+    }));
+    render(<SequencesScreen />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /^Edit/ }));
+    fireEvent.change(screen.getByDisplayValue("Hello"), { target: { value: "Hello again" } });
+    fireEvent.click(screen.getByRole("button", { name: /save|update/i }));
+
+    await waitFor(() => expect(saved).toHaveLength(1));
+    expect(saved[0]).toMatchObject({ method: "PATCH", name: "Nurture", steps: [{ text: "Hello again" }] });
+    expect(saved[0]).not.toHaveProperty("status");
+  });
+
   it("sends an explicit null when an existing source automation is cleared", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);

@@ -194,7 +194,8 @@ export function SequencesScreen() {
 
     const payload = {
       name: name.trim(),
-      status: editingId ? sequences.find((row) => row.id === editingId)?.status ?? "DRAFT" : "DRAFT",
+      // An edit leaves on or off alone: a teammate may have changed it since this page loaded.
+      ...(editingId ? {} : { status: "DRAFT" }),
       ...(editingId
         ? { sourceAutomationId: sourceAutomationId || null }
         : sourceAutomationId
