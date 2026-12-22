@@ -135,13 +135,29 @@ describe("public legal and support pages", () => {
   it.each([["/privacy", PrivacyPage], ["/data-processing", DataProcessingPage]] as const)("%s lists everything that is stored about the people who write in, and for how long", (_path, Page) => {
     render(<Page />);
     const text = article().textContent ?? "";
-    for (const fact of [/text of every comment, message, Story reply and Story mention/, /attachment/, /Instagram username or Facebook name/, /whether or not one of your automations answers/, /email address and other answers they gave/, /tags and notes/, /lead stage/, /score/, /follows you/, /opened a link/, /asked you to stop/]) {
+    for (const fact of [/text of every comment, message, Story reply and Story mention/, /attachment/, /Instagram username or Facebook name/, /whether or not one of your automations answers/, /email address and other answers they gave/, /tags and notes/, /lead stage/, /score/, /follows you/, /opened a link/, /asked you to stop/, /take a message back, we delete its text/, /also from the Instagram app/]) {
       expect(text).toMatch(fact);
     }
     // The promise and the clean-up job must not drift apart.
     expect(PARTICIPANT_RETENTION_MS).toBe(90 * 24 * 60 * 60 * 1_000);
     expect(text).toMatch(/after 90 days/);
     expect(text).not.toMatch(/your rules act on/);
+  });
+
+  it("the privacy policy says what stays after a link, an account, or a workspace is gone", () => {
+    render(<PrivacyPage />);
+    const text = article().textContent ?? "";
+    expect(text).toMatch(/click records stay in your reports when you delete the link/);
+    expect(text).not.toMatch(/deleted with their link/);
+    expect(text).toMatch(/When you disconnect an Instagram account or Facebook Page, we delete its access token/);
+    expect(text).toMatch(/conversations and contacts stay in your workspace/);
+    expect(text).toContain(`we delete everything in it ${CLOSED_WORKSPACE_DAYS} days later`);
+    expect(text).toMatch(/within thirty days/);
+  });
+
+  it("the addendum gives the business the same days to ask for its data back", () => {
+    render(<DataProcessingPage />);
+    expect(article().textContent).toContain(`we delete its data ${CLOSED_WORKSPACE_DAYS} days later`);
   });
 
   it("the data processing addendum does not promise terms that Meta and Razorpay do not give", () => {
