@@ -764,6 +764,9 @@ model AutomationContact {
   // Automation that first brought this contact into the workspace (source attribution).
   sourceAutomationId      String?
   fields                  Json?
+  // The same answers with the question each one answers (contact-answers.ts).
+  // Answers from before this column are only in `fields`.
+  fieldAnswers            Json?
   awaitingFields          Json?
   suppressedAt            DateTime?
   // Automations stay silent for this person until this time - set when a

@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { beforeEach, describe, expect, it } from "vitest";
 import { MANUAL_REPLY_REASON } from "@/src/lib/automation/manual-reply";
 import { PAUSED_UNTIL_RESUMED } from "@/src/lib/automation/contact-pause";
+import type { FlowDefinition } from "@/src/lib/automation/types";
+import { contactAnswers, loadAnswerColumns, loadCaptureQuestions } from "@/src/lib/contact-answers";
 import type { AutomationRepository } from "@/src/lib/repository";
 
 /**
@@ -121,6 +123,66 @@ export function describeContactStore(name: string, open: () => AutomationReposit
       expect(await repository.resumeContactAutomations(workspaceId, contactId)).toBe(true);
       const resumed = await contact();
       expect([resumed.automationsPausedUntil, resumed.automationsPausedReason, resumed.automationsPausedAt, resumed.automationsPausedBy]).toEqual([undefined, undefined, undefined, undefined]);
+    });
+
+    describe("answers", () => {
+      const definition = (fields: { id: string; question: string }[]) => ({
+        version: 1, trigger: { type: "message", match: "any", keywords: [] }, conditions: [], actions: [],
+        emailCapture: { promptText: "Your email?", confirmationText: "Thanks", fields },
+      }) as unknown as FlowDefinition;
+      const ask = async (person: string, automationId: string, field: { id: string; question: string }, answer: string, at: string) => {
+        await repository.beginContactFieldCollection(workspaceId, account, person, [field], automationId, at);
+        return repository.recordContactFieldAnswer(workspaceId, account, person, field.id, answer, [], at);
+      };
+
+      it("are kept with the question, whatever happens to the automation later", async () => {
+        const fields = [{ id: "field-1731913423000", question: "What's your name, {username}?" }, { id: "phone", question: "Best phone number?" }];
+        const webinar = await repository.createAutomation(workspaceId, { name: "Webinar", definition: definition(fields), status: "ACTIVE" });
+        await ask("person_1", webinar.id, fields[0], "Asha Verma", "2026-12-20T07:00:00.000Z");
+        await ask("person_1", webinar.id, fields[1], "+919876543210", "2026-12-20T07:01:00.000Z");
+        await ask("person_1", webinar.id, fields[1], "+911111111111", "2026-12-20T07:02:00.000Z");
+        await repository.deleteAutomation(workspaceId, webinar.id);
+
+        const stored = await contact();
+        expect(stored.fields).toEqual({ "field-1731913423000": "Asha Verma", phone: "+911111111111" });
+        expect(contactAnswers(stored, await loadCaptureQuestions(repository, workspaceId, [stored]))).toEqual([
+          { question: "What's your name?", answer: "Asha Verma", at: "2026-12-20T07:00:00.000Z" },
+          { question: "Best phone number?", answer: "+911111111111", at: "2026-12-20T07:02:00.000Z" },
+        ]);
+      });
+
+      it("from before questions were kept are matched by the automation that asked, its versions, then a plain label", async () => {
+        const name = await repository.createAutomation(workspaceId, { name: "A", definition: definition([{ id: "field-1", question: "What's your name?" }]) });
+        const size = await repository.createAutomation(workspaceId, { name: "B", definition: definition([{ id: "field-1", question: "Which size?" }]) });
+        // Reworded, then deleted: only its saved version still knows the question.
+        const city = await repository.createAutomation(workspaceId, { name: "C", definition: definition([{ id: "field-7", question: "Which city?" }]) });
+        await repository.updateAutomation(workspaceId, city.id, { name: "C2" }, { snapshotBy: "user_a" });
+        await repository.deleteAutomation(workspaceId, city.id);
+
+        const older = (fields: Record<string, string>, emailCapturedBy?: string) => ({ fields, emailCapturedBy });
+        const read = async (source: ReturnType<typeof older>) => contactAnswers(source, await loadCaptureQuestions(repository, workspaceId, [source])).map((answer) => [answer.question, answer.answer]);
+        expect(await read(older({ "field-1": "Asha" }, name.id))).toEqual([["What's your name?", "Asha"]]);
+        expect(await read(older({ "field-1": "M" }, size.id))).toEqual([["Which size?", "M"]]);
+        expect(await read(older({ "field-7": "Pune" }, city.id))).toEqual([["Which city?", "Pune"]]);
+        expect(await read(older({ "field-8": "x", "field-9": "y", full_name: "Asha" }))).toEqual([["Answer", "x"], ["Answer 2", "y"], ["Full name", "Asha"]]);
+      });
+
+      it("give one column per question, for every contact in the workspace and no other", async () => {
+        const webinar = await repository.createAutomation(workspaceId, { name: "Webinar", definition: definition([{ id: "name", question: "Your name?" }]) });
+        await repository.touchContact(workspaceId, account, "person_2", "2026-12-20T06:00:00.000Z");
+        await ask("person_1", webinar.id, { id: "name", question: "Your name?" }, "Asha", "2026-12-20T07:00:00.000Z");
+        await ask("person_2", webinar.id, { id: "phone", question: "Phone?" }, "+91 98", "2026-12-20T07:05:00.000Z");
+        const elsewhere = `workspace_${randomUUID()}`;
+        await repository.ensureWorkspace(elsewhere, "other@example.test", randomUUID());
+        await repository.touchContact(elsewhere, account, "person_3", "2026-12-20T06:00:00.000Z");
+        await repository.beginContactFieldCollection(elsewhere, account, "person_3", [{ id: "x", question: "Private?" }], "automation_x", "2026-12-20T06:00:00.000Z");
+        await repository.recordContactFieldAnswer(elsewhere, account, "person_3", "x", "yes", [], "2026-12-20T06:00:00.000Z");
+
+        const answers = await loadAnswerColumns(repository, workspaceId);
+        expect(answers.columns).toEqual(["Your name?", "Phone?"]);
+        expect(answers.cells(await contact())).toEqual(["Asha", undefined]);
+        expect(await repository.listAnswerShapes(`workspace_${randomUUID()}`)).toEqual([]);
+      });
     });
 
     it("leaves the chats of someone removed from the team without an owner", async () => {

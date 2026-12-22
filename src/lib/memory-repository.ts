@@ -63,6 +63,7 @@ import { LEAD_FORM_CLOSINGS } from "./automation/lead-form-keys";
 import { cutText } from "./automation/cut-text";
 import { contactMatchesSearch } from "./repository";
 import { applyContactPatch, baseStillHolds } from "./contact-changes";
+import { answeredQuestion, answerShapes, rememberAnswer } from "./contact-answers";
 import type { EmailCaptureField } from "./automation/types";
 import { MESSAGING_WINDOW_MS } from "./messaging-window";
 import { normalizeHelpQuery } from "./help-search";
@@ -1892,6 +1893,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       const updated: AutomationContactRecord = {
         ...current,
         fields: { ...(current.fields ?? {}), [fieldId]: cutText(answer.trim(), 200) },
+        fieldAnswers: rememberAnswer(current.fieldAnswers, answeredQuestion(current, fieldId, answer, atIso)),
         awaitingFields: copy(remainingAfter),
         state: remainingAfter.length > 0 ? "AWAITING_FIELD" : "CAPTURED",
         ...(remainingAfter.length === 0 ? { awaitingAutomationId: undefined, awaitingSince: undefined } : { awaitingSince: atIso }),
@@ -1946,6 +1948,23 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
             && delivery.kind === "EMAIL_CAPTURE"
             && ["SENT", "CLAIMED", "UNKNOWN"].includes(delivery.state)
             && LEAD_FORM_CLOSINGS.some((closing) => delivery.deliveryKey.endsWith(closing)))));
+    },
+
+    async listCaptureQuestions(workspaceId, automationIds) {
+      const mine = [...automations.values()].filter((automation) => automation.workspaceId === workspaceId);
+      const older = [...automationVersions.values()].flat()
+        .filter((version) => version.workspaceId === workspaceId
+          && (automationIds.includes(version.automationId) || mine.some((automation) => automation.id === version.automationId)))
+        .sort((a, b) => b.snapshotAt.localeCompare(a.snapshotAt));
+      return [
+        ...mine.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map((automation) => ({ automationId: automation.id, definition: automation.definition })),
+        ...older,
+      ].flatMap(({ automationId, definition }) => (definition.version === 1 ? definition.emailCapture?.fields ?? [] : [])
+        .map((field) => ({ automationId, fieldId: field.id, question: field.question })));
+    },
+
+    async listAnswerShapes(workspaceId) {
+      return answerShapes([...contacts.values()].filter((contact) => contact.workspaceId === workspaceId));
     },
 
     async countCapturedContacts(workspaceId) {
@@ -2457,7 +2476,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       for (const [executionId, execution] of [...executions.entries()]) {
         if (execution.automationId === id) executions.delete(executionId);
       }
-      automationVersions.delete(id);
+      // As in Postgres: saved versions stay, contacts' older answers are read with them.
       return true;
     },
 

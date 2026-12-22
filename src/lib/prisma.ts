@@ -58,6 +58,8 @@ import { LEAD_FORM_CLOSINGS } from "./automation/lead-form-keys";
 import { cutText } from "./automation/cut-text";
 import { containsPattern, type ContactSearch } from "./repository";
 import { addTagsSql, bumpScoreSql, contactBaseSql, contactChangesSql, contactKeySql } from "./contact-changes-sql";
+import { answeredQuestion, rememberAnswer, type CaptureQuestion, type ContactAnswer } from "./contact-answers";
+import { answerShapesSql, captureQuestionsSql, readAnswerShapes, type AnswerShapeRow } from "./contact-answers-sql";
 import type { EmailCaptureField } from "./automation/types";
 import { MESSAGING_WINDOW_MS, toMessagingWindow } from "./messaging-window";
 import { FOLLOWED_STATES, OPTED_IN_OR_LATER_STATES } from "./automation/activity-summary";
@@ -471,6 +473,7 @@ function mapContact(record: {
     ...(record.emailCapturedBy ? { emailCapturedBy: record.emailCapturedBy } : {}),
     ...(record.emailCapturedAt ? { emailCapturedAt: record.emailCapturedAt.toISOString() } : {}),
     fields: (record as unknown as { fields?: Record<string, string> | null }).fields ?? undefined,
+    fieldAnswers: (record as unknown as { fieldAnswers?: ContactAnswer[] | null }).fieldAnswers ?? undefined,
     awaitingFields: (record as unknown as { awaitingFields?: { id: string; question: string }[] | null }).awaitingFields ?? undefined,
     suppressedAt: record.suppressedAt?.toISOString(),
     automationsPausedUntil: record.automationsPausedUntil?.toISOString(),
@@ -2690,6 +2693,7 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
           where: { id: current.id },
           data: {
             fields: { ...existingFields, [fieldId]: cutText(answer.trim(), 200) },
+            fieldAnswers: rememberAnswer(mapContact(current).fieldAnswers, answeredQuestion(mapContact(current), fieldId, answer, atIso)),
             awaitingFields: remainingAfter,
             state: remainingAfter.length > 0 ? "AWAITING_FIELD" : "CAPTURED",
             ...(remainingAfter.length === 0 ? { awaitingAutomationId: null, awaitingSince: null } : { awaitingSince: new Date(atIso) }),
@@ -2768,6 +2772,14 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
         }),
       ]);
       return Boolean(lead ?? closing);
+    },
+
+    async listCaptureQuestions(workspaceId, automationIds) {
+      return client.$queryRaw<CaptureQuestion[]>(captureQuestionsSql(workspaceId, automationIds));
+    },
+
+    async listAnswerShapes(workspaceId) {
+      return readAnswerShapes(await client.$queryRaw<AnswerShapeRow[]>(answerShapesSql(workspaceId)));
     },
 
     async countCapturedContacts(workspaceId) {

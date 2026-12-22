@@ -1,6 +1,7 @@
 import type { WorkspaceMembershipStore } from "./auth/membership";
 import type { PauseReason } from "./automation/pause-reason";
 import type { FlowDefinition, MediaSnapshot } from "./automation/types";
+import type { AnswerSource, CaptureQuestion, ContactAnswer } from "./contact-answers";
 import type { ContactProfileBase, ContactProfilePatch } from "./contact-changes";
 
 export type AutomationStatus = "DRAFT" | "ACTIVE" | "PAUSED";
@@ -395,6 +396,8 @@ export type AutomationContactRecord = {
   attempts: number;
   /** Answers collected by conversational field questions, keyed by field id. */
   fields?: Record<string, string>;
+  /** The same answers with the question each one answers; older ones are only in `fields`. */
+  fieldAnswers?: ContactAnswer[];
   /** Remaining questions while state is AWAITING_FIELD. */
   awaitingFields?: { id: string; question: string; kind?: "text" | "email" | "phone" | "number"; exitKeywords?: string[] }[];
   /** Set when the person opted out (STOP/unsubscribe); every automated send is skipped. */
@@ -1439,6 +1442,14 @@ export interface AutomationRepository extends WorkspaceMembershipStore {
     leadKeys: string[];
     beforeIso: string;
   }): Promise<boolean>;
+  /**
+   * The questions the workspace's automations ask, then those they (and
+   * `automationIds`, which may be deleted by now) asked in saved versions,
+   * newest first.
+   */
+  listCaptureQuestions(workspaceId: string, automationIds: string[]): Promise<CaptureQuestion[]>;
+  /** Every distinct question answered in the workspace, shaped like a contact with that one answer. */
+  listAnswerShapes(workspaceId: string): Promise<AnswerSource[]>;
   /** People whose email address is known, also while a form's other questions are still open. */
   countCapturedContacts(workspaceId: string): Promise<number>;
   /**

@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { describeContactStore } from "@/src/test/contact-store-cases";
 import { testDatabaseUrl } from "@/src/test/postgres";
+import { Prisma } from "@prisma/client";
+import { loadAnswerColumns } from "./contact-answers";
 import { releaseContactsOfUser } from "./contact-owners";
 
 vi.mock("server-only", () => ({}));
@@ -64,6 +66,27 @@ describe.skipIf(!url)("contacts on Postgres", async () => {
 
     expect((await repository.getContactById(mine, ids[0]))!.assigneeUserId).toBeUndefined();
     expect((await repository.getContactById(foreign, ids[1]))!.assigneeUserId).toBe(user);
+  });
+
+  // Contacts from before this release have `fields` only, and some rows hold JSON null.
+  it("finds the questions of answers collected before this release", async () => {
+    const workspaceId = `workspace_${randomUUID()}`;
+    await repository.ensureWorkspace(workspaceId, "owner@example.test", randomUUID());
+    const automation = await repository.createAutomation(workspaceId, {
+      name: "Webinar",
+      definition: {
+        version: 1, trigger: { type: "message", match: "any", keywords: [] }, conditions: [], actions: [],
+        emailCapture: { promptText: "Email?", confirmationText: "Thanks", fields: [{ id: "field-1731913423000", question: "Best phone number?" }] },
+      },
+    });
+    for (const [person, fields] of [["a", { "field-1731913423000": "+919876543210" }], ["b", { gone: "yes" }], ["c", null]] as const) {
+      const { record } = await repository.touchContact(workspaceId, "ig_1", person, "2026-12-20T06:00:00.000Z");
+      await prisma.automationContact.update({ where: { id: record.id }, data: { fields: fields ?? Prisma.JsonNull, emailCapturedBy: automation.id } });
+    }
+    const answers = await loadAnswerColumns(repository, workspaceId);
+    expect(answers.columns).toEqual(["Best phone number?", "Gone"]);
+    expect(answers.cells((await repository.getContact(workspaceId, "ig_1", "a"))!)).toEqual(["+919876543210", undefined]);
+    expect(answers.cells((await repository.getContact(workspaceId, "ig_1", "c"))!)).toEqual([undefined, undefined]);
   });
 
   it("stamps changes in UTC whatever the database's own time zone is", async () => {

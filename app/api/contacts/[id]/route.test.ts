@@ -41,6 +41,27 @@ describe("GET /api/contacts/[id]", () => {
 
     expect(body.data.contact.instagramUsername).toBe("tejastelkar9");
   });
+
+  it("returns what the person answered, with the question", async () => {
+    const automation = await repository.createAutomation("workspace_1", {
+      name: "Webinar",
+      definition: {
+        version: 1, trigger: { type: "message", match: "any", keywords: [] }, conditions: [], actions: [],
+        emailCapture: { promptText: "Email?", confirmationText: "Thanks", fields: [{ id: "field-1731913423000", question: "What's your name?" }] },
+      },
+    });
+    const { record } = await repository.touchContact("workspace_1", "ig_1", "person_1", "2026-12-20T08:00:00.000Z");
+    const read = async () => {
+      const response = await GET(new Request(`https://app.linkar.in/api/contacts/${record.id}`), { params: Promise.resolve({ id: record.id }) });
+      return (await response.json()).data.contact.answers;
+    };
+    expect(await read()).toEqual([]);
+
+    const question = { id: "field-1731913423000", question: "What's your name?" };
+    await repository.beginContactFieldCollection("workspace_1", "ig_1", "person_1", [question], automation.id, "2026-12-20T08:01:00.000Z");
+    await repository.recordContactFieldAnswer("workspace_1", "ig_1", "person_1", question.id, "Asha Verma", [], "2026-12-20T08:02:00.000Z");
+    expect(await read()).toEqual([{ question: "What's your name?", answer: "Asha Verma", at: "2026-12-20T08:02:00.000Z" }]);
+  });
 });
 
 describe("PATCH /api/contacts/[id] sourceAutomationId", () => {

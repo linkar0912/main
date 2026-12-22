@@ -5,6 +5,7 @@ import { MetaClient } from "@/src/lib/meta/client";
 import { instagramIdentityKey, resolveInstagramUsernames } from "@/src/lib/meta/username-resolver";
 import { getRepository } from "@/src/lib/repository-provider";
 import { describeContactPause } from "@/src/lib/automation/contact-pause";
+import { contactAnswers, loadCaptureQuestions } from "@/src/lib/contact-answers";
 import { tellNewOwner } from "@/src/lib/contact-assignment";
 import { baseStillHolds, manualTags, MAX_MANUAL_CONTACT_TAGS, type ContactProfileBase, type ContactProfilePatch } from "@/src/lib/contact-changes";
 import { LEAD_STATUSES, type LeadStatus } from "@/src/lib/repository";
@@ -36,11 +37,11 @@ export async function GET(
   if (!contact) return NextResponse.json({ error: "Contact not found" }, { status: 404 });
 
   // The Contacts table already shows the handle, so it asks to skip the
-  // lookup (500 events + a possible Meta call made every open take ~2s).
+  // lookup (a possible Meta call).
   const skipProfile = new URL(request.url).searchParams.get("profile") === "0";
-  const [timeline, events, pausedParticipant] = await Promise.all([
+  const [timeline, questions, pausedParticipant] = await Promise.all([
     repository.getContactTimeline(session.workspaceId, id, MAX_TIMELINE_ENTRIES),
-    skipProfile ? Promise.resolve([]) : repository.listRecentWebhookEvents(session.workspaceId, 500),
+    loadCaptureQuestions(repository, session.workspaceId, [contact]),
     repository.findPausedParticipant(session.workspaceId, contact.instagramAccountId, contact.igScopedUserId),
   ]);
   const pause = describeContactPause(contact, pausedParticipant, Date.now());
@@ -50,7 +51,8 @@ export async function GET(
     : [];
   const usernames = await resolveInstagramUsernames({
     identities: [contact],
-    events,
+    // Handles from events are already stored on the contact.
+    events: [],
     connections,
     ...(env.metaTokenEncryptionKey && !skipProfile ? {
       client: new MetaClient({ apiVersion: env.metaApiVersion }),
@@ -72,6 +74,7 @@ export async function GET(
         leadStatus: contact.leadStatus,
         assigneeUserId: contact.assigneeUserId,
         notes: contact.notes,
+        answers: contactAnswers(contact, questions),
         sourceAutomationId: contact.sourceAutomationId,
         suppressedAt: contact.suppressedAt,
         lastSeenAt: contact.lastSeenAt,

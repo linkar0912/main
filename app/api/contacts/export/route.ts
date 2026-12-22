@@ -6,6 +6,7 @@ import { entitlementErrorResponse } from "@/src/lib/entitlements/http";
 import { getServerEnv } from "@/src/lib/env";
 import { instagramIdentityKey, resolveInstagramUsernames } from "@/src/lib/meta/username-resolver";
 import { csvCell } from "@/src/lib/format/csv";
+import { loadAnswerColumns } from "@/src/lib/contact-answers";
 import { PRIVATE_DOWNLOAD_CACHE_CONTROL, consumeWorkspaceExport, exportRateLimitedResponse } from "@/src/lib/security/export-rate-limit";
 
 export const runtime = "nodejs";
@@ -25,14 +26,14 @@ export async function GET(request: Request) {
   }
 
   const repository = getRepository();
-  const [rows, events, members] = await Promise.all([
+  const [rows, answers, members] = await Promise.all([
     repository.listContactsByLeadStatus(session.workspaceId, { limit: 10_000 }),
-    repository.listRecentWebhookEvents(session.workspaceId, 500),
+    loadAnswerColumns(repository, session.workspaceId),
     repository.listMembers(session.workspaceId),
   ]);
-  // Handles we already know (recent events + lookup cache) - no Meta calls, so
-  // a 10k-row export stays fast. Unknown handles are left blank.
-  const usernames = await resolveInstagramUsernames({ identities: rows, events, apiVersion: getServerEnv().metaApiVersion });
+  // Handles we already know (stored on the contact + lookup cache) - no Meta
+  // calls, so a large export stays fast. Unknown handles are left blank.
+  const usernames = await resolveInstagramUsernames({ identities: rows, events: [], apiVersion: getServerEnv().metaApiVersion });
   const memberEmails = new Map(members.filter((member) => member.userId).map((member) => [member.userId!, member.email]));
   const header = [
     "contact_id",
@@ -49,6 +50,8 @@ export async function GET(request: Request) {
     // Appended so existing imports that rely on column order keep working.
     "instagram_username",
     "assignee_email",
+    // One column per question people answered; anyone can have typed these.
+    ...answers.columns.map(csvCell),
   ];
   const lines = [header.join(",")];
   for (const contact of rows) {
@@ -66,10 +69,14 @@ export async function GET(request: Request) {
       csvCell(contact.createdAt),
       csvCell(usernames.get(instagramIdentityKey(contact))),
       csvCell(contact.assigneeUserId ? memberEmails.get(contact.assigneeUserId) : undefined),
+      ...answers.cells(contact).map(csvCell),
     ].join(","));
   }
 
-  return new Response(`${lines.join("\n")}\n`, {
+  const csv = `${lines.join("\n")}\n`;
+  // Excel only reads Hindi and other scripts right after a byte order mark.
+  // Without them the file starts with the plain first header, as it always did.
+  return new Response(/[^\x00-\x7f]/.test(csv) ? `\ufeff${csv}` : csv, {
     status: 200,
     headers: {
       "content-type": "text/csv; charset=utf-8",
