@@ -115,12 +115,19 @@ export function describeInboxStore(name: string, open: () => AutomationRepositor
 
       expect(await repository.liftOptOut(workspaceId, "ig_1", "p1", stopped)).toBe(false);
       expect((await repository.getContactById(workspaceId, contactId))!.suppressedAt).toBe(stopped);
-      expect(await repository.liftOptOut(workspaceId, "ig_1", "p1", "2026-12-22T10:00:01.000Z")).toBe(true);
+      // Their latest STOP is the one that counts, whichever arrives first.
+      const again = "2026-12-22T10:00:05.000Z";
+      await repository.suppressContact(workspaceId, "ig_1", "p1", again);
+      await repository.suppressContact(workspaceId, "ig_1", "p1", stopped);
+      expect((await repository.getContactById(workspaceId, contactId))!).toMatchObject({ suppressedAt: again, tags: ["opted_out", "vip"] });
+      expect(await repository.liftOptOut(workspaceId, "ig_1", "p1", "2026-12-22T10:00:01.000Z")).toBe(false);
+      expect(await repository.findMessagingOptOut(workspaceId, "ig_1", "p1")).toMatchObject({ optedOutAt: again });
+      expect(await repository.liftOptOut(workspaceId, "ig_1", "p1", "2026-12-22T10:00:06.000Z")).toBe(true);
 
       const back = (await repository.getContactById(workspaceId, contactId))!;
       expect([back.suppressedAt, back.tags]).toEqual([undefined, ["vip"]]);
       expect(await repository.findMessagingOptOut(workspaceId, "ig_1", "p1")).toBeNull();
-      expect(await repository.liftOptOut(workspaceId, "ig_1", "p1", "2026-12-22T10:00:02.000Z")).toBe(false);
+      expect(await repository.liftOptOut(workspaceId, "ig_1", "p1", "2026-12-22T10:00:07.000Z")).toBe(false);
       // Nobody else is touched.
       expect((await repository.getContactById(workspaceId, other))!.suppressedAt).toBe(stopped);
       expect(await repository.findMessagingOptOut(workspaceId, "ig_1", "p2")).not.toBeNull();

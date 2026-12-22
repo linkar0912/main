@@ -1919,12 +1919,15 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
 
     async suppressContact(workspaceId, instagramAccountId, igScopedUserId, atIso) {
       await this.recordMessagingOptOut({ workspaceId, instagramAccountId, igScopedUserId, source: "stop", optedOutAt: atIso });
-      const id = contactIdsBySender.get(`${workspaceId}:${instagramAccountId}:${igScopedUserId}`);
+      const person = `${workspaceId}:${instagramAccountId}:${igScopedUserId}`;
+      const remembered = messagingOptOuts.get(person)!;
+      if (remembered.optedOutAt < atIso) messagingOptOuts.set(person, { ...remembered, optedOutAt: atIso });
+      const id = contactIdsBySender.get(person);
       if (!id) throw new Error("Contact not found");
       const current = contacts.get(id)!;
       const updated: AutomationContactRecord = {
         ...current,
-        suppressedAt: current.suppressedAt ?? atIso,
+        suppressedAt: current.suppressedAt && current.suppressedAt > atIso ? current.suppressedAt : atIso,
         state: current.email ? "CAPTURED" : "NONE",
         awaitingAutomationId: undefined,
         awaitingSince: undefined,
