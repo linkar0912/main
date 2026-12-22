@@ -160,6 +160,23 @@ describe("/api/contacts/[id]/handoff", () => {
     expect((await handOff(contactId, { reason: "Refund", assigneeUserId: "user_never" })).status).toBe(400);
   });
 
+  it("hands over, but keeps an owner and notes a teammate saved meanwhile, and says so", async () => {
+    await repository.ensureWorkspace("workspace_1", "priya@example.test", "user_1");
+    await repository.addMember("workspace_1", "agent@linkar.in", "MEMBER", "user_agent");
+    await repository.addMember("workspace_1", "ravi@linkar.in", "MEMBER", "user_ravi");
+    await repository.updateContactProfile("workspace_1", contactId, { assigneeUserId: "user_ravi", notes: "Promised a refund by Friday" });
+
+    const response = await handOff(contactId, {
+      reason: "Refund", assigneeUserId: "user_agent", notes: "Prefers SMS", base: { assigneeUserId: "", notes: "" },
+    });
+
+    expect((await response.json()).data).toMatchObject({ notSaved: true, automationsPaused: true, noteAdded: true, told: "ravi@linkar.in" });
+    const contact = await repository.getContactById("workspace_1", contactId);
+    expect(contact?.assigneeUserId).toBe("user_ravi");
+    expect(contact?.notes).toMatch(/^Promised a refund by Friday\n.* handed this chat to ravi@linkar\.in: Refund$/);
+    expect(contact?.automationsPausedUntil).toBe(PAUSED_UNTIL_RESUMED);
+  });
+
   it("rejects resuming a contact from another workspace", async () => {
     mocks.getValidatedSession.mockResolvedValue({ userId: "user_2", workspaceId: "workspace_2" });
     const response = await DELETE(new Request("https://app.linkar.in", { method: "DELETE" }), context(contactId));

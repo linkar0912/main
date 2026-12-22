@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { describeContactPause, PAUSED_UNTIL_RESUMED } from "@/src/lib/automation/contact-pause";
 import { getValidatedSession } from "@/src/lib/auth/session";
 import { handoffNote, tellNewOwner } from "@/src/lib/contact-assignment";
+import { readContactBase } from "@/src/lib/contact-changes";
 import { getRepository } from "@/src/lib/repository-provider";
 import { logger } from "@/src/lib/logger";
 
@@ -29,6 +30,7 @@ export async function POST(request: Request, context: RouteContext) {
     pauseAutomations?: unknown;
     assigneeUserId?: unknown;
     notes?: unknown;
+    base?: unknown;
   };
   const reason = typeof payload.reason === "string" ? payload.reason.trim().slice(0, MAX_REASON_LENGTH) : "";
   if (!reason) {
@@ -78,18 +80,26 @@ export async function POST(request: Request, context: RouteContext) {
     pausedCount = participants;
   }
 
-  const ownerId = assigneeUserId === undefined ? contact.assigneeUserId : assigneeUserId;
-  const note = await handoffNote(repository, session.workspaceId, {
+  const noteFor = (ownerId: string | null | undefined) => handoffNote(repository, session.workspaceId, {
     by: session.email,
     to: ownerId === session.userId ? undefined : members.find((member) => member.userId && member.userId === ownerId)?.email,
     reason,
     at,
   });
-  const profile = await repository.updateContactProfile(session.workspaceId, id, {
+  let note = await noteFor(assigneeUserId === undefined ? contact.assigneeUserId : assigneeUserId);
+  let profile = await repository.updateContactProfile(session.workspaceId, id, {
     ...(assigneeUserId !== undefined ? { assigneeUserId } : {}),
     ...(notes !== undefined ? { notes } : {}),
     appendNote: note,
-  });
+  }, readContactBase(payload.base));
+  const notSaved = !profile;
+  if (!profile) {
+    // A teammate changed the owner or the notes meanwhile: theirs stay, and the
+    // handoff itself still counts. The window shows both and lets the person choose.
+    const current = await repository.getContactById(session.workspaceId, id);
+    note = await noteFor(current?.assigneeUserId);
+    profile = await repository.updateContactProfile(session.workspaceId, id, { appendNote: note });
+  }
   if (!profile) return NextResponse.json({ error: "Contact not found" }, { status: 404 });
   const told = await tellNewOwner(repository, {
     contact: profile, by: { userId: session.userId, email: session.email }, members, reason, at,
@@ -109,6 +119,7 @@ export async function POST(request: Request, context: RouteContext) {
       ...(pause ? { pause } : {}),
       // False when the notes are full: older notes are never cut for it.
       noteAdded: Boolean(profile.notes?.endsWith(note)),
+      ...(notSaved ? { notSaved } : {}),
       ...(told ? { told } : {}),
     },
   });

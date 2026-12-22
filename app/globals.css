@@ -3883,6 +3883,15 @@ a.section-nav-link.is-active:hover { background: transparent; color: var(--ink);
   padding: 12px 14px;
 }
 .contact-paused-note span { flex: 1 1 240px; }
+/* A teammate changed what is being edited: their values, and the choice. */
+.contact-theirs { border: 1px solid var(--line-strong); border-radius: 12px; font-size: .84rem; margin-top: 14px; padding: 12px 14px; }
+.contact-theirs p { margin: 0; }
+.contact-theirs ul { margin: 8px 0; padding-left: 18px; }
+.contact-theirs q { overflow-wrap: anywhere; white-space: pre-line; }
+.contact-answers { display: grid; gap: 12px; margin: 0; }
+.contact-answers dt { color: var(--slate); font-size: var(--type-meta); }
+.contact-answers dd { font-size: .92rem; margin: 2px 0 0; overflow-wrap: anywhere; }
+.contact-answers dd time { font-size: var(--type-meta); margin-left: 8px; }
 
 /* ═════════════════════════════════════════════════════════════════════════════
    No grey fills. Surfaces are white (panel) everywhere; separation comes from

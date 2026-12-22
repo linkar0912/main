@@ -1,4 +1,4 @@
-import { AUTOMATIC_CONTACT_TAGS, LEAD_STATUS_SCORE_DELTA, type AutomationContactRecord, type LeadStatus } from "./repository";
+import { AUTOMATIC_CONTACT_TAGS, LEAD_STATUS_SCORE_DELTA, LEAD_STATUSES, type AutomationContactRecord, type LeadStatus } from "./repository";
 
 export const MAX_CONTACT_NOTES_LENGTH = 4_000;
 export const MAX_MANUAL_CONTACT_TAGS = 20;
@@ -56,6 +56,18 @@ export function baseStillHolds(
   return untouched(current.leadStatus, patch.leadStatus, base.leadStatus)
     && untouched(current.assigneeUserId ?? null, patch.assigneeUserId, base.assigneeUserId)
     && untouched(current.notes ?? null, patch.notes === undefined ? undefined : trimmedNotes(patch.notes), base.notes);
+}
+
+/** The values a tab had on screen for the fields it changes (`base` in a request), as far as they make sense. */
+export function readContactBase(value: unknown): ContactProfileBase & { tags?: string[] } {
+  const base = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
+  const text = (field: "assigneeUserId" | "notes") => (base[field] === null || typeof base[field] === "string" ? { [field]: base[field] } : {});
+  return {
+    ...(typeof base.leadStatus === "string" && (LEAD_STATUSES as readonly string[]).includes(base.leadStatus) ? { leadStatus: base.leadStatus as LeadStatus } : {}),
+    ...text("assigneeUserId"),
+    ...text("notes"),
+    ...(Array.isArray(base.tags) ? { tags: base.tags.filter((tag): tag is string => typeof tag === "string") } : {}),
+  };
 }
 
 /** `current` with the patch applied: the rules contactChangesSql writes as SQL. */

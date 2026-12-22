@@ -7,7 +7,7 @@ import { getRepository } from "@/src/lib/repository-provider";
 import { describeContactPause } from "@/src/lib/automation/contact-pause";
 import { contactAnswers, loadCaptureQuestions } from "@/src/lib/contact-answers";
 import { tellNewOwner } from "@/src/lib/contact-assignment";
-import { baseStillHolds, manualTags, MAX_MANUAL_CONTACT_TAGS, type ContactProfileBase, type ContactProfilePatch } from "@/src/lib/contact-changes";
+import { baseStillHolds, manualTags, MAX_MANUAL_CONTACT_TAGS, readContactBase, type ContactProfilePatch } from "@/src/lib/contact-changes";
 import { LEAD_STATUSES, type LeadStatus } from "@/src/lib/repository";
 
 export const runtime = "nodejs";
@@ -87,20 +87,6 @@ export async function GET(
   });
 }
 
-/** The values a tab had on screen for the fields it changes (`base`), as far as they make sense. */
-function readBase(value: unknown): { profile: ContactProfileBase; tags?: string[] } {
-  const base = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
-  const text = (field: unknown) => (field === null ? null : typeof field === "string" ? field : undefined);
-  return {
-    profile: {
-      ...(isLeadStatus(base.leadStatus) ? { leadStatus: base.leadStatus } : {}),
-      ...(text(base.assigneeUserId) !== undefined ? { assigneeUserId: text(base.assigneeUserId) } : {}),
-      ...(text(base.notes) !== undefined ? { notes: text(base.notes) } : {}),
-    },
-    ...(Array.isArray(base.tags) ? { tags: base.tags.filter((tag): tag is string => typeof tag === "string") } : {}),
-  };
-}
-
 // PATCH /api/contacts/[id] - saves the fields it is given in one step; the rest
 // stay as they are. `base` holds what those fields showed when the person began
 // editing: if a teammate changed one meanwhile, nothing is saved and the answer
@@ -129,7 +115,7 @@ export async function PATCH(
     sourceAutomationId?: unknown;
     base?: unknown;
   };
-  const base = readBase(payload.base);
+  const base = readContactBase(payload.base);
 
   // At least one updatable field must be present so we never silently no-op.
   if (
@@ -252,7 +238,7 @@ export async function PATCH(
         : { replace: tags },
     } : {}),
   };
-  const saved = await repository.updateContactProfile(session.workspaceId, id, patch, base.profile);
+  const saved = await repository.updateContactProfile(session.workspaceId, id, patch, base);
   const profile = saved ?? await repository.getContactById(session.workspaceId, id);
   if (!profile) return NextResponse.json({ error: "Contact not found" }, { status: 404 });
   if (saved && saved.assigneeUserId !== contact.assigneeUserId) {
@@ -272,7 +258,7 @@ export async function PATCH(
     return NextResponse.json({
       error: "Not saved: someone changed this contact while you had it open.",
       changed: (["leadStatus", "assigneeUserId", "notes"] as const).filter((field) =>
-        patch[field] !== undefined && !baseStillHolds(profile, { [field]: patch[field] }, base.profile)),
+        patch[field] !== undefined && !baseStillHolds(profile, { [field]: patch[field] }, base)),
       data,
     }, { status: 409 });
   }
