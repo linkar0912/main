@@ -68,6 +68,18 @@ describe("what the answers promise", () => {
     expect(seoPages.flatMap((page) => page.moreFaq).filter(([, answer]) => /GST included/.test(answer))).toEqual([]);
   });
 
+  it("puts the promised link in the chat, because Linkar may not be able to send emails", () => {
+    const recipe = getSeoPage("templates", "email-resource-delivery")!;
+    const capture = getSeoPage("features", "instagram-email-capture")!;
+    expect(recipe.steps[0][1]).toMatch(/thank-you message/);
+    expect(capture.intro).toMatch(/thank-you message/);
+    expect(JSON.stringify([recipe, capture])).not.toMatch(/fulfilment|configured (delivery|email)/);
+    // The builder shows EmailNotReadyNote beside the email while the server has no email settings.
+    const answer = answerTo(recipe, /send the email itself/i);
+    expect(answer).toMatch(/^Only when the builder shows no warning/);
+    expect(answer).toMatch(/thank-you message/);
+  });
+
   it("says when a reminder is dropped, how far STOP reaches, and which visits are not counted", () => {
     const followUps = getSeoPage("features", "instagram-dm-follow-ups")!;
     expect(followUps.faq[1]).toMatch(/has answered in the meantime/);
