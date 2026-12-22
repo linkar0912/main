@@ -1,6 +1,7 @@
-import { createPrismaEntitlementRepository, type EntitlementRepository, type MonthlyReservationResult } from "./repository";
+import { createPrismaEntitlementRepository, type EntitlementRepository, type MonthlyReservationResult, type WorkspaceEntitlementConfig } from "./repository";
 import { createMemoryEntitlementRepository } from "./memory-repository";
 import { getServerEnv } from "@/src/lib/env";
+import { parseCustomExtras, withCustomLimits } from "./effective";
 import {
   EntitlementOverridesSchema,
   type EffectiveEntitlements,
@@ -34,6 +35,14 @@ const capabilityRules: Record<EntitlementCapability, {
   tracked_links: { feature: "trackedLinksEnabled" },
   exports: { feature: "exportsEnabled" },
 };
+
+/** What a stored plan and its custom limits add up to; the one place that decides it. */
+export function effectiveEntitlements(config: WorkspaceEntitlementConfig): EffectiveEntitlements {
+  const parsed = EntitlementOverridesSchema.safeParse(config.overrides);
+  if (!parsed.success) throw new Error("invalid_entitlement_overrides");
+  const { key, name, ...defaults } = config.plan;
+  return { planKey: key, planName: name, ...withCustomLimits(defaults, parsed.data, parseCustomExtras(config.overrideFloors)) };
+}
 
 function currentPeriodStart(now: Date): string {
   return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}-01`;
@@ -76,10 +85,7 @@ export function createEntitlementService(
   ): Promise<EffectiveEntitlements> {
     const config = await repository.getWorkspaceEntitlement(workspaceId);
     if (!config) throw new Error("workspace_entitlement_missing");
-    const parsed = EntitlementOverridesSchema.safeParse(config.overrides);
-    if (!parsed.success) throw new Error("invalid_entitlement_overrides");
-    const { key, name, ...defaults } = config.plan;
-    const value = { planKey: key, planName: name, ...defaults, ...parsed.data };
+    const value = effectiveEntitlements(config);
     if ((generations.get(workspaceId) ?? 0) === generation) {
       entitlementCache.set(workspaceId, { expiresAt: timestamp + cacheTtlMs, value });
     }
