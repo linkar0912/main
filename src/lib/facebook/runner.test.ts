@@ -480,6 +480,47 @@ describe("processNormalizedFacebookEvent", () => {
     expect(postCommentReply).toHaveBeenCalledTimes(1);
   });
 
+  describe("a reply that is public already", () => {
+    const once = { type: "comment", match: "keyword", keywords: ["guide"], mediaIds: [], replyOncePerUser: true } as const;
+    const setUp = async (text = "Here is your guide.") => {
+      const repository = createMemoryRepository();
+      await seedConnection(repository, "page_1");
+      await seedActiveAutomation(repository, "Guide", { match: "keyword", keywords: ["guide"] }, {
+        trigger: { ...once, keywords: [...once.keywords], mediaIds: [] },
+        actions: [{ type: "private_reply", text }],
+        dailySendLimit: 1,
+      });
+      const { client, postCommentReply } = fakeClient();
+      const comment = (id: string, senderId = "user_1") =>
+        processNormalizedFacebookEvent(commentEvent({ id, commentId: `c_${id}`, senderId }), repository, { client, tokenEncryptionKey: TOKEN_KEY });
+      const runs = async () => repository.listAutomationExecutions("workspace_a", (await repository.listAutomations("workspace_a"))[0].id, 10);
+      return { repository, postCommentReply, comment, runs };
+    };
+
+    it("is written down also when the text is cut in the middle of an emoji", async () => {
+      const { comment, runs } = await setUp(`${"x".repeat(159)}\u{1F381} and more`);
+      await comment("evt_1");
+      const [run] = await runs();
+      expect(run).toMatchObject({ status: "SENT", reason: `reply:${"x".repeat(159)}` });
+      expect(run.reason?.isWellFormed()).toBe(true);
+    });
+
+    it.each(["completeExecution", "completeFacebookReplyRecipient"] as const)("counts as sent when the database fails right after it (%s)", async (write) => {
+      const { repository, postCommentReply, comment, runs } = await setUp();
+      vi.spyOn(repository, write).mockRejectedValueOnce(new Error("connection lost"));
+      await expect(comment("evt_1")).rejects.toBeInstanceOf(RetryableFacebookError);
+
+      expect(await comment("evt_1")).toMatchObject({ sent: 1, failed: 0 });
+      expect(postCommentReply).toHaveBeenCalledTimes(1);
+      expect(await runs()).toEqual([expect.objectContaining({ externalEventId: "evt_1", status: "SENT" })]);
+
+      // Once per person, and one person a day.
+      await comment("evt_2");
+      await comment("evt_3", "user_2");
+      expect(postCommentReply).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it("treats any-comment match (keywords=[]) as a match without requiring a keyword", async () => {
     const repository = createMemoryRepository();
     await seedConnection(repository, "page_1");

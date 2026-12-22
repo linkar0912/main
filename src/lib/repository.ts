@@ -1034,6 +1034,7 @@ export interface AutomationRepository {
   deleteFacebookPageByPageId(pageId: string): Promise<void>;
   deleteFacebookPagesByUserId(facebookUserId: string): Promise<void>;
   deleteFacebookPage(workspaceId: string, id: string): Promise<boolean>;
+  /** The comment that has the claim may always go on with it, also once its reply is out. */
   claimFacebookReplyRecipient(input: ClaimFacebookReplyRecipientInput): Promise<boolean>;
   completeFacebookReplyRecipient(
     automationId: string,

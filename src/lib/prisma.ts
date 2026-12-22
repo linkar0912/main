@@ -55,6 +55,7 @@ import type {
 import { broadcastSegmentCutoff, InstagramAccountOwnershipError, FacebookPageOwnershipError, AUTOMATIC_CONTACT_TAGS, LEAD_STATUS_SCORE_DELTA, resolveSnapshotProvider } from "./repository";
 import { CAPTURED_STATES, EXECUTION_CLAIM_LEASE_MS } from "./repository";
 import { LEAD_FORM_CLOSINGS } from "./automation/lead-form-keys";
+import { cutText } from "./automation/cut-text";
 import { containsPattern, type ContactSearch } from "./repository";
 import type { EmailCaptureField } from "./automation/types";
 import { MESSAGING_WINDOW_MS, toMessagingWindow } from "./messaging-window";
@@ -1739,10 +1740,10 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
         ON CONFLICT ("automationId", "pageId", "senderId") DO UPDATE SET
           "claimEventId" = EXCLUDED."claimEventId",
           "claimExpiresAt" = EXCLUDED."claimExpiresAt"
-        WHERE "FacebookReplyRecipient"."repliedAt" IS NULL
-          AND (
-            "FacebookReplyRecipient"."claimEventId" = EXCLUDED."claimEventId"
-            OR "FacebookReplyRecipient"."claimExpiresAt" <= ${new Date(input.claimedAt)}
+        WHERE "FacebookReplyRecipient"."claimEventId" = EXCLUDED."claimEventId"
+          OR (
+            "FacebookReplyRecipient"."repliedAt" IS NULL
+            AND "FacebookReplyRecipient"."claimExpiresAt" <= ${new Date(input.claimedAt)}
           )
       `);
       return claimed === 1;
@@ -2818,7 +2819,7 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
         const updated = await transaction.automationContact.update({
           where: { id: current.id },
           data: {
-            fields: { ...existingFields, [fieldId]: answer.trim().slice(0, 200) },
+            fields: { ...existingFields, [fieldId]: cutText(answer.trim(), 200) },
             awaitingFields: remainingAfter,
             state: remainingAfter.length > 0 ? "AWAITING_FIELD" : "CAPTURED",
             ...(remainingAfter.length === 0 ? { awaitingAutomationId: null, awaitingSince: null } : { awaitingSince: new Date(atIso) }),

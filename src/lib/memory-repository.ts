@@ -60,6 +60,7 @@ import type {
 import { broadcastSegmentCutoff, InstagramAccountOwnershipError, FacebookPageOwnershipError, AUTOMATIC_CONTACT_TAGS, LEAD_STATUS_SCORE_DELTA, resolveSnapshotProvider } from "./repository";
 import { CAPTURED_STATES, EXECUTION_CLAIM_LEASE_MS, isAbandonedExecutionClaim, isStaleExecutionClaim } from "./repository";
 import { LEAD_FORM_CLOSINGS } from "./automation/lead-form-keys";
+import { cutText } from "./automation/cut-text";
 import { contactMatchesSearch } from "./repository";
 import type { EmailCaptureField } from "./automation/types";
 import { MESSAGING_WINDOW_MS } from "./messaging-window";
@@ -881,10 +882,11 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       const key = `${input.automationId}\0${input.pageId}\0${input.senderId}`;
       const existing = facebookReplyRecipients.get(key);
       if (
-        existing?.repliedAt
-        || (existing && existing.eventId !== input.eventId && existing.claimExpiresAt > input.claimedAt)
+        existing && existing.eventId !== input.eventId
+        && (existing.repliedAt || existing.claimExpiresAt > input.claimedAt)
       ) return false;
       facebookReplyRecipients.set(key, {
+        ...existing,
         eventId: input.eventId,
         claimExpiresAt: input.claimExpiresAt,
       });
@@ -897,7 +899,8 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
     },
     async releaseFacebookReplyRecipient(automationId, pageId, senderId, eventId) {
       const key = `${automationId}\0${pageId}\0${senderId}`;
-      if (facebookReplyRecipients.get(key)?.eventId === eventId) facebookReplyRecipients.delete(key);
+      const existing = facebookReplyRecipients.get(key);
+      if (existing?.eventId === eventId && !existing.repliedAt) facebookReplyRecipients.delete(key);
     },
     async listFacebookPageIdsByUserId(facebookUserId) {
       return [...facebookPages.values()]
@@ -1955,7 +1958,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       if (current.state !== "AWAITING_FIELD" || current.awaitingFields?.[0]?.id !== fieldId) return null;
       const updated: AutomationContactRecord = {
         ...current,
-        fields: { ...(current.fields ?? {}), [fieldId]: answer.trim().slice(0, 200) },
+        fields: { ...(current.fields ?? {}), [fieldId]: cutText(answer.trim(), 200) },
         awaitingFields: copy(remainingAfter),
         state: remainingAfter.length > 0 ? "AWAITING_FIELD" : "CAPTURED",
         ...(remainingAfter.length === 0 ? { awaitingAutomationId: undefined, awaitingSince: undefined } : { awaitingSince: atIso }),

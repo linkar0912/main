@@ -15,6 +15,7 @@ import {
 } from "../automation/send-limits";
 import { evaluateTrigger, resolveReplyForMedia, type TriggerMatch } from "../automation/match";
 import { OUTSIDE_SCHEDULE_REASON } from "../automation/engine";
+import { cutText } from "../automation/cut-text";
 import { validateDefinitionForTarget } from "../automation/channels/registry";
 import type { DeliveryTimingObserver } from "../automation/delivery-timing";
 import { admitPublicReply } from "../automation/send-rate-limiter";
@@ -514,21 +515,8 @@ export async function processNormalizedFacebookEvent(
         claimLeaseMs: options.claimLeaseMs ?? DEFAULT_DELIVERY_CLAIM_LEASE_MS,
         pauseTarget: pageTarget,
       }, (payloadText) => options.client!.postCommentReply(connection, event.commentId, payloadText), options.timingObserver);
-
-      if (delivery.status === "SENT") {
-        await repository.completeExecution(mapping.workspaceId, dedupeKey, {
-          status: "SENT",
-          reason: `reply:${text.slice(0, 160)}`,
-          ...(delivery.providerMessageId ? { providerMessageId: delivery.providerMessageId } : {}),
-        });
-      } else {
-        // The reply may already be public: record the outcome and never post
-        // it again. The slot and reply-once claim stay consumed as if sent.
-        await repository.completeExecution(mapping.workspaceId, dedupeKey, {
-          status: "FAILED",
-          reason: "facebook_delivery_ambiguous",
-        });
-      }
+      // The reply is public, or may be: the slot and reply-once claim stay consumed.
+      sent = true;
       if (replyOnce) {
         await repository.completeFacebookReplyRecipient(
           automation.id,
@@ -538,10 +526,30 @@ export async function processNormalizedFacebookEvent(
           new Date().toISOString(),
         );
       }
-      sent = true;
+
+      if (delivery.status === "SENT") {
+        await repository.completeExecution(mapping.workspaceId, dedupeKey, {
+          status: "SENT",
+          reason: `reply:${cutText(text, 160)}`,
+          ...(delivery.providerMessageId ? { providerMessageId: delivery.providerMessageId } : {}),
+        });
+      } else {
+        // The reply may already be public: record the outcome and never post
+        // it again.
+        await repository.completeExecution(mapping.workspaceId, dedupeKey, {
+          status: "FAILED",
+          reason: "facebook_delivery_ambiguous",
+        });
+      }
       if (delivery.status === "SENT") result.sent += 1;
       else result.failed += 1;
     } catch (error) {
+      // Only writing it down failed: a retry finds the reply in the ledger and
+      // does not post it again.
+      if (sent) {
+        await repository.releaseExecutionClaim(mapping.workspaceId, dedupeKey);
+        throw retryableFacebookError(error);
+      }
       // Retry only when nothing was posted: Meta rejected the call with a
       // retryable answer, or another worker holds the reply's ledger claim.
       // Never into a block, even one Meta marks as transient: the Page is

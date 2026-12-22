@@ -235,6 +235,33 @@ function describeEngineStore(name: string, store: () => AutomationRepository) {
       expect(await reworded("sent")).toBe("Hi {username}");
     });
 
+    it("keeps an answer that is cut at an emoji", async () => {
+      const workspaceId = await workspace();
+      await store().touchContact(workspaceId, ACCOUNT, "person", ago(HOUR));
+      await store().beginContactFieldCollection(workspaceId, ACCOUNT, "person", [{ id: "name", question: "Name?" }], "automation_1", ago(HOUR));
+      const answered = await store().recordContactFieldAnswer(workspaceId, ACCOUNT, "person", "name", `${"x".repeat(199)}\u{1F389}`, [], ago(0));
+      expect(answered?.fields).toEqual({ name: "x".repeat(199) });
+    });
+
+    it("lets a Facebook comment go on with its own once-per-person claim, and no other", async () => {
+      const workspaceId = await workspace();
+      const { id: automationId } = await store().createAutomation(workspaceId, {
+        name: "Guide",
+        definition: { version: 1, trigger: { type: "comment", match: "any", keywords: [], mediaIds: [] }, conditions: [], actions: [{ type: "private_reply", text: "Hi" }] },
+      });
+      const claim = (eventId: string) => store().claimFacebookReplyRecipient({
+        automationId, pageId: "page_1", senderId: "person", eventId, claimedAt: ago(0), claimExpiresAt: new Date(Date.now() + HOUR).toISOString(),
+      });
+      expect(await claim("comment_1")).toBe(true);
+      expect(await claim("comment_2")).toBe(false);
+      await store().completeFacebookReplyRecipient(automationId, "page_1", "person", "comment_1", ago(0));
+      expect(await claim("comment_2")).toBe(false);
+      expect(await claim("comment_1")).toBe(true);
+      // Giving it back does nothing any more: they have their reply.
+      await store().releaseFacebookReplyRecipient(automationId, "page_1", "person", "comment_1");
+      expect(await claim("comment_2")).toBe(false);
+    });
+
     it("remembers when an automation last replied to a person", async () => {
       const workspaceId = await workspace();
       const last = (automationId: string, account: string | null, person: string) =>

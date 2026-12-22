@@ -12,6 +12,7 @@ import type {
   WorkspaceStatus,
 } from "../repository";
 import { inTurnOrder, isDefaultReplyFlow, isWelcomeFlow, replyId } from "./turn-order";
+import { cutText } from "./cut-text";
 import { MetaApiError } from "../meta/client";
 import type { MetaConnection, MetaMessage } from "../meta/types";
 import { notifyManagersTogether } from "../notifications";
@@ -1226,7 +1227,7 @@ async function processFieldAnswer(
       return { matched: 0, sent: 0, skipped: 1, failed: 0 };
     }
 
-    const answer = event.text.trim().slice(0, 200);
+    const answer = cutText(event.text.trim(), 200);
     const atIso = new Date().toISOString();
     const vars = buildTemplateVars(event);
 
