@@ -39,7 +39,9 @@ until the job finished):
 
 At ~165 ms per round trip, "45.5" is ~7.5 s before the send - the ~8 s seen in
 production. The code changes alone bring it to ~3 s; the session connection
-below brings it to ~0.6 s plus Meta.
+below brings it to ~0.6 s plus Meta. That was the estimate. In production, on 22
+December 2026, half of the first replies took more than 3.8 s and one in ten more
+than 4.7 s, so the goal is not met yet.
 
 ## What the worker does now (2026-10-13)
 
@@ -66,22 +68,21 @@ below brings it to ~0.6 s plus Meta.
 `src/lib/automation/conformance/latency.test.ts` fails CI if any of these
 paths gains a serial round trip or a Graph lookup before replying.
 
-## Recommended infrastructure changes
+## Infrastructure
 
-1. **Worker database connection (biggest lever, env only).** Point the worker
-   container's `DATABASE_URL` at Supabase's *session* pooler - the same host
-   on port `5432`, the URL `DIRECT_URL` already uses - **without**
-   `pgbouncer=true`, with `connection_limit=8`. Session mode pins a server
-   connection per client connection, so Prisma's prepared-statement cache is
-   safe and a statement costs one round trip instead of ~5.5. Keep the web
-   app on the transaction pooler. Check the project's pooler size allows the
-   worker's 8 connections next to migrations. Expected: comment -> reply
-   ~3.5 round trips x ~165 ms + Meta ≈ 1.0-1.3 s p50; first statements on a
-   fresh connection cost two round trips, so p90 ≈ 2-2.5 s.
-2. **Co-locate the server and the database** (move the server to
-   `ap-southeast-1`, or the database to Frankfurt). Round trips drop to
-   ~1-2 ms and reply latency becomes Meta's own time (~0.3-0.8 s). See
-   [performance runbook](performance-runbook.md#region-co-location-the-single-biggest-infrastructure-lever).
+1. **The worker's database connection: done.** The worker connects through
+   Supabase's *session* pooler (`WORKER_DATABASE_URL`, else `DIRECT_URL`, port
+   5432) without `pgbouncer=true`, with ten connections
+   (`WORKER_DATABASE_CONNECTIONS`). Session mode pins a server connection per
+   client connection, so Prisma's prepared-statement cache is safe and a
+   statement costs one round trip instead of ~5.5. The web app stays on the
+   transaction pooler. The session pool must hold at least 15 connections, so
+   that migrations and backups fit beside the worker
+   (`src/lib/worker-database-url.ts`).
+2. **Bring the server and the database together: open.** Round trips would drop
+   to 1 to 2 ms and reply latency become Meta's own time (~0.3-0.8 s). The two
+   ways to do it are in the
+   [performance runbook](performance-runbook.md#the-server-and-the-database-are-far-apart).
 
 ## Measuring in production
 

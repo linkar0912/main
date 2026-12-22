@@ -2,7 +2,7 @@
 
 Documentation: [current runbooks and historical records](docs/README.md).
 
-Owner operations: [admin console runbook](docs/admin-console-operations.md) and [permanent deletion runbook](docs/admin-console-deletion-runbook.md).
+Owner operations: [setup only the owner can do](docs/owner-setup.md), [admin console runbook](docs/admin-console-operations.md) and [permanent deletion runbook](docs/admin-console-deletion-runbook.md).
 
 Linkar is an India-first Instagram and Facebook Page automation MVP. It provides deterministic Instagram comment and inbound-DM replies plus public replies to top-level Facebook Page comments through Meta’s official APIs. There is no AI integration in this version.
 
@@ -19,7 +19,7 @@ Linkar is an India-first Instagram and Facebook Page automation MVP. It provides
 - Win-back broadcast segments (quiet 7+ / 30+ days).
 - Seven new India-first recipes: lead magnet, price-list responder, course FAQ, event registration, collab intake, giveaway entries, and offer follow-up.
 - Current Instagram Business Login callback handling, webhook verification, inbound-only event normalization, BullMQ worker retries, and atomic execution claims.
-- Facebook Page OAuth with an explicit Page picker, permission validation, read-only webhook health, loop prevention, reply-once enforcement, daily quotas, and public comment replies.
+- Facebook Page OAuth (new connections open once Meta has approved the permissions: `src/lib/facebook/availability.ts`) with an explicit Page picker, permission validation, read-only webhook health, loop prevention, reply-once enforcement, daily quotas, and public comment replies.
 - A visual follow-gated Reel/post campaign builder: a matched comment triggers a public reply and a private opening message with an opt-in prompt, then Meta's own follower relationship gates a single private link delivery - with a participant activity view for diagnostics.
 - Workspace-owner billing with Razorpay Subscriptions, webhook-authoritative paid entitlements, monthly/annual Creator, Growth, and Agency plans, and paid-through cancellation handling.
 - AES-256-GCM encryption for stored Instagram and Facebook Page access tokens.
@@ -80,8 +80,8 @@ Valkey requires a password; `.env.example` already carries the matching
 
 Production runs on Dokploy. A push to `main` runs CI; only a green CI run
 publishes an immutable GHCR image and promotes that exact commit through the
-restricted release bridge. Database migrations are a separate release step
-run by an operator. Do not push `main` merely to store unfinished work. The release order,
+restricted release bridge, which applies the committed database migrations
+first. Do not push `main` merely to store unfinished work. The release order,
 verification, migration, rollback, and configuration procedures are in
 [`ops/DOKPLOY_DEPLOYMENT.md`](ops/DOKPLOY_DEPLOYMENT.md).
 
@@ -140,7 +140,7 @@ Supabase stack and the production build.
 
 ## Production requirements
 
-Production needs a public HTTPS deployment, a Supabase project (Postgres + Auth), Valkey, `APP_URL`/`NEXT_PUBLIC_APP_URL` set to the app origin, `PUBLIC_SITE_URL` set to the marketing origin, an `AUTH_SESSION_SECRET`, a Meta App ID and secret, a token encryption key, and the singleton worker running alongside the web application. `GET /api/health` returns only `{"status": ...}` publicly; with the `x-health-token: $HEALTH_DETAIL_TOKEN` header it adds dependency state, the immutable image commit, and the worker heartbeat, never connection details. It returns `503` when either configured dependency is unavailable or only one of PostgreSQL and Valkey is configured; a stale worker heartbeat turns `status` to `degraded` without failing the web container's healthcheck. Accounts are self-serve via `/signup`; each account gets its own isolated workspace.
+Production needs a public HTTPS deployment, a Supabase project (Postgres + Auth), Valkey, `APP_URL`/`NEXT_PUBLIC_APP_URL` set to the app origin, `PUBLIC_SITE_URL` set to the marketing origin, an `AUTH_SESSION_SECRET`, a Meta App ID and secret, a token encryption key, and the singleton worker running alongside the web application. `GET /api/health` publicly returns the status, the image commit and whether PostgreSQL and Valkey answer; with the `x-health-token: $HEALTH_DETAIL_TOKEN` header it adds the worker heartbeat and the configuration state, never connection details. It returns `503` when either configured dependency is unavailable or only one of PostgreSQL and Valkey is configured; a stale worker heartbeat turns `status` to `degraded` without failing the web container's healthcheck. Accounts are self-serve via `/signup`; each account gets its own isolated workspace.
 
 `.env.production.example` is a variable-name checklist. Replace every
 placeholder in Dokploy and never commit a populated production environment.
