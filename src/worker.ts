@@ -32,6 +32,7 @@ import {
 } from "./lib/worker-health";
 import { reconcileUsageReservations } from "./lib/admin/system/usage-reconciliation";
 import { sweepLapsedBillingEntitlements } from "./lib/billing/expiry-sweep";
+import { answerFromFreedRoom } from "./lib/billing/freed-accounts";
 import { reconcileProductionBilling } from "./lib/billing/reconcile";
 import { processAdminDeletion } from "./lib/admin/deletion/processor";
 import { createDeliveryTiming, instrumentRepository } from "./lib/automation/delivery-timing";
@@ -334,6 +335,8 @@ if (!env.redisUrl) {
       if (asked && (asked.changed || asked.problems || asked.unavailable)) logger.info("Billing reconciliation", asked);
       const result = await sweepLapsedBillingEntitlements();
       if (result.downgraded || result.conflicts) logger.info("Billing paid-through sweep", result);
+      const freed = await answerFromFreedRoom();
+      if (freed.accounts) logger.info("Accounts answer again after a disconnect made room", freed);
     });
   }
 

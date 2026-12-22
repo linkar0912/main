@@ -317,6 +317,9 @@ export async function processNormalizedFacebookEvent(
     });
   });
 
+  // More Pages than the plan allows: this one waits until the plan has room.
+  if (mapping.page.planLimitedAt) return { matched: 0, sent: 0, skipped: 0, failed: 0 };
+
   const automations = pageAutomations
     .filter(
       (automation) =>

@@ -5,6 +5,7 @@
  * rules live in one pure function that tests can pin down.
  */
 
+import { neededPlan } from "./entitlements/needed-plan";
 import { formatDateParts } from "./format-date";
 import { parseAccountPauseReason, type AccountPausePlatform } from "./meta/errors";
 
@@ -27,12 +28,14 @@ export type AttentionConnection = {
   kind: "instagram" | "facebook";
   name: string;
   status: "CONNECTED" | "DISCONNECTED" | "EXPIRED";
+  /** More accounts than the plan allows: this one does not answer. */
+  planLimited?: boolean;
 };
 
 export type AttentionInput = {
   /** null while unknown: never claim "not connected" before the answer arrives. */
   connections: AttentionConnection[] | null;
-  automations: Array<{ id: string; name: string; status: string }>;
+  automations: Array<{ id: string; name: string; status: string; pausedReason?: string }>;
   /** False while the automation list is loading or failed. */
   automationsKnown: boolean;
   failures: Array<{ updatedAt: string; lastError?: string; resultCode?: string }> | null;
@@ -117,6 +120,24 @@ export function deriveAttentionItems({ connections, automations, automationsKnow
     });
   }
 
+  // After a move to a smaller plan. Nothing is lost, so this is no alarm, but
+  // people who write there get no answer.
+  const overPlan = (connections ?? []).filter((connection) => connection.status === "CONNECTED" && connection.planLimited);
+  const waiting = automationsKnown ? automations.filter((automation) => automation.status === "PAUSED" && automation.pausedReason === "plan_limit") : [];
+  if (overPlan.length > 0 || waiting.length > 0) {
+    const accounts = overPlan.length === 1 ? connectionName(overPlan[0]) : `${count(overPlan.length)} accounts`;
+    const paused = waiting.length === 1 ? waiting[0].name : `${count(waiting.length)} automations`;
+    const what = [...(overPlan.length ? [accounts] : []), ...(waiting.length ? [paused] : [])].join(" and ");
+    const one = overPlan.length + waiting.length === 1;
+    items.push({
+      key: "over-plan",
+      tone: "warning",
+      chip: "Over your plan",
+      text: `${what} ${one ? "is" : "are"} over your plan's limit, so ${one ? "it isn't" : "they aren't"} replying. ${one ? "It comes" : "They come"} back when your plan has room.`,
+      action: { kind: "link", label: "See plan", href: "/settings?section=billing" },
+    });
+  }
+
   // A brand-new workspace gets the guided start instead; this is for one that
   // has automations with nowhere to send from.
   if (connections && connections.length === 0 && automationsKnown && automations.length > 0) {
@@ -149,13 +170,15 @@ export function deriveAttentionItems({ connections, automations, automationsKnow
     isMonthlyLimitBlock(failure) && inCurrentPeriod(failure.updatedAt, now));
   const limit = usage?.monthlyDeliveryLimit ?? null;
   const ratio = usage && limit && limit > 0 ? usage.deliveriesThisMonth / limit : 0;
+  // Nobody is told to upgrade when there is no bigger plan.
+  const canUpgrade = limit === null || neededPlan("deliveries", limit) !== null;
   if (limitBlocked || ratio >= 1) {
     items.push({
       key: "usage",
       tone: "danger",
       chip: "Limit reached",
-      text: `Monthly limit reached - replies are paused until ${resetDateLabel(now)} or you upgrade.`,
-      action: { kind: "link", label: "Upgrade", href: "/settings?section=billing" },
+      text: `Monthly limit reached - replies are paused until ${resetDateLabel(now)}${canUpgrade ? " or you upgrade" : ""}.`,
+      action: { kind: "link", label: canUpgrade ? "Upgrade" : "See usage", href: "/settings?section=billing" },
     });
   } else if (usage && limit && ratio >= USAGE_WARNING_RATIO) {
     items.push({
@@ -163,7 +186,7 @@ export function deriveAttentionItems({ connections, automations, automationsKnow
       tone: "warning",
       chip: "Limit near",
       text: `${count(usage.deliveriesThisMonth)} of ${count(limit)} messages used this month (${Math.floor(ratio * 100)}%).`,
-      action: { kind: "link", label: "See plans", href: "/settings?section=billing" },
+      action: { kind: "link", label: canUpgrade ? "See plans" : "See usage", href: "/settings?section=billing" },
     });
   }
 
@@ -189,7 +212,7 @@ export function deriveAttentionItems({ connections, automations, automationsKnow
   }
 
   if (automationsKnown) {
-    const paused = automations.filter((automation) => automation.status === "PAUSED");
+    const paused = automations.filter((automation) => automation.status === "PAUSED" && !waiting.includes(automation));
     const active = automations.filter((automation) => automation.status === "ACTIVE");
     if (paused.length === 1) {
       items.push({
@@ -207,7 +230,7 @@ export function deriveAttentionItems({ connections, automations, automationsKnow
         text: `${count(paused.length)} automations are paused, so they aren't replying.`,
         action: { kind: "link", label: "Review", href: "/automations" },
       });
-    } else if (automations.length > 0 && active.length === 0) {
+    } else if (automations.length > 0 && active.length === 0 && waiting.length === 0) {
       items.push({
         key: "none-on",
         tone: "warning",

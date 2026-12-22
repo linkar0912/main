@@ -1,6 +1,7 @@
 import { getRepository } from "@/src/lib/repository-provider";
 import { getValidatedSession } from "@/src/lib/auth/session";
 import { requireManager } from "@/src/lib/auth/require-role";
+import { answerAfterDisconnect } from "@/src/lib/billing/freed-accounts";
 import { getServerEnv } from "@/src/lib/env";
 import { logger } from "@/src/lib/logger";
 import { MetaClient } from "@/src/lib/meta/client";
@@ -23,12 +24,13 @@ export async function GET(request: Request) {
   const data = await measureServerOperation(
     "instagram.connections.avatars",
     () => Promise.all(
-      connections.map(async ({ id, igUserId, username, status, connectedAt, accessTokenEncrypted }) => ({
+      connections.map(async ({ id, igUserId, username, status, connectedAt, planLimitedAt, accessTokenEncrypted }) => ({
         id,
         igUserId,
         username,
         status,
         connectedAt,
+        ...(planLimitedAt ? { planLimited: true } : {}),
         profilePictureUrl: await loadProfilePictureUrl(env, igUserId, accessTokenEncrypted),
       })),
     ),
@@ -82,5 +84,6 @@ export async function DELETE(request: Request) {
     return Response.json({ error: "Disconnected the account's automations, but could not remove the connection. Try disconnecting again." }, { status: 500 });
   }
   clearProfilePictureCache(connection.igUserId);
+  await answerAfterDisconnect(session.workspaceId);
   return Response.json({ disconnected: true, remoteUnsubscribed });
 }

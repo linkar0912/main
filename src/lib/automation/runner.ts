@@ -1422,6 +1422,9 @@ async function processEvent(
       };
     }
   }
+  // More accounts than the plan allows: this one still collects messages and
+  // stop words, but nothing answers until the plan has room for it.
+  if (mapping.connection.planLimitedAt) return { matched: 0, sent: 0, skipped: 0, failed: 0 };
   // A reply to a Story belongs to a matching story-reply flow when one exists;
   // generic DM flows then stay quiet so the person gets a single answer.
   if (event.storyId) {

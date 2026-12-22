@@ -132,6 +132,26 @@ describe("SettingsScreen webhook health panel", () => {
     expect(screen.getByText("Quick-reply taps")).toBeTruthy();
   });
 
+  it("says which account waits because the plan has room for fewer", async () => {
+    const row = (id: string, username: string, rest = {}) => ({ id, igUserId: `ig_${id}`, username, status: "CONNECTED", connectedAt: "2026-08-21T00:00:00.000Z", ...rest });
+    stubFetch({
+      "/api/meta/connection/health": { data: [] },
+      "/api/meta/connection": { data: [row("1", "creator"), row("2", "second.shop", { planLimited: true })] },
+      "/api/facebook/connection": { data: [] },
+      "/api/facebook/connection/health": { data: [] },
+      "/api/workspace/bootstrap": { data: { email: "owner@example.com", role: "OWNER", plan: "free", mode: "configured" } },
+    });
+
+    await act(async () => { render(<SettingsScreen />); });
+
+    const waiting = (await screen.findByText("@second.shop")).closest("li")!;
+    expect(within(waiting).getByText("Over your plan")).toBeTruthy();
+    expect(within(waiting).getByText(/this one doesn’t reply for now/)).toBeTruthy();
+    expect(within(waiting).getByRole("link", { name: "upgrade" }).getAttribute("href")).toBe("/settings?section=billing");
+    expect(within(screen.getByText("@creator").closest("li")!).getByText("Connected")).toBeTruthy();
+    expect(screen.getByText("1 of 2 accounts replying to comments and direct messages")).toBeTruthy();
+  });
+
   it("does not render the panel when no Instagram account is connected", async () => {
     stubFetch({
       "/api/meta/connection/health": { data: [] },

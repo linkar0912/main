@@ -11,7 +11,7 @@ describe.skipIf(!url)("what keeps running after a plan change", async () => {
   if (!url) return;
   const { prisma } = await import("@/src/lib/prisma");
   const { setBilledPlan } = await import("./billed-plan");
-  const { answerFromFreedAccounts } = await import("./plan-limits");
+  const { answerFromFreedRoom } = await import("./freed-accounts");
   const { readWorkspaceEntitlement } = await import("@/src/lib/entitlements/repository");
   const { effectiveEntitlements } = await import("@/src/lib/entitlements/service");
   const NOW = new Date("2026-12-23T10:00:00Z");
@@ -113,8 +113,12 @@ describe.skipIf(!url)("what keeps running after a plan change", async () => {
 
     await prisma.automation.updateMany({ where: { workspaceId, status: "ACTIVE" }, data: { status: "PAUSED", pausedReason: "customer" } });
     await prisma.instagramConnection.deleteMany({ where: { workspaceId, username: "shop0" } });
-    await prisma.$transaction((transaction) => answerFromFreedAccounts(transaction, workspaceId, NOW));
+    const invalidate = vi.fn();
+    await expect(answerFromFreedRoom({ now: NOW, invalidate, workspaceId })).resolves.toEqual({ accounts: 1, automations: 1 });
+    // The regular check finds nothing more to do: the third still waits.
+    await expect(answerFromFreedRoom({ now: NOW, invalidate, workspaceId })).resolves.toEqual({ accounts: 0, automations: 0 });
 
+    expect(invalidate.mock.calls).toEqual([[workspaceId]]);
     expect(await answering()).toEqual(["shop1"]);
     expect(await prisma.automation.findMany({ where: { workspaceId, status: "ACTIVE" }, select: { instagramAccountId: true } })).toEqual([{ instagramAccountId: ids[1] }]);
   });

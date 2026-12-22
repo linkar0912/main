@@ -55,6 +55,8 @@ export type InstagramConnectionSummary = {
   username: string;
   status: ConnectionStatus;
   connectedAt: string;
+  /** More accounts than the plan allows: this one stays connected but does not answer. */
+  planLimited?: boolean;
   profilePictureUrl?: string | null;
 };
 
@@ -64,6 +66,7 @@ export type FacebookPageSummary = {
   pageName: string;
   status: ConnectionStatus;
   connectedAt: string;
+  planLimited?: boolean;
   avatarUrl?: string;
 };
 

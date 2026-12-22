@@ -9,6 +9,7 @@ import { isQuietNow, isWithinMessagingWindow, msUntilQuietEnd } from "../messagi
 import { checkSendRateLimit } from "./send-rate-limiter";
 import { SendDeferredError } from "./send-deferral";
 import { lastInboundDmAt } from "./last-inbound-dm";
+import { ACCOUNT_OVER_LIMIT } from "../entitlements/error";
 
 export type FlowFollowUpRunnerOptions = {
   client?: {
@@ -122,6 +123,10 @@ export async function processFlowFollowUp(
   const mapping = await repository.findWorkspaceByInstagramAccount(job.instagramAccountId);
   if (!mapping || mapping.workspaceId !== job.workspaceId) {
     await skip("Instagram account mapping is unavailable", "PROVIDER_REJECTED");
+    return;
+  }
+  if (mapping.connection.planLimitedAt) {
+    await skip(ACCOUNT_OVER_LIMIT, "SUPPRESSED");
     return;
   }
 

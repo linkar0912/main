@@ -25,6 +25,7 @@ export type SequenceRunnerOptions = {
 
 export const SEQUENCE_BATCH_SIZE = 25;
 const SEQUENCE_RETRY_BACKOFF_MS = 2 * 60 * 1_000;
+const PLAN_LIMITED_HOLD_MS = 60 * 60 * 1_000;
 
 export type SequenceSweepResult = {
   /** Due rows this sweep read; equal to the batch size when more are waiting. */
@@ -129,6 +130,18 @@ export async function processDueSequences(
     if (!mapping || mapping.workspaceId !== enrollment.workspaceId) {
       await repository.cancelEnrollmentsForContact(contact.id);
       result.cancelled += 1;
+      continue;
+    }
+
+    // The plan has no room for this account: hold the step, like quiet hours
+    // do. It ends by itself once the 24-hour window closes.
+    if (mapping.connection.planLimitedAt) {
+      await repository.advanceSequenceEnrollment(
+        enrollment.id,
+        enrollment.currentStepIndex,
+        new Date(Date.now() + PLAN_LIMITED_HOLD_MS).toISOString(),
+        expectedStep,
+      );
       continue;
     }
 
