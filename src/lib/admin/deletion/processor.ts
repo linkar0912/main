@@ -13,6 +13,7 @@ import { deletionImpactMatches, previewDeletion } from "./impact";
 import type { DeletionImpact } from "./types";
 import { loadSyntheticAccountInventory } from "./synthetic-inventory";
 import { assertSyntheticCleanupInventory, canDeleteSyntheticAuthUser } from "./synthetic-cleanup-safety";
+import { deleteAccountData, deletePeopleData, deleteUnlinkedWorkspaceData } from "./unlinked-data";
 
 const STAGES: AdminDeletionStageKind[] = ["VALIDATE", "CANCEL_WORK", "DISCONNECT_PROVIDERS", "MARK_IRREVERSIBLE", "DELETE_TENANT_DATA", "DELETE_AUTH_USER", "FINALIZE"];
 
@@ -113,6 +114,7 @@ export async function processAdminDeletion(jobId: string): Promise<{ state: "COM
           await prisma.workspace.findUniqueOrThrow({ where: { id: current.targetId }, select: { id: true } });
         } else if (stage === "DELETE_TENANT_DATA") {
           if (current.targetKind !== "USER") await disconnectProvidersAtMeta(current.targetKind === "WORKSPACE" ? [current.targetId] : syntheticWorkspaceIds(impact));
+          if (current.targetKind === "USER") await deleteAccountData(createSupabaseAdminClient(), current.targetId);
           if (current.targetKind === "WORKSPACE") await prisma.workspace.deleteMany({ where: { id: current.targetId } });
           else if (current.targetKind === "SYNTHETIC_ACCOUNTS") {
             const userIds = impact.syntheticAccounts?.map((account) => account.userId) ?? [];
@@ -129,6 +131,8 @@ export async function processAdminDeletion(jobId: string): Promise<{ state: "COM
             prisma.workspaceMember.deleteMany({ where: { userId: current.targetId } }),
             prisma.platformUserControl.deleteMany({ where: { userId: current.targetId } }),
           ]);
+          if (current.targetKind === "SYNTHETIC_ACCOUNTS") await deletePeopleData(impact.syntheticAccounts ?? []);
+          if (current.targetKind !== "USER") await deleteUnlinkedWorkspaceData(current.targetKind === "WORKSPACE" ? [current.targetId] : syntheticWorkspaceIds(impact));
         } else if (stage === "MARK_IRREVERSIBLE") {
           if (current.targetKind === "SYNTHETIC_ACCOUNTS") {
             assertSyntheticCleanupInventory(current.impactDigest, await loadSyntheticAccountInventory());
@@ -157,6 +161,8 @@ export async function processAdminDeletion(jobId: string): Promise<{ state: "COM
           const storedAccounts = current.targetKind === "SYNTHETIC_ACCOUNTS" ? impact.syntheticAccounts ?? [] : [];
           const userIds = current.targetKind === "USER" ? [current.targetId] : current.includeAuthUsers ? impact.memberUserIds : [];
           for (const userId of userIds) {
+            // Linkar's own team can be in a workspace that its owner closed.
+            if (getServerEnv().platformOwnerUserIds.includes(userId.toLowerCase())) continue;
             if (current.targetKind === "WORKSPACE" && await prisma.workspaceMember.count({ where: { userId } }) > 0) continue;
             const supabase = createSupabaseAdminClient();
             if (current.targetKind === "SYNTHETIC_ACCOUNTS") {
@@ -169,6 +175,7 @@ export async function processAdminDeletion(jobId: string): Promise<{ state: "COM
                 throw new Error("auth_identity_changed");
               }
             }
+            if (current.targetKind === "WORKSPACE") await deleteAccountData(supabase, userId);
             const result = await supabase.auth.admin.deleteUser(userId, false);
             if (result.error && result.error.status !== 404) throw new Error("auth_user_delete_failed");
           }

@@ -180,10 +180,14 @@ describe("service health banner", () => {
   });
 
   it("gives advice about payments for a payment problem", () => {
-    const [problem] = serviceProblems({ ...normal, billing: { ...normal.billing, driftedSubscriptions: 1 } });
+    const failing = { ...normal, billing: { ...normal.billing, driftedSubscriptions: 1 } };
+    const [problem] = serviceProblems(failing);
     expect(problem).toMatchObject({ title: "1 customer payment needs attention" });
     expect(problem.fix).toMatch(/Razorpay/);
     expect(problem.fix).not.toMatch(/plan usage/i);
+    // The list names the customer, so nobody has to look one up at Razorpay.
+    render(<SystemConsole snapshot={failing} />);
+    expect(screen.getByRole("link", { name: "Open Workspaces: 1 customer payment needs attention" }).getAttribute("href")).toBe("/admin/workspaces");
   });
 
   it("points at admin actions that have no result in the audit log", () => {

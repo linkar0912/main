@@ -2,6 +2,7 @@ import "server-only";
 
 import type { Prisma } from "@prisma/client";
 
+import type { BroadcastClosedReason } from "@/src/lib/broadcast-store";
 import { prisma } from "@/src/lib/prisma";
 
 /** Left out on purpose: the person opted out, or their 24 hours were over. The ledger stores these as FAILED too. */
@@ -15,6 +16,16 @@ export function sendStatusWhere(status: string | undefined): Prisma.OutboundDeli
   if (status === "SKIPPED") return { state: "FAILED", resultCode: { in: LEFT_OUT } };
   if (status === "FAILED") return { state: "FAILED", OR: [{ resultCode: null }, { resultCode: { notIn: LEFT_OUT } }] };
   return { state: status };
+}
+
+const CLOSED_BECAUSE: Record<BroadcastClosedReason, string> = {
+  missed_start: "Sending was off when it was due",
+  no_messages_left: "The plan had no messages left that month",
+};
+
+/** A broadcast that Linkar closed reads "Cancelled" too, though nobody cancelled it. */
+export function closedBecause(reason: string): string {
+  return CLOSED_BECAUSE[reason as BroadcastClosedReason] ?? reason;
 }
 
 /** The worker leaves out every message of a cancelled broadcast, so retrying or cancelling one would change nothing. */

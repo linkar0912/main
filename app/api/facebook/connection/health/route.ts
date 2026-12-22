@@ -77,7 +77,7 @@ export async function GET(request: Request) {
         requiredFields: [...REQUIRED_FIELDS],
         subscribedFields: [],
         missingFields: [...REQUIRED_FIELDS],
-        checkError: error instanceof Error ? error.message : "Unknown error",
+        checkError: "The check did not get through",
       };
     }
   }));

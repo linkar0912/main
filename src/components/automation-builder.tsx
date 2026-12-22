@@ -24,6 +24,7 @@ import { AccountsFailed, ChannelSelector } from "./automation-builder/channel-se
 import { CommentKeywordControls, type CommentKeywordMode } from "./automation-builder/trigger-section";
 import { CommentPostsField, ReplyOncePerPersonToggle } from "./automation-builder/comment-conditions-section";
 import { PublicPageReplyVariants, ReplyVarietyHint } from "./automation-builder/action-section";
+import { AnswerAddressField, answerAddressProblem, useAnswerAddress } from "./automation-builder/email-answers";
 import { EmailNotReadyNote, useCanSendEmail } from "./automation-builder/email-not-ready";
 import { DAILY_LIMIT_FIELD, dailyLimitProblem, priorityProblem, reminderDelayField, reminderDelayProblem } from "./automation-builder/numbers";
 import { saveChoices, savedMessage, type SaveIntent } from "./automation-builder/saving";
@@ -60,6 +61,7 @@ import { formatDateTime } from "@/src/lib/format-date";
 import { keywordPhrases } from "@/src/lib/automation/keyword-phrases";
 import { DEFAULT_REMINDER_MINUTES, reminderReachProblem } from "@/src/lib/automation/reminder";
 import { renderTemplate } from "@/src/lib/automation/send-limits";
+import { lengthIssues } from "@/src/lib/meta/message-limits";
 import { useFocusTrap } from "./use-focus-trap";
 import { adoptEditUrl, useStepHistory } from "./automation-builder/step-history";
 import { UNSAVED_AUTOMATION_MESSAGE, useUnsavedChangesGuard } from "./unsaved-changes";
@@ -438,6 +440,13 @@ function useStepErrors(rootRef: RefObject<HTMLElement | null>) {
     if (target.matches("input, textarea, select")) target.focus({ preventScroll: true });
     const reduceMotion = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     target.scrollIntoView?.({ block: "center", behavior: reduceMotion ? "auto" : "smooth" });
+    // It is about what was there; once they type, it may no longer be true.
+    const forget = () => {
+      setError("");
+      setErrorField(null);
+    };
+    target.addEventListener("input", forget, { once: true });
+    return () => target.removeEventListener("input", forget);
   }, [error, errorField, rootRef]);
 
   return {
@@ -608,6 +617,8 @@ function AutomationBuilderV1({
   const [deliveryMessage, setDeliveryMessage] = useState(initialDefinition.emailCapture?.delivery?.message ?? "");
   const [deliveryLinkUrl, setDeliveryLinkUrl] = useState(initialDefinition.emailCapture?.delivery?.linkUrl ?? "");
   const [deliveryLinkLabel, setDeliveryLinkLabel] = useState(initialDefinition.emailCapture?.delivery?.linkLabel ?? "");
+  // An email that was saved without an address has none until somebody gives one.
+  const answerAddress = useAnswerAddress(initialDefinition.emailCapture?.delivery?.replyTo ?? (automationId && initialDefinition.emailCapture?.delivery ? "" : null));
   const [notifyUrl, setNotifyUrl] = useState(initialDefinition.emailCapture?.notifyUrl ?? "");
   const [exitText, setExitText] = useState(initialDefinition.emailCapture?.exitText ?? "");
   type BuilderField = {
@@ -764,11 +775,19 @@ function AutomationBuilderV1({
       if (emailCaptureEnabled && deliveryEnabled && (!deliverySubject.trim() || !deliveryMessage.trim())) {
         return { field: "delivery", message: "The email needs a subject and a message." };
       }
+      const badAddress = emailCaptureEnabled && deliveryEnabled ? answerAddressProblem(answerAddress.value) : null;
+      if (badAddress) return { field: "replyTo", message: badAddress };
     }
     if (key === "guardrails") {
       return limitsIssue(rootRef.current, { dailyLimit, scheduleStart, scheduleEnd, priority });
     }
-    return null;
+    return key === "action" || key === "email" ? tooLongOn(key) : null;
+  }
+
+  /** A text on this step that Instagram would refuse. The field itself says so, so this only stops the step. */
+  function tooLongOn(key: "action" | "email"): StepIssue | null {
+    const issue = isFacebook ? undefined : lengthIssues(buildDefinition()).find(({ field }) => (field === "email") === (key === "email"));
+    return issue ? { field: "length", message: issue.message } : null;
   }
 
   /** Opens the first of these steps with something missing, its problem shown on the field. False when all are fine. */
@@ -882,7 +901,7 @@ function AutomationBuilderV1({
     }
   }
 
-  function buildDefinition(): FlowDefinitionV1 {
+  function buildDefinition(replyTo = answerAddress.value): FlowDefinitionV1 {
     const trigger: FlowDefinitionV1["trigger"] =
       triggerType === "comment"
         ? {
@@ -959,6 +978,7 @@ function AutomationBuilderV1({
                       ...(deliveryLinkLabel.trim() && deliveryLinkUrl.trim()
                         ? { linkLabel: deliveryLinkLabel.trim() }
                         : {}),
+                      ...(replyTo.trim() ? { replyTo: replyTo.trim() } : {}),
                     },
                   }
                 : {}),
@@ -1004,9 +1024,9 @@ function AutomationBuilderV1({
 
   /** Everything a save persists, for unsaved-changes tracking. Uses the raw
    * account pick rather than the defaulted one, so connections arriving after
-   * mount don't read as an edit. */
+   * mount don't read as an edit. The same goes for the answer address. */
   function dirtySnapshot(): string {
-    return JSON.stringify({ name, channel, account: isFacebook ? facebookPageId : instagramAccountId, priority, definition: buildDefinition() });
+    return JSON.stringify({ name, channel, account: isFacebook ? facebookPageId : instagramAccountId, priority, definition: buildDefinition(answerAddress.edited) });
   }
   const [savedSnapshot, setSavedSnapshot] = useState(dirtySnapshot);
   const dirty = dirtySnapshot() !== savedSnapshot;
@@ -1073,6 +1093,7 @@ function AutomationBuilderV1({
         setSavedAutomationId(saved.id);
       }
       setSavedSnapshot(snapshot);
+      answerAddress.saved();
       setStatus((current) => savedStatus(saved, intent, current));
       setSavedIntent(intent);
       if (saved.id) onSaved?.(saved as AutomationRecord, intent);
@@ -1142,7 +1163,7 @@ function AutomationBuilderV1({
           </Field>
         )}
         {action.type !== "send_image" && (
-          <Field label={replyLabel} hint={<PersonalizeButtons onInsert={(token) => updateAction(index, { text: appendToken(action.text, token) })} />}>
+          <Field label={replyLabel} limit={isFacebook ? undefined : action.type === "send_link" || action.type === "send_button" ? "withButton" : "message"} hint={<PersonalizeButtons onInsert={(token) => updateAction(index, { text: appendToken(action.text, token) })} />}>
             <textarea
               value={action.text}
               onChange={(event) => updateAction(index, { text: event.target.value })}
@@ -1165,7 +1186,7 @@ function AutomationBuilderV1({
                 inputMode="url"
               />
             </Field>
-            <Field label="Caption" optional hint="Sent as its own message right after the photo.">
+            <Field label="Caption" optional limit="message" hint="Sent as its own message right after the photo.">
               <textarea
                 value={action.caption ?? ""}
                 onChange={(event) => updateAction(index, { caption: event.target.value } as Partial<FlowAction>)}
@@ -1181,7 +1202,7 @@ function AutomationBuilderV1({
               <input value={action.url} onChange={(event) => updateAction(index, { url: event.target.value } as Partial<FlowAction>)} placeholder="https://your-site.com/guide" inputMode="url" />
             </Field>
             {action.type === "send_button" && (
-              <Field label="Button text" className="is-short">
+              <Field label="Button text" className="is-short" limit="button">
                 <input value={action.buttonLabel} onChange={(event) => updateAction(index, { buttonLabel: event.target.value } as Partial<FlowAction>)} placeholder="Open guide" />
               </Field>
             )}
@@ -1523,6 +1544,7 @@ function AutomationBuilderV1({
                   )}
                   <Field
                     label="Reminder message"
+                    limit={followUp.buttonLabel.trim() && followUp.url.trim() ? "withButton" : "message"}
                     hint={<PersonalizeButtons onInsert={(token) => setFollowUps((current) => current.map((f, i) => (i === index ? { ...f, text: appendToken(f.text, token) } : f)))} />}
                   >
                     <textarea
@@ -1535,7 +1557,7 @@ function AutomationBuilderV1({
                     />
                   </Field>
                   <div className="builder-field-row">
-                    <Field label="Reminder button text" optional>
+                    <Field label="Reminder button text" optional limit="button">
                       <input
                         value={followUp.buttonLabel}
                         onChange={(event) =>
@@ -1591,7 +1613,7 @@ function AutomationBuilderV1({
                   Linkar checks the reply looks like a real address and asks again up to two times. If someone already
                   sent an email in their first message, it’s saved straight away.
                 </p>
-                <Field label="Question asking for their email">
+                <Field label="Question asking for their email" limit="message">
                   <textarea
                     value={emailPrompt}
                     onChange={(event) => setEmailPrompt(event.target.value)}
@@ -1600,7 +1622,7 @@ function AutomationBuilderV1({
                     placeholder="What’s the best email to send it to?"
                   />
                 </Field>
-                <Field label="Thank-you message" hint={`Emails are saved to Contacts.${canExport ? " You can export them as a CSV from there any time." : ""}`}>
+                <Field label="Thank-you message" limit="message" hint={`Emails are saved to Contacts.${canExport ? " You can export them as a CSV from there any time." : ""}`}>
                   <textarea
                     value={emailConfirmation}
                     onChange={(event) => setEmailConfirmation(event.target.value)}
@@ -1610,7 +1632,7 @@ function AutomationBuilderV1({
                   />
                 </Field>
                 <FieldError message={fieldError("email")} />
-                <Field label="If their reply isn’t an email" optional>
+                <Field label="If their reply isn’t an email" optional limit="message">
                   <textarea
                     value={emailRetry}
                     onChange={(event) => setEmailRetry(event.target.value)}
@@ -1623,7 +1645,7 @@ function AutomationBuilderV1({
                 <StepGroup title="Email them something right away?">
                   <ToggleRow
                     label="Send an email as soon as they share their address"
-                    hint="Sent from your workspace’s support address."
+                    hint="It comes from Linkar’s email address."
                     checked={deliveryEnabled}
                     onChange={setDeliveryEnabled}
                   />
@@ -1665,6 +1687,7 @@ function AutomationBuilderV1({
                           />
                         </Field>
                       </div>
+                      <AnswerAddressField value={answerAddress.value} onChange={answerAddress.set} error={fieldError("replyTo")} />
                       <FieldError message={fieldError("delivery")} />
                     </>
                   )}
@@ -1689,7 +1712,7 @@ function AutomationBuilderV1({
                         >
                           <Trash2 size={16} />
                         </button>
-                        <Field label="Question">
+                        <Field label="Question" limit="message">
                           <input
                             value={field.question}
                             onChange={(event) =>
@@ -1734,7 +1757,7 @@ function AutomationBuilderV1({
                       </div>
                     )}
                     {captureFields.some((field) => parseKeywords(field.exitKeywords).length > 0) && (
-                      <Field label="Message when they stop" hint="The rest of the questions are skipped. Anything they already answered is kept.">
+                      <Field label="Message when they stop" limit="message" hint="The rest of the questions are skipped. Anything they already answered is kept.">
                         <textarea
                           value={exitText}
                           onChange={(event) => setExitText(event.target.value)}
@@ -2082,6 +2105,8 @@ function AutomationBuilderV2({
       if (followGateRequired && !notFollowingMessage.trim()) return { field: "notFollowing", message: "Write the message for people who don’t follow you yet, or turn off the follower check." };
       if (followGateRequired && !recheckButtonLabel.trim()) return { field: "recheck", message: "Add the text for the button they tap after following." };
       if (openingVariants.split("\n").filter((variant) => variant.trim()).length > 5) return { field: "openingVariants", message: "Use up to 5 other versions of the first message." };
+      const tooLong = lengthIssues(buildDefinition()).find((issue) => !issue.field.startsWith("delivery"));
+      if (tooLong) return tooLong;
     }
     if (step === 3) {
       if (!deliveryText.trim()) return { field: "deliveryText", message: "Write the message to send with the link." };
@@ -2093,6 +2118,8 @@ function AutomationBuilderV2({
       } catch {
         return { field: "deliveryUrl", message: "Enter a full link, starting with https://" };
       }
+      const tooLong = lengthIssues(buildDefinition()).find((issue) => issue.field.startsWith("delivery"));
+      if (tooLong) return tooLong;
     }
     if (step === 4) {
       return limitsIssue(rootRef.current, { dailyLimit: campaignDailyLimit, scheduleStart, scheduleEnd, priority });
@@ -2419,7 +2446,7 @@ function AutomationBuilderV2({
           title="What should the first DM say?"
           description="Instagram only lets you send a link after they tap a button, so this message asks them to."
         >
-          <Field label="First message" error={fieldError("opening")}>
+          <Field label="First message" error={fieldError("opening")} limit="withButton">
             <textarea
               value={openingText}
               onChange={(event) => setOpeningText(event.target.value)}
@@ -2484,7 +2511,7 @@ function AutomationBuilderV2({
           title="What link should it send?"
           description={followGateRequired ? "Sent once they tap the button and follow you." : "Sent as soon as they tap the button."}
         >
-          <Field label="Message to send with the link" error={fieldError("deliveryText")}>
+          <Field label="Message to send with the link" error={fieldError("deliveryText")} limit="withButton">
             <textarea
               value={deliveryText}
               onChange={(event) => setDeliveryText(event.target.value)}
@@ -2502,7 +2529,7 @@ function AutomationBuilderV2({
                 inputMode="url"
               />
             </Field>
-            <Field label="Link button text" optional className="is-short">
+            <Field label="Link button text" optional className="is-short" error={fieldError("deliveryButton")} limit="button">
               <input
                 value={deliveryButtonLabel}
                 onChange={(event) => setDeliveryButtonLabel(event.target.value)}

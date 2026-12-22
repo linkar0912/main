@@ -37,7 +37,7 @@ describe("HeroSection", () => {
     expect(screen.getByText(
       "Choose what someone says or does, write the reply once, and let Linkar answer Instagram comments, DMs and Story mentions for you.",
     )).toBeTruthy();
-    expect(screen.getByText("Free to start. Paid plans from ₹199 a month, GST included.")).toBeTruthy();
+    expect(screen.getByText("Free to start. Paid plans from ₹199 a month, including applicable GST.")).toBeTruthy();
   });
 
   it("reads the proof line's price from the Creator plan", () => {

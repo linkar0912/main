@@ -10,6 +10,7 @@ const url = testDatabaseUrl();
 describe.skipIf(!url)("deleting a tracked link, on Postgres", async () => {
   if (!url) return;
   const { prisma } = await import("@/src/lib/prisma");
+  const { getRepository } = await import("@/src/lib/repository-provider");
   const { executeAdminOperation } = await import("./service");
   const { createAdminOperationsRepository } = await import("./repository");
   const workspaceIds: string[] = [];
@@ -17,7 +18,8 @@ describe.skipIf(!url)("deleting a tracked link, on Postgres", async () => {
   let slug = "";
   let id = "";
 
-  const effects = async () => (await createAdminOperationsRepository(prisma, "s".repeat(48)).get("tracked_link", id))!.effects!;
+  const detail = async () => (await createAdminOperationsRepository(prisma, "s".repeat(48)).get("tracked_link", id))!;
+  const effects = async () => (await detail()).effects!;
   const run = async (action: string) => {
     const { version } = await prisma.trackedLink.findUniqueOrThrow({ where: { id } });
     return executeAdminOperation("tracked_link", id, { action, version, input: {} }, "owner");
@@ -63,8 +65,23 @@ describe.skipIf(!url)("deleting a tracked link, on Postgres", async () => {
   it("deletes a link nobody uses, after saying what goes with it", async () => {
     const { delete: effect } = await effects();
     expect(effect.refused).toBeUndefined();
-    expect(effect.lines.slice(0, 2)).toEqual(["Goes for good: the link and its 3 clicks. It stops opening in messages already sent.", "No automation, sequence or waiting broadcast uses it."]);
+    expect(effect.lines.slice(0, 3)).toEqual([
+      "Goes for good: the link and its 3 clicks. It stops opening in messages already sent.",
+      "Its name is free afterwards. Another customer could take it, and messages already sent would open their page.",
+      "No automation, sequence or waiting broadcast uses it.",
+    ]);
     await run("delete");
     expect(await prisma.trackedLink.count({ where: { id } })).toBe(0);
+  });
+
+  it("says that the customer deleted a link, before it is brought back", async () => {
+    expect((await detail()).attributes).not.toHaveProperty("deletedByCustomer");
+    expect((await effects()).enable).toBeUndefined();
+    await getRepository().deleteTrackedLink(workspaceId, id);
+    expect(await detail()).toMatchObject({ status: "DISABLED", attributes: { deletedByCustomer: expect.stringMatching(/^2\d{3}-/) } });
+    expect((await effects()).enable).toEqual({ lines: ["The customer deleted this link. Turned on, it opens again and is back in their list."] });
+    await run("enable");
+    expect((await detail()).attributes).not.toHaveProperty("deletedByCustomer");
+    expect(await getRepository().getTrackedLinkBySlugPublic(slug)).toMatchObject({ id });
   });
 });

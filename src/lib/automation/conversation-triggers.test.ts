@@ -394,12 +394,22 @@ describe("validation: email delivery configuration", () => {
   it("accepts a complete delivery block and normalizes it", () => {
     const normalized = validateFlowDefinition({
       ...base,
-      emailCapture: { ...base.emailCapture, delivery: { ...base.emailCapture.delivery, linkUrl: "https://x.dev/g" } },
+      emailCapture: { ...base.emailCapture, delivery: { ...base.emailCapture.delivery, linkUrl: "https://x.dev/g", replyTo: " hello@acme.test " } },
     });
     if (normalized.version !== 1 || !normalized.emailCapture?.delivery) throw new Error("expected V1 delivery");
     expect(normalized.emailCapture.delivery.linkUrl).toBe("https://x.dev/g");
     expect(normalized.emailCapture.delivery.linkLabel).toBe("Download");
+    expect(normalized.emailCapture.delivery.replyTo).toBe("hello@acme.test");
   });
+
+  it.each(["acme.test", "hello@acme", "hello@acme.test, second@acme.test", "Acme <hello@acme.test>", "hello@acme.test\nBcc: other@acme.test"])(
+    "refuses %j as the address for answers", (replyTo) => {
+      expect(() => validateFlowDefinition({
+        ...base,
+        emailCapture: { ...base.emailCapture, delivery: { subject: "Guide", message: "Here.", replyTo } },
+      })).toThrow(/full email address/);
+    },
+  );
 });
 
 describe("conversational fields", () => {

@@ -48,6 +48,26 @@ const ADMIN_AAL1_ROUTES: Record<string, string> = {
   "app/api/admin/security/route.ts": "MFA enrolment runs before AAL2 exists (AAL1 owner identity guards)",
 };
 
+/**
+ * Routes for a signed-in person who may have no workspace open: they were
+ * invited, left, or closed theirs. The session guards turn such a person away,
+ * so these ask who it is (`checkSignedInPerson`), refuse other websites
+ * themselves, and act only on what the server finds under that person's id.
+ */
+const PERSON_ROUTES: Record<string, string> = {
+  "app/api/team/invitations/accept/route.ts": "joins with an invitation made out to the person's own confirmed address",
+  "app/api/workspace/choice/route.ts": "opens one of the workspaces listed under the person's id",
+  "app/api/workspace/reopen/route.ts": "reopens a closed workspace only where the person's id is its owner",
+  "app/api/workspace/start/route.ts": "starts a workspace of the person's own; rate limited",
+};
+const PERSON_GUARDS = ["checkSignedInPerson"];
+
+/** Person routes that are told which workspace is meant, and how they check it. */
+const WORKSPACE_FROM_REQUEST: Record<string, string> = {
+  "app/api/workspace/choice/route.ts": "must be among listWorkspaceAccess(person.userId) and active",
+  "app/api/workspace/reopen/route.ts": "the update itself matches the owner's id and the closed state",
+};
+
 /** Routes that are public by design. Every entry needs a reason. */
 const PUBLIC_ROUTES: Record<string, string> = {
   // Public site content.
@@ -149,9 +169,17 @@ describe("route handler guard coverage", () => {
 
   it("guards every workspace route with a validated session", () => {
     const failures = routes
-      .filter((route) => !route.path.startsWith("app/api/admin/") && !(route.path in PUBLIC_ROUTES))
+      .filter((route) => !route.path.startsWith("app/api/admin/") && !(route.path in PUBLIC_ROUTES) && !(route.path in PERSON_ROUTES))
       .flatMap((route) => unguardedHandlers(route.source, SESSION_GUARDS).map((method) => `${method} ${route.path}`));
     expect(failures, "Add a session guard, or list the route in PUBLIC_ROUTES with a reason").toEqual([]);
+  });
+
+  it("asks who the person is, and refuses other websites, where no workspace needs to be open", () => {
+    const failures = routes
+      .filter((route) => route.path in PERSON_ROUTES)
+      .flatMap((route) => [PERSON_GUARDS, ["rejectCrossSiteRequest"]].flatMap((guards) =>
+        unguardedHandlers(route.source, guards).map((method) => `${method} ${route.path} without ${guards[0]}`)));
+    expect(failures).toEqual([]);
   });
 
   it("guards every owner console route with the platform owner + AAL2 guard", () => {
@@ -172,7 +200,7 @@ describe("route handler guard coverage", () => {
 
   it("only allow-lists routes that exist and gives each a reason", () => {
     const paths = new Set(routes.map((route) => route.path));
-    for (const [path, reason] of Object.entries({ ...PUBLIC_ROUTES, ...ADMIN_AAL1_ROUTES })) {
+    for (const [path, reason] of [PUBLIC_ROUTES, ADMIN_AAL1_ROUTES, PERSON_ROUTES, WORKSPACE_FROM_REQUEST].flatMap((list) => Object.entries(list))) {
       expect(paths.has(path), `${path} is allow-listed but no longer exists`).toBe(true);
       expect(reason.trim().length).toBeGreaterThan(10);
     }
@@ -182,8 +210,8 @@ describe("route handler guard coverage", () => {
     // The session decides the workspace. A body/query workspaceId in a
     // workspace route is the classic cross-tenant hole.
     const offenders = routes
-      .filter((route) => !route.path.startsWith("app/api/admin/") && !(route.path in PUBLIC_ROUTES))
-      .filter((route) => /(searchParams\.get\(\s*["']workspaceId["']\)|body\??\.workspaceId|data\.workspaceId|form\.get\(\s*["']workspaceId["']\))/.test(route.source))
+      .filter((route) => !route.path.startsWith("app/api/admin/") && !(route.path in PUBLIC_ROUTES) && !(route.path in WORKSPACE_FROM_REQUEST))
+      .filter((route) => /(\.get\(\s*["']workspaceId["']\)|body\??\.workspaceId|data\.workspaceId)/.test(route.source))
       .map((route) => route.path);
     expect(offenders).toEqual([]);
   });

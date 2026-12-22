@@ -46,7 +46,7 @@ function facts(origin: string): string[] {
   const lastUpdated = [SEO_CONTENT_UPDATED, MARKETING_PAGES_UPDATED].sort().at(-1);
   return [
     "Prices are in Indian rupees and include applicable GST.",
-    "Paid plans are billed through Razorpay. Pay with UPI, cards or netbanking; each payment comes with a tax invoice.",
+    "Paid plans are paid through Razorpay, by card or another payment method that Razorpay offers for subscriptions.",
     `Paid plans renew monthly or yearly. Yearly prices: ${listed(paid.map((plan) => `${plan.name} ${rupees(plan.annualPaise)}`))} a year.`,
     `The ${FREE_BILLING_PLAN.name} plan costs ${rupees(FREE_BILLING_PLAN.monthlyPaise)} and needs no card or billing details.`,
     `Usage is counted in outbound messages, which the pricing page calls deliveries: every comment reply, direct message, sequence step and broadcast message ${PRODUCT_NAME} sends counts once. Incoming comments, DMs and Story replies are free.`,

@@ -123,6 +123,14 @@ describe("HelpScreen search", () => {
     expect(link.getAttribute("href")).toBe("mailto:runtime@linkar.in");
   });
 
+  it("does not ask for a Facebook Page to use Instagram", () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => ({ data: {} }) }) as Response));
+    render(<HelpScreen supportEmail="support@example.com" />);
+    fireEvent.click(screen.getByText("Which Instagram accounts work?"));
+    expect(screen.getByText(/You don't need a Facebook Page/)).toBeTruthy();
+    expect(screen.queryByText(/linked to a Facebook Page/)).toBeNull();
+  });
+
   it("documents Facebook Page public replies separately from Instagram DMs", () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       if (String(input).includes("/api/account")) {
@@ -200,7 +208,7 @@ describe("what Help says about the app", () => {
 
   it("tells members what they can and cannot do", () => {
     const text = answer("Who can do what in a workspace?");
-    expect(text).toContain("Owners and admins also connect accounts, invite people, send broadcasts, export, set quiet hours and delete automations");
+    expect(text).toContain("Owners and admins also connect accounts, invite people, send broadcasts, export, set quiet hours and delete automations, sequences and links.");
     expect(text).toContain("Only the owner chooses and pays for the plan");
   });
 

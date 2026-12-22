@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { X } from "lucide-react";
 
 import { IdChip } from "@/src/components/ui/id-chip";
@@ -19,10 +19,11 @@ function attributeLabel(key: string): string {
   return `${text[0]?.toUpperCase() ?? ""}${text.slice(1)}`;
 }
 
-function attributeValue(value: string | number | boolean | null): string {
+function attributeValue(value: string | number | boolean | null): ReactNode {
   if (value === null || value === "") return "None";
   if (typeof value === "boolean") return value ? "Yes" : "No";
   if (typeof value === "number") return value.toLocaleString("en-IN");
+  if (/^\d{4}-\d{2}-\d{2}T/.test(value)) return <RelativeTime value={value} />;
   // Enum values (AUTOMATION_DM, PROVIDER_REJECTED) read as words.
   if (/^[A-Z][A-Z0-9_]+$/.test(value)) return humanizeAdminCode(value.toLowerCase());
   return value;

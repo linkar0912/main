@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getValidatedSession } from "@/src/lib/auth/session";
+import { requireManager } from "@/src/lib/auth/require-role";
 import { getRepository } from "@/src/lib/repository-provider";
 import { logger } from "@/src/lib/logger";
 import { rejectCrossSiteRequest } from "@/src/lib/security/same-origin";
@@ -9,14 +9,16 @@ export const runtime = "nodejs";
 type RouteContext = { params: Promise<{ slug: string }> };
 
 // DELETE /api/links/[slug] - remove a tracked link from the current workspace.
+// For owners and admins, as it is for automations and sequences.
 // Addressed by slug (the panel sends the slug). The lookup is scoped to the
 // caller's workspace, so another tenant's link is indistinguishable from a
 // missing one.
 export async function DELETE(request: Request, context: RouteContext) {
   const crossSite = rejectCrossSiteRequest(request);
   if (crossSite) return crossSite;
-  const session = await getValidatedSession(request);
-  if (!session) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+  const guard = await requireManager(request);
+  if (!guard.ok) return guard.error;
+  const { session } = guard;
   const { slug } = await context.params;
   if (!slug) return NextResponse.json({ error: "link slug required" }, { status: 400 });
   const repository = getRepository();

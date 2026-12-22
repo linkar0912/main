@@ -420,6 +420,28 @@ export async function enqueueDataDeletion(job: DataDeletionJob): Promise<boolean
   return true;
 }
 
+const OLD_JOBS_PER_SWEEP = 1_000;
+
+/**
+ * Jobs that are done with stay in the queue, by number and not by age, and an
+ * event's job holds the text of the message. So whatever is older than `ageMs`
+ * is taken out here, or a quiet server would keep it for longer than the
+ * database does. A request to delete somebody's data stays until it is done.
+ */
+export async function forgetOldJobs(ageMs: number): Promise<number> {
+  const before = Date.now() - ageMs;
+  let forgotten = 0;
+  for (const queue of await readyQueues()) {
+    forgotten += (await queue.clean(ageMs, OLD_JOBS_PER_SWEEP, "completed")).length;
+    // Oldest first.
+    const failed = await queue.getJobs(["failed"], 0, OLD_JOBS_PER_SWEEP - 1, true);
+    const old = failed.filter((job) => job?.finishedOn && job.finishedOn < before && !["data-deletion", "admin-deletion"].includes(job.name));
+    await removeJobsAllowingMissing(old);
+    forgotten += old.length;
+  }
+  return forgotten;
+}
+
 export async function deleteQueuedWorkspaceEvents(workspaceId: string): Promise<void> {
   return deleteQueuedWorkspaceEventsBatch([workspaceId]);
 }

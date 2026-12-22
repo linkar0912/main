@@ -563,7 +563,9 @@ pnpm preflight:instagram-ownership
 
 The web and the worker keep separate environments: Linkar Web's Environment
 tab, and the "Linkar Production" Compose's environment. A variable both use
-must be set in both. Rotate a credential in its provider and in both Dokploy
+must be set in both. That includes every `RAZORPAY_*` value: the worker checks
+payments, ends subscriptions before a deletion and reports billing problems.
+Rotate a credential in its provider and in both Dokploy
 environments together, then deploy both web and worker and repeat the health
 checks. A release replaces only the worker's image. A setting changed in the
 Compose's environment reaches the worker with a deploy of the Compose, which

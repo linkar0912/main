@@ -51,6 +51,18 @@ describe("POST /api/help/analytics", () => {
     }));
   });
 
+  it("keeps at most sixty notes an hour for a workspace, and says when one was not kept", async () => {
+    mocks.getValidatedSession.mockResolvedValue({ userId: "user_1", workspaceId: "workspace_busy" });
+    const search = () => POST(new Request("https://app.linkar.in/api/help/analytics", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ kind: "search", query: "refund", resultCount: 0 }),
+    }));
+    for (let index = 0; index < 60; index += 1) expect((await search()).status).toBe(201);
+    const last = await search();
+    expect(last.status).toBe(429);
+    expect(await last.json()).toEqual({ error: "rate_limited" });
+    expect(mocks.recordHelpSearch).toHaveBeenCalledTimes(60);
+  });
+
   it("rejects unauthenticated and malformed analytics", async () => {
     mocks.getValidatedSession.mockResolvedValueOnce(null);
     const unauthorized = await POST(new Request("https://app.linkar.in/api/help/analytics", { method: "POST" }));

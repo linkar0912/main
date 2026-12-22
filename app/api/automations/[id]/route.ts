@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { validateFlowDefinition } from "@/src/lib/automation/definition";
+import { lengthIssues } from "@/src/lib/meta/message-limits";
 import { getRepository } from "@/src/lib/repository-provider";
 import { getValidatedSession } from "@/src/lib/auth/session";
 import { requireManager } from "@/src/lib/auth/require-role";
@@ -113,6 +114,8 @@ export async function PATCH(request: Request, context: RouteContext) {
     if (channelIssues.length > 0) {
       return NextResponse.json({ error: "invalid_channel_definition", issues: channelIssues }, { status: 400 });
     }
+    const [tooLong] = patch.definition && resultingProvider === "INSTAGRAM" ? lengthIssues(patch.definition) : [];
+    if (tooLong) return NextResponse.json({ error: tooLong.message }, { status: 400 });
   }
 
   if (body.status === "ACTIVE" && current.status !== "ACTIVE") {

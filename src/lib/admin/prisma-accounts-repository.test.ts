@@ -58,4 +58,11 @@ describe("admin user listing", () => {
     await expect(repository.listAdminUsers({ search: user.id })).rejects.toMatchObject({ status: 500 });
     expect(listUsers).not.toHaveBeenCalled();
   });
+
+  it("says whose sign-in is blocked at Supabase, and forgets a block that is over", async () => {
+    const [until, past] = [new Date(Date.now() + 86_400_000).toISOString(), "2020-01-01T00:00:00.000Z"];
+    listUsers.mockResolvedValue({ data: { users: [{ ...authUser(1), banned_until: until }, { ...authUser(2), banned_until: past }, authUser(3)], nextPage: null, lastPage: 1, total: 3 }, error: null });
+    const { items } = await repository.listAdminUsers({});
+    expect(Object.fromEntries(items.map((item) => [item.id, item.authBannedUntil]))).toEqual({ [authUser(1).id]: until, [authUser(2).id]: null, [authUser(3).id]: null });
+  });
 });

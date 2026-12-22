@@ -5,6 +5,8 @@ import { testDatabaseUrl } from "@/src/test/postgres";
 import type { AdminQueueSnapshot } from "@/src/lib/queue";
 
 vi.mock("server-only", () => ({}));
+// Counted in Redis, which is not there: every check would wait for it.
+vi.mock("@/src/lib/auth/auth-email-failures", () => ({ authEmailFailures: async () => ({ lastHour: 0, latest: null }) }));
 
 const url = testDatabaseUrl();
 const MINUTE = 60_000;
@@ -157,6 +159,12 @@ describe.skipIf(!url)("alerts on Postgres", async () => {
       await add("PENDING", 2 * HOUR); // a charge that failed today
       await add("CREATED", 2 * HOUR, true); // paid, but never confirmed
       expect(await counted()).toBe(before + 2);
+      const paidCheckout = (ageMs: number, data = {}) => prisma.billingCheckoutAttempt.create({ data: { id: `checkout_${randomUUID()}`, workspaceId: workspaceIds[0], planId: plan.id, interval: "MONTHLY", state: "READY", expiresAt: new Date(), verifiedAt: new Date(Date.now() - ageMs), ...data } });
+      await paidCheckout(10 * MINUTE); // the confirmation may still be on its way
+      await paidCheckout(2 * HOUR, { settledAt: new Date() }); // confirmed
+      expect(await counted()).toBe(before + 2);
+      await paidCheckout(2 * HOUR);
+      expect(await counted()).toBe(before + 3);
     } finally {
       await prisma.workspace.deleteMany({ where: { id: { in: workspaceIds } } });
     }

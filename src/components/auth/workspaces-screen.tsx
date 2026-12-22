@@ -92,7 +92,7 @@ function describe(workspace: WorkspaceAccessRecord): string {
 function closedLede(workspaces: readonly WorkspaceAccessRecord[]): React.ReactNode {
   const closed = workspaces.filter(deletedOn);
   const own = closed.find(({ role }) => role === "OWNER");
-  if (own) return `Its automations have stopped, and its data is deleted on ${deletedOn(own)}. Until then you can reopen it and connect your accounts again.`;
+  if (own) return `Its automations have stopped, and its data is deleted on ${deletedOn(own)}. Until then you can reopen it and connect your accounts again. A paid plan runs to the end of the time you paid for and does not renew by itself.`;
   if (closed[0]) return `Its owner closed it, and its data is deleted on ${deletedOn(closed[0])}. Until then only the owner can reopen it.`;
   return <>Its automations have stopped and its data is being deleted. If this is a mistake, write to <Support /> right away.</>;
 }

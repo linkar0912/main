@@ -33,6 +33,7 @@ vi.mock("@/src/lib/auth/auth-email-failures", async (original) => ({
 vi.mock("@/src/lib/repository-provider", () => ({
   getRepository: () => ({
     findInvitationByTokenHash: mocks.findInvitationByTokenHash,
+    getWorkspaceStatus: async () => "ACTIVE",
     findWorkspaceIdByMemberUserId: async () => null,
     findWorkspaceIdByMemberEmail: async () => null,
     startWorkspace: mocks.startWorkspace,

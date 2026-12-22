@@ -100,8 +100,9 @@ const TOPICS: Topic[] = [
           <>
             Everyone can build automations, sequences and tracked links, and answer people in the Inbox.
             Owners and admins also connect accounts, invite people, send broadcasts, export, set quiet
-            hours and delete automations. Only the owner chooses and pays for the plan. Your own role is
-            shown on <Link href="/profile">My profile</Link> and in the account menu at the top right.
+            hours and delete automations, sequences and links. Only the owner chooses and pays for the
+            plan. Your own role is shown on <Link href="/profile">My profile</Link> and in the account
+            menu at the top right.
           </>
         ),
       },
@@ -365,7 +366,8 @@ const TOPICS: Topic[] = [
         q: "Someone followed, but the link never came.",
         a: (
           <>
-            Following alone sends nothing. Ask them to tap the button in your message again: Linkar then
+            Following alone sends nothing: Instagram doesn&apos;t tell Linkar about it. Ask them to tap the
+            button in your message again, <strong>I followed</strong> unless you changed its text: Linkar then
             checks once more and sends the link, also days later. Another comment gets no new message
             while <strong>Reply once per person</strong> is on. If they no longer have the chat, send them
             the link yourself from the Instagram app.
@@ -607,6 +609,18 @@ const TOPICS: Topic[] = [
             stops new sends for the rest of the month; a count cap (automations, sequences,
             connections) blocks creating another until you remove one or move to a plan that allows
             more.
+          </>
+        ),
+      },
+      {
+        q: "How do I change or cancel my plan?",
+        a: (
+          <>
+            The workspace owner does it under <Link href="/settings?section=billing">Settings → Billing</Link>,
+            which says what Razorpay will charge, and when, before you confirm. A bigger plan starts right
+            away. A smaller plan or a cancellation takes effect when the period you paid for ends. Accounts,
+            automations and sequences beyond the smaller plan then wait: the oldest stay on, nothing is
+            deleted, and the rest comes back when you move up.
           </>
         ),
       },

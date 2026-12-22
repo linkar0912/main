@@ -1,9 +1,11 @@
 # Owner setup
 
 What only the owner can do, because it happens in the owner's accounts. Most
-important first. Every step stands alone and ends with a check. Steps 3 and 10
-both change settings in Dokploy, so do them together: each deploy of the
-Compose restarts Valkey, and replies wait about a minute.
+important first, with one exception: do the first step of section 15 right after
+section 1, because without it the worker cannot follow payments. Every section
+stands alone and ends with a check. Sections 3, 10, 14 and 15 change settings in
+Dokploy, so do them together: each deploy of the Compose restarts Valkey, and
+replies wait about a minute.
 
 Reach Dokploy with `ssh -N -L 3999:localhost:3000 root@<host>`, then open
 `http://localhost:3999`. Anything marked **secret** belongs in a password
@@ -93,7 +95,9 @@ leads, the warnings to customers and the alerts to you.
    mailbox is not touched. Leave receiving off in Resend: it would take over
    your incoming mail.
 2. When Resend says **Verified**: **API keys** → create one with **Sending
-   access** for `linkar.in` only (**secret**).
+   access** for `linkar.in` only (**secret**). The free plan stops at 100 emails a
+   day, and Resend does not send the rest later. Take the paid plan before
+   customers count on emails to their leads.
 3. In Zoho, make `alerts@linkar.in` an alias of your mailbox, so answers reach you.
 4. Dokploy, in **both** places, because the website and the worker each send:
    Linkar Web → **Environment**, and Linkar Production → **Environment**. Add,
@@ -109,9 +113,11 @@ leads, the warnings to customers and the alerts to you.
    **Authentication** → **Emails** → **SMTP Settings** must have custom SMTP on:
    its own sender is for tests, writes only to your team and stops at two emails
    an hour. If it is off: host `smtp.resend.com`, port `465`, username `resend`,
-   password a second Resend key, sender `no-reply@linkar.in`. Then add "the
-   sign-up and password reset emails" to Resend's paragraph in
-   `app/service-providers/page.tsx`, and take them out of Supabase's.
+   password a second Resend key, sender `no-reply@linkar.in`. That starts at 30
+   emails an hour for all customers together: raise it under **Authentication** →
+   **Rate Limits**, for example to 200. Then add "the sign-up and password reset
+   emails" to Resend's paragraph in `app/service-providers/page.tsx`, and take
+   them out of Supabase's.
 
 Check the worker has them: `docker exec linkar-production-dkirew-worker-1 printenv EMAIL_FROM PLATFORM_ALERT_EMAILS`
 prints both. If not, add the three names under `worker:` → `environment:` in the
@@ -322,3 +328,50 @@ Linkar's server, so everybody shares one limit. With this it counts each visitor
 Check: sign out and in again. Then add to Supabase's paragraph in
 `app/service-providers/page.tsx`: "It receives your IP address when you sign in
 or sign up."
+
+## 15. Razorpay
+
+1. **The worker needs it too.** Copy every `RAZORPAY_…` line (**secret**) from
+   Linkar Web's environment to the Compose's, check in the Compose file that the
+   `worker` service gets them, then **Deploy**. The worker looks for payments
+   whose notice got lost and ends the payments of a deleted customer. Without
+   the lines, **Service health** says "Razorpay is not configured".
+2. **Notices.** Razorpay → **Accounts & Settings** → **Webhooks**:
+   `https://app.linkar.in/api/razorpay/webhook` is switched on, with every event
+   that starts with `subscription.`.
+3. **Prices.** In the Linkar Web container run `node scripts/verify-billing-config.mjs`.
+   It asks Razorpay what each plan costs and compares that with the pricing page.
+4. **Old subscriptions, once.** Razorpay → **Subscriptions**: search for the ID of
+   each active one in the admin console under **Workspaces**. One without a
+   workspace should not be charged any more: cancel it, and refund what came
+   after the customer left.
+5. **UPI and netbanking.** Razorpay → **Subscriptions** → **Settings** shows which
+   payment methods are on. Linkar's pages name only cards until you have seen a
+   subscription paid another way. Then add it to `paymentFacts` in
+   `src/components/marketing/pricing-page.tsx` and to `app/llms.txt/route.ts`.
+6. **GST.** The site says that prices include "applicable GST". If the business is
+   not registered for GST, take that out: search the code for `applicable GST` and
+   `valueAddedTaxIncluded`. If it is registered, ask your accountant who writes the
+   invoices; Linkar does not.
+
+Check: buy the smallest plan yourself (₹199), look at **Payments** on that
+workspace's page in the admin console, then cancel.
+
+**Questions only a test account can answer.** Razorpay's documentation leaves
+them open. Linkar is built for either answer, but the answers decide what the
+site can promise. Use Razorpay's test mode with its own keys and plans on a local
+copy of Linkar, never on the live site. Try the plan changes before any test
+charge: afterwards Razorpay refuses them in test mode.
+
+- Pay with an Indian test card, then choose a bigger plan. If Razorpay refuses,
+  Linkar offers to start it with a new payment.
+- Choose a smaller plan. Billing must still show the plan you have, and the day it
+  changes.
+- Close Razorpay's window without paying, then choose another plan. It must open
+  at once.
+- Let a renewal fail (**Charge this now** → failure). Billing must name the day
+  paid features end.
+- Cancel, then delete the workspace in the admin console. The deletion must finish.
+- Look through the log for `Razorpay refused a request` with `refusal: "other"`:
+  that is a wording Linkar does not know yet (`REFUSALS` in
+  `src/lib/billing/razorpay-client.ts`).

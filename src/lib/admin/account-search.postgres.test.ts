@@ -23,13 +23,13 @@ describe.skipIf(!url)("searching accounts on Postgres", async () => {
   // A test database has no sign-in service, so its table is made here.
   const [{ exists }] = await prisma.$queryRaw<[{ exists: boolean }]>`SELECT to_regnamespace('auth') IS NOT NULL AS "exists"`;
   const drop = () => exists ? undefined : prisma.$executeRawUnsafe(`DROP SCHEMA IF EXISTS "auth" CASCADE`);
-  const signUps = async (accounts: { email: string; at?: string; deleted?: boolean; id?: string }[]) => {
+  const signUps = async (accounts: { email: string; at?: string; deleted?: boolean; bannedUntil?: string; id?: string }[]) => {
     await prisma.$executeRawUnsafe(`CREATE SCHEMA IF NOT EXISTS "auth"`);
-    await prisma.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS "auth"."users" ("id" uuid PRIMARY KEY, "email" varchar(255), "created_at" timestamptz, "last_sign_in_at" timestamptz, "deleted_at" timestamptz)`);
-    for (const { email, at = "2026-12-01T00:00:00Z", deleted = false, id = randomUUID() } of accounts) {
+    await prisma.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS "auth"."users" ("id" uuid PRIMARY KEY, "email" varchar(255), "created_at" timestamptz, "last_sign_in_at" timestamptz, "deleted_at" timestamptz, "banned_until" timestamptz)`);
+    for (const { email, at = "2026-12-01T00:00:00Z", deleted = false, bannedUntil = null, id = randomUUID() } of accounts) {
       await prisma.$executeRaw`
-        INSERT INTO "auth"."users" ("id", "email", "created_at", "last_sign_in_at", "deleted_at")
-        VALUES (${id}::uuid, ${email}, ${at}::timestamptz, '2026-12-20T10:00:00Z', ${deleted ? "2026-12-21T00:00:00Z" : null}::timestamptz)`;
+        INSERT INTO "auth"."users" ("id", "email", "created_at", "last_sign_in_at", "deleted_at", "banned_until")
+        VALUES (${id}::uuid, ${email}, ${at}::timestamptz, '2026-12-20T10:00:00Z', ${deleted ? "2026-12-21T00:00:00Z" : null}::timestamptz, ${bannedUntil}::timestamptz)`;
     }
   };
   afterEach(async () => { await drop(); listUsers.mockClear(); });
@@ -50,7 +50,7 @@ describe.skipIf(!url)("searching accounts on Postgres", async () => {
       // The same moment down to the millisecond: the id decides.
       { email: `b.asha@${shop}`, at: "2026-12-01T00:00:00.123456Z", id: second },
       { email: `a.asha@${shop}`, at: "2026-12-01T00:00:00.123987Z", id: first },
-      { email: `new.asha@${shop}`, at: "2026-12-20T00:00:00Z" },
+      { email: `new.asha@${shop}`, at: "2026-12-20T00:00:00Z", bannedUntil: "2126-01-01T00:00:00Z" },
       { email: `gone.asha@${shop}`, deleted: true },
       { email: `ravi_k@${shop}` },
     ]);
@@ -58,8 +58,9 @@ describe.skipIf(!url)("searching accounts on Postgres", async () => {
 
     const page = await emails(`ASHA@${shop}`);
     expect(page.emails).toEqual([`new.asha@${shop}`, `a.asha@${shop}`]);
+    expect(page.items[0]).toMatchObject({ authBannedUntil: "2126-01-01T00:00:00.000Z" });
     expect(page.items[1]).toEqual({
-      id: first, email: `a.asha@${shop}`, status: "ACTIVE", workspaceCount: 1,
+      id: first, email: `a.asha@${shop}`, status: "ACTIVE", workspaceCount: 1, authBannedUntil: null,
       createdAt: "2026-12-01T00:00:00.123Z", lastSignInAt: "2026-12-20T10:00:00.000Z",
     });
     const next = await emails(`asha@${shop}`, page.nextCursor);

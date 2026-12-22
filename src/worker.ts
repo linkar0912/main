@@ -5,14 +5,14 @@ import { logger } from "./lib/logger";
 import { MetaClient } from "./lib/meta/client";
 import { FacebookClient } from "./lib/facebook/client";
 import { getRepository } from "./lib/repository-provider";
-import { BULK_QUEUE_NAME, removeQueuedMessage, WEBHOOK_QUEUE_NAME } from "./lib/queue";
+import { BULK_QUEUE_NAME, forgetOldJobs, removeQueuedMessage, WEBHOOK_QUEUE_NAME } from "./lib/queue";
 import { processNormalizedEvent } from "./lib/automation/runner";
 import { processManualReplyEcho, type ManualReplyEcho } from "./lib/automation/manual-reply";
 import { processNormalizedFacebookEvent } from "./lib/facebook/runner";
 import type { QueuedFacebookEvent, QueuedInstagramEvent } from "./lib/queue";
 import { refreshInstagramToken } from "./lib/meta/oauth";
 import { refreshExpiringInstagramTokens } from "./lib/meta/token-refresh";
-import { sweepStaleParticipants } from "./lib/automation/participant-retention";
+import { PARTICIPANT_RETENTION_MS, sweepStaleParticipants } from "./lib/automation/participant-retention";
 import { processDueSequences, SEQUENCE_BATCH_SIZE } from "./lib/automation/sequence-runner";
 import { processBroadcastSend, type BroadcastRunnerOptions } from "./lib/automation/broadcast-runner";
 import { startDueBroadcasts } from "./lib/automation/broadcast-start";
@@ -347,8 +347,9 @@ if (!env.redisUrl) {
 
   background.every("Participant retention sweep", 60 * 60 * 1_000, async () => {
     const result = await sweepStaleParticipants(getRepository());
-    if (result.expired || result.deleted) {
-      logger.info("Participant retention sweep", { expired: result.expired, deleted: result.deleted });
+    const jobs = await forgetOldJobs(PARTICIPANT_RETENTION_MS);
+    if (result.expired || result.deleted || jobs) {
+      logger.info("Participant retention sweep", { expired: result.expired, deleted: result.deleted, jobs });
     }
   }, { firstRunDelayMs: SWEEP_FIRST_RUN_DELAY_MS });
 

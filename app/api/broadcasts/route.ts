@@ -5,6 +5,7 @@ import { getValidatedSession } from "@/src/lib/auth/session";
 import { requireManager } from "@/src/lib/auth/require-role";
 import { isQueueConfigured } from "@/src/lib/queue";
 import { z } from "zod";
+import { fullBroadcastText } from "@/src/lib/automation/broadcast-opt-out";
 import {
   broadcastDeliveries,
   broadcastStartTime,
@@ -13,6 +14,7 @@ import {
   MAX_BROADCAST_PEOPLE,
   queueBroadcastPeople,
 } from "@/src/lib/automation/broadcast-start";
+import { tooLong } from "@/src/lib/meta/message-limits";
 import { createId } from "@/src/lib/id";
 import { EntitlementError, getEntitlementService } from "@/src/lib/entitlements/service";
 import { entitlementErrorResponse } from "@/src/lib/entitlements/http";
@@ -47,7 +49,10 @@ function isUniqueViolation(error: unknown): boolean {
 
 const broadcastSchema = z.object({
   name: z.string().trim().min(1).max(120),
-  text: z.string().trim().min(1).max(1_000),
+  text: z.string().trim().min(1).superRefine((text, context) => {
+    const message = tooLong(fullBroadcastText(text));
+    if (message) context.addIssue({ code: "custom", message });
+  }),
   // inactive_7d / inactive_30d are intentionally NOT creatable: they select
   // contacts whose last inbound message is 7+ or 30+ days old, which is exactly
   // the set Meta's 24-hour messaging window forbids DMing. Every recipient would

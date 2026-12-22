@@ -14,6 +14,7 @@ import {
 } from "react";
 import { EXIT_MS, Presence, prefersReducedMotion, usePresence } from "@/src/components/ui/use-presence";
 import type { SaveChoices, SaveIntent } from "./saving";
+import { asSent, lengthNote, type TextKind } from "@/src/lib/meta/message-limits";
 
 /**
  * Presentational pieces shared by both automation builders (classic and
@@ -125,11 +126,13 @@ export function FieldError({ message }: { message?: string | null }) {
  * it never becomes part of the control's name. The single child must be the
  * input, select or textarea.
  */
-export function Field({ label, hint, error, optional, className = "", children }: {
+export function Field({ label, hint, error, optional, limit, className = "", children }: {
   label: ReactNode;
   hint?: ReactNode;
   error?: string | null;
   optional?: boolean;
+  /** Goes out in a message: says how much still fits near Instagram's limit, and what has to go above it. */
+  limit?: TextKind;
   className?: string;
   children: ReactElement<Record<string, unknown>>;
 }) {
@@ -138,7 +141,12 @@ export function Field({ label, hint, error, optional, className = "", children }
   const controlId = typeof childProps.id === "string" ? childProps.id : generatedId;
   const hintId = `${controlId}-hint`;
   const errorId = `${controlId}-error`;
-  const describedBy = [hint ? hintId : "", error ? errorId : ""].filter(Boolean).join(" ") || undefined;
+  const roomId = `${controlId}-room`;
+  const value = typeof childProps.value === "string" ? childProps.value : "";
+  const room = limit ? lengthNote(limit === "button" ? value : asSent(value), limit) : null;
+  // The live sentence keeps up with the typing; the error is from the last press of Next.
+  const problem = room?.over ? room.text : error;
+  const describedBy = [hint ? hintId : "", room && !room.over ? roomId : "", problem ? errorId : ""].filter(Boolean).join(" ") || undefined;
   return (
     <div className={`builder-field ${className}`.trim()}>
       <label className="builder-field-label">
@@ -146,12 +154,13 @@ export function Field({ label, hint, error, optional, className = "", children }
         {cloneElement(children, {
           id: controlId,
           "aria-describedby": describedBy,
-          "aria-invalid": error ? true : undefined,
+          "aria-invalid": problem ? true : undefined,
         })}
       </label>
       {optional ? <span className="builder-optional">Optional</span> : null}
       {hint ? <div className="builder-field-hint" id={hintId}>{hint}</div> : null}
-      {error ? <p className="builder-field-error" id={errorId} role="alert">{error}</p> : null}
+      {room && !room.over ? <p className="builder-field-hint" id={roomId}>{room.text}</p> : null}
+      {problem ? <p className="builder-field-error" id={errorId} role={error ? "alert" : undefined}>{problem}</p> : null}
     </div>
   );
 }

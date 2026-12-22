@@ -72,7 +72,7 @@ describe("FaqSection", () => {
     expect(all.match(/auto DM/g)).toHaveLength(1);
     expect(answer("How do I auto-reply to Instagram comments with a DM?")).toMatch(/auto DM, through a private reply\.$/);
     // Prices are rupee prices that already include GST.
-    expect(answer("How much does Linkar cost?")).toMatch(/billed in rupees, GST included\.$/);
+    expect(answer("How much does Linkar cost?")).toMatch(/billed in rupees, including applicable GST\.$/);
     expect(answer("How does Linkar protect my account?")).toContain("the connection you authorise");
     expect(all).not.toMatch(/\b(authoriz|recogniz|enroll)/i);
   });

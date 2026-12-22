@@ -54,6 +54,42 @@ describe.skipIf(!url)("turning on and restoring a customer's automation, on Post
     expect(await state(second.id)).toMatchObject({ status: "PAUSED" });
   });
 
+  it("keeps to the limit when several are turned on at the same moment", async () => {
+    await prisma.workspaceEntitlement.update({ where: { workspaceId }, data: { overrides: { automationLimit: 3 } } });
+    const rows = await Promise.all(Array.from({ length: 8 }, () => createTestAutomation(prisma, workspaceId, { instagramAccountId: account, status: "PAUSED" })));
+    const results = await Promise.allSettled(rows.map((row) => run(row, "activate")));
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(3);
+    for (const result of results) if (result.status === "rejected") expect(result.reason).toMatchObject({ status: 409, code: "limit_reached" });
+    expect(await prisma.automation.count({ where: { workspaceId, status: "ACTIVE" } })).toBe(3);
+  });
+
+  it("refuses an account the plan has no room for, where nothing would be answered", async () => {
+    const waiting = (await createTestInstagramAccount(prisma, workspaceId, { planLimitedAt: new Date() })).igUserId;
+    const refusal = { status: 409, code: "account_over_limit", publicMessage: "This workspace's plan has no room for this Instagram account, so nothing is answered there. Disconnect another one first, or raise the workspace's limit." };
+    const off = await createTestAutomation(prisma, workspaceId, { instagramAccountId: waiting, status: "PAUSED" });
+    await expect(run(off, "activate")).rejects.toMatchObject(refusal);
+    expect(await state(off.id)).toMatchObject({ status: "PAUSED", version: 1 });
+    // A version from before, that would move a live one there.
+    const live = await createTestAutomation(prisma, workspaceId, { instagramAccountId: account });
+    await prisma.automationVersion.create({ data: { id: randomUUID(), automationId: live.id, workspaceId, version: 1, name: "Old", provider: "INSTAGRAM", definition: TEST_DEFINITION, status: "ACTIVE", priority: 0, instagramAccountId: waiting, snapshotBy: "customer" } });
+    await expect(run(live, "restore_version", { versionNumber: 1 })).rejects.toMatchObject(refusal);
+    expect(await state(live.id)).toMatchObject({ status: "ACTIVE", instagramAccountId: account, version: 1 });
+    expect(await prisma.automationVersion.count({ where: { automationId: live.id } })).toBe(1);
+  });
+
+  it("turns a sequence on only where the plan has room for it", async () => {
+    const sequence = (status: "ACTIVE" | "PAUSED") => prisma.automationSequence.create({ data: { id: `sequence_${randomUUID()}`, workspaceId, name: "Follow up", status, steps: [] } });
+    const turnOn = (row: { id: string; version: number }) => executeAdminOperation("sequence", row.id, { action: "activate", version: row.version, input: {} }, "owner");
+    await prisma.workspaceEntitlement.update({ where: { workspaceId }, data: { overrides: { sequenceLimit: 1 } } });
+    const first = await sequence("PAUSED");
+    await turnOn(first);
+    const second = await sequence("PAUSED");
+    await expect(turnOn(second)).rejects.toMatchObject({ status: 409, code: "limit_reached", publicMessage: "This workspace's plan allows 1 live sequence, and 1 is on already. Pause another one first, or raise the workspace's limit." });
+    await prisma.workspaceEntitlement.update({ where: { workspaceId }, data: { overrides: { sequencesEnabled: false } } });
+    await expect(turnOn(second)).rejects.toMatchObject({ status: 409, code: "entitlement_required", publicMessage: "This workspace's plan does not include sequences. Choose a plan that does, or switch them on for this workspace." });
+    expect(await prisma.automationSequence.findMany({ where: { workspaceId, status: "ACTIVE" }, select: { id: true } })).toEqual([{ id: first.id }]);
+  });
+
   it("lists the saved versions with their dates, and restores one", async () => {
     const row = await createTestAutomation(prisma, workspaceId, { name: "New name", instagramAccountId: account });
     const saved = { automationId: row.id, workspaceId, provider: "INSTAGRAM" as const, definition: TEST_DEFINITION, status: "ACTIVE" as const, priority: 0, instagramAccountId: account, snapshotBy: "customer" };

@@ -627,7 +627,7 @@ function buildLeadDeliveryEmail(
     "",
     `-\nYou're receiving this because you messaged our Instagram and requested it. To stop automated messages, reply STOP to our DM.`,
   );
-  return { to, subject: delivery.subject, body: lines.join("\n") };
+  return { to, ...(delivery.replyTo ? { replyTo: delivery.replyTo } : {}), subject: delivery.subject, body: lines.join("\n") };
 }
 
 /**
@@ -679,7 +679,7 @@ async function queueOrDeliverLead(
   leadEmail: string,
   capturedAt: string,
   options: {
-    delivery?: { subject: string; message: string; linkUrl?: string; linkLabel?: string };
+    delivery?: { subject: string; message: string; linkUrl?: string; linkLabel?: string; replyTo?: string };
     notifyUrl?: string;
     fields?: Record<string, string>;
     /** "captured" goes out once per person and automation; any other stage is an update with later answers. */
@@ -964,9 +964,9 @@ async function processOptOut(
 ): Promise<RunnerResult | null> {
   if (!event.recipientId || !isOptOut(event)) return null;
 
-  if (optedOut) return { matched: 0, sent: 0, skipped: 0, failed: 0 }; // already opted out - stay silent
-
+  // Said again, it only moves the time on, so that a START from before no longer counts.
   await suppressSender(mapping.workspaceId, event, repository);
+  if (optedOut) return { matched: 0, sent: 0, skipped: 0, failed: 0 }; // already opted out - stay silent
 
   if (options.client && options.tokenEncryptionKey) {
     try {
@@ -1548,7 +1548,7 @@ async function processEvent(
   if (event.recipientId) {
     const optOut = await processOptOut(event, mapping, optedOut, repository, options);
     if (optOut) return optOut;
-    const optIn = await processOptIn(event, mapping, contact, repository, options);
+    const optIn = await processOptIn(event, mapping, optedOut, repository, options);
     if (optIn) return optIn;
   }
 

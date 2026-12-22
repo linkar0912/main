@@ -1,14 +1,15 @@
 import "server-only";
 
 import { noteAuthEmailFailure } from "@/src/lib/auth/auth-email-failures";
+import { deleteMemberDetails } from "@/src/lib/auth/membership-prisma";
 import { createSupabaseAdminClient } from "@/src/lib/supabase/admin";
 import { getServerEnv } from "@/src/lib/env";
-import { createId } from "@/src/lib/id";
 import { releaseContactsOfRemovedMembers } from "@/src/lib/contact-owners";
+import { logger } from "@/src/lib/logger";
 import { prisma } from "@/src/lib/prisma";
 import type { MemberRole } from "@/src/lib/repository";
 import { activeBanUntil } from "./accounts-repository";
-import { AdminWorkspaceError, assertMembershipChangeAllowed, assertUserTargetAllowed } from "./workspace-service";
+import { AdminWorkspaceError, addAdminMember, assertMembershipChangeAllowed, assertUserTargetAllowed, translateMembershipConflict } from "./workspace-service";
 
 export { assertUserTargetAllowed };
 
@@ -45,15 +46,54 @@ function sendPasswordLink(email: string) {
   return createSupabaseAdminClient().auth.resetPasswordForEmail(email, { redirectTo: `${getServerEnv().appUrl}/auth/confirm?type=recovery` });
 }
 
+async function refuseTakenAddress(userId: string, email: string): Promise<void> {
+  const seats = await prisma.workspaceMember.findMany({ where: { userId }, select: { workspaceId: true } });
+  const taken = await prisma.workspaceMember.findMany({
+    where: { workspaceId: { in: seats.map(({ workspaceId }) => workspaceId) }, email, OR: [{ userId: null }, { userId: { not: userId } }] },
+    select: { workspace: { select: { name: true } } },
+    orderBy: { workspaceId: "asc" },
+  });
+  if (!taken.length) return;
+  const names = taken.map(({ workspace }) => `“${workspace.name}”`).join(", ");
+  throw new AdminWorkspaceError(409, "email_has_seat", `${email} already has a seat in ${names}. Remove it there, in Settings under Team, before you change the address.`);
+}
+
+/** Their seats, and what they told Linkar about themselves, which is kept under the address. */
+async function moveSeats(userId: string, email: string): Promise<void> {
+  await prisma.$transaction(async (transaction) => {
+    const seats = await transaction.workspaceMember.findMany({ where: { userId, email: { not: email } }, select: { workspaceId: true, email: true } });
+    for (const seat of seats) {
+      await transaction.memberOnboarding.deleteMany({ where: { workspaceId: seat.workspaceId, email } });
+      await transaction.memberOnboarding.updateMany({ where: { workspaceId: seat.workspaceId, email: seat.email }, data: { email } });
+    }
+    await transaction.workspaceMember.updateMany({ where: { userId }, data: { email } });
+  });
+}
+
 export async function updateAdminUser(userId: string, input: { email: string; confirmEmail?: boolean }) {
   assertUserTargetAllowed(userId);
   const email = normalizedEmail(input.email);
-  const result = await createSupabaseAdminClient().auth.admin.updateUserById(userId, {
-    email,
-    email_confirm: input.confirmEmail === true,
-  });
+  const auth = createSupabaseAdminClient().auth.admin;
+  const found = await auth.getUserById(userId);
+  if (found.error && found.error.status !== 404) throw new AdminWorkspaceError(502, "auth_provider_unavailable");
+  const before = found.data.user;
+  if (!before) throw new AdminWorkspaceError(404, "user_not_found");
+  await refuseTakenAddress(userId, email);
+
+  const result = await auth.updateUserById(userId, { email, email_confirm: input.confirmEmail === true });
   if (result.error || !result.data.user) authFailure(result.error, "user_update_failed");
-  await prisma.workspaceMember.updateMany({ where: { userId }, data: { email } });
+  try {
+    await moveSeats(userId, email);
+  } catch (error) {
+    // Or they would sign in with one address while Linkar goes on listing the other.
+    if (before.email) {
+      const undone = await auth.updateUserById(userId, { email: before.email, email_confirm: Boolean(before.email_confirmed_at) });
+      if (undone.error) logger.error("A user's address was changed at Supabase only, and could not be put back", { userId, code: undone.error.code });
+    }
+    // Someone else took the address in one of the workspaces meanwhile.
+    await refuseTakenAddress(userId, email);
+    throw error;
+  }
   return { id: userId, email, confirmed: Boolean(result.data.user.email_confirmed_at) };
 }
 
@@ -156,16 +196,17 @@ export async function changeAdminUserMembership(userId: string, input: {
         const owner = await transaction.workspaceMember.findFirst({ where: { workspaceId: input.workspaceId, role: "OWNER" } });
         if (owner) throw new AdminWorkspaceError(409, "owner_transfer_required");
       }
-      return transaction.workspaceMember.create({ data: { id: createId("member"), workspaceId: input.workspaceId, userId, email: email.toLowerCase(), role: input.role }, select: { workspaceId: true, role: true } });
+      return addAdminMember(transaction, { workspaceId: input.workspaceId, userId, email, role: input.role });
     }
     if (!existing) throw new AdminWorkspaceError(404, "member_not_found");
     if (existing.role === "OWNER") throw new AdminWorkspaceError(409, "owner_transfer_required");
     if (input.action === "REMOVE") {
+      await deleteMemberDetails(transaction, input.workspaceId, existing.email);
       await transaction.workspaceMember.delete({ where: { id: existing.id } });
       await releaseContactsOfRemovedMembers(transaction, input.workspaceId);
       return { workspaceId: input.workspaceId, removed: true };
     }
     if (!input.role || input.role === "OWNER") throw new AdminWorkspaceError(422, "invalid_role");
     return transaction.workspaceMember.update({ where: { id: existing.id }, data: { role: input.role }, select: { workspaceId: true, role: true } });
-  });
+  }).catch(translateMembershipConflict);
 }

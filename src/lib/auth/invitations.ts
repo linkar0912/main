@@ -16,12 +16,12 @@ export async function findInvitation(
 /**
  * Shared by password signup and OAuth signup so both apply the same invite
  * rules: the token must match, be unaccepted, unrevoked, unexpired, and
- * issued for the exact email that's signing up.
+ * issued for the exact email that's signing up, and the workspace must be open.
  */
 export async function resolveInvitation(params: {
   inviteRaw: string;
   email: string;
-  repository: Pick<AutomationRepository, "findInvitationByTokenHash">;
+  repository: Pick<AutomationRepository, "findInvitationByTokenHash" | "getWorkspaceStatus">;
 }): Promise<InvitationResolution> {
   if (!params.inviteRaw) return { status: "none" };
 
@@ -31,7 +31,8 @@ export async function resolveInvitation(params: {
     && !invitation.acceptedAt
     && !invitation.revokedAt
     && invitation.email === params.email
-    && invitation.expiresAt > new Date().toISOString(),
+    && invitation.expiresAt > new Date().toISOString()
+    && await params.repository.getWorkspaceStatus(invitation.workspaceId) === "ACTIVE",
   );
   return valid ? { status: "valid", invitation: invitation! } : { status: "invalid" };
 }
