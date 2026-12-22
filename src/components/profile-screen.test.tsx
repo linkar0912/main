@@ -10,11 +10,26 @@ vi.mock("next/navigation", () => ({
 
 const { ProfileScreen } = await import("./profile-screen");
 const { AppShell } = await import("./app-shell");
+const { clearWorkspaceDataCache } = await import("@/src/lib/client/workspace-data");
+
+/** Answers by the end of the path; anything else fails. */
+function answers(byPath: Record<string, unknown>) {
+  const answer = vi.fn(async (input: RequestInfo | URL) => {
+    const data = byPath[String(input)];
+    return data === undefined ? Response.json({ error: "x" }, { status: 500 }) : Response.json({ data });
+  });
+  vi.stubGlobal("fetch", answer);
+  return byPath;
+}
+const ACCOUNT = { id: "user_1", email: "mira@example.com", workspaceId: "workspace_1", role: "OWNER", plan: "growth", planName: "Growth", memberSince: "2026-08-20T00:00:00.000Z", emailVerified: true, hasPassword: true, authenticator: false };
+const password = () => screen.findByRole("region", { name: "Password" });
 
 describe("ProfileScreen", () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+    clearWorkspaceDataCache();
+    window.history.replaceState({}, "", "/profile");
   });
 
   it("labels a workspace member with their real role", async () => {
@@ -249,5 +264,71 @@ describe("ProfileScreen", () => {
 
     fireEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("group", { name: "Confirm signing out everywhere" })).toBeNull();
+  });
+
+  it("says when something did not load, instead of naming a plan and channels it does not know", async () => {
+    const byPath = answers({});
+    render(<ProfileScreen />);
+    const details = await screen.findByText(/details could not be loaded/i);
+    const channels = screen.getByRole("region", { name: "Connected channels" });
+    expect(await within(channels).findByText(/channels could not be loaded/i)).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/No Instagram account connected yet|No Facebook Page connected yet|Nothing connected yet|Free/);
+    expect(document.querySelectorAll(".skeleton-block")).toHaveLength(0);
+
+    byPath["/api/account"] = ACCOUNT;
+    fireEvent.click(within(details.closest("[role=alert]") as HTMLElement).getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("mira@example.com")).toBeTruthy();
+    expect(screen.queryByText(/details could not be loaded/i)).toBeNull();
+    byPath["/api/meta/connection"] = [{ id: "c1", igUserId: "ig_1", username: "studio_one", status: "CONNECTED", connectedAt: "2026-08-21T00:00:00.000Z" }];
+    byPath["/api/facebook/connection"] = [];
+    fireEvent.click(within(channels).getByRole("button", { name: "Try again" }));
+    expect(await within(channels).findByText("@studio_one")).toBeTruthy();
+    expect(within(channels).getByText("No Facebook Page connected yet.")).toBeTruthy();
+  });
+
+  it("shows the channels that did load when the others did not", async () => {
+    answers({ "/api/account": ACCOUNT, "/api/meta/connection": [{ id: "c1", igUserId: "ig_1", username: "studio_one", status: "CONNECTED", connectedAt: "2026-08-21T00:00:00.000Z" }] });
+    render(<ProfileScreen />);
+    const channels = screen.getByRole("region", { name: "Connected channels" });
+    expect(await within(channels).findByText("@studio_one")).toBeTruthy();
+    expect(await within(channels).findByText(/Facebook Pages could not be loaded/)).toBeTruthy();
+  });
+
+  it("offers an email to somebody who signs in with Google or Facebook and has no password", async () => {
+    answers({ "/api/account": { ...ACCOUNT, hasPassword: false }, "/api/meta/connection": [], "/api/facebook/connection": [] });
+    render(<ProfileScreen />);
+    const button = within(await password()).getByRole("button", { name: "Email me a link" });
+    expect(new FormData((button as HTMLButtonElement).form!).get("action")).toBe("password-link");
+    expect(within(await password()).queryByLabelText("Current password")).toBeNull();
+  });
+
+  it("asks for the authenticator code where there is one, and has a way out for a forgotten password", async () => {
+    answers({ "/api/account": { ...ACCOUNT, authenticator: true }, "/api/meta/connection": [], "/api/facebook/connection": [] });
+    render(<ProfileScreen />);
+    expect((await within(await password()).findByLabelText("Authenticator code")).getAttribute("autocomplete")).toBe("one-time-code");
+    const update = screen.getByRole("button", { name: "Update password" }) as HTMLButtonElement;
+    expect(new FormData(update.form!).get("action")).toBe("change-password");
+    const forgot = screen.getByRole("button", { name: /Forgot/ }) as HTMLButtonElement;
+    expect(new FormData(forgot.form!).get("action")).toBe("password-link");
+  });
+
+  it.each([
+    ["accountError=current", "That current password is incorrect."],
+    ["accountError=weak", "That password is too easy to guess. Choose a longer or less common one."],
+    ["accountError=unavailable", "We could not reach the sign-in service, so your password was not changed. Try again in a minute."],
+    ["accountError=constructor", null],
+  ])("gives each failure its own words (%s)", async (query, message) => {
+    window.history.replaceState({}, "", `/profile?${query}`);
+    answers({ "/api/account": ACCOUNT, "/api/meta/connection": [], "/api/facebook/connection": [] });
+    render(<ProfileScreen />);
+    await screen.findByText("No Facebook Page connected yet.");
+    expect(screen.queryByRole("alert")?.textContent ?? null).toBe(message);
+  });
+
+  it("asks for the code when the server did, whatever was known about the account before", async () => {
+    window.history.replaceState({}, "", "/profile?accountError=code");
+    answers({ "/api/account": ACCOUNT, "/api/meta/connection": [], "/api/facebook/connection": [] });
+    render(<ProfileScreen />);
+    expect(await screen.findByLabelText("Authenticator code")).toBeTruthy();
   });
 });

@@ -7,6 +7,7 @@ import { getServerEnv } from "@/src/lib/env";
 import { instagramIdentityKey, resolveInstagramUsernames } from "@/src/lib/meta/username-resolver";
 import { csvCell } from "@/src/lib/format/csv";
 import { csvDownload, csvId } from "@/src/lib/format/csv-stream";
+import { loadAnswerColumns } from "@/src/lib/contact-answers";
 import { consumeWorkspaceExport, exportRateLimitedResponse } from "@/src/lib/security/export-rate-limit";
 import type { AutomationContactRecord, AutomationRepository } from "@/src/lib/repository";
 
@@ -50,7 +51,10 @@ export async function GET(request: Request) {
   }
 
   const repository = getRepository();
-  const members = await repository.listMembers(session.workspaceId);
+  const [answers, members] = await Promise.all([
+    loadAnswerColumns(repository, session.workspaceId),
+    repository.listMembers(session.workspaceId),
+  ]);
   const memberEmails = new Map(members.filter((member) => member.userId).map((member) => [member.userId!, member.email]));
   const header = [
     "contact_id",
@@ -67,6 +71,8 @@ export async function GET(request: Request) {
     // Appended so existing imports that rely on column order keep working.
     "instagram_username",
     "assignee_email",
+    // One column per question people answered; anyone can have typed these.
+    ...answers.columns.map(csvCell),
   ];
   async function* lines() {
     yield header.join(",");
@@ -89,6 +95,7 @@ export async function GET(request: Request) {
           csvCell(contact.createdAt),
           csvCell(usernames.get(instagramIdentityKey(contact))),
           csvCell(contact.assigneeUserId ? memberEmails.get(contact.assigneeUserId) : undefined),
+          ...answers.cells(contact).map(csvCell),
         ].join(",");
       }
     }

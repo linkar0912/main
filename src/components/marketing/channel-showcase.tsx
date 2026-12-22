@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { FacebookGlyph } from "../facebook-glyph";
 import { InstagramGlyph } from "../instagram-glyph";
+import { facebookPagesWaiting } from "./facebook-availability";
 import { Reveal } from "./reveal";
 import styles from "./channel-showcase.module.css";
 
@@ -9,7 +10,7 @@ const channels = [
     id: "instagram",
     name: "Instagram",
     eyebrow: "Private conversations",
-    body: "Start private replies, direct messages, and follow-gated campaigns from real audience signals.",
+    body: "Answer comments, messages, and Story replies privately, in words you wrote yourself.",
     icon: <InstagramGlyph size={38} brand />,
     href: "/features",
     linkLabel: "Explore Instagram automation features",
@@ -17,8 +18,10 @@ const channels = [
   {
     id: "facebook",
     name: "Facebook Pages",
-    eyebrow: "Public conversations",
-    body: "Send public replies to top-level Page comments while ignoring Page-authored and nested replies.",
+    eyebrow: facebookPagesWaiting ? "Waiting for Meta’s approval" : "Public conversations",
+    body: facebookPagesWaiting
+      ? "Public replies to comments on your Page’s posts. Meta has not approved this yet, so a new Page cannot be connected."
+      : "Send public replies to top-level Page comments while ignoring Page-authored and nested replies.",
     icon: <FacebookGlyph size={38} brand />,
     href: "/features/facebook-comment-auto-reply",
     linkLabel: "Explore Facebook Page comment replies",

@@ -23,7 +23,7 @@ vi.mock("bullmq", () => ({
   },
 }));
 
-const { BULK_QUEUE_NAME, WEBHOOK_QUEUE_NAME, deleteQueuedInstagramEvents, deleteQueuedWorkspaceEventsBatch } = await import("./queue");
+const { BULK_QUEUE_NAME, WEBHOOK_QUEUE_NAME, deleteQueuedWorkspaceEventsBatch } = await import("./queue");
 
 /** Puts one job with this data into a queue's state. */
 function add(queue: string, name: string, data: Record<string, unknown>): FakeJob {
@@ -61,7 +61,7 @@ describe("Instagram queue deletion", () => {
     add(BULK_QUEUE_NAME, "delayed", { igAccountId: "ig_target" });
     const sibling = add(WEBHOOK_QUEUE_NAME, "waiting", { igAccountId: "ig_sibling" });
 
-    await deleteQueuedInstagramEvents("ig_target");
+    await deleteQueuedWorkspaceEventsBatch(["ig_target"]);
 
     expect(left((data) => Object.values(data).includes("ig_target"))).toBe(0);
     expect(sibling.remove).not.toHaveBeenCalled();
@@ -71,7 +71,7 @@ describe("Instagram queue deletion", () => {
     const followUp = add(WEBHOOK_QUEUE_NAME, "delayed", { instagramAccountId: "ig_target", automationId: "auto_1" });
     const sibling = add(WEBHOOK_QUEUE_NAME, "delayed", { instagramAccountId: "ig_sibling" });
 
-    await deleteQueuedInstagramEvents("ig_target");
+    await deleteQueuedWorkspaceEventsBatch(["ig_target"]);
 
     expect(followUp.remove).toHaveBeenCalledOnce();
     expect(sibling.remove).not.toHaveBeenCalled();
@@ -106,7 +106,7 @@ describe("Instagram queue deletion", () => {
 
   it("clears all of a long queue for an Instagram account", async () => {
     fillLongQueue();
-    await deleteQueuedInstagramEvents("ig_1");
+    await deleteQueuedWorkspaceEventsBatch(["ig_1"]);
     expect(left((data) => data.accountId === "ig_1")).toBe(0);
     expect(left((data) => data.accountId === "ig_other")).toBe(600);
   });
@@ -128,7 +128,7 @@ describe("Instagram queue deletion", () => {
     add(WEBHOOK_QUEUE_NAME, "waiting", { workspaceId: "workspace_1", accountId: "ig_1" });
     add(WEBHOOK_QUEUE_NAME, "active", { workspaceId: "workspace_1", accountId: "ig_1" });
     await expect(deleteQueuedWorkspaceEventsBatch(["workspace_1"])).rejects.toThrow("workspace_jobs_active");
-    await expect(deleteQueuedInstagramEvents("ig_1")).rejects.toThrow("waiting for an active queue job");
+    await expect(deleteQueuedWorkspaceEventsBatch(["ig_1"])).rejects.toThrow("workspace_jobs_active");
     expect(state.queues[WEBHOOK_QUEUE_NAME]!.waiting).toHaveLength(0);
   });
 });

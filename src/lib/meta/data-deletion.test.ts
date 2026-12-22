@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { createDeletionResponse, isFreshDeletionRequest, parseSignedRequest } from "./data-deletion";
+import { createDeletionConfirmationCode, createDeletionResponse, isFreshDeletionRequest, parseSignedRequest } from "./data-deletion";
 import { createMemoryRepository } from "../memory-repository";
 
 function signedRequest(payload: Record<string, unknown>, secret: string): string {
@@ -22,6 +22,14 @@ describe("Meta data deletion", () => {
     const payload = parseSignedRequest(request, "app-secret");
     expect(payload && isFreshDeletionRequest(payload, 1_700_000_000_000)).toBe(true);
     expect(payload && isFreshDeletionRequest(payload, 1_700_100_000_000)).toBe(false);
+  });
+
+  it("gives the same signed request the same code, which only the app's secret can produce", () => {
+    const code = createDeletionConfirmationCode("hash_1", "app-secret");
+    expect(code).toMatch(/^linkar_delete_[0-9a-f]{24}$/);
+    expect(createDeletionConfirmationCode("hash_1", "app-secret")).toBe(code);
+    expect(createDeletionConfirmationCode("hash_2", "app-secret")).not.toBe(code);
+    expect(createDeletionConfirmationCode("hash_1", "other-secret")).not.toBe(code);
   });
 
   it("builds the callback response Meta expects", () => {
@@ -80,7 +88,7 @@ describe("Meta data deletion", () => {
       sourceMediaSnapshot: mediaSnapshot("media_2"),
     });
 
-    await repository.beginInstagramDataDeletion("ig_123", "linkar_delete_1", "hash_1");
+    await repository.deleteMetaAccountData("INSTAGRAM", "ig_123", "ig_123");
 
     expect(await repository.getParticipant("workspace_1", "ig_123", affectedFirst.id)).toBeNull();
     expect(await repository.getParticipant("workspace_1", "ig_123", affectedSecond.id)).toBeNull();
@@ -118,7 +126,7 @@ describe("Meta data deletion", () => {
     await repository.touchContact("workspace_1", "ig_target", "target-person", "2026-08-23T09:00:00.000Z");
     await repository.touchContact("workspace_1", "ig_sibling", "sibling-person", "2026-08-23T09:00:00.000Z");
 
-    await repository.beginInstagramDataDeletion("ig_target", "linkar_delete_target", "hash_target");
+    await repository.deleteMetaAccountData("INSTAGRAM", "ig_target", "ig_target");
 
     expect(await repository.getParticipant("workspace_1", "ig_target", targetParticipant.id)).toBeNull();
     expect(await repository.getParticipant("workspace_1", "ig_sibling", siblingParticipant.id)).toMatchObject({ id: siblingParticipant.id });

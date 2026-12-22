@@ -29,6 +29,8 @@ type ConnectionState = "CONNECTED" | "DISCONNECTED" | "EXPIRED";
 export type AttentionAutomation = {
   id: string;
   status: string;
+  /** Why it is paused (src/lib/automation/pause-reason.ts). */
+  pausedReason?: string;
   provider?: string;
   instagramAccountId?: string | null;
   facebookPageId?: string | null;
@@ -137,9 +139,15 @@ export function recentFailureCount(automationId: string, failures: AutomationAtt
 /**
  * The most pressing problem with a live automation, or null when it is fine.
  * Drafts and paused automations aren't replying by choice, so nothing about
- * them is urgent; they keep their own groups.
+ * them is urgent; they keep their own groups. The exception is one that only
+ * its disconnected account keeps off: that is a problem to fix, not a choice.
  */
 export function automationAttention(automation: AttentionAutomation, input: AutomationAttentionInput): AutomationAttention | null {
+  if (automation.status === "PAUSED" && automation.pausedReason === "channel_disconnected") {
+    const missing = connectionAttention(automation, input);
+    const place = isFacebookAutomation(automation) ? "Page" : "account";
+    return missing && { ...missing, text: `${missing.text} It comes back on when you connect the same ${place} again.` };
+  }
   if (automation.status !== "ACTIVE") return null;
   const connection = connectionAttention(automation, input);
   if (connection) return connection;

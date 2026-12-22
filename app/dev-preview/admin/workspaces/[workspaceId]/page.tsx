@@ -26,6 +26,7 @@ export default async function WorkspacesWorkspaceidPreview({ searchParams }: Pag
         createdAt: "2026-10-12T05:00:00.000Z",
         updatedAt: "2026-10-12T05:30:00.000Z",
       })}
+      sendProblems={over ? { since: "2026-10-05T05:30:00.000Z", failed: { messages: 12, leadEmails: 3, leadWebhooks: 1 }, unanswered: 2 } : undefined}
       initialTab={typeof tab === "string" ? tab : undefined}
     />
   );

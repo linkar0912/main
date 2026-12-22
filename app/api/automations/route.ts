@@ -101,23 +101,10 @@ export async function POST(request: Request) {
       const existing = await repository.getAutomation(session.workspaceId, automationId);
       if (existing) return NextResponse.json({ data: existing, replayed: true }, { status: 200 });
     }
-    try {
-      await getEntitlementService().assertEntitled(
-        session.workspaceId,
-        "automations",
-        (await repository.listAutomations(session.workspaceId)).length,
-      );
-    } catch (error) {
-      // A same-key attempt running alongside this one may have just filled
-      // the last slot with this very automation; that is a replay, not a limit.
-      if (automationId && error instanceof EntitlementError && error.code === "limit_reached") {
-        const existing = await repository.getAutomation(session.workspaceId, automationId);
-        if (existing) return NextResponse.json({ data: existing, replayed: true }, { status: 200 });
-      }
-      throw error;
-    }
     let automation;
     try {
+      // The store counts them, in the same step that creates this one.
+      const limit = await getEntitlementService().assertEntitled(session.workspaceId, "automations", 0);
       automation = await repository.createAutomation(session.workspaceId, {
         ...(automationId ? { id: automationId } : {}),
         provider: target.provider,
@@ -128,10 +115,13 @@ export async function POST(request: Request) {
         ...(status === "ACTIVE" ? { activatedAt: new Date().toISOString() } : {}),
         ...(instagramAccountId ? { instagramAccountId } : {}),
         ...(facebookPageId ? { facebookPageId } : {}),
-      });
+      }, { limit });
     } catch (error) {
-      // Two attempts with the same key both got past the lookup; the other one won.
-      if (automationId && isUniqueViolation(error)) {
+      // Two attempts with the same key both got past the lookup, and the other
+      // one won. It may have filled the last slot with this very automation;
+      // that is a replay, not a limit.
+      const full = error instanceof EntitlementError && error.code === "limit_reached";
+      if (automationId && (full || isUniqueViolation(error))) {
         const existing = await repository.getAutomation(session.workspaceId, automationId);
         if (existing) return NextResponse.json({ data: existing, replayed: true }, { status: 200 });
       }

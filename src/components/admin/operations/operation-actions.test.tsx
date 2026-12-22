@@ -1,18 +1,21 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import type { AdminOperationDetail } from "@/src/lib/admin/operations/types";
 import { OperationActions } from "./operation-actions";
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 const detail: AdminOperationDetail = { id: "item", kind: "automation", title: "Welcome", workspace: { id: "w", name: "Workspace" }, status: "PAUSED", version: 4, createdAt: "", updatedAt: "", attributes: {}, allowedActions: ["restore_version"] };
-it("requires a positive version and submits it with the displayed optimistic version", async () => {
+it("offers the saved versions with their dates, and says that nothing is lost", async () => {
   const fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ data: {} }) }); vi.stubGlobal("fetch", fetch);
-  const complete = vi.fn(); render(<OperationActions detail={detail} onComplete={complete} />);
+  const versions = [{ number: 3, name: "Welcome", status: "PAUSED", savedAt: "2026-12-20T10:00:00.000Z" }, { number: 2, name: "Hello", status: "ACTIVE", savedAt: "2026-12-01T10:00:00.000Z" }];
+  const complete = vi.fn(); render(<OperationActions detail={{ ...detail, versions }} onComplete={complete} />);
   await userEvent.click(screen.getByRole("button", { name: "Restore a version" }));
+  expect(screen.getByRole("dialog").textContent).toContain("What is there now is saved as a new version first.");
+  const choice = screen.getByRole("combobox", { name: "Version to restore" }) as HTMLSelectElement;
+  expect(choice.value).toBe("3");
+  await userEvent.selectOptions(choice, screen.getByRole("option", { name: /1 Dec 2026.* · On · Hello$/ }));
   await userEvent.type(screen.getByRole("textbox", { name: /^Reason/ }), "restore reviewed version");
-  expect((screen.getByRole("button", { name: "Confirm" }) as HTMLButtonElement).disabled).toBe(true);
-  await userEvent.type(screen.getByRole("spinbutton", { name: "Version to restore" }), "2");
   await userEvent.click(screen.getByRole("button", { name: "Confirm" }));
   expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ action: "restore_version", version: 4, input: { versionNumber: 2 } });
   expect(complete).toHaveBeenCalledWith("Done: Restore a version.");
@@ -49,4 +52,35 @@ it("downloads a contact export served as CSV instead of reporting it unavailable
   expect(screen.queryByRole("alert")).toBeNull();
   expect(complete).toHaveBeenCalledWith("Done: Export.");
   click.mockRestore();
+});
+it("says what a replay repeats before it is confirmed, and what came of it", async () => {
+  const fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ data: { message: "The event is back in the queue. Tried again: “Guide”, reply." } }) }); vi.stubGlobal("fetch", fetch);
+  const complete = vi.fn();
+  render(<OperationActions detail={{ ...detail, kind: "webhook", allowedActions: ["reprocess"], effects: { reprocess: { lines: ["Tried again: “Guide”, reply."] } } }} onComplete={complete} />);
+  await userEvent.click(screen.getByRole("button", { name: "Replay event" }));
+  expect(screen.getByRole("dialog").textContent).toContain("Tried again: “Guide”, reply.");
+  await userEvent.type(screen.getByRole("textbox", { name: /^Reason/ }), "the account is back");
+  await userEvent.click(screen.getByRole("button", { name: "Confirm" }));
+  expect(complete).toHaveBeenCalledWith("The event is back in the queue. Tried again: “Guide”, reply.");
+});
+it("explains why an action would do nothing, without a way to confirm it", async () => {
+  render(<OperationActions detail={{ ...detail, kind: "webhook", allowedActions: ["reprocess"], effects: { reprocess: { lines: ["“Guide” answered this event already, so nothing is sent again."], refused: true } } }} onComplete={vi.fn()} />);
+  await userEvent.click(screen.getByRole("button", { name: "Replay event" }));
+  const dialog = screen.getByRole("dialog");
+  expect(dialog.textContent).toContain("answered this event already");
+  expect(within(dialog).queryByRole("button", { name: "Confirm" })).toBeNull();
+  await userEvent.click(within(dialog).getAllByRole("button", { name: "Close" })[1]);
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+it("offers the action to use instead of a refused one", async () => {
+  const fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ data: {} }) }); vi.stubGlobal("fetch", fetch);
+  const complete = vi.fn();
+  render(<OperationActions detail={{ ...detail, kind: "tracked_link", allowedActions: ["disable", "delete"], effects: { delete: { lines: ["“Guide” uses this link."], refused: true, instead: "disable" } } }} onComplete={complete} />);
+  await userEvent.click(screen.getByRole("button", { name: "Delete" }));
+  const dialog = screen.getByRole("dialog");
+  expect(dialog.textContent).toContain("“Guide” uses this link.");
+  await userEvent.type(within(dialog).getByRole("textbox", { name: /^Reason/ }), "link is retired");
+  await userEvent.click(within(dialog).getByRole("button", { name: "Turn off" }));
+  expect(JSON.parse(fetch.mock.calls[0][1].body)).toMatchObject({ action: "disable" });
+  expect(complete).toHaveBeenCalledWith("Done: Turn off.");
 });

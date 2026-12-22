@@ -1,3 +1,4 @@
+import type { AdminBillingSummary } from "../billing-words";
 import type { SyntheticAccountInventoryItem } from "./synthetic-accounts";
 
 export type DeletionTarget = { kind: "USER" | "WORKSPACE" | "SYNTHETIC_ACCOUNTS"; id: string };
@@ -17,6 +18,8 @@ export type DeletionStructure = {
   workspaceStatus?: string;
   /** Sorted `workspaceId:role` memberships of a user target. */
   memberships?: string[];
+  /** The Razorpay subscription the deletion ends. Left out when nothing is being paid. */
+  subscriptionId?: string;
 };
 
 export type DeletionImpact = {
@@ -29,6 +32,10 @@ export type DeletionImpact = {
   memberUserIds: string[];
   warnings: string[];
   syntheticAccounts?: SyntheticAccountInventoryItem[];
+  /** The customer's subscription as the operator saw it. */
+  billing?: AdminBillingSummary;
+  /** Subscriptions this job ended at Razorpay. */
+  cancelledSubscriptionIds?: string[];
   structure?: DeletionStructure;
 };
 

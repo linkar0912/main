@@ -470,11 +470,12 @@ describe("conversational fields", () => {
       await processNormalizedEvent(messageEvent({ id: "w2", text: "Grace Hopper" }), repository, { client, tokenEncryptionKey: TOKEN_KEY });
 
       const webhookCalls = fetchMock.mock.calls.filter(([url]) => String(url).includes("hooks.example.com"));
-      expect(webhookCalls).toHaveLength(1);
-      expect(JSON.parse(webhookCalls[0][1].body as string)).toMatchObject({
-        email: "lead@example.com",
-        fields: { name: "Grace Hopper" },
-      });
+      // The lead goes out with the address, and the answers follow as an update.
+      const [captured, updated] = webhookCalls.map(([, init]) => JSON.parse(init.body as string));
+      expect(webhookCalls).toHaveLength(2);
+      expect(captured).toMatchObject({ event: "lead.captured", email: "lead@example.com" });
+      expect(captured).not.toHaveProperty("fields");
+      expect(updated).toMatchObject({ event: "lead.updated", email: "lead@example.com", fields: { name: "Grace Hopper" } });
     } finally {
       vi.unstubAllGlobals();
     }

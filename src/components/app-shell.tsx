@@ -23,6 +23,7 @@ import {
 import { PRODUCT_NAME } from "@/src/lib/branding";
 import { friendlyFirstName } from "@/src/lib/display-name";
 import { LinkarMark } from "@/src/components/linkar-mark";
+import { forgetPrivateMemory, keepPrivateMemoryFor } from "@/src/lib/client/private-memory";
 import { getWorkspaceBootstrap, peekWorkspaceBootstrap, refreshWorkspaceBootstrap, WORKSPACE_CHANGE_EVENT, type WorkspaceBootstrap } from "@/src/lib/client/workspace-data";
 import {
   adoptOnboardingIdentity,
@@ -38,11 +39,13 @@ import type { OnboardingSummary } from "@/src/lib/onboarding/status";
 import { WORKSPACE_RECENT_KEY, workspaceActions, workspacePages } from "./command-palette-items";
 import { workspaceSources } from "./command-palette-sources";
 import { SidebarAccountsSection } from "./sidebar-accounts";
+import { InboxBadge } from "./inbox/inbox-badge";
 import { DashboardSkeleton, ScreenSkeleton } from "./skeleton";
 import { AccountMenuButton, AccountMenuHead, MenuDivider, NewMenu, SearchTrigger, menuItemProps, usePaletteHotkey } from "./top-bar";
 import { Presence, usePresence } from "./ui/use-presence";
 import { slidingThumbRef } from "./ui/use-sliding-thumb";
 import { ThemeMenuSwitch } from "./theme-toggle";
+import { WorkspaceMenuRows, WorkspaceTabGuard, workspaceName } from "./workspace-switcher";
 
 const TemplatePickerModal = dynamic(() => import("./template-picker-modal").then((module) => module.TemplatePickerModal));
 // Only rendered once someone opens search (button or the keyboard shortcut),
@@ -183,6 +186,8 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
   const [igAvatarUrl, setIgAvatarUrl] = useState("");
   const [platformOwner, setPlatformOwner] = useState(false);
   const [identityError, setIdentityError] = useState("");
+  const [workspaceId, setWorkspaceId] = useState("");
+  const [workspaces, setWorkspaces] = useState<NonNullable<WorkspaceBootstrap["workspaces"]>>([]);
   const [onboarding, setOnboarding] = useState<OnboardingSummary | null>(null);
   const [toOnboarding, setToOnboarding] = useState(false);
   // True only while hydrating server HTML. Server-rendered content always
@@ -257,6 +262,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
     // A different account signed in on this tab: the deferral and the
     // "not required" flag were someone else's.
     adoptOnboardingIdentity(data.email ?? "");
+    keepPrivateMemoryFor(data.email ?? "");
     if (data.onboarding) rememberOnboardingNotRequired(!data.onboarding.required);
     // A deferral (onboarding could not load, or a skip could not be saved)
     // lets people use the app instead of bouncing them straight back.
@@ -290,6 +296,8 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
         setMode(data.mode ?? "");
         setIgAvatarUrl(data.igAvatarUrl ?? "");
         setPlatformOwner(data.platformOwner ?? false);
+        setWorkspaceId(data.workspaceId ?? "");
+        setWorkspaces(data.workspaces ?? []);
         setIdentityError("");
         routeOnboarding(data, true);
       })
@@ -325,6 +333,8 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
           setMode(data.mode ?? "");
           setIgAvatarUrl(data.igAvatarUrl ?? "");
           setPlatformOwner(data.platformOwner ?? false);
+          setWorkspaceId(data.workspaceId ?? "");
+          setWorkspaces(data.workspaces ?? []);
           setIdentityError("");
           // Never a redirect from here (see routeOnboarding).
           routeOnboarding(data, false);
@@ -423,6 +433,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
             </button>
           ) : null}
         </div>
+        {workspaces.length > 1 ? <p className="sidebar-workspace" title={workspaceName(workspaces, workspaceId) ?? undefined}>{workspaceName(workspaces, workspaceId)}</p> : null}
 
         <nav ref={slidingThumbRef} className="sidebar-nav" aria-label="Workspace sections">
           {[...workspaceNavigation, ...automateNavigation].map(({ href, label, icon: Icon }, index) => (
@@ -436,6 +447,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
               >
                 <Icon size={17} strokeWidth={1.9} />
                 {label}
+                {href === "/activity" ? <InboxBadge pathname={pathname} /> : null}
               </Link>
             </Fragment>
           ))}
@@ -508,6 +520,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
                       meta={`${displayRole(role)} · ${planLabel(plan)} plan`}
                     />
                     <MenuDivider />
+                    <WorkspaceMenuRows currentId={workspaceId} workspaces={workspaces} onClose={close} />
                     {accountMenuLinks.map(({ href, label, icon: Icon }) => (
                       <Fragment key={href}>
                         {/* The theme switch sits between Billing and Help. */}
@@ -525,8 +538,8 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
                       </Fragment>
                     ))}
                     <MenuDivider />
-                    {/* The next account on this tab must not inherit this one's onboarding flags. */}
-                    <form action="/api/auth/logout" method="post" onSubmit={() => clearOnboardingTabFlags()}>
+                    {/* The next account on this tab must not inherit this one's onboarding flags or half-typed replies. */}
+                    <form action="/api/auth/logout" method="post" onSubmit={() => { clearOnboardingTabFlags(); forgetPrivateMemory(); }}>
                       <button className="menu-item is-danger" type="submit" {...menuItemProps}>
                         <LogOut size={16} strokeWidth={1.9} aria-hidden />
                         <span className="menu-item-label">Sign out</span>
@@ -562,6 +575,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
           />
         ) : null}
       </Presence>
+      <WorkspaceTabGuard currentId={workspaceId} workspaces={workspaces} />
       <Presence>{templateOpen ? <TemplatePickerModal goals={onboarding?.goals} onClose={() => setTemplateOpen(false)} /> : null}</Presence>
     </AccountIdentityContext.Provider>
   );

@@ -1,17 +1,18 @@
 import { NextResponse } from "next/server";
-import { isAuthRetryableFetchError } from "@supabase/supabase-js";
 import { safeNextPath } from "@/src/lib/auth/session";
 import { LoginRateLimitStore, loginRateLimitKey, networkRateLimitKey } from "@/src/lib/auth/rate-limit";
 import { clientAddress } from "@/src/lib/auth/client-address";
+import { visitorMayAsk } from "@/src/lib/auth/visitor-limits";
 import { authPageUrl, sanitizeInvite } from "@/src/lib/auth/auth-redirect";
-import { completeOAuthSignIn } from "@/src/lib/auth/complete-oauth-signin";
+import { authUnavailable } from "@/src/lib/auth/auth-unavailable";
+import { completeOAuthSignInResult, type OAuthSignInResult } from "@/src/lib/auth/complete-oauth-signin";
 import { pendingInviteFromUser } from "@/src/lib/auth/invitations";
 import { getServerEnv } from "@/src/lib/env";
 import { logger } from "@/src/lib/logger";
 import { getRepository } from "@/src/lib/repository-provider";
 import { rejectCrossSiteRequest } from "@/src/lib/security/same-origin";
 import { createSupabaseServerClient } from "@/src/lib/supabase/server";
-import { applicationOriginForPath } from "@/src/lib/site-routing";
+import { WORKSPACES_PATH, applicationOriginForPath } from "@/src/lib/site-routing";
 
 export const runtime = "nodejs";
 
@@ -42,6 +43,7 @@ export async function POST(request: Request) {
 
   // Both limits count the attempt atomically before the password is checked,
   // so concurrent guesses cannot all pass a stale read of the counter.
+  if (!(await visitorMayAsk("sign-in", request, env))) return backToLogin("busy");
   const networkKey = networkRateLimitKey(env.authSessionSecret, "login", address);
   if (networkKey && !(await networkLimiter.consume(networkKey))) return backToLogin("locked");
   const limitKey = loginRateLimitKey(env.authSessionSecret, email || "-", address);
@@ -53,53 +55,35 @@ export async function POST(request: Request) {
     // Supabase only reports this after the password matched, so naming it
     // reveals nothing a correct password does not already prove.
     if (error.code === "email_not_confirmed") return backToLogin("unconfirmed", { email });
-    // Neither of these checked the password, so do not call it wrong. The
-    // attempt still counts toward the limits above: an outage must not hand
-    // out free guesses. Supabase's rate limit counts this server's address,
-    // which every visitor shares.
-    if (error.code === "over_request_rate_limit" || error.status === 429) {
-      logger.warn("Supabase Auth rate limited sign-in", { status: error.status, code: error.code });
-      return backToLogin("unavailable");
-    }
-    if (isAuthRetryableFetchError(error) || (error.status ?? 0) >= 500) {
-      logger.warn("Supabase Auth unavailable at sign-in", { status: error.status });
+    // That did not check the password, so do not call it wrong. The attempt
+    // still counts toward the limits above: an outage must not hand out free
+    // guesses.
+    if (authUnavailable(error)) {
+      logger.warn("Supabase Auth unavailable at sign-in", { status: error.status, code: error.code });
       return backToLogin("unavailable");
     }
     return backToLogin("invalid");
   }
 
-  const repository = getRepository();
   const userId = data.user?.id;
   const platformOwner = Boolean(userId && env.platformOwnerUserIds.includes(userId.toLowerCase()));
   const ownerConsoleOnly = platformOwner && nextPath.startsWith("/admin");
-  let workspaceId: string | null;
-  try {
-    workspaceId = await repository.findWorkspaceIdByMemberEmail(email);
-  } catch (lookupError) {
-    // The database failing is not a wrong password. Sign the new session
-    // out, since nothing could check where it should land.
-    logger.error("Workspace lookup at sign-in failed", {
-      error: lookupError instanceof Error ? lookupError.message : String(lookupError),
-    });
-    await supabase.auth.signOut({ scope: "local" });
-    return backToLogin("unavailable");
-  }
-  if (!workspaceId && !ownerConsoleOnly && userId) {
+  let result: OAuthSignInResult | null = null;
+  if (userId && !ownerConsoleOnly) {
     // Workspaces are provisioned once the email is verified (here, at the
     // first successful password sign-in, or at /auth/confirm), never at
-    // signup. This also accepts a pending invitation for the account.
+    // signup. An invitation kept since the signup is offered, not accepted.
     try {
-      workspaceId = await completeOAuthSignIn({
+      result = await completeOAuthSignInResult({
         email,
         userId,
-        inviteRaw: invite || pendingInviteFromUser(data.user),
-        repository,
+        inviteRaw: invite,
+        pendingInvite: pendingInviteFromUser(data.user),
+        repository: getRepository(),
       });
     } catch (provisionError) {
-      // completeOAuthSignIn has no business-rule throws: an invalid or used
-      // invite falls through to a fresh workspace, and a lost race to accept
-      // one or to bind a member returns without throwing. A throw is the
-      // database failing, so ask the person to try again.
+      // The database failing is not a wrong password. Sign the new session
+      // out, since nothing could check where it should land.
       logger.error("Workspace provisioning at sign-in failed", {
         error: provisionError instanceof Error ? provisionError.message : String(provisionError),
       });
@@ -107,12 +91,15 @@ export async function POST(request: Request) {
       return backToLogin("unavailable");
     }
   }
-  if (!workspaceId && !ownerConsoleOnly) {
+  if (!result && !ownerConsoleOnly) {
     // Never leave a session behind for an account with nowhere to land.
     await supabase.auth.signOut({ scope: "local" });
     return backToLogin("invalid");
   }
 
   await loginLimiter.reset(limitKey);
+  if (result?.status === "invite-waiting") {
+    return NextResponse.redirect(authPageUrl(WORKSPACES_PATH, { invite: result.inviteRaw, next: nextPath }, env.appUrl), 303);
+  }
   return NextResponse.redirect(new URL(nextPath, destinationOrigin), 303);
 }

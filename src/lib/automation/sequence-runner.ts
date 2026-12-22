@@ -7,6 +7,8 @@ import { deliveryKeys, executeOutboundDelivery } from "./outbound-delivery";
 import { checkSendRateLimit } from "./send-rate-limiter";
 import { spreadWait } from "./send-deferral";
 import { lastInboundDmAt } from "./last-inbound-dm";
+import { contactAutomationsPaused } from "./manual-reply";
+import { personalize } from "./personalize";
 
 export type SequenceRunnerClient = {
   sendDirectMessage: (
@@ -27,9 +29,10 @@ export type SequenceRunnerOptions = {
 export const SEQUENCE_BATCH_SIZE = 25;
 const SEQUENCE_RETRY_BACKOFF_MS = 2 * 60 * 1_000;
 /**
- * How long a step waits when only the customer can clear the way: an expired
- * connection, the plan's monthly limit, a connection that cannot be read. Long
- * enough that one customer's waiting steps never crowd out everyone else's.
+ * How long a step waits when only the customer can clear the way: a teammate
+ * who has the chat, an expired connection, the plan's limits, a connection
+ * that cannot be read. Long enough that one customer's waiting steps never
+ * crowd out everyone else's.
  */
 const SEQUENCE_HOLD_MS = 15 * 60 * 1_000;
 
@@ -174,6 +177,14 @@ async function deliverDueStep(send: DueSequenceSend, context: {
     return;
   }
 
+  // A teammate has this chat: the step waits until it is Linkar's again, or
+  // until the window above closes.
+  if (contactAutomationsPaused(contact, Date.now())
+    || await repository.hasPausedParticipant(enrollment.workspaceId, contact.instagramAccountId, contact.igScopedUserId)) {
+    await holdFor(SEQUENCE_HOLD_MS);
+    return;
+  }
+
   const sent = await sentStepIds(repository, send);
   const [step, nextStep] = sequence.steps.filter((candidate) => !sent.has(candidate.id));
   if (!step) {
@@ -182,9 +193,10 @@ async function deliverDueStep(send: DueSequenceSend, context: {
     return;
   }
 
-  // An expired or disconnected account: the step waits for the reconnect.
+  // An expired or disconnected account: the step waits for the reconnect. One
+  // the plan has no room for waits the same way.
   const mapping = await repository.findWorkspaceByInstagramAccount(contact.instagramAccountId);
-  if (!mapping || mapping.workspaceId !== enrollment.workspaceId) {
+  if (!mapping || mapping.workspaceId !== enrollment.workspaceId || mapping.connection.planLimitedAt) {
     await holdFor(SEQUENCE_HOLD_MS);
     return;
   }
@@ -208,7 +220,7 @@ async function deliverDueStep(send: DueSequenceSend, context: {
     instagramAccountId: contact.instagramAccountId,
     recipientId: contact.igScopedUserId,
     kind: "SEQUENCE_STEP",
-    payload: { type: "text", text: step.text },
+    payload: { type: "text", text: personalize(step.text, { username: contact.instagramUsername ?? "there" }) },
     claimLeaseMs: context.claimLeaseMs ?? 30_000,
     repository,
   }, async (payload) => {

@@ -1,4 +1,5 @@
 import { getSeoPages, seoTopics, type SeoCollection, type SeoTopic } from "@/src/content/seo";
+import { facebookPagesWaiting } from "../../../facebook-availability";
 import { Icon, type IconName } from "../../mock-ui";
 import shell from "../../seo-section.module.css";
 import { topicVisuals } from "../../seo-theme";
@@ -47,6 +48,7 @@ export function SeoHubGroups({ collection }: { collection: SeoCollection }) {
                     {countLabel(collection, group.length)}
                   </p>
                   <h2 id={`${topic}-title`} className={styles.title}>{seoTopics[topic]}</h2>
+                  {topic === "facebook" && facebookPagesWaiting ? <p className={styles.waiting}>{facebookPagesWaiting}</p> : null}
                 </div>
                 <p className={styles.flow}>
                   <span className={styles.flowStep}><Icon name={triggerIcons[topic]} size={16} />{visual.trigger}</span>

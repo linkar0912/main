@@ -1,6 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { describe, expect, it, vi } from "vitest";
-import { createPrismaRepository, prisma, TRANSACTION_DEFAULTS } from "./prisma";
+import { createPrismaRepository, prisma } from "./prisma";
 import { FacebookPageOwnershipError, InstagramAccountOwnershipError } from "./repository";
 
 // Mock-client tests for the Prisma repository functions hardened against
@@ -328,8 +328,8 @@ describe("upsertFacebookPage", () => {
       findFirst: vi.fn().mockResolvedValue(null),
       ...model,
     };
-    const client = { facebookPageConnection } as Record<string, unknown>;
-    client.$transaction = vi.fn(async (callback: (tx: unknown) => unknown) => callback(client));
+    const client = { facebookPageConnection, disconnectedMetaAccount: { deleteMany: vi.fn() } } as Record<string, unknown>;
+    client.$transaction = vi.fn((operations: Promise<unknown>[]) => Promise.all(operations));
     return { client: client as unknown as typeof prisma, model: facebookPageConnection };
   }
 
@@ -404,8 +404,8 @@ describe("upsertConnection", () => {
       findFirst: vi.fn().mockResolvedValue(null),
       ...model,
     };
-    const client = { instagramConnection } as Record<string, unknown>;
-    client.$transaction = vi.fn(async (callback: (tx: unknown) => unknown) => callback(client));
+    const client = { instagramConnection, disconnectedMetaAccount: { deleteMany: vi.fn() } } as Record<string, unknown>;
+    client.$transaction = vi.fn((operations: Promise<unknown>[]) => Promise.all(operations));
     return { client: client as unknown as typeof prisma, model: instagramConnection };
   }
 
@@ -469,11 +469,13 @@ describe("acceptInvitation", () => {
 
   function invitationClient(claimed: number) {
     const transaction = {
+      $queryRaw: vi.fn().mockResolvedValue([{ status: "ACTIVE" }]),
       workspaceInvitation: {
+        findUnique: vi.fn().mockResolvedValue(invitation),
         updateMany: vi.fn().mockResolvedValue({ count: claimed }),
         findUniqueOrThrow: vi.fn().mockResolvedValue(invitation),
       },
-      workspaceMember: { createMany: vi.fn().mockResolvedValue({ count: 1 }), create: vi.fn() },
+      workspaceMember: { findFirst: vi.fn().mockResolvedValue(null), createMany: vi.fn().mockResolvedValue({ count: 1 }), create: vi.fn() },
     };
     const outside = {
       workspaceInvitation: { updateMany: vi.fn(), findUniqueOrThrow: vi.fn() },
@@ -489,7 +491,7 @@ describe("acceptInvitation", () => {
 
     const record = await createPrismaRepository(client).acceptInvitation("invitation_1", "2026-10-10T10:00:00.000Z", "user_2");
 
-    expect($transaction).toHaveBeenCalledWith(expect.any(Function), TRANSACTION_DEFAULTS);
+    expect($transaction).toHaveBeenCalledTimes(1);
     expect(transaction.workspaceInvitation.updateMany).toHaveBeenCalledWith({
       where: { id: "invitation_1", acceptedAt: null, revokedAt: null, expiresAt: { gt: new Date("2026-10-10T10:00:00.000Z") } },
       data: { acceptedAt: new Date("2026-10-10T10:00:00.000Z") },

@@ -4,7 +4,7 @@ import { listDataDeletionRequests } from "@/src/lib/admin/compliance/repository"
 
 async function Data() {
   const requests = await listDataDeletionRequests();
-  return <DataDeletionRequests requests={requests} />;
+  return <DataDeletionRequests requests={requests} now={new Date().getTime()} />;
 }
 
 export default function DataDeletionRequestsPage() {

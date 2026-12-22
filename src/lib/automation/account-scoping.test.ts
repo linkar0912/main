@@ -82,13 +82,16 @@ describe("automation account scoping", () => {
     const repository = await seedTwoAccounts();
     const options = { client: createRunnerClient(), tokenEncryptionKey: TOKEN_KEY };
 
-    // Event on ig_1: both the pinned and the unpinned automation fire.
+    // Event on ig_1: both could answer, and one message gets one answer.
     const onPinned = await processNormalizedEvent(messageEvent("ig_1", "m1"), repository, options);
-    expect(onPinned).toMatchObject({ matched: 2, sent: 2 });
+    expect(onPinned).toMatchObject({ matched: 1, sent: 1, skipped: 1 });
+    expect(await repository.listAutomationExecutions("workspace_a", "automation_pinned", 10)).toMatchObject([{ status: "SENT" }]);
+    expect(await repository.listAutomationExecutions("workspace_a", "automation_any", 10)).toMatchObject([{ status: "SKIPPED" }]);
 
-    // Event on ig_2: only the unpinned automation fires.
+    // Event on ig_2: only the unpinned automation can answer.
     const onSibling = await processNormalizedEvent(messageEvent("ig_2", "m2"), repository, options);
-    expect(onSibling).toMatchObject({ matched: 1, sent: 1 });
+    expect(onSibling).toMatchObject({ matched: 1, sent: 1, skipped: 0 });
+    expect(await repository.listAutomationExecutions("workspace_a", "automation_pinned", 10)).toHaveLength(1);
   });
 
   it("persists a pin on create and can pin or unpin through updates", async () => {
@@ -125,7 +128,7 @@ describe("automation account scoping", () => {
     await repository.upsertConnection({ workspaceId: "workspace_a", igUserId: "ig_target", username: "target", accessTokenEncrypted: "t", status: "CONNECTED" });
     await repository.upsertConnection({ workspaceId: "workspace_a", igUserId: "ig_sibling", username: "sibling", accessTokenEncrypted: "s", status: "CONNECTED" });
 
-    await repository.beginInstagramDataDeletion("ig_target", "linkar_delete_pin", "hash_pin");
+    await repository.deleteMetaAccountData("INSTAGRAM", "ig_target", "ig_target");
 
     const remaining = await repository.listAutomations("workspace_a");
     expect(remaining.map((automation) => automation.id)).toEqual([unpinned.id]);

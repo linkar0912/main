@@ -17,6 +17,8 @@ const mocks = vi.hoisted(() => ({
   loadInventory: vi.fn(),
   getUserById: vi.fn(),
   deleteUser: vi.fn(),
+  cancelBilling: vi.fn(),
+  disconnectProviders: vi.fn(),
 }));
 
 vi.mock("@/src/lib/env", () => ({ getServerEnv: () => ({ platformOwnerUserIds: ["protected_admin"] }) }));
@@ -33,6 +35,8 @@ vi.mock("@/src/lib/supabase/admin", () => ({ createSupabaseAdminClient: () => ({
   getUserById: mocks.getUserById,
   deleteUser: mocks.deleteUser,
 } } }) }));
+vi.mock("./cancel-billing", () => ({ CANCEL_BILLING_FAILURES: ["billing_provider_unavailable"], cancelBillingBeforeDeletion: mocks.cancelBilling }));
+vi.mock("./disconnect-providers", () => ({ disconnectProvidersAtMeta: mocks.disconnectProviders }));
 vi.mock("./synthetic-inventory", () => ({ loadSyntheticAccountInventory: mocks.loadInventory }));
 vi.mock("./impact", () => ({ previewDeletion: vi.fn() }));
 
@@ -82,6 +86,26 @@ describe("synthetic deletion processor", () => {
     mocks.loadInventory.mockResolvedValue({ digest: "a".repeat(64), unsafeOwnedWorkspaceCount: 0 });
     mocks.getUserById.mockResolvedValue({ data: { user: { id: "user_1", email: "owner-1@example.com" } }, error: null });
     mocks.deleteUser.mockResolvedValue({ error: null });
+    mocks.cancelBilling.mockResolvedValue(undefined);
+    mocks.disconnectProviders.mockResolvedValue(undefined);
+  });
+
+  it("stops the payments first, and deletes nothing when Razorpay does not confirm", async () => {
+    mocks.cancelBilling.mockRejectedValueOnce(new Error("billing_provider_unavailable"));
+    await expect(processAdminDeletion("del_batch")).rejects.toThrow("billing_provider_unavailable");
+    expect(mocks.cancelBilling).toHaveBeenCalledExactlyOnceWith("del_batch", impact, ["workspace_1"]);
+    expect(mocks.jobUpdateMany).not.toHaveBeenCalled();
+    expect(mocks.workspaceDeleteMany).not.toHaveBeenCalled();
+    expect(mocks.jobUpdate).toHaveBeenLastCalledWith(expect.objectContaining({ data: expect.objectContaining({ state: "FAILED", terminalErrorCode: "BILLING_PROVIDER_UNAVAILABLE" }) }));
+  });
+
+  it("asks Meta to stop the accounts' events after the point of no return and before the rows go", async () => {
+    await processAdminDeletion("del_batch");
+
+    expect(mocks.disconnectProviders).toHaveBeenCalledExactlyOnceWith(["workspace_1"]);
+    const [asked] = mocks.disconnectProviders.mock.invocationCallOrder;
+    expect(mocks.jobUpdateMany.mock.invocationCallOrder[0]).toBeLessThan(asked);
+    expect(asked).toBeLessThan(mocks.workspaceDeleteMany.mock.invocationCallOrder[0]);
   });
 
   it("clears queued work once, revalidates twice, and removes workspaces before Auth users", async () => {

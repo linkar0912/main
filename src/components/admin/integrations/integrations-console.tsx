@@ -53,6 +53,19 @@ function integrationUrl(item: AdminIntegrationItem): string {
   return `/api/admin/integrations/${item.provider}/${item.id}`;
 }
 
+type ActionResult = { pausedAutomations?: number; metaConfirmed?: boolean; repairedFields?: string[] };
+
+/** What the command did, in the words the owner needs. */
+function doneMessage(action: string, item: AdminIntegrationItem, result: ActionResult | undefined): string {
+  if (action !== "disconnect" || !result) return `Done: ${label(action)}.`;
+  const paused = result.pausedAutomations ?? 0;
+  return [
+    `Disconnected ${item.accountName}.`,
+    paused === 0 ? "No automation was live on it." : `${paused} ${paused === 1 ? "automation is" : "automations are"} off until the workspace connects this account again.`,
+    ...(result.metaConfirmed === false ? [`${providerNames[item.provider]} did not confirm it, because it no longer accepts this account's access. Linkar ignores anything it still sends.`] : []),
+  ].join(" ");
+}
+
 function ActionDialog({ item, action, onClose, onDone }: { item: AdminIntegrationItem; action: string; onClose: () => void; onDone: (message: string) => void }) {
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
@@ -76,10 +89,13 @@ function ActionDialog({ item, action, onClose, onDone }: { item: AdminIntegratio
         return;
       }
       const body = challenge ? { action, version: item.version, challengeToken: challenge.token, confirmation } : { action, version: item.version };
-      await adminCommand(integrationUrl(item), { method: "PATCH", body, reason, fallback: "integration_operation_failed" });
-      onDone(`Done: ${label(action)}.`);
+      const result = await adminCommand<ActionResult>(integrationUrl(item), { method: "PATCH", body, reason, fallback: "integration_operation_failed" });
+      onDone(doneMessage(action, item, result));
     } catch (cause) {
       setError(adminErrorMessage(cause));
+      // A confirmation works once, so the next try starts with a new one.
+      setChallenge(null);
+      setConfirmation("");
     } finally {
       setBusy(false);
     }
@@ -101,7 +117,7 @@ function ActionDialog({ item, action, onClose, onDone }: { item: AdminIntegratio
       )}
     >
       <p className="admin-dialog-intro">{actionIntros[action] ?? "This changes the account right away."}</p>
-      {disconnecting ? <p className="admin-callout is-danger"><ShieldAlert size={16} aria-hidden /><span>Disconnecting stops every automation on this account until the workspace connects it again.</span></p> : null}
+      {disconnecting ? <p className="admin-callout is-danger"><ShieldAlert size={16} aria-hidden /><span>This account&apos;s live automations go off. They come back on by themselves when the workspace connects the same account again.</span></p> : null}
       {error ? <div className="form-error admin-message" role="alert">{error}</div> : null}
       <ReasonField value={reason} onChange={setReason} />
       {challenge ? (

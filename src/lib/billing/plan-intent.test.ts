@@ -148,6 +148,13 @@ describe("planIntentCheckoutAction", () => {
     expect(planIntentCheckoutAction({ ...free, entitlementPlanKey: "growth" }, intent)).toBe("show");
     expect(planIntentCheckoutAction({ ...free, subscription: { status: "ACTIVE" } }, intent)).toBe("show");
     expect(planIntentCheckoutAction({ ...free, subscription: { status: "CREATED" } }, intent)).toBe("show");
+    expect(planIntentCheckoutAction({ ...free, paymentProcessing: true }, intent)).toBe("show");
+  });
+
+  it("opens the checkout for a customer whose old subscription is over", () => {
+    for (const status of ["CANCELLED", "COMPLETED", "EXPIRED"]) {
+      expect(planIntentCheckoutAction({ ...free, subscription: { status } }, intent)).toBe("checkout");
+    }
   });
 
   it("never opens checkout for someone who cannot pay, or before checkout is set up", () => {

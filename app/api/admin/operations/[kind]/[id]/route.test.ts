@@ -4,6 +4,7 @@ vi.mock("server-only", () => ({}));
 vi.mock("@/src/lib/admin/request-guard", () => ({ requireAdminRead: mocks.read, requireAdminWrite: mocks.write }));
 vi.mock("@/src/lib/admin/operations/repository", () => ({ getAdminOperationsRepository: () => ({ get: mocks.get }) }));
 vi.mock("@/src/lib/admin/operations/service", async () => { const { z } = await import("zod"); return { AdminOperationCommandSchema: z.object({ action: z.string(), version: z.number(), input: z.record(z.string(), z.unknown()).default({}) }).strict(), executeAdminOperation: mocks.execute }; });
+vi.mock("@/src/lib/admin/operations/audit-snapshot", () => ({ operationAuditSnapshot: async () => ({ workspaceId: "w1", record: { status: "ACTIVE" } }) }));
 vi.mock("@/src/lib/admin/audit", () => ({ appendAdminAuditEvent: mocks.audit }));
 const { PATCH } = await import("./route");
 const guard = { owner: { userId: "owner", email: "owner@linkar.in", sessionId: "s", aal: "aal2" }, action: "operation.contact.retry", targetType: "contact", targetId: "c1", reason: "Recovery", idempotencyKey: "admin-operation-1", requestId: "r", origin: "https://app.linkar.in", ipHash: "h", userAgent: "test" };

@@ -34,8 +34,25 @@ describe("processDeauthorization", () => {
       repository,
     );
 
-    expect(result).toEqual({ ok: true, instagramUserId: "ig_123" });
+    expect(result).toEqual({ ok: true, instagramUserId: "ig_123", matchedAccounts: 1 });
     expect(await repository.listConnections("workspace_1")).toEqual([]);
+  });
+
+  it("finds the account by Meta's app-scoped id as well, and says when nothing matched", async () => {
+    const repository = createMemoryRepository();
+    await repository.upsertConnection({
+      workspaceId: "workspace_1", igUserId: "ig_123", appScopedUserId: "app_scoped_9", username: "linkar_test",
+      accessTokenEncrypted: "sealed-token", status: "CONNECTED",
+    });
+    const deauthorize = (userId: string) =>
+      processDeauthorization(signedRequest(userId, "instagram-app-secret"), "instagram-app-secret", repository);
+
+    expect(await deauthorize("someone_else")).toMatchObject({ ok: true, matchedAccounts: 0 });
+    expect(await repository.listConnections("workspace_1")).toHaveLength(1);
+    expect(await deauthorize("app_scoped_9")).toMatchObject({ ok: true, matchedAccounts: 1 });
+    expect(await repository.listConnections("workspace_1")).toEqual([]);
+    // Meta may repeat itself once the account is gone; that is not a miss.
+    expect(await deauthorize("app_scoped_9")).toMatchObject({ ok: true, matchedAccounts: 1 });
   });
 
   it("rejects an invalid signature without disconnecting the account", async () => {
@@ -108,7 +125,7 @@ describe("processDeauthorization", () => {
       repository,
     );
 
-    expect(result).toEqual({ ok: true, instagramUserId: "ig_123" });
+    expect(result).toEqual({ ok: true, instagramUserId: "ig_123", matchedAccounts: 1 });
     expect(await repository.listConnections("workspace_1")).toEqual([]);
 
     const expired = await repository.getParticipant("workspace_1", "ig_123", participant.id);

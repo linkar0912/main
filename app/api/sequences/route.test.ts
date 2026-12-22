@@ -74,6 +74,6 @@ describe("/api/sequences session validation", () => {
     }));
 
     expect(response.status).toBe(403);
-    await expect(response.json()).resolves.toEqual({ error: "entitlement_required", capability: "sequences" });
+    await expect(response.json()).resolves.toEqual({ error: "entitlement_required", capability: "sequences", plan: { key: "creator", name: "Creator" } });
   });
 });

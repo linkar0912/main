@@ -140,9 +140,10 @@ describe("MarketingPage", () => {
 
     const channels = screen.getByRole("region", { name: "Instagram and Facebook automation" });
     expect(within(channels).getByRole("heading", { name: "Instagram" })).toBeTruthy();
-    expect(within(channels).getByText(/private replies, direct messages, and follow-gated/i)).toBeTruthy();
+    expect(within(channels).getByText(/answer comments, messages, and story replies privately/i)).toBeTruthy();
     expect(within(channels).getByRole("heading", { name: "Facebook Pages" })).toBeTruthy();
-    expect(within(channels).getByText(/public replies to top-level Page comments/i)).toBeTruthy();
+    expect(within(channels).getByText("Waiting for Meta’s approval")).toBeTruthy();
+    expect(within(channels).getByText(/a new Page cannot be connected/i)).toBeTruthy();
   });
 
   it("shows no named testimonials", () => {

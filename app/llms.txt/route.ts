@@ -1,3 +1,4 @@
+import { facebookPagesWaiting } from "@/src/components/marketing/facebook-availability";
 import { faqItems } from "@/src/components/marketing/marketing-content";
 import { getSeoPages, SEO_CONTENT_UPDATED, seoCollections, seoPagePath, type SeoCollection, type SeoPage } from "@/src/content/seo";
 import { BILLING_PLANS, FREE_BILLING_PLAN } from "@/src/lib/billing/catalog";
@@ -29,7 +30,8 @@ const GUIDE_KINDS: Record<SeoCollection, string> = {
  */
 function guideLine(origin: string, page: SeoPage): string {
   const steps = page.steps.map(([title]) => title).join("; ");
-  return `- [${page.label}](${origin}${seoPagePath(page)}): ${GUIDE_KINDS[page.collection]} with setup steps (${steps}), an example conversation and the question "${page.faq[0]}"`;
+  const waiting = page.topic === "facebook" && facebookPagesWaiting ? `. ${facebookPagesWaiting}` : "";
+  return `- [${page.label}](${origin}${seoPagePath(page)}): ${GUIDE_KINDS[page.collection]} with setup steps (${steps}), an example conversation and the question "${page.faq[0]}"${waiting}`;
 }
 
 /**
@@ -49,7 +51,7 @@ function facts(origin: string): string[] {
     "At the monthly limit, automations stop sending and report the limit. Nothing is charged beyond the plan, and moving up a plan resumes sending.",
     "Usage resets on the 1st of each calendar month, in UTC.",
     `Cancel any time. The plan stays active until the end of the period already paid for, then the workspace moves to ${FREE_BILLING_PLAN.name}. There is no exit fee.`,
-    "Works with Instagram professional accounts (Business or Creator) and Facebook Pages, through Meta's official APIs. Personal Instagram accounts are not supported.",
+    `Works with Instagram professional accounts (Business or Creator)${facebookPagesWaiting ? "" : " and Facebook Pages"}, through Meta's official APIs. Personal Instagram accounts are not supported.${facebookPagesWaiting ? ` ${facebookPagesWaiting}` : ""}`,
     `${PRODUCT_NAME} is not affiliated with, endorsed by, or sponsored by Meta Platforms, Inc.`,
     `Support: ${LEGAL_ENTITY.supportEmail}, or see the [contact page](${origin}/contact).`,
     `Last updated: ${lastUpdated}`,
@@ -80,7 +82,7 @@ export function GET() {
 
   const body = `# ${PRODUCT_NAME}
 
-> ${PRODUCT_NAME} (${MARKETING_HOST}) is Instagram automation software for creators and brands in India. It auto-replies to comments, DMs and Story mentions through Meta's official Instagram API: it can send an auto DM to anyone who comments a chosen keyword, share links, ask questions and hand conversations to your team. It can also post public replies to Facebook Page comments.
+> ${PRODUCT_NAME} (${MARKETING_HOST}) is Instagram automation software for creators and brands in India. It auto-replies to comments, DMs and Story mentions through Meta's official Instagram API: it can send an auto DM to anyone who comments a chosen keyword, share links, ask questions and hand conversations to your team. ${facebookPagesWaiting ?? "It can also post public replies to Facebook Page comments."}
 
 ${PRODUCT_NAME} is spelled L-I-N-K-A-R. It is a separate product from DM Linkr, Linkr and LinkDM.
 
@@ -92,7 +94,7 @@ ${facts(origin).join("\n")}
 
 - [Home](${origin}/): what ${PRODUCT_NAME} does and how it works
 - [Pricing](${origin}/pricing): plans in Indian rupees, what counts as a delivery, and checkout
-- [${seoCollections.features.label}](${origin}/features): Instagram workflows and Facebook Page public comment replies
+- [${seoCollections.features.label}](${origin}/features): Instagram workflows, and public comment replies on Facebook Pages${facebookPagesWaiting ? " (waiting for Meta's approval)" : ""}
 - [${seoCollections.solutions.label}](${origin}/solutions): practical workflows for creators and businesses
 - [${seoCollections.templates.label}](${origin}/templates): sample messages, setup steps, and downloadable campaign plans
 - [Support](${origin}/support): help with connecting accounts and testing automations

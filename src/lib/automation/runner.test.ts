@@ -156,7 +156,7 @@ describe("automation runner", () => {
     expect(await repository.listRecentWebhookEvents("workspace_suspended", 10)).toEqual([]);
   });
 
-  it("uses one targeted automation read and batches non-matching outcomes", async () => {
+  it("uses one targeted automation read and stores nothing for automations that did not match", async () => {
     const key = randomBytes(32).toString("hex");
     const repository = createMemoryRepository([
       {
@@ -198,23 +198,18 @@ describe("automation runner", () => {
     await expect(processNormalizedEvent(event, repository, {
       client: createRunnerClient(),
       tokenEncryptionKey: key,
-    })).resolves.toEqual({ matched: 1, sent: 1, skipped: 1, failed: 0 });
+    })).resolves.toEqual({ matched: 1, sent: 1, skipped: 0, failed: 0 });
 
     expect(targetedRead).toHaveBeenCalledOnce();
     expect(targetedRead).toHaveBeenCalledWith("workspace_a", "ig_1");
     expect(broadRead).not.toHaveBeenCalled();
     expect(preflightDedupe).not.toHaveBeenCalled();
-    expect(batchWrite).toHaveBeenCalledOnce();
-    expect(batchWrite).toHaveBeenCalledWith([
-      expect.objectContaining({
-        automationId: "automation_skip",
-        dedupeKey: "automation_skip:comment_1",
-        status: "SKIPPED",
-      }),
-    ]);
+    // "Did not match" is true of nearly every event, so it is not written down.
+    expect(batchWrite).not.toHaveBeenCalled();
+    expect(await repository.listAutomationExecutions("workspace_a", "automation_skip", 10)).toEqual([]);
   });
 
-  it("does not wait for webhook activity persistence before provider delivery", async () => {
+  it("has stored the comment by the time it replies", async () => {
     const key = randomBytes(32).toString("hex");
     const repository = createMemoryRepository([{
       id: "automation_fast_path",
@@ -239,7 +234,7 @@ describe("automation runner", () => {
       persistenceSettled = true;
     });
     const sendPrivateReply = vi.fn().mockImplementation(async () => {
-      expect(persistenceSettled).toBe(false);
+      expect(persistenceSettled).toBe(true);
       return { message_id: "message_fast" };
     });
 
@@ -405,7 +400,7 @@ describe("automation runner", () => {
       .toEqual(["first", "second", "second"]);
   });
 
-  it("caps concurrent classic events by outbound message count", async () => {
+  it("caps concurrent classic events by person, each with the whole reply", async () => {
     const key = randomBytes(32).toString("hex");
     const limitedFlow: FlowDefinition = {
       version: 1,
@@ -415,7 +410,7 @@ describe("automation runner", () => {
         { type: "send_text", text: "first" },
         { type: "send_text", text: "second" },
       ],
-      dailySendLimit: 3,
+      dailySendLimit: 2,
     };
     const repository = createMemoryRepository([{
       id: "automation_limited",
@@ -445,12 +440,12 @@ describe("automation runner", () => {
       timestamp: RECENT_COMMENT_AT,
     });
 
-    await Promise.all([
-      processNormalizedEvent(message("a"), repository, { client, tokenEncryptionKey: key }),
-      processNormalizedEvent(message("b"), repository, { client, tokenEncryptionKey: key }),
-    ]);
+    await Promise.all(["a", "b", "c"].map((id) =>
+      processNormalizedEvent(message(id), repository, { client, tokenEncryptionKey: key })));
 
-    expect(sendDirectMessage).toHaveBeenCalledTimes(3);
+    const perPerson = new Map<string, number>();
+    for (const [, recipientId] of sendDirectMessage.mock.calls) perPerson.set(recipientId, (perPerson.get(recipientId) ?? 0) + 1);
+    expect([...perPerson.values()]).toEqual([2, 2]);
   });
 
   it("records a retryable delivery failure only on the final queue attempt", async () => {
@@ -1192,7 +1187,7 @@ describe("automation runner read-ahead", () => {
     expect(client.sendPrivateReply).toHaveBeenCalledTimes(1);
   });
 
-  it("fails the job when the contact touch that ran alongside the reply fails, and the retry does not reply twice", async () => {
+  it("fails the job before anything is sent when the person could not be stored, and the retry replies once", async () => {
     const key = randomBytes(32).toString("hex");
     const repository = createMemoryRepository([{
       ...automationIn("workspace_a", "automation_dm", "unused"),
@@ -1217,7 +1212,7 @@ describe("automation runner read-ahead", () => {
 
     await expect(processNormalizedEvent(message, repository, { client, tokenEncryptionKey: key }))
       .rejects.toThrow("database unavailable");
-    expect(client.sendDirectMessage).toHaveBeenCalledTimes(1);
+    expect(client.sendDirectMessage).not.toHaveBeenCalled();
 
     await processNormalizedEvent(message, repository, { client, tokenEncryptionKey: key });
     expect(client.sendDirectMessage).toHaveBeenCalledTimes(1);

@@ -33,7 +33,7 @@ describe("POST /api/links", () => {
     }));
 
     expect(response.status).toBe(403);
-    await expect(response.json()).resolves.toEqual({ error: "entitlement_required", capability: "tracked_links" });
+    await expect(response.json()).resolves.toEqual({ error: "entitlement_required", capability: "tracked_links", plan: { key: "creator", name: "Creator" } });
     expect(mocks.createTrackedLink).not.toHaveBeenCalled();
   });
 

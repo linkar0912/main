@@ -1,5 +1,6 @@
 import { isWithinMessagingWindow } from "./messaging-window";
 import { decodeInteractionPayloadShape, isCanonicalBase64Url } from "./automation/postback";
+import { clientKeyOf, replyProblem } from "./inbox-reply";
 import type { AutomationContactRecord, OutboundDeliveryRecord, WebhookEventRecord } from "./repository";
 
 const MESSAGE_EVENT_TYPES = new Set([
@@ -27,8 +28,10 @@ export type InboxMessage = {
   at: string;
   status: "received" | "sending" | "sent" | "failed" | "unknown";
   error?: string;
-  /** Photo, reel, voice note... sent by the contact; `url` may expire on Meta's CDN. */
+  /** Photo, reel, voice note...; `url` may expire on Meta's CDN. */
   attachment?: { type: string; label: string; url?: string };
+  /** The key of a reply typed in this inbox; Retry uses it again. */
+  clientKey?: string;
 };
 
 function identityKey(accountId: string, personId: string): string {
@@ -85,13 +88,15 @@ function eventText(event: WebhookEventRecord): string {
     : describeInboundWithoutText(event.eventType, event.payload.attachmentType);
 }
 
-function eventAttachment(event: WebhookEventRecord): InboxMessage["attachment"] {
-  const type = event.payload.attachmentType;
+function attachmentOf(payload: Record<string, unknown>): InboxMessage["attachment"] {
+  // An automation's picture has no link here: it is on the customer's own
+  // site, and the app's security policy only loads pictures from Meta.
+  const type = payload.imageUrl ? "image" : payload.attachmentType;
   if (typeof type !== "string" || !type) return undefined;
-  const url = event.payload.attachmentUrl;
+  const url = payload.attachmentUrl;
   return {
     type,
-    label: describeInboundWithoutText(event.eventType, type),
+    label: describeInboundWithoutText("", type),
     ...(typeof url === "string" && url.startsWith("https://") ? { url } : {}),
   };
 }
@@ -155,7 +160,7 @@ export function buildConversation(
   const key = identityKey(contact.instagramAccountId, contact.igScopedUserId);
   const inbound: InboxMessage[] = events.flatMap((event) => {
     if (inboundIdentity(event) !== key) return [];
-    const attachment = eventAttachment(event);
+    const attachment = attachmentOf(event.payload);
     return [{
       id: event.id, direction: "inbound", text: eventText(event), at: event.receivedAt, status: "received",
       ...(attachment ? { attachment } : {}),
@@ -165,15 +170,22 @@ export function buildConversation(
     if (delivery.workspaceId !== contact.workspaceId
       || delivery.instagramAccountId !== contact.instagramAccountId
       || delivery.recipientId !== contact.igScopedUserId) return [];
-    const text = deliveryText(delivery);
+    const attachment = attachmentOf(delivery.payload);
+    const text = deliveryText(delivery) ?? attachment?.label;
     if (!text) return [];
+    const clientKey = clientKeyOf(delivery);
+    const error = clientKey && (delivery.state === "FAILED" || delivery.state === "UNKNOWN")
+      ? replyProblem(delivery.state, delivery.lastError)
+      : delivery.lastError;
     return [{
       id: delivery.id,
       direction: "outbound",
       text,
       at: delivery.createdAt,
       status: deliveryStatus(delivery.state),
-      ...(delivery.lastError ? { error: delivery.lastError } : {}),
+      ...(error ? { error } : {}),
+      ...(attachment ? { attachment } : {}),
+      ...(clientKey ? { clientKey } : {}),
     }];
   });
   return [...inbound, ...outbound].sort((left, right) => left.at.localeCompare(right.at) || left.id.localeCompare(right.id));

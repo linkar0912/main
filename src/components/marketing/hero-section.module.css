@@ -569,11 +569,6 @@
     transform: translateY(0);
   }
 
-  .hero[data-motion="staged"] .primaryAction[data-motion-stage="action"][data-roll-primary="native"] :global([aria-hidden="true"]:first-child) {
-    animation: none;
-    transform: translateY(0);
-  }
-
   .hero[data-motion="staged"] .primaryAction[data-motion-stage="action"][data-roll-secondary="hover"] :global([aria-hidden="true"]:nth-child(2)) {
     animation: none;
     transform: translateY(0);

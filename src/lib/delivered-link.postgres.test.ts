@@ -65,7 +65,7 @@ describe.skipIf(!url)("links in delivered campaign DMs on Postgres", async () =>
 
   it("forgets the target when the account's data is deleted at the owner's request", async () => {
     const { participant, igUserId } = await deliver();
-    await repository.beginInstagramDataDeletion(igUserId, randomUUID(), randomUUID());
+    await repository.deleteMetaAccountData("INSTAGRAM", igUserId, igUserId);
     expect(await findDeliveredLink(repository, participant.id)).toBeNull();
   });
 });

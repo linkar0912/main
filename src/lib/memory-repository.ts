@@ -18,7 +18,6 @@ import type {
   RecordExecutionInput,
   RecordExecutionResult,
   UpdateAutomationInput,
-  DataDeletionRequestRecord,
   ParticipantPatch,
   ParticipantState,
   MemberRole,
@@ -27,6 +26,7 @@ import type {
   CreateInvitationInput,
   AutomationContactRecord,
   MessagingOptOutRecord,
+  AssignmentNoticeRecord,
   CapturedContactSummary,
   LeadStatus,
   TouchContactResult,
@@ -51,23 +51,32 @@ import type {
   MemberOnboardingPatch,
   EnsureOutboundDeliveryInput,
   OutboundDeliveryRecord,
-  WorkspaceStatus,
   HelpSearchRecord,
   HelpFeedbackRecord,
   InboxContactQuery,
   InboxContactRow,
 } from "./repository";
-import { broadcastSegmentCutoff, InstagramAccountOwnershipError, FacebookPageOwnershipError, AUTOMATIC_CONTACT_TAGS, LEAD_STATUS_SCORE_DELTA, resolveSnapshotProvider } from "./repository";
-import { EXECUTION_CLAIM_LEASE_MS, isAbandonedExecutionClaim, isStaleExecutionClaim } from "./repository";
+import { assertRoom, EntitlementError } from "./entitlements/error";
+import { broadcastSegmentCutoff, InstagramAccountOwnershipError, FacebookPageOwnershipError, resolveSnapshotProvider } from "./repository";
+import { CAPTURED_STATES, EXECUTION_CLAIM_LEASE_MS, isAbandonedExecutionClaim, isStaleExecutionClaim } from "./repository";
 import { createMemoryBroadcastStartStore } from "./broadcast-store";
 import { createMemoryReplyExportStore } from "./reply-export";
+import { LEAD_FORM_CLOSINGS } from "./automation/lead-form-keys";
+import { cutText } from "./automation/cut-text";
 import { computeFunnelSummary } from "./automation/activity-summary";
 import { isRetryComing, REPLY_KINDS, skipReason, type ReplyOutcome } from "./reply-counts";
-import { contactMatchesSearch } from "./repository";
+import { contactMatchesSearch, inboxSearchTerms } from "./repository";
+import { applyContactPatch, baseStillHolds } from "./contact-changes";
+import { answeredQuestion, answerShapes, rememberAnswer } from "./contact-answers";
 import type { EmailCaptureField } from "./automation/types";
 import { MESSAGING_WINDOW_MS } from "./messaging-window";
 import { normalizeHelpQuery } from "./help-search";
 import { decodeInboxCursor, encodeInboxCursor } from "./inbox-cursor";
+import { SeatLimitError } from "./auth/membership";
+import { memoryMembershipStore, type MemoryWorkspace } from "./auth/membership-memory";
+import { createMemoryMetaAccountStore, metaAccountKey } from "./meta/account-store-memory";
+import type { MetaChannel } from "./meta/channel-link";
+import { unsentPayload } from "./meta/unsent-messages";
 
 function now(): string {
   return new Date().toISOString();
@@ -133,11 +142,12 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
   // WorkspaceUsagePeriod.broadcastsCreated, keyed like outboundMonthlyUsage.
   const broadcastMonthlyUsage = new Map<string, number>();
   const automationDailySendCounters = new Map<string, number>();
-  const deletionRequests = new Map<string, DataDeletionRequestRecord>();
   const participants = new Map<string, AutomationParticipantRecord>();
   const participantIdsBySource = new Map<string, string>();
   const contacts = new Map<string, AutomationContactRecord>();
   const messagingOptOuts = new Map<string, MessagingOptOutRecord>();
+  const disconnectedMetaAccounts = new Map<string, MetaChannel>();
+  const assignmentNotices = new Map<string, AssignmentNoticeRecord & { workspaceId: string; userId: string; seen: boolean }>();
   const contactIdsBySender = new Map<string, string>();
   const sequences = new Map<string, AutomationSequenceRecord>();
   const enrollments = new Map<string, SequenceEnrollmentRecord>();
@@ -152,20 +162,12 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
   const automationVersions = new Map<string, AutomationVersionRecord[]>();
   // Tracked short links: keyed by link id; clicks keyed by link id too.
   const trackedLinks = new Map<string, TrackedLinkRecord>();
-  const sessionInvalidBeforeByUserId = new Map<string, string>();
+  const userSessionCutoffs = new Map<string, { sessionInvalidBefore: string; signInInvalidBefore: string }>();
   const trackedLinkSlugs = new Map<string, string>(); // slug (globally unique) -> link id
   const trackedLinkClicks = new Map<string, TrackedLinkClickRecord[]>();
-  // email -> workspaceId, mirroring WorkspaceMember rows for login lookups.
-  const memberWorkspacesByEmail = new Map<string, string>();
   const membersByEmail = new Map<string, MemberRecord>();
   const invitationsById = new Map<string, InvitationRecord>();
-  const workspaceLifecycle = new Map<string, {
-    status: WorkspaceStatus;
-    suspendedAt?: string;
-    suspendedReason?: string;
-    suspendedByUserId?: string;
-    deletionScheduledAt?: string;
-  }>();
+  const workspaceLifecycle = new Map<string, MemoryWorkspace>();
   // Keyed by `${workspaceId}:${providerEventId}` so replays stay idempotent.
   const webhookEvents = new Map<string, WebhookEventRecord & { workspaceId: string }>();
   const helpSearches = new Map<string, HelpSearchRecord>();
@@ -177,7 +179,6 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
     const key = `${workspaceId}:${email.toLowerCase()}`;
     if (membersByEmail.has(key)) return { created: false };
     membersByEmail.set(key, { id: createId("member"), workspaceId, email: email.toLowerCase(), role, userId });
-    memberWorkspacesByEmail.set(email.toLowerCase(), workspaceId);
     return { created: true };
   }
 
@@ -193,6 +194,15 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       .map((delivery) => [delivery.participantId!, delivery.recipientId!]));
     return ({ recipientId, participantId, id }) => recipientId
       ?? (participantId ? participants.get(participantId)?.igScopedUserId ?? known.get(participantId) ?? participantId : id);
+  }
+
+  function openInvitations(workspaceId: string): InvitationRecord[] {
+    return [...invitationsById.values()].filter((invitation) => invitation.workspaceId === workspaceId
+      && !invitation.acceptedAt && !invitation.revokedAt && invitation.expiresAt > now());
+  }
+
+  function sessionCutoff(userId: string) {
+    return userSessionCutoffs.get(userId) ?? { sessionInvalidBefore: null, signInInvalidBefore: null };
   }
 
   function campaignParticipants(workspaceId: string, automationId?: string, sinceIso?: string, untilIso?: string): AutomationParticipantRecord[] {
@@ -261,11 +271,40 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
     return copy(next);
   }
 
+  /** How many of these a workspace has. */
+  function countIn(rows: Map<string, { workspaceId: string }>, workspaceId: string): number {
+    return [...rows.values()].filter((row) => row.workspaceId === workspaceId).length;
+  }
+
+  /** The rule of assertAutomationMayRun (entitlements/plan-room.ts) for this store. */
+  function assertMayRun(
+    workspaceId: string,
+    before: AutomationRecord | null,
+    after: Pick<AutomationRecord, "status" | "instagramAccountId" | "facebookPageId">,
+    limit: number | null,
+  ): void {
+    if (after.status !== "ACTIVE") return;
+    const wasOn = before?.status === "ACTIVE";
+    if (!wasOn && limit !== null) {
+      assertRoom("automations", [...automations.values()].filter((row) => row.workspaceId === workspaceId && row.status === "ACTIVE" && row.id !== before?.id).length, limit);
+    }
+    const account = after.facebookPageId ?? after.instagramAccountId;
+    if (!account || (wasOn && account === (before.facebookPageId ?? before.instagramAccountId))) return;
+    const accounts = (after.facebookPageId
+      ? [...facebookPages.values()].map((row) => ({ ...row, account: row.pageId }))
+      : [...connections.values()].map((row) => ({ ...row, account: row.igUserId }))).filter((row) => row.workspaceId === workspaceId);
+    const waiting = accounts.filter((row) => row.planLimitedAt);
+    if (waiting.some((row) => row.account === account)) {
+      throw new EntitlementError("account_over_limit", after.facebookPageId ? "facebook" : "instagram", accounts.length, accounts.length - waiting.length);
+    }
+  }
+
   return {
+    ...memoryMembershipStore({ members: membersByEmail, workspaces: workspaceLifecycle, connections }),
+
     async ensureWorkspace(workspaceId, ownerEmail, ownerUserId) {
       if (!ownerEmail) return;
       const email = ownerEmail.toLowerCase();
-      memberWorkspacesByEmail.set(email, workspaceId);
       workspaceLifecycle.set(workspaceId, workspaceLifecycle.get(workspaceId) ?? { status: "ACTIVE" });
       const key = `${workspaceId}:${email}`;
       if (!membersByEmail.has(key)) {
@@ -289,19 +328,19 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return copy([...membersByEmail.values()].filter((member) => member.userId === userId));
     },
 
-    async getSessionAccessSnapshot(userId) {
-      const member = [...membersByEmail.values()]
-        .filter((candidate) => candidate.userId === userId)
-        .sort((a, b) => a.workspaceId.localeCompare(b.workspaceId) || a.id.localeCompare(b.id))[0];
+    async getSessionAccessSnapshot(userId, preferredWorkspaceId) {
+      const members = [...membersByEmail.values()]
+        .filter((candidate) => candidate.userId === userId && workspaceLifecycle.has(candidate.workspaceId))
+        .sort((a, b) => a.workspaceId.localeCompare(b.workspaceId) || a.id.localeCompare(b.id));
+      const open = members.filter((candidate) => workspaceLifecycle.get(candidate.workspaceId)!.status === "ACTIVE");
+      const member = open.find((candidate) => candidate.workspaceId === preferredWorkspaceId) ?? open[0] ?? members[0];
       if (!member) return null;
-      const lifecycle = workspaceLifecycle.get(member.workspaceId);
-      if (!lifecycle) return null;
       return {
         workspaceId: member.workspaceId,
         email: member.email,
         userStatus: "ACTIVE",
-        workspaceStatus: lifecycle.status,
-        sessionInvalidBefore: sessionInvalidBeforeByUserId.get(userId) ?? null,
+        workspaceStatus: workspaceLifecycle.get(member.workspaceId)!.status,
+        ...sessionCutoff(userId),
       };
     },
 
@@ -312,7 +351,8 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
     async bindMemberUserId(workspaceId, email, userId) {
       const key = `${workspaceId}:${email.toLowerCase()}`;
       const member = membersByEmail.get(key);
-      if (!member) return false;
+      // As in Postgres: a seat another sign-in account holds stays theirs.
+      if (!member || (member.userId && member.userId !== userId)) return false;
       const collision = [...membersByEmail.values()].some(
         (candidate) => candidate.workspaceId === workspaceId && candidate.userId === userId && candidate.id !== member.id,
       );
@@ -324,6 +364,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
     async setWorkspaceLifecycle(workspaceId, change) {
       if (!workspaceLifecycle.has(workspaceId)) return false;
       workspaceLifecycle.set(workspaceId, {
+        name: workspaceLifecycle.get(workspaceId)?.name,
         status: change.status,
         ...(change.status === "SUSPENDED" ? {
           suspendedAt: change.at,
@@ -350,16 +391,17 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return {
         userStatus: "ACTIVE",
         workspaceStatus: lifecycle.status,
-        sessionInvalidBefore: sessionInvalidBeforeByUserId.get(userId) ?? null,
+        ...sessionCutoff(userId),
       };
     },
 
     async getPlatformUserControlState(userId) {
-      return { status: "ACTIVE", sessionInvalidBefore: sessionInvalidBeforeByUserId.get(userId) ?? null };
+      return { status: "ACTIVE", ...sessionCutoff(userId) };
     },
 
     async revokeUserSessions(userId, at) {
-      sessionInvalidBeforeByUserId.set(userId, new Date(at).toISOString());
+      const cutoff = new Date(at).toISOString();
+      userSessionCutoffs.set(userId, { sessionInvalidBefore: cutoff, signInInvalidBefore: cutoff });
     },
 
     async getMemberRole(workspaceId, email) {
@@ -384,17 +426,34 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       const member = membersByEmail.get(key);
       if (!member || member.role === "OWNER") return false;
       membersByEmail.delete(key);
+      memberOnboarding.delete(key);
+      for (const invitation of [...invitationsById.values()]) {
+        if (invitation.workspaceId === workspaceId && invitation.email === member.email && invitation.acceptedAt) invitationsById.delete(invitation.id);
+      }
+      for (const [id, contact] of contacts) {
+        if (member.userId && contact.workspaceId === workspaceId && contact.assigneeUserId === member.userId) contacts.set(id, { ...contact, assigneeUserId: undefined });
+      }
       return true;
     },
 
-    async createInvitation(input: CreateInvitationInput) {
-      const record: InvitationRecord = { id: createId("invitation"), createdAt: now(), ...input };
+    async createInvitation(input: CreateInvitationInput, memberLimit = null) {
+      const email = input.email.toLowerCase();
+      if (memberLimit !== null) {
+        const members = [...membersByEmail.values()].filter((member) => member.workspaceId === input.workspaceId).length;
+        const waiting = openInvitations(input.workspaceId).filter((invitation) => invitation.email !== email).length;
+        if (members + waiting >= memberLimit) throw new SeatLimitError(members + waiting, memberLimit);
+      }
+      // One invitation per address and workspace, as in Postgres.
+      for (const invitation of [...invitationsById.values()]) {
+        if (invitation.workspaceId === input.workspaceId && invitation.email === email) invitationsById.delete(invitation.id);
+      }
+      const record: InvitationRecord = { id: createId("invitation"), createdAt: now(), ...input, email };
       invitationsById.set(record.id, record);
       return copy(record);
     },
 
     async listInvitations(workspaceId) {
-      return copy([...invitationsById.values()].filter((invitation) => invitation.workspaceId === workspaceId));
+      return copy(openInvitations(workspaceId).sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
     },
 
     async findInvitationByTokenHash(tokenHash) {
@@ -402,18 +461,26 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return record ? copy(record) : null;
     },
 
-    async acceptInvitation(id, nowIso, userId) {
+    async acceptInvitation(id, nowIso, userId, memberLimit = null) {
       const record = invitationsById.get(id);
       if (!record || record.acceptedAt || record.revokedAt || record.expiresAt <= nowIso) return null;
+      if (workspaceLifecycle.get(record.workspaceId)?.status !== "ACTIVE") return null;
+      const members = [...membersByEmail.values()].filter((member) => member.workspaceId === record.workspaceId);
+      const seated = members.find((member) => member.email === record.email || (userId && member.userId === userId));
+      if (!seated) {
+        if (memberLimit !== null && members.length >= memberLimit) throw new SeatLimitError(members.length, memberLimit);
+        await addMember(record.workspaceId, record.email, record.role, userId);
+      } else if (!seated.userId && userId) {
+        membersByEmail.set(`${record.workspaceId}:${seated.email}`, { ...seated, userId });
+      }
       const accepted: InvitationRecord = { ...record, acceptedAt: nowIso };
       invitationsById.set(id, accepted);
-      await addMember(record.workspaceId, record.email, record.role, userId);
       return copy(accepted);
     },
 
     async revokeInvitation(workspaceId, id) {
       const record = invitationsById.get(id);
-      if (!record || record.workspaceId !== workspaceId || record.acceptedAt) return false;
+      if (!record || record.workspaceId !== workspaceId || record.acceptedAt || record.revokedAt) return false;
       invitationsById.set(id, { ...record, revokedAt: now() });
       return true;
     },
@@ -449,6 +516,20 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
         && delivery.kind === "CLASSIC_ACTION"
         && ["SENT", "CLAIMED", "UNKNOWN"].includes(delivery.state)
         && !delivery.deliveryKey.startsWith(excludedPrefix)).length;
+    },
+
+    async lastClassicReplyAt(workspaceId, automationId, instagramAccountId, recipientId) {
+      return [...outboundDeliveries.values()]
+        .filter((delivery) =>
+          delivery.workspaceId === workspaceId
+          && delivery.automationId === automationId
+          && (delivery.instagramAccountId ?? null) === instagramAccountId
+          && delivery.recipientId === recipientId
+          && delivery.kind === "CLASSIC_ACTION"
+          && ["SENT", "CLAIMED", "UNKNOWN"].includes(delivery.state))
+        .map((delivery) => delivery.createdAt)
+        .sort()
+        .at(-1) ?? null;
     },
 
     async countExecutionsSentSince(automationId, sinceIso) {
@@ -607,12 +688,29 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
         && Boolean(participant.pausedAt));
     },
 
-    async pauseContactAutomations(workspaceId, instagramAccountId, igScopedUserId, untilIso, reason) {
+    async findPausedParticipant(workspaceId, instagramAccountId, igScopedUserId) {
+      const [newest] = [...participants.values()]
+        .filter((participant) => participant.workspaceId === workspaceId
+          && participant.instagramAccountId === instagramAccountId
+          && participant.igScopedUserId === igScopedUserId
+          && Boolean(participant.pausedAt))
+        .sort((a, b) => (b.pausedAt ?? "").localeCompare(a.pausedAt ?? "") || a.id.localeCompare(b.id));
+      return newest ? copy(newest) : null;
+    },
+
+    async pauseContactAutomations(workspaceId, instagramAccountId, igScopedUserId, untilIso, reason, by) {
       const id = contactIdsBySender.get(`${workspaceId}:${instagramAccountId}:${igScopedUserId}`);
       const contact = id ? contacts.get(id) : undefined;
       if (!id || !contact) return false;
       if (!contact.automationsPausedUntil || contact.automationsPausedUntil < untilIso) {
-        contacts.set(id, { ...contact, automationsPausedUntil: untilIso, automationsPausedReason: reason, updatedAt: now() });
+        contacts.set(id, {
+          ...contact,
+          automationsPausedUntil: untilIso,
+          automationsPausedReason: reason,
+          automationsPausedAt: by?.atIso ?? now(),
+          automationsPausedBy: by?.userId,
+          updatedAt: now(),
+        });
       }
       return true;
     },
@@ -620,7 +718,14 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
     async resumeContactAutomations(workspaceId, contactId) {
       const contact = contacts.get(contactId);
       if (!contact || contact.workspaceId !== workspaceId || !contact.automationsPausedUntil) return false;
-      contacts.set(contactId, { ...contact, automationsPausedUntil: undefined, automationsPausedReason: undefined, updatedAt: now() });
+      contacts.set(contactId, {
+        ...contact,
+        automationsPausedUntil: undefined,
+        automationsPausedReason: undefined,
+        automationsPausedAt: undefined,
+        automationsPausedBy: undefined,
+        updatedAt: now(),
+      });
       return true;
     },
 
@@ -659,7 +764,11 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
     },
 
     async findWorkspaceIdByMemberEmail(email) {
-      return memberWorkspacesByEmail.get(email.toLowerCase()) ?? null;
+      // As in Postgres: a seat nobody has claimed yet comes first.
+      const member = [...membersByEmail.values()]
+        .filter((candidate) => candidate.email === email.toLowerCase())
+        .sort((a, b) => (a.userId ?? "").localeCompare(b.userId ?? "") || a.workspaceId.localeCompare(b.workspaceId))[0];
+      return member?.workspaceId ?? null;
     },
 
     async listAutomations(workspaceId) {
@@ -687,7 +796,9 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return automation?.workspaceId === workspaceId ? copy(automation) : null;
     },
 
-    async createAutomation(workspaceId, input: CreateAutomationInput) {
+    async createAutomation(workspaceId, input: CreateAutomationInput, options) {
+      if (typeof options?.limit === "number") assertRoom("automations", countIn(automations, workspaceId), options.limit);
+      if (options?.limit !== undefined) assertMayRun(workspaceId, null, { ...input, status: input.status ?? "DRAFT" }, null);
       if (input.id && automations.has(input.id)) throw uniqueViolation("Automation", "id");
       const timestamp = now();
       const automation: AutomationRecord = {
@@ -711,14 +822,23 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return copy(automation);
     },
 
-    async updateAutomation(workspaceId, id, patch: UpdateAutomationInput, options?: { snapshotBy?: string }) {
+    async updateAutomation(workspaceId, id, patch: UpdateAutomationInput, options) {
       const current = automations.get(id);
       if (!current || current.workspaceId !== workspaceId) return null;
+      const { boundMediaId, instagramAccountId, facebookPageId, provider, pausedReason, ...rest } = patch;
+      if (options?.activeLimit !== undefined) {
+        assertMayRun(workspaceId, current, {
+          status: patch.status ?? current.status,
+          instagramAccountId: (instagramAccountId === undefined && !facebookPageId ? current.instagramAccountId : instagramAccountId) ?? undefined,
+          facebookPageId: (facebookPageId === undefined && !instagramAccountId ? current.facebookPageId : facebookPageId) ?? undefined,
+        }, options.activeLimit);
+      }
       if (options?.snapshotBy) {
         await this.snapshotAutomation(workspaceId, id, options.snapshotBy);
       }
-      const { boundMediaId, instagramAccountId, facebookPageId, provider, pausedReason, ...rest } = patch;
-      const pause = pauseColumnsFor(patch.status, pausedReason, new Date());
+      // Saving a paused one again says nothing new about why it is paused.
+      const stillPaused = current.status === "PAUSED" && patch.status === "PAUSED" && pausedReason === undefined;
+      const pause = stillPaused ? {} : pauseColumnsFor(patch.status, pausedReason, new Date());
       // Mutual exclusion: clearing one channel implicitly unpins the other so
       // a single PATCH never leaves an automation pinned to two channels at
       // once. The route layer also rejects explicit dual-pins; this is the
@@ -752,7 +872,9 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
     },
 
     async listConnections(workspaceId) {
-      return copy([...connections.values()].filter((connection) => connection.workspaceId === workspaceId));
+      return copy([...connections.values()]
+        .filter((connection) => connection.workspaceId === workspaceId)
+        .sort((a, b) => a.connectedAt.localeCompare(b.connectedAt)));
     },
 
     async listConnectionsExpiringBefore(before) {
@@ -779,24 +901,30 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return connection ? { workspaceId: connection.workspaceId, connection: copy(connection) } : null;
     },
 
-    async deleteConnectionByInstagramAccount(igUserId) {
-      for (const [id, connection] of connections.entries()) {
-        if (connection.igUserId === igUserId) connections.delete(id);
-      }
+    async listConnectionsWithoutAppScopedId() {
+      return copy([...connections.values()].filter((connection) => connection.status === "CONNECTED" && !connection.appScopedUserId));
     },
 
-    async deleteConnection(workspaceId, id) {
+    async updateConnectionAppScopedId(id, appScopedUserId) {
       const connection = connections.get(id);
-      if (!connection || connection.workspaceId !== workspaceId) return false;
-      connections.delete(id);
-      return true;
+      if (connection) connections.set(id, { ...connection, appScopedUserId });
     },
+
+    // Disconnecting, reconnecting, and Meta's data deletion requests.
+    ...createMemoryMetaAccountStore({
+      automations, automationVersions, connections, facebookPages, executions, outboundDeliveries,
+      outboundUsageReservations, participants, participantIdsBySource, contacts, contactIdsBySender,
+      messagingOptOuts, sequences, enrollments, enrollmentIdsByPair, broadcasts, webhookEvents,
+      disconnectedMetaAccounts,
+    }),
 
     // Facebook Page support (parallel to the IG block above). Only a tiny
     // surface for v1 (comment-reply automation) - no participants, contacts,
     // or sequences yet.
     async listFacebookPages(workspaceId) {
-      return copy([...facebookPages.values()].filter((page) => page.workspaceId === workspaceId));
+      return copy([...facebookPages.values()]
+        .filter((page) => page.workspaceId === workspaceId)
+        .sort((a, b) => a.connectedAt.localeCompare(b.connectedAt)));
     },
     async findWorkspaceByFacebookPage(pageId) {
       const page = [...facebookPages.values()].find(
@@ -804,17 +932,20 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       );
       return page ? { workspaceId: page.workspaceId, page: copy(page) } : null;
     },
-    async upsertFacebookPage(input) {
+    async upsertFacebookPage(input, options) {
       const existing = [...facebookPages.values()].find((page) => page.pageId === input.pageId);
       if (existing && existing.workspaceId !== input.workspaceId) {
         throw new FacebookPageOwnershipError();
       }
+      if (!existing && typeof options?.limit === "number") assertRoom("facebook", countIn(facebookPages, input.workspaceId), options.limit);
       const record: FacebookPageConnectionRecord = {
         id: existing?.id ?? createId("facebook_page"),
         ...input,
         connectedAt: existing?.connectedAt ?? now(),
+        ...(existing?.planLimitedAt ? { planLimitedAt: existing.planLimitedAt } : {}),
       };
       facebookPages.set(record.id, record);
+      disconnectedMetaAccounts.delete(metaAccountKey({ workspaceId: record.workspaceId, provider: "FACEBOOK", accountId: record.pageId }));
       return copy(record);
     },
     async updateFacebookPageToken(id, accessTokenEncrypted, tokenExpiresAt) {
@@ -827,46 +958,15 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       if (!page) return;
       facebookPages.set(id, { ...page, status });
     },
-    async deleteFacebookPageByPageId(pageId) {
-      for (const [id, page] of facebookPages.entries()) {
-        if (page.pageId === pageId) facebookPages.delete(id);
-      }
-    },
-    async deleteFacebookPagesByUserId(facebookUserId) {
-      const removedPageIds = new Set<string>();
-      for (const [id, page] of facebookPages.entries()) {
-        if (page.facebookUserId !== facebookUserId) continue;
-        removedPageIds.add(page.pageId);
-        facebookPages.delete(id);
-      }
-      for (const [id, automation] of automations.entries()) {
-        if (automation.facebookPageId && removedPageIds.has(automation.facebookPageId)) {
-          automations.set(id, { ...automation, facebookPageId: undefined, status: "PAUSED", version: automation.version + 1 });
-        }
-      }
-    },
-    async deleteFacebookPage(workspaceId, id) {
-      const page = facebookPages.get(id);
-      if (!page || page.workspaceId !== workspaceId) return false;
-      facebookPages.delete(id);
-      // Unpin any automations that were pinned to this page so the runner
-      // never tries to dispatch to a deleted account. The automation itself
-      // is preserved - the user can repin or delete it explicitly.
-      for (const [aid, automation] of automations.entries()) {
-        if (automation.workspaceId === workspaceId && automation.facebookPageId === page.pageId) {
-          automations.set(aid, { ...automation, facebookPageId: undefined, status: "PAUSED", version: automation.version + 1 });
-        }
-      }
-      return true;
-    },
     async claimFacebookReplyRecipient(input) {
       const key = `${input.automationId}\0${input.pageId}\0${input.senderId}`;
       const existing = facebookReplyRecipients.get(key);
       if (
-        existing?.repliedAt
-        || (existing && existing.eventId !== input.eventId && existing.claimExpiresAt > input.claimedAt)
+        existing && existing.eventId !== input.eventId
+        && (existing.repliedAt || existing.claimExpiresAt > input.claimedAt)
       ) return false;
       facebookReplyRecipients.set(key, {
+        ...existing,
         eventId: input.eventId,
         claimExpiresAt: input.claimExpiresAt,
       });
@@ -879,49 +979,8 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
     },
     async releaseFacebookReplyRecipient(automationId, pageId, senderId, eventId) {
       const key = `${automationId}\0${pageId}\0${senderId}`;
-      if (facebookReplyRecipients.get(key)?.eventId === eventId) facebookReplyRecipients.delete(key);
-    },
-    async listFacebookPageIdsByUserId(facebookUserId) {
-      return [...facebookPages.values()]
-        .filter((page) => page.facebookUserId === facebookUserId)
-        .map((page) => page.pageId);
-    },
-    async beginFacebookDataDeletion(facebookUserId, confirmationCode, signedRequestHash) {
-      const removedPageIds = new Set<string>();
-      const removedWorkspaceIds = new Set<string>();
-      for (const [id, page] of facebookPages.entries()) {
-        if (page.facebookUserId !== facebookUserId) continue;
-        removedPageIds.add(page.pageId);
-        removedWorkspaceIds.add(page.workspaceId);
-        facebookPages.delete(id);
-      }
-      const removedAutomationIds = new Set<string>();
-      for (const [id, automation] of automations.entries()) {
-        if (automation.facebookPageId && removedPageIds.has(automation.facebookPageId)) {
-          automations.delete(id);
-          removedAutomationIds.add(id);
-        }
-      }
-      // Mirrors the cascade from Automation to AutomationExecution.
-      for (const [id, execution] of executions.entries()) {
-        if (removedAutomationIds.has(execution.automationId)) executions.delete(id);
-      }
-      for (const [key, event] of webhookEvents.entries()) {
-        if (
-          removedWorkspaceIds.has(event.workspaceId)
-          && event.eventType.startsWith("facebook.")
-          && typeof event.payload.pageId === "string"
-          && removedPageIds.has(event.payload.pageId)
-        ) webhookEvents.delete(key);
-      }
-      const record: DataDeletionRequestRecord = {
-        confirmationCode,
-        signedRequestHash,
-        status: "PENDING",
-        requestedAt: now(),
-      };
-      deletionRequests.set(confirmationCode, record);
-      return copy(record);
+      const existing = facebookReplyRecipients.get(key);
+      if (existing?.eventId === eventId && !existing.repliedAt) facebookReplyRecipients.delete(key);
     },
     async listAutomationsForFacebookPage(workspaceId, pageId) {
       return copy(
@@ -934,128 +993,20 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       );
     },
 
-    async beginInstagramDataDeletion(igUserId, confirmationCode, signedRequestHash) {
-      const workspaceIds = new Set(
-        [...connections.values()].filter((connection) => connection.igUserId === igUserId).map((connection) => connection.workspaceId),
-      );
-      for (const [id, participant] of participants.entries()) {
-        if (participant.instagramAccountId !== igUserId) continue;
-        participants.delete(id);
-        participantIdsBySource.delete(`${participant.workspaceId}:${participant.instagramAccountId}:${participant.sourceCommentId}`);
-      }
-      const deletedContactIds = new Set<string>();
-      for (const [id, contact] of contacts.entries()) {
-        if (contact.instagramAccountId !== igUserId) continue;
-        contacts.delete(id);
-        deletedContactIds.add(id);
-        contactIdsBySender.delete(`${contact.workspaceId}:${contact.instagramAccountId}:${contact.igScopedUserId}`);
-      }
-      for (const [id, enrollment] of enrollments.entries()) {
-        if (!deletedContactIds.has(enrollment.contactId)) continue;
-        enrollments.delete(id);
-        enrollmentIdsByPair.delete(`${enrollment.sequenceId}:${enrollment.contactId}`);
-      }
-      for (const [id, connection] of connections.entries()) {
-        if (connection.igUserId === igUserId) connections.delete(id);
-      }
-      // Every message ever sent to/for this account - never covered before, so
-      // a "delete my data" request left DM payloads and recipient IDs behind
-      // indefinitely.
-      for (const [key, delivery] of outboundDeliveries.entries()) {
-        if (delivery.instagramAccountId === igUserId) outboundDeliveries.delete(key);
-      }
-      // This account's webhook events, and the executions they triggered,
-      // go even when sibling connections keep the workspace alive.
-      const removedEventKeys = new Set<string>();
-      for (const [key, event] of webhookEvents.entries()) {
-        if (workspaceIds.has(event.workspaceId) && event.payload.accountId === igUserId) {
-          removedEventKeys.add(`${event.workspaceId}:${event.providerEventId}`);
-          webhookEvents.delete(key);
-        }
-      }
-      for (const [id, execution] of executions.entries()) {
-        if (removedEventKeys.has(`${execution.workspaceId}:${execution.externalEventId}`)) executions.delete(id);
-      }
-      // Automations pinned to the deleted account can never fire again; remove
-      // them even when sibling connections keep the workspace alive.
-      for (const [id, automation] of automations.entries()) {
-        if (workspaceIds.has(automation.workspaceId) && automation.instagramAccountId === igUserId) automations.delete(id);
-      }
-      for (const workspaceId of workspaceIds) {
-        const hasSiblingConnection = [...connections.values()].some((connection) => connection.workspaceId === workspaceId);
-        if (hasSiblingConnection) continue;
-        await this.deleteParticipantsByWorkspaceIds([workspaceId]);
-        const workspaceContactIds = new Set<string>();
-        for (const [id, contact] of contacts.entries()) {
-          if (contact.workspaceId !== workspaceId) continue;
-          contacts.delete(id);
-          workspaceContactIds.add(id);
-          contactIdsBySender.delete(`${contact.workspaceId}:${contact.instagramAccountId}:${contact.igScopedUserId}`);
-        }
-        for (const [id, enrollment] of enrollments.entries()) {
-          if (enrollment.workspaceId !== workspaceId && !workspaceContactIds.has(enrollment.contactId)) continue;
-          enrollments.delete(id);
-          enrollmentIdsByPair.delete(`${enrollment.sequenceId}:${enrollment.contactId}`);
-        }
-        for (const [id, sequence] of sequences.entries()) if (sequence.workspaceId === workspaceId) sequences.delete(id);
-        for (const [id, broadcast] of broadcasts.entries()) if (broadcast.workspaceId === workspaceId) broadcasts.delete(id);
-        // Scoped to provider === "INSTAGRAM", not just workspaceId - a workspace can
-        // also have Facebook Page automations, and those must survive an
-        // Instagram-only deletion request. (instagramAccountId being null does NOT
-        // mean "not Instagram" - it means "applies to every connected Instagram
-        // account in the workspace"; `provider` is the real channel discriminator.)
-        // Capture which automation IDs are removed here so the execution sweep
-        // below can key off that instead of a live map lookup (the automation row
-        // is already gone by the time executions are swept).
-        const deletedInstagramAutomationIds = new Set<string>();
-        for (const [id, automation] of automations.entries()) {
-          if (automation.workspaceId !== workspaceId || automation.provider !== "INSTAGRAM") continue;
-          automations.delete(id);
-          deletedInstagramAutomationIds.add(id);
-        }
-        for (const [id, execution] of executions.entries()) {
-          if (execution.workspaceId === workspaceId && deletedInstagramAutomationIds.has(execution.automationId)) executions.delete(id);
-        }
-      }
-      const timestamp = now();
-      const record: DataDeletionRequestRecord = {
-        confirmationCode,
-        signedRequestHash,
-        status: "PENDING",
-        requestedAt: timestamp,
-      };
-      deletionRequests.set(confirmationCode, record);
-      return copy(record);
-    },
-
-    async completeDataDeletion(confirmationCode) {
-      const current = deletionRequests.get(confirmationCode);
-      if (!current) throw new Error("Deletion request not found");
-      const record: DataDeletionRequestRecord = { ...current, status: "COMPLETED", completedAt: now() };
-      deletionRequests.set(confirmationCode, record);
-      return copy(record);
-    },
-
-    async findDataDeletionByRequestHash(signedRequestHash) {
-      const record = [...deletionRequests.values()].find((candidate) => candidate.signedRequestHash === signedRequestHash);
-      return record ? copy(record) : null;
-    },
-
-    async getDataDeletionRequest(confirmationCode) {
-      const record = deletionRequests.get(confirmationCode);
-      return record ? copy(record) : null;
-    },
-
-    async upsertConnection(input) {
+    async upsertConnection(input, options) {
       // Several professional accounts may live in one workspace; keep siblings.
       const existing = [...connections.values()].find((connection) => connection.igUserId === input.igUserId);
       if (existing && existing.workspaceId !== input.workspaceId) throw new InstagramAccountOwnershipError();
+      if (!existing && typeof options?.limit === "number") assertRoom("instagram", countIn(connections, input.workspaceId), options.limit);
       const connection: InstagramConnectionRecord = {
         id: existing?.id ?? createId("connection"),
         ...input,
+        appScopedUserId: input.appScopedUserId ?? existing?.appScopedUserId,
         connectedAt: existing?.connectedAt ?? now(),
+        ...(existing?.planLimitedAt ? { planLimitedAt: existing.planLimitedAt } : {}),
       };
       connections.set(connection.id, connection);
+      disconnectedMetaAccounts.delete(metaAccountKey({ workspaceId: connection.workspaceId, provider: "INSTAGRAM", accountId: connection.igUserId }));
       return copy(connection);
     },
 
@@ -1333,6 +1284,12 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return record ? copy(record) : null;
     },
 
+    async setUnsentDeliveryPayload(deliveryKey, payload) {
+      const record = outboundDeliveries.get(deliveryKey);
+      if (!record || (record.state !== "PENDING" && !(record.state === "FAILED" && record.retryable))) return;
+      outboundDeliveries.set(deliveryKey, { ...record, payload: copy(payload), updatedAt: now() });
+    },
+
     async prepareOutboundDelivery(input) {
       const { owner, leaseUntil, periodStart, monthlyLimit, ...deliveryInput } = input;
       validateUtcDate(periodStart);
@@ -1407,6 +1364,13 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return { status: "CLAIMED" as const, record: copy(claimed) };
     },
 
+    async reopenRefusedReply(deliveryKey, atIso) {
+      const record = outboundDeliveries.get(deliveryKey);
+      if (record?.kind !== "MANUAL_INBOX" || record.state !== "FAILED") return false;
+      outboundDeliveries.set(deliveryKey, { ...record, retryable: true, createdAt: atIso, updatedAt: now() });
+      return true;
+    },
+
     async releaseOutboundDeliveryReservation(deliveryKey) {
       const usageKey = outboundUsageReservations.get(deliveryKey);
       if (!usageKey) return false;
@@ -1436,7 +1400,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return { claimed: true, record: copy(claimed) };
     },
 
-    async completeOutboundDelivery(deliveryKey, owner, providerMessageId, sentAt) {
+    async completeOutboundDelivery(deliveryKey, owner, providerMessageId, sentAt, recipientId) {
       const record = outboundDeliveries.get(deliveryKey);
       if (record?.state !== "CLAIMED" || record.claimOwner !== owner) return false;
       outboundDeliveries.set(deliveryKey, {
@@ -1447,6 +1411,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
         claimOwner: undefined,
         claimExpiresAt: undefined,
         providerMessageId,
+        recipientId: record.recipientId ?? recipientId,
         lastError: undefined,
         sentAt,
         updatedAt: now(),
@@ -1467,6 +1432,16 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
         lastError: error,
         updatedAt: now(),
       });
+      return true;
+    },
+
+    async clearUndeliveredStep(workspaceId, deliveryKey, executionKey) {
+      const delivery = outboundDeliveries.get(deliveryKey);
+      if (delivery && delivery.state !== "FAILED") return false;
+      outboundDeliveries.delete(deliveryKey);
+      for (const [id, execution] of executions) {
+        if (execution.workspaceId === workspaceId && execution.dedupeKey === executionKey && execution.status === "FAILED") executions.delete(id);
+      }
       return true;
     },
 
@@ -1530,6 +1505,10 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
         const existing = participants.get(existingId);
         if (existing) return { created: false, record: copy(existing) };
       }
+      const holder = input.oncePerPersonKey
+        ? [...participants.values()].find((participant) => participant.oncePerPersonKey === input.oncePerPersonKey)
+        : undefined;
+      if (holder) return { created: false, record: copy(holder) };
       const timestamp = now();
       const record: AutomationParticipantRecord = {
         ...input,
@@ -1572,6 +1551,17 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return record ? copy(record) : null;
     },
 
+    async listCommenterParticipants(workspaceId, instagramAccountId, sourceCommentId, igScopedUserId) {
+      return copy([...participants.values()]
+        .filter((participant) =>
+          participant.workspaceId === workspaceId
+          && participant.instagramAccountId === instagramAccountId
+          && (participant.sourceCommentId === sourceCommentId
+            || (igScopedUserId !== undefined && participant.igScopedUserId === igScopedUserId && participant.openingStatus === "SENT")))
+        .sort((a, b) => (b.openingSentAt ?? "9").localeCompare(a.openingSentAt ?? "9"))
+        .slice(0, 100));
+    },
+
     async transitionParticipant(id, expectedStates: ParticipantState[], patch: ParticipantPatch) {
       // Compare-and-set: re-read after the local copy is taken so a
       // concurrent writer that ran during an await boundary cannot sneak
@@ -1580,7 +1570,12 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       // a second writer could see a stale state and overwrite the first.
       const current = participants.get(id);
       if (!current || !expectedStates.includes(current.state)) return null;
-      const updated: AutomationParticipantRecord = { ...current, ...patch, updatedAt: now() };
+      const updated: AutomationParticipantRecord = {
+        ...current,
+        ...patch,
+        oncePerPersonKey: patch.oncePerPersonKey === null ? undefined : current.oncePerPersonKey,
+        updatedAt: now(),
+      };
       // Re-check immediately before the write: a concurrent transition
       // (and subsequent set) would have already left the map holding a
       // record whose state no longer matches expectedStates. Drop the
@@ -1833,11 +1828,16 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return copy(updated);
     },
 
-    async bumpContactEmailAttempt(workspaceId, instagramAccountId, igScopedUserId) {
+    async bumpContactEmailAttempt(workspaceId, instagramAccountId, igScopedUserId, atIso) {
       const id = contactIdsBySender.get(`${workspaceId}:${instagramAccountId}:${igScopedUserId}`);
       if (!id) throw new Error("Contact not found");
       const current = contacts.get(id)!;
-      const updated: AutomationContactRecord = { ...current, attempts: current.attempts + 1, updatedAt: now() };
+      const updated: AutomationContactRecord = {
+        ...current,
+        attempts: current.attempts + 1,
+        ...(atIso ? { awaitingSince: atIso } : {}),
+        updatedAt: now(),
+      };
       contacts.set(id, updated);
       return updated.attempts;
     },
@@ -1880,10 +1880,11 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       if (current.state !== "AWAITING_FIELD" || current.awaitingFields?.[0]?.id !== fieldId) return null;
       const updated: AutomationContactRecord = {
         ...current,
-        fields: { ...(current.fields ?? {}), [fieldId]: answer.trim().slice(0, 200) },
+        fields: { ...(current.fields ?? {}), [fieldId]: cutText(answer.trim(), 200) },
+        fieldAnswers: rememberAnswer(current.fieldAnswers, answeredQuestion(current, fieldId, answer, atIso)),
         awaitingFields: copy(remainingAfter),
         state: remainingAfter.length > 0 ? "AWAITING_FIELD" : "CAPTURED",
-        ...(remainingAfter.length === 0 ? { awaitingAutomationId: undefined, awaitingSince: undefined } : {}),
+        ...(remainingAfter.length === 0 ? { awaitingAutomationId: undefined, awaitingSince: undefined } : { awaitingSince: atIso }),
         lastSeenAt: atIso > current.lastSeenAt ? atIso : current.lastSeenAt,
         updatedAt: now(),
       };
@@ -1925,9 +1926,50 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return copy(updated);
     },
 
+    async hasFinishedLeadForm({ workspaceId, automationId, instagramAccountId, igScopedUserId, leadKeys, beforeIso }) {
+      return [...outboundDeliveries.values()].some((delivery) => delivery.workspaceId === workspaceId
+        && delivery.createdAt < beforeIso
+        && (leadKeys.includes(delivery.deliveryKey)
+          || (delivery.instagramAccountId === instagramAccountId
+            && delivery.recipientId === igScopedUserId
+            && delivery.automationId === automationId
+            && delivery.kind === "EMAIL_CAPTURE"
+            && ["SENT", "CLAIMED", "UNKNOWN"].includes(delivery.state)
+            && LEAD_FORM_CLOSINGS.some((closing) => delivery.deliveryKey.endsWith(closing)))));
+    },
+
+    async liftOptOut(workspaceId, instagramAccountId, igScopedUserId, atIso) {
+      const person = `${workspaceId}:${instagramAccountId}:${igScopedUserId}`;
+      const remembered = messagingOptOuts.get(person);
+      const forgotten = remembered !== undefined && remembered.optedOutAt < atIso && messagingOptOuts.delete(person);
+      const current = contacts.get(contactIdsBySender.get(person) ?? "");
+      if (!current?.suppressedAt || current.suppressedAt >= atIso) return forgotten;
+      contacts.set(current.id, {
+        ...current, suppressedAt: undefined, tags: current.tags.filter((tag) => tag !== "opted_out"), updatedAt: now(),
+      });
+      return true;
+    },
+
+    async listCaptureQuestions(workspaceId, automationIds) {
+      const mine = [...automations.values()].filter((automation) => automation.workspaceId === workspaceId);
+      const older = [...automationVersions.values()].flat()
+        .filter((version) => version.workspaceId === workspaceId
+          && (automationIds.includes(version.automationId) || mine.some((automation) => automation.id === version.automationId)))
+        .sort((a, b) => b.snapshotAt.localeCompare(a.snapshotAt));
+      return [
+        ...mine.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map((automation) => ({ automationId: automation.id, definition: automation.definition })),
+        ...older,
+      ].flatMap(({ automationId, definition }) => (definition.version === 1 ? definition.emailCapture?.fields ?? [] : [])
+        .map((field) => ({ automationId, fieldId: field.id, question: field.question })));
+    },
+
+    async listAnswerShapes(workspaceId) {
+      return answerShapes([...contacts.values()].filter((contact) => contact.workspaceId === workspaceId));
+    },
+
     async countCapturedContacts(workspaceId) {
       return [...contacts.values()].filter(
-        (contact) => contact.workspaceId === workspaceId && contact.state === "CAPTURED" && Boolean(contact.email),
+        (contact) => contact.workspaceId === workspaceId && CAPTURED_STATES.includes(contact.state) && Boolean(contact.email),
       ).length;
     },
 
@@ -1941,7 +1983,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
 
     async listCapturedContacts(workspaceId, limit): Promise<CapturedContactSummary[]> {
       return [...contacts.values()]
-        .filter((contact) => contact.workspaceId === workspaceId && contact.state === "CAPTURED" && Boolean(contact.email))
+        .filter((contact) => contact.workspaceId === workspaceId && CAPTURED_STATES.includes(contact.state) && Boolean(contact.email))
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id))
         .slice(0, limit)
         .map((contact) => ({
@@ -1969,11 +2011,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       const current = contacts.get(id);
       if (!current) return null;
       // Manual tags replace previous manual tags; automatic labels always survive.
-      const automatic = current.tags.filter((tag) => (AUTOMATIC_CONTACT_TAGS as readonly string[]).includes(tag));
-      const manual = [...new Set(tags.map((t) => t.trim().toLowerCase()).filter(Boolean))]
-        .filter((tag) => !(AUTOMATIC_CONTACT_TAGS as readonly string[]).includes(tag))
-        .slice(0, 20);
-      const updated: AutomationContactRecord = { ...current, tags: [...automatic, ...manual], updatedAt: now() };
+      const updated: AutomationContactRecord = { ...applyContactPatch(current, { tags: { replace: tags } }), updatedAt: now() };
       contacts.set(id, updated);
       return copy(updated);
     },
@@ -2038,27 +2076,10 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return entries.sort((a, b) => b.at.localeCompare(a.at)).slice(0, limit);
     },
 
-    async updateContactProfile(workspaceId, contactId, patch) {
+    async updateContactProfile(workspaceId, contactId, patch, base) {
       const current = contacts.get(contactId);
-      if (!current || current.workspaceId !== workspaceId) return null;
-      const updated: AutomationContactRecord = { ...current, updatedAt: now() };
-      if (patch.leadStatus && patch.leadStatus !== current.leadStatus) {
-        const delta = LEAD_STATUS_SCORE_DELTA[patch.leadStatus] - LEAD_STATUS_SCORE_DELTA[current.leadStatus];
-        updated.leadStatus = patch.leadStatus;
-        if (delta !== 0) {
-          updated.score = Math.min(Math.max(current.score + delta, 0), 9999);
-        }
-      }
-      if (patch.assigneeUserId !== undefined) {
-        updated.assigneeUserId = patch.assigneeUserId || undefined;
-      }
-      if (patch.notes !== undefined) {
-        const trimmed = patch.notes?.trim();
-        updated.notes = trimmed ? trimmed.slice(0, 4000) : undefined;
-      }
-      if (patch.sourceAutomationId !== undefined) {
-        updated.sourceAutomationId = patch.sourceAutomationId || undefined;
-      }
+      if (!current || current.workspaceId !== workspaceId || !baseStillHolds(current, patch, base)) return null;
+      const updated: AutomationContactRecord = { ...applyContactPatch(current, patch), updatedAt: now() };
       contacts.set(contactId, updated);
       return copy(updated);
     },
@@ -2131,10 +2152,12 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
             ...(lastMessageDirection ? { lastMessageDirection } : {}),
           };
         });
-      const normalizedQuery = query.query?.trim().toLowerCase();
+      const search = inboxSearchTerms(query.query);
+      const contains = (value: string, needle: string) => value.toLowerCase().includes(needle.toLowerCase());
       const filtered = rows.filter((row) => {
-        if (!row.latestInboundAt) return false;
         const contact = row.record;
+        if (query.contactId ? contact.id !== query.contactId : !row.latestInboundAt) return false;
+        if (query.accountId && contact.instagramAccountId !== query.accountId) return false;
         if (query.status && contact.inboxStatus !== query.status) return false;
         if (query.unread !== undefined && row.unread !== query.unread) return false;
         if (query.assignment === "mine" && contact.assigneeUserId !== query.currentUserId) return false;
@@ -2143,11 +2166,10 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
         if (query.label && !contact.tags.includes(query.label.toLowerCase())) return false;
         if (query.reminder === "due" && (!contact.inboxReminderAt || contact.inboxReminderAt > query.now)) return false;
         if (query.reminder === "scheduled" && (!contact.inboxReminderAt || contact.inboxReminderAt <= query.now)) return false;
-        if (normalizedQuery) {
-          const haystack = [contact.igScopedUserId, contact.email, ...contact.tags, row.preview].filter(Boolean).join(" ").toLowerCase();
-          if (!haystack.includes(normalizedQuery)) return false;
-        }
-        return true;
+        return !search
+          || contains(row.preview, search.text)
+          || contains(contact.igScopedUserId, search.name)
+          || contactMatchesSearch(contact, { text: search.name });
       });
       filtered.sort((left, right) => {
         if (query.sort === "unread" && left.unread !== right.unread) return left.unread ? -1 : 1;
@@ -2204,15 +2226,40 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return copy(updated);
     },
 
-    async countParticipantsByVariant(workspaceId, automationId) {
+    async recordAssignmentNotice({ workspaceId, contactId, userId, byUserId, reason, atIso }) {
+      assignmentNotices.set(`${contactId}:${userId}`, { workspaceId, contactId, userId, byUserId, reason, createdAt: atIso, seen: false });
+    },
+
+    async listAssignmentNotices(workspaceId, userId, limit) {
+      return [...assignmentNotices.values()]
+        .filter((notice) => notice.workspaceId === workspaceId && notice.userId === userId && !notice.seen
+          && contacts.get(notice.contactId)?.assigneeUserId === userId)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.contactId.localeCompare(b.contactId))
+        .slice(0, limit)
+        .map(({ contactId, byUserId, reason, createdAt }) => ({
+          contactId, username: contacts.get(contactId)?.instagramUsername, byUserId, reason, createdAt,
+        }));
+    },
+
+    async markAssignmentNoticeSeen(workspaceId, contactId, userId) {
+      const notice = assignmentNotices.get(`${contactId}:${userId}`);
+      if (notice?.workspaceId === workspaceId) notice.seen = true;
+    },
+
+    async countParticipantsByVariant(workspaceId, automationId, message) {
       // Shares the Prisma path's tally so the two implementations cannot drift:
       // this one already normalized before bucketing, which is why the suite
       // never caught the duplicate-"Variant A" bug in the SQL path.
       const mine = [...participants.values()].filter(
-        (participant) => participant.workspaceId === workspaceId && participant.automationId === automationId,
+        (participant) => participant.workspaceId === workspaceId && participant.automationId === automationId
+          && (message === "opening"
+            ? participant.openingStatus === "SENT"
+            : participant.finalDeliveryStatus === "SENT" && participant.deliveryVariantLabel !== undefined),
       );
-      const counts = (matches: typeof mine) =>
-        matches.map((participant) => ({ variantLabel: participant.variantLabel ?? null, count: 1 }));
+      const counts = (matches: typeof mine) => matches.map((participant) => ({
+        variantLabel: (message === "opening" ? participant.variantLabel : participant.deliveryVariantLabel) ?? null,
+        count: 1,
+      }));
       return tallyVariantPerformance({
         participants: counts(mine),
         delivered: counts(mine.filter((participant) => participant.finalDeliveryStatus === "SENT")),
@@ -2236,6 +2283,62 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       if (typeof accountId === "string" && typeof recipientId === "string" && typeof senderUsername === "string" && senderUsername.trim()) {
         rememberContactUsernames(workspaceId, [{ instagramAccountId: accountId, igScopedUserId: recipientId, username: senderUsername.trim().replace(/^@+/, "") }]);
       }
+    },
+
+    async recordInboundEvent({ instagramAccountId, contact, ...event }) {
+      const workspaceId = await this.findConversationWorkspace(instagramAccountId);
+      if (!workspaceId) return null;
+      await this.recordWebhookEvent(workspaceId, event);
+      const touched = contact && await this.touchContact(workspaceId, instagramAccountId, contact.igScopedUserId, contact.seenAt);
+      return {
+        workspaceId,
+        unsent: webhookEvents.get(`${workspaceId}:${event.providerEventId}`)?.payload.unsent === true,
+        ...(touched ? { contact: touched } : {}),
+      };
+    },
+
+    async findConversationWorkspace(instagramAccountId) {
+      const account = [...connections.values()].find((candidate) => candidate.igUserId === instagramAccountId && candidate.status !== "DISCONNECTED");
+      return account && (workspaceLifecycle.get(account.workspaceId)?.status ?? "ACTIVE") === "ACTIVE" ? account.workspaceId : null;
+    },
+
+    async recordSentMessage({ providerMessageId, sentAt, ...delivery }) {
+      const isNew = !outboundDeliveries.has(delivery.deliveryKey);
+      const record = ensureDeliveryRecord(delivery);
+      if (!isNew && record.state !== "UNKNOWN") return false;
+      outboundDeliveries.set(record.deliveryKey, {
+        ...record, state: "SENT", resultCode: "DELIVERED", lastError: undefined, providerMessageId, sentAt, updatedAt: now(),
+        ...(isNew ? { createdAt: sentAt } : {}),
+      });
+      const contact = contacts.get(contactIdsBySender.get(`${delivery.workspaceId}:${delivery.instagramAccountId}:${delivery.recipientId}`) ?? "");
+      if (delivery.kind === "MANUAL_INBOX" && contact && (!contact.inboxLastReadAt || contact.inboxLastReadAt < sentAt)) {
+        contacts.set(contact.id, { ...contact, inboxLastReadAt: sentAt, updatedAt: now() });
+      }
+      return true;
+    },
+
+    async forgetMessage(message) {
+      const payload = unsentPayload(message);
+      if (message.byAccount) {
+        for (const [key, delivery] of outboundDeliveries) {
+          if (delivery.providerMessageId === message.messageId && delivery.instagramAccountId === message.accountId) {
+            outboundDeliveries.set(key, { ...delivery, payload });
+          }
+        }
+        return;
+      }
+      const workspaceId = [...connections.values()].find((candidate) => candidate.igUserId === message.accountId)?.workspaceId;
+      if (!workspaceId) return;
+      const stored = webhookEvents.get(`${workspaceId}:${message.messageId}`);
+      if (stored) stored.payload = payload;
+      else await this.recordWebhookEvent(workspaceId, {
+        providerEventId: message.messageId, eventType: "message.received", receivedAt: new Date(message.timestamp).toISOString(), payload,
+      });
+    },
+
+    async markWebhookEventProcessed(workspaceId, providerEventId, atIso) {
+      const event = webhookEvents.get(`${workspaceId}:${providerEventId}`);
+      if (event) event.processedAt = atIso;
     },
 
     async listRecentWebhookEvents(workspaceId, limit, eventType) {
@@ -2366,7 +2469,8 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       for (const [executionId, execution] of [...executions.entries()]) {
         if (execution.automationId === id) executions.delete(executionId);
       }
-      // Saved versions stay, as in Postgres (no foreign key to the automation).
+      // As in Postgres (no foreign key to the automation): saved versions stay.
+      // Contacts' older answers and the links in delivered messages need them.
       return true;
     },
 
@@ -2413,12 +2517,13 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return record ? copy(record) : null;
     },
 
-    async restoreAutomationVersion(workspaceId, automationId, versionId, restoredBy) {
+    async restoreAutomationVersion(workspaceId, automationId, versionId, restoredBy, options) {
       const current = automations.get(automationId);
       if (!current || current.workspaceId !== workspaceId) return null;
       const records = automationVersions.get(automationId) ?? [];
       const target = records.find((record) => record.id === versionId && record.workspaceId === workspaceId);
       if (!target) return null;
+      if (options?.activeLimit !== undefined) assertMayRun(workspaceId, current, target, options.activeLimit);
       // Capture the pre-restore state so it stays in the history forever.
       await this.snapshotAutomation(workspaceId, automationId, restoredBy ?? "restore");
       // Restore the full state, not just name + definition. Without
@@ -2431,6 +2536,10 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
         name: target.name,
         definition: copy(target.definition),
         status: target.status,
+        // Why it is paused belongs to now, not to the version that comes back.
+        ...(target.status === "PAUSED"
+          ? { pausedAt: current.status === "PAUSED" ? current.pausedAt : now(), pausedReason: current.status === "PAUSED" ? current.pausedReason : "customer" as const }
+          : { pausedAt: undefined, pausedReason: undefined }),
         priority: target.priority,
         activatedAt: target.activatedAt,
         boundMediaId: target.boundMediaId,
@@ -2444,7 +2553,8 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return copy(restored);
     },
 
-    async createSequence(workspaceId, input) {
+    async createSequence(workspaceId, input, options) {
+      if (typeof options?.limit === "number") assertRoom("sequences", countIn(sequences, workspaceId), options.limit);
       const timestamp = now();
       const record: AutomationSequenceRecord = {
         id: createId("sequence"),
@@ -2465,13 +2575,19 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return record?.workspaceId === workspaceId ? copy(record) : null;
     },
 
-    async updateSequence(workspaceId, id, patch) {
+    async updateSequence(workspaceId, id, patch, options) {
       const current = sequences.get(id);
       if (!current || current.workspaceId !== workspaceId) return null;
+      if (typeof options?.activeLimit === "number" && patch.status === "ACTIVE" && current.status !== "ACTIVE") {
+        assertRoom("sequences", [...sequences.values()].filter((row) => row.workspaceId === workspaceId && row.status === "ACTIVE").length, options.activeLimit);
+      }
+      // Saving a paused one again says nothing new about why it is paused.
+      const pause = patch.status === current.status ? {} : pauseColumnsFor(patch.status, undefined, new Date());
       const updated: AutomationSequenceRecord = {
         ...current,
         ...(patch.name !== undefined ? { name: patch.name.trim() } : {}),
         ...(patch.status !== undefined ? { status: patch.status satisfies SequenceStatus } : {}),
+        ...("pausedAt" in pause ? { pausedAt: pause.pausedAt?.toISOString(), pausedReason: pause.pausedReason ?? undefined } : {}),
         ...(patch.steps !== undefined ? { steps: copy(patch.steps) } : {}),
         updatedAt: now(),
       };
@@ -2789,7 +2905,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
             && participant.instagramAccountId === contact.instagramAccountId
             && participant.igScopedUserId === contact.igScopedUserId)) return false;
           if (cutoff && contact.lastSeenAt >= cutoff.toISOString()) return false;
-          if (segment === "captured_email" && !(contact.state === "CAPTURED" && contact.email)) return false;
+          if (segment === "captured_email" && !(CAPTURED_STATES.includes(contact.state) && contact.email)) return false;
           return true;
         })
         .map((contact) => ({ contact, lastInboundAt: lastInboundAt(contact) }))

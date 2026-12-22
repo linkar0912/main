@@ -11,7 +11,6 @@ export async function POST(request: Request, context: RouteContext<"/api/admin/w
     const { workspaceId } = await context.params;
     const input = PauseCommand.parse(await request.json());
     const guard = await requireAdminWrite(request, { action: PAUSE_ALL_AUDIT_ACTION, targetType: "workspace", targetId: workspaceId, workspaceId });
-    // The success row keeps every paused automation id; "resume" reads it back.
     const result = await runAuditedAdminMutation(guard, () => pauseAdminWorkspaceAutomations(workspaceId, input.version), { before: { version: input.version } });
     return adminJson({ data: { paused: result.paused, version: result.version } });
   } catch (error) {

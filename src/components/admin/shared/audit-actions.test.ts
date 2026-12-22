@@ -39,7 +39,7 @@ describe("describeAuditAction", () => {
       "user.access.suspend", "user.access.restore", "user.access.revoke_linkar_sessions", "user.access.ban", "user.access.unban",
       "user.membership.add", "user.membership.change_role", "user.membership.remove",
       "deletion.cancel", "deletion.retry",
-      "system.queue.pause", "system.queue.resume", "system.queue.retry_failed_jobs",
+      "system.queue.pause", "system.queue.resume", "system.queue.retry_failed_jobs", "system.queue.discard_failed_jobs",
       "system.run_delivery_reconciliation", "system.run_usage_reconciliation",
       "integration.refresh_token", "integration.mark_expired", "integration.repair_subscription", "integration.disconnect",
     ];

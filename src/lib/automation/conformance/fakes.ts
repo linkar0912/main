@@ -109,6 +109,12 @@ export class Queue {
     return queueStore.jobs.get(jobKey(this.name, id));
   }
 
+  /** 1 also when there is no such job; 0 only for one a worker is running. */
+  async remove(id: string): Promise<number> {
+    queueStore.jobs.delete(jobKey(this.name, id));
+    return 1;
+  }
+
   async getJobs(states: string[] = [], start = 0, end = -1): Promise<FakeJob[]> {
     const wanted = new Set(states.map((state) => (state === "prioritized" ? "waiting" : state)));
     const jobs = [...queueStore.jobs.values()].filter((job) =>
@@ -387,6 +393,7 @@ export class FakeMeta {
       return Response.json({ error: { type: "OAuthException", ...failure.error } }, { status: failure.status });
     }
 
+    if (url.hostname === "api.resend.com") return Response.json({ id: `email_${this.calls.length}` });
     if (kind === "external") return Response.json({ ok: true });
     if (kind === "public_reply" || kind === "facebook_comment_reply") {
       this.messageCounter += 1;

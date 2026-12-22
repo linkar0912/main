@@ -1,3 +1,4 @@
+import { facebookPagesWaiting } from "@/src/components/marketing/facebook-availability";
 import { publicSiteOrigin } from "@/src/lib/site-url";
 import { featurePages } from "./features";
 import { solutionPages } from "./solutions";
@@ -50,7 +51,7 @@ export const seoCollections: Record<SeoCollection, {
   solutions: {
     label: "Solutions", title: "Instagram Workflows for Creators & Businesses · Linkar",
     headline: "More time for the work you came here to do.",
-    description: "Find practical Instagram automation workflows for creators, shops, coaches, and service businesses. Explore audience-specific examples and setup guides in Linkar.",
+    description: "Practical Instagram automation workflows for creators, shops, coaches, and service businesses, with examples and setup guides for each audience.",
     intro: "An automation should fit the way your business actually works. A creator delivering a preset needs a different journey from a restaurant sharing a menu or a coach preparing an enquiry. These solution guides focus on the requests each audience receives, the information worth collecting, and the point where a person should take over. Use them to plan a useful first workflow, then adapt the copy and destinations to your own offer.",
     guidance: [
       ["Start with a real recurring question", "Look at recent conversations before choosing a campaign. Find the answer you already send repeatedly and prepare it clearly. A maintained price page, a resource link, or a programme overview is often a better first automation than an elaborate journey built around a hypothetical customer."],
@@ -104,7 +105,7 @@ export const topicGuides: Record<SeoTopic, { title: string; paragraphs: readonly
     title: "Make follower requirements transparent",
     paragraphs: [
       "A supported follow-gated campaign begins with a requested comment journey, an opening message, and an opt-in tap. The follow check happens within that journey. Following an account alone is not a trigger for unsolicited delivery. State the follower requirement in the offer before asking the person to comment.",
-      "Check the capability available to the connected account and test both follower states. A not-following message should explain the next step and offer the supported recheck. Verify final resource access as well as the opening reply. If the check is unavailable, revise the campaign rather than promising a journey you have not tested.",
+      "Meta’s spam rules do not allow requiring a follow before someone gets what they were promised, and the connected account carries the risk. That is why the check is off in a new campaign. If you switch it on, test both follower states, explain the next step in the not-following message, and verify final resource access as well as the opening reply.",
     ],
   },
   team: {
@@ -134,7 +135,7 @@ export const topicGuides: Record<SeoTopic, { title: string; paragraphs: readonly
 export function seoRecipeMarkdown(page: SeoPage, origin: string = publicSiteOrigin()): string {
   return [
     `# ${page.label}`, page.intro,
-    `## Channel\n\n${page.topic === "facebook" ? "Facebook Page: public comment replies" : "Instagram: supported incoming interactions"}`,
+    `## Channel\n\n${page.topic === "facebook" ? `Facebook Page: public comment replies${facebookPagesWaiting ? `. ${facebookPagesWaiting}` : ""}` : "Instagram: supported incoming interactions"}`,
     "## Setup", ...page.steps.map(([title, body], index) => `${index + 1}. ${title}\n\n${body}`),
     `## Example incoming request\n\n${page.example.incoming}`,
     `## Sample reply to customise\n\n${page.example.reply}`,

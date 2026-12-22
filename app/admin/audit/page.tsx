@@ -14,10 +14,11 @@ async function Data({ searchParams }: PageProps<"/admin/audit">) {
     phase: typeof params.phase === "string" ? params.phase : "",
     origin: typeof params.origin === "string" ? params.origin : "",
     mcpKeyId: typeof params.mcpKeyId === "string" ? params.mcpKeyId : "",
+    from: typeof params.from === "string" ? params.from : "",
+    to: typeof params.to === "string" ? params.to : "",
   };
   const validated = AuditFilterSchema.safeParse({
     ...filters,
-    phase: filters.phase as "ATTEMPT" | "SUCCESS" | "FAILURE" || undefined,
     cursor: typeof params.cursor === "string" ? params.cursor : null,
   });
   const data = validated.success

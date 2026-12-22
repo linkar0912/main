@@ -221,10 +221,10 @@ describe("DashboardScreen", () => {
 
   it("drops trailing digits from the email handle and prefers a display name", () => {
     vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
-    const view = render(<DashboardScreen initialEmail="tejastelkar9@gmail.com" />);
+    const view = render(<DashboardScreen initialEmail="tejastelkar9@example.com" />);
     expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Hello, Tejastelkar");
 
-    view.rerender(<DashboardScreen initialEmail="tejastelkar9@gmail.com" initialDisplayName="Tejas Telkar" />);
+    view.rerender(<DashboardScreen initialEmail="tejastelkar9@example.com" initialDisplayName="Tejas Telkar" />);
     expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Hello, Tejas");
   });
 

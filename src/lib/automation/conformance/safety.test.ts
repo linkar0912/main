@@ -136,6 +136,27 @@ describe("send limits", () => {
     expect(executions.filter((execution) => execution.status === "SKIPPED").map((execution) => execution.reason)).toEqual(["daily_send_limit_reached"]);
   });
 
+  it("counts people in that cap, once a day, and never cuts a reply in half", async () => {
+    const twoParts: FlowDefinitionV1 = {
+      ...keywordReply,
+      actions: [{ type: "send_text", text: "Prices start at 499" }, { type: "send_text", text: "Which size?" }],
+      dailySendLimit: 1,
+    };
+    await addAutomation(repository, "Price", twoParts);
+    const noon = Date.parse("2026-12-22T06:30:00.000Z");
+    const [asha, ravi] = [person(), person()];
+    const ask = (from: string, at: number) => withClock(at, () => deliverInstagram(messagePayload({ from, text: "price", at })));
+    await ask(asha, noon);
+    await ask(asha, noon + 60_000);
+    expect(dms()).toHaveLength(4);
+    await ask(ravi, noon + 120_000);
+    expect(dms()).toHaveLength(4);
+    // The next day has room again, for one person.
+    await ask(ravi, noon + 24 * 60 * 60_000);
+    await ask(asha, noon + 24 * 60 * 60_000 + 60_000);
+    expect(dms()).toHaveLength(6);
+  });
+
   it("stops at the plan's monthly limit, records that reason, and Home says replies are paused", async () => {
     const automation = await addAutomation(repository, "Price", keywordReply);
     await setMonthlyDeliveryLimit(1);
@@ -414,6 +435,19 @@ describe("interrupted executions (worker restart)", () => {
       status: "FAILED",
       reason: INTERRUPTED_WHILE_SENDING,
     });
+  });
+
+  it("says so for a welcome too, which is filed under the person", async () => {
+    const automation = await addAutomation(repository, "Welcome", { ...keywordReply, trigger: { type: "first_contact" } });
+    await repository.claimExecution({ workspaceId: WORKSPACE_ID, automationId: automation.id, externalEventId: "mid_hello", dedupeKey: `${automation.id}:first-contact:contact_1` });
+    const key = `automation:${automation.id}:event:first-contact:contact_1:action:0`;
+    await repository.ensureOutboundDelivery({
+      deliveryKey: key, workspaceId: WORKSPACE_ID, automationId: automation.id, instagramAccountId: IG_ACCOUNT,
+      kind: "CLASSIC_ACTION", payload: { type: "send_text", text: "Welcome!" },
+    });
+    await repository.claimOutboundDelivery(key, "dead_worker", new Date(Date.now() + 30_000).toISOString());
+    await withClock(Date.now() + 40 * 60_000, () => runSweep("Execution reconciliation"));
+    expect((await repository.listAutomationExecutions(WORKSPACE_ID, automation.id, 5))[0]).toMatchObject({ status: "FAILED", reason: INTERRUPTED_WHILE_SENDING });
   });
 
   it("leaves a claim that is still within its lease alone", async () => {

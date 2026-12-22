@@ -7,6 +7,7 @@ import { bulkSendIntervalMs } from "./automation/send-rate-limiter";
 import type { ManualReplyEcho } from "./automation/manual-reply";
 import type { FlowFollowUp, NormalizedEvent } from "./automation/types";
 import type { FacebookNormalizedEvent } from "./facebook/types";
+import type { UnsentMessage } from "./repository";
 
 export const WEBHOOK_QUEUE_NAME = "linkar-webhooks";
 export const BULK_QUEUE_NAME = "linkar-bulk";
@@ -50,12 +51,17 @@ export type AdminQueueSnapshot = {
   active: number;
   delayed: number;
   completed: number;
+  /** Failed jobs kept for review. The number that ran out of attempts in the last hour is failedLastHour. */
   failed: number;
+  failedLastHour: number;
+  /** Counted among the finished jobs still kept (at most 1,000), so read it as "any at all?", not as a total. */
+  completedLastHour: number;
+  /** How long the next job has been ready to run. Waiting for a planned time is not being late. */
   oldestWaitingAgeMs: number | null;
   lastFailedCode: string | null;
 };
 
-export function createWebhookJobId(event: NormalizedEvent): string {
+export function createWebhookJobId(event: Pick<NormalizedEvent, "accountId" | "id">): string {
   // BullMQ deduplicates enqueues by jobId, so the id MUST be stable per
   // unique (accountId, event.id). Both come from Meta and are part of the
   // webhook signature: event.id is the Instagram comment/message id which
@@ -267,18 +273,49 @@ function safeFailureCode(reason?: string): string | null {
   return /^[A-Z][A-Z0-9_]{1,63}$/.test(candidate) ? candidate : "ERROR_RECORDED";
 }
 
+function queueRedis(name: AdminQueueName): Redis | undefined {
+  return name === "webhooks" ? globalForQueue.linkarWebhookRedis : globalForQueue.linkarBulkRedis;
+}
+
+/** How far back in BullMQ's event log to look for the moment a job was released. */
+const EVENT_SCAN_COUNT = 2_000;
+
+/**
+ * When a waiting job became ready to run. Before its first run that is its
+ * creation plus the delay it was given. A job that ran before (a retry, or a
+ * send put off by quiet hours or the account's send window) waited for a new
+ * time that BullMQ does not keep on the job, so its last release is read from
+ * the queue's event log.
+ */
+async function readySince(queue: Queue, redis: Redis, job: Job): Promise<number> {
+  if (!job.processedOn) return job.timestamp + (job.opts?.delay ?? 0);
+  const entries = await redis.xrevrange(queue.toKey("events"), "+", "-", "COUNT", EVENT_SCAN_COUNT);
+  const timeOf = (id: string) => Number(id.split("-")[0]);
+  for (const [id, fields] of entries) {
+    const event = Object.fromEntries(fields.flatMap((field, index) => index % 2 === 0 ? [[field, fields[index + 1]]] : []));
+    if (event.event === "waiting" && event.jobId === job.id) return timeOf(id);
+  }
+  // Released before the oldest entry read, so it has waited at least that long.
+  const last = entries.at(-1);
+  return last ? Math.max(job.processedOn, timeOf(last[0])) : job.processedOn;
+}
+
 export async function getAdminQueueSnapshot(name: AdminQueueName): Promise<AdminQueueSnapshot> {
   const queue = await readyAdminQueue(name);
-  if (!queue) return { name, configured: false, paused: null, waiting: 0, active: 0, delayed: 0, completed: 0, failed: 0, oldestWaitingAgeMs: null, lastFailedCode: null };
-  const [counts, paused, oldest, failed] = await Promise.all([
+  const redis = queueRedis(name);
+  if (!queue || !redis) return { name, configured: false, paused: null, waiting: 0, active: 0, delayed: 0, completed: 0, failed: 0, failedLastHour: 0, completedLastHour: 0, oldestWaitingAgeMs: null, lastFailedCode: null };
+  // BullMQ scores finished jobs by the time they finished.
+  const hourAgo = Date.now() - 60 * 60_000;
+  const [counts, paused, oldest, failed, failedLastHour, completedLastHour] = await Promise.all([
     queue.getJobCounts("waiting", "prioritized", "active", "delayed", "completed", "failed"),
     queue.isPaused(),
     queue.getJobs(["waiting", "prioritized"], 0, 0, true),
     queue.getJobs(["failed"], 0, 0),
+    redis.zcount(queue.toKey("failed"), hourAgo, "+inf"),
+    redis.zcount(queue.toKey("completed"), hourAgo, "+inf"),
   ]);
-  const oldestTimestamp = oldest.reduce<number | null>((value, job) =>
-    value === null ? job.timestamp : Math.min(value, job.timestamp), null);
-  return { name, configured: true, paused, waiting: (counts.waiting ?? 0) + (counts.prioritized ?? 0), active: counts.active ?? 0, delayed: counts.delayed ?? 0, completed: counts.completed ?? 0, failed: counts.failed ?? 0, oldestWaitingAgeMs: oldestTimestamp ? Math.max(0, Date.now() - oldestTimestamp) : null, lastFailedCode: safeFailureCode(failed[0]?.failedReason) };
+  const ready = await Promise.all(oldest.filter(Boolean).map((job) => readySince(queue, redis, job)));
+  return { name, configured: true, paused, waiting: (counts.waiting ?? 0) + (counts.prioritized ?? 0), active: counts.active ?? 0, delayed: counts.delayed ?? 0, completed: counts.completed ?? 0, failed: counts.failed ?? 0, failedLastHour, completedLastHour, oldestWaitingAgeMs: ready.length ? Math.max(0, Date.now() - Math.min(...ready)) : null, lastFailedCode: safeFailureCode(failed[0]?.failedReason) };
 }
 
 export async function setAdminQueuePaused(name: string, paused: boolean): Promise<{ name: AdminQueueName; paused: boolean }> {
@@ -294,6 +331,32 @@ export async function retryAdminQueueJobs(name: string, jobIds: string[]): Promi
   for (const job of jobs) { if (await job!.getState() !== "failed") throw new Error("job_not_failed"); }
   await Promise.all(jobs.map((job) => job!.retry("failed")));
   return { retried: jobIds };
+}
+
+const DISCARD_BATCH = 1_000;
+
+/**
+ * Removes failed jobs for good: the ones picked, or every job that had already
+ * failed by `failedBefore`, so a failure nobody has looked at yet is kept.
+ */
+export async function discardAdminQueueJobs(name: string, target: { jobIds: string[] } | { failedBefore: number }): Promise<{ discarded: number }> {
+  if ("jobIds" in target && (target.jobIds.length < 1 || target.jobIds.length > 100)) throw new Error("invalid_job_batch");
+  const queue = await readyAdminQueue(name); if (!queue) throw new Error("queue_unavailable");
+  if ("failedBefore" in target) {
+    // clean() only touches jobs still in the failed set, so one that was
+    // retried in the meantime stays.
+    let discarded = 0;
+    for (;;) {
+      const removed = await queue.clean(Math.max(0, Date.now() - target.failedBefore), DISCARD_BATCH, "failed");
+      discarded += removed.length;
+      if (removed.length < DISCARD_BATCH) return { discarded };
+    }
+  }
+  const jobs = await Promise.all(target.jobIds.map((id) => queue.getJob(id)));
+  if (jobs.some((job) => !job)) throw new Error("job_not_found");
+  for (const job of jobs) { if (await job!.getState() !== "failed") throw new Error("job_not_failed"); }
+  await Promise.all(jobs.map((job) => job!.remove()));
+  return { discarded: jobs.length };
 }
 
 /** Lists the most recent failed jobs with safe codes only; payloads and raw reasons never leave Redis. */
@@ -329,6 +392,30 @@ export async function enqueueAdminDeletion(jobId: string): Promise<boolean> {
     backoff: { type: "exponential", delay: getServerEnv().deletionJobBackoffMs },
     removeOnComplete: 1_000,
     removeOnFail: 5_000,
+  });
+  return true;
+}
+
+/**
+ * Wakes the worker for a data deletion request from Meta. `request` carries it
+ * whole when it could not be written to the database first.
+ */
+export type DataDeletionJob = {
+  confirmationCode: string;
+  request?: { provider: "INSTAGRAM" | "FACEBOOK"; metaUserId: string; signedRequestHash: string };
+};
+
+export async function enqueueDataDeletion(job: DataDeletionJob): Promise<boolean> {
+  const queue = await readyQueue("webhooks");
+  if (!queue) return false;
+  await queue.add("data-deletion", job, {
+    jobId: `data-deletion_${job.confirmationCode}`,
+    priority: QUEUE_PRIORITY.MAINTENANCE,
+    // About 17 hours of tries, for a request that exists nowhere else yet.
+    attempts: 12,
+    backoff: { type: "exponential", delay: 30_000 },
+    removeOnComplete: true,
+    removeOnFail: false,
   });
   return true;
 }
@@ -422,19 +509,6 @@ export async function deleteQueuedWorkspaceEventsBatch(identifiers: readonly str
   }
 }
 
-export async function deleteQueuedInstagramEvents(igUserId: string): Promise<void> {
-  // Follow-up / sequence / lead jobs carry the account as instagramAccountId.
-  const matches = (job: Job) => job.data?.accountId === igUserId
-    || job.data?.igAccountId === igUserId
-    || job.data?.instagramAccountId === igUserId;
-  for (const queue of await readyQueues()) {
-    await removeMatchingJobs(queue, matches);
-    if (await hasActiveJob(queue, matches)) {
-      throw new Error("Instagram deletion is waiting for an active queue job to finish");
-    }
-  }
-}
-
 export async function enqueueWebhookEvents(
   events: NormalizedEvent[],
   retryId?: string,
@@ -461,11 +535,14 @@ export async function enqueueWebhookEvents(
  */
 export const MANUAL_REPLY_ECHO_DELAY_MS = 8_000;
 
+const manualReplyEchoJobId = (accountId: string, messageId: string) =>
+  `echo_${createHash("sha256").update(`${accountId}\0${messageId}`).digest("base64url")}`;
+
 export function createManualReplyEchoJobOptions(echo: ManualReplyEcho) {
   return {
     data: echo,
     options: {
-      jobId: `echo_${createHash("sha256").update(`${echo.accountId}\0${echo.messageId}`).digest("base64url")}`,
+      jobId: manualReplyEchoJobId(echo.accountId, echo.messageId),
       priority: QUEUE_PRIORITY.INTERACTIVE,
       delay: MANUAL_REPLY_ECHO_DELAY_MS,
       attempts: 4,
@@ -485,6 +562,32 @@ export async function enqueueManualReplyEchoes(echoes: ManualReplyEcho[]): Promi
     return queue.add("instagram-echo", job.data, job.options);
   }));
   return echoes.length;
+}
+
+export async function enqueueUnsentMessages(messages: UnsentMessage[]): Promise<number> {
+  if (messages.length === 0) return 0;
+  const queue = await readyQueue("webhooks");
+  if (!queue) return 0;
+  await Promise.all(messages.map((message) => queue.add("instagram-unsent", message, {
+    jobId: `unsent_${createWebhookJobId({ accountId: message.accountId, id: message.messageId })}`,
+    // No priority: BullMQ takes these before any job that has one, so a message
+    // still waiting in line is gone before its turn comes.
+    attempts: REALTIME_EVENT_RETRY.attempts,
+    backoff: { ...REALTIME_EVENT_RETRY.backoff },
+    removeOnComplete: 1_000,
+    removeOnFail: 5_000,
+  })));
+  return messages.length;
+}
+
+/**
+ * Takes a message out of the queue: finished jobs keep their text for a while,
+ * and a waiting one would still be answered. Throws while a worker is on it.
+ */
+export async function removeQueuedMessage({ accountId, messageId, byAccount }: UnsentMessage): Promise<void> {
+  const queue = await readyQueue("webhooks");
+  const removed = await queue?.remove(byAccount ? manualReplyEchoJobId(accountId, messageId) : createWebhookJobId({ accountId, id: messageId }));
+  if (removed === 0) throw new Error("message_in_progress");
 }
 
 /**

@@ -13,6 +13,10 @@ vi.mock("@/src/lib/env", () => ({ getServerEnv: () => ({ metaApiVersion: "v25.0"
 vi.mock("@/src/lib/security/secrets", () => ({ unsealSecret: () => "plain-token" }));
 vi.mock("@/src/lib/meta/client", () => ({ MetaClient: class { sendDirectMessage = mocks.sendDirectMessage; } }));
 vi.mock("@/src/lib/automation/outbound-delivery", () => ({ executeOutboundDelivery: mocks.executeOutboundDelivery }));
+vi.mock("@/src/lib/entitlements/service", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/src/lib/entitlements/service")>()),
+  getEntitlementService: () => ({ getMonthlyDeliveryLimit: async () => 5_000 }),
+}));
 
 import { GET, PATCH, POST } from "./route";
 
@@ -60,6 +64,8 @@ describe("/api/inbox/[contactId]", () => {
       getContactById: vi.fn().mockResolvedValue(contact),
       listOutboundDeliveriesForRecipientPage: vi.fn().mockResolvedValue({ records: [] }),
       listInboundEventsForRecipient: vi.fn().mockResolvedValue({ records: [inbound] }),
+      listInboxContacts: vi.fn().mockResolvedValue({ rows: [] }),
+      findPausedParticipant: vi.fn().mockResolvedValue(null),
     });
 
     const response = await GET(new Request("http://localhost/api/inbox/contact_1"), context());
@@ -74,6 +80,7 @@ describe("/api/inbox/[contactId]", () => {
       getContactById: vi.fn().mockResolvedValue(contact),
       listInboundEventsForRecipient: vi.fn().mockResolvedValue({ records: [inbound] }),
       listConnections: vi.fn().mockResolvedValue([{ igUserId: "ig_1", status: "CONNECTED", accessTokenEncrypted: "sealed" }]),
+      getOutboundDelivery: vi.fn().mockResolvedValue(null),
       pauseContactAutomations: vi.fn().mockResolvedValue(true),
     };
     mocks.getRepository.mockReturnValue(repository);
@@ -90,6 +97,7 @@ describe("/api/inbox/[contactId]", () => {
     // A teammate took over the conversation, so automations step back.
     expect(repository.pauseContactAutomations).toHaveBeenCalledWith(
       "workspace_1", "ig_1", "person_1", body.data.automationsPausedUntil, "manual_reply",
+      { userId: "user_1", atIso: body.data.message.at },
     );
     expect(Date.parse(body.data.automationsPausedUntil)).toBeGreaterThan(Date.now());
     expect(mocks.executeOutboundDelivery).toHaveBeenCalledWith(expect.objectContaining({
@@ -137,6 +145,7 @@ describe("/api/inbox/[contactId]", () => {
       getContactById: vi.fn().mockResolvedValue({ ...contact, inboxStatus: "CLOSED" }),
       listInboundEventsForRecipient: vi.fn().mockResolvedValue({ records: [inbound] }),
       listConnections: vi.fn().mockResolvedValue([{ igUserId: "ig_1", status: "CONNECTED", accessTokenEncrypted: "sealed" }]),
+      getOutboundDelivery: vi.fn().mockResolvedValue(null),
       pauseContactAutomations: vi.fn().mockResolvedValue(true),
       updateInboxState: vi.fn().mockResolvedValue({ ...contact, inboxStatus: "OPEN" }),
       ...overrides,
@@ -174,7 +183,7 @@ describe("/api/inbox/[contactId]", () => {
     const response = await reply();
 
     expect(response.status).toBe(409);
-    expect(await response.json()).toEqual({ error: "limit_reached", capability: "deliveries" });
+    expect(await response.json()).toEqual({ error: "limit_reached", capability: "deliveries", limit: 5_000, plan: { key: "growth", name: "Growth" } });
   });
 
   it("says plainly that sending is paused when Meta has limited the account", async () => {

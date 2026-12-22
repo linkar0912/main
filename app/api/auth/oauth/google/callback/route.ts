@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { isAuthRetryableFetchError, type AuthError } from "@supabase/supabase-js";
+import type { AuthError } from "@supabase/supabase-js";
 import { getServerEnv } from "@/src/lib/env";
 import { getRepository } from "@/src/lib/repository-provider";
 import { exchangeGoogleCode } from "@/src/lib/auth/google-oauth";
@@ -13,8 +13,10 @@ import { pendingInviteFromUser } from "@/src/lib/auth/invitations";
 import { createSupabaseServerClient } from "@/src/lib/supabase/server";
 import { logger } from "@/src/lib/logger";
 import { sharedAuthCookieDomain } from "@/src/lib/auth/cookie-domain";
-import { applicationOriginForPath } from "@/src/lib/site-routing";
+import { WORKSPACES_PATH, applicationOriginForPath } from "@/src/lib/site-routing";
 import { authPageUrl } from "@/src/lib/auth/auth-redirect";
+import { authUnavailable } from "@/src/lib/auth/auth-unavailable";
+import { visitorMayAsk } from "@/src/lib/auth/visitor-limits";
 
 export const runtime = "nodejs";
 
@@ -34,9 +36,7 @@ function withoutStateCookie(response: NextResponse, env: ReturnType<typeof getSe
  * nothing about the account, so it is "try again in a minute".
  */
 function idTokenErrorCode(error: AuthError): string {
-  if (isAuthRetryableFetchError(error) || error.status === 429 || (error.status ?? 0) >= 500 || error.code === "over_request_rate_limit") {
-    return "oauth-unavailable";
-  }
+  if (authUnavailable(error)) return "oauth-unavailable";
   if (error.code === "provider_email_needs_verification") return "oauth-confirm";
   if (error.code === "user_banned") return "oauth-blocked";
   if (error.code === "signup_disabled") return "oauth-signup-disabled";
@@ -107,6 +107,7 @@ export async function GET(request: NextRequest) {
     return oauthErrorRedirect();
   }
 
+  if (!(await visitorMayAsk("sign-in", request, env))) return oauthErrorRedirect("busy");
   let idToken: string;
   try {
     ({ idToken } = await exchangeGoogleCode(code, env));
@@ -143,12 +144,11 @@ export async function GET(request: NextRequest) {
       result = await completeOAuthSignInResult({
         email: data.user.email,
         userId: data.user.id,
-        // An invitation kept in the account's metadata by an earlier password
-        // signup is accepted too, as password sign-in and email confirmation
-        // do. Only an invite this sign-in brought along is refused when it
-        // does not resolve; a stale one in the metadata falls through to a
-        // fresh workspace there as well.
-        inviteRaw: decoded.invite || pendingInviteFromUser(data.user),
+        inviteRaw: decoded.invite ?? "",
+        // The person is asked about one kept in the account's metadata by an
+        // earlier password signup. Only an invite this sign-in brought along
+        // is refused.
+        pendingInvite: pendingInviteFromUser(data.user),
         repository,
         refuseInvalidInvite: Boolean(decoded.invite),
       });
@@ -164,6 +164,9 @@ export async function GET(request: NextRequest) {
     if (result.status === "invite-invalid") {
       await signOutLocally(supabase);
       return oauthErrorRedirect("invite-mismatch");
+    }
+    if (result.status === "invite-waiting") {
+      return finish(NextResponse.redirect(authPageUrl(WORKSPACES_PATH, { invite: result.inviteRaw, next: decoded.next }, env.appUrl), 303));
     }
   }
   const destinationOrigin = applicationOriginForPath(decoded.next, env);

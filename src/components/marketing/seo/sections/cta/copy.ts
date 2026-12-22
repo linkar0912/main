@@ -1,4 +1,5 @@
 import { BILLING_PLANS, FREE_BILLING_PLAN } from "@/src/lib/billing/catalog";
+import { facebookPagesWaiting } from "../../../facebook-availability";
 import type { FinalCtaTone } from "../../seo-theme";
 
 export type CtaTone = FinalCtaTone;
@@ -29,7 +30,7 @@ export const ctaPlans: readonly PlanFacts[] = [
     checks: [
       `${FREE_BILLING_PLAN.automationLimit} automations`,
       `${count(FREE_BILLING_PLAN.monthlyDeliveryLimit)} messages a month`,
-      "Instagram and Facebook Page replies",
+      facebookPagesWaiting ? "Automatic Instagram replies" : "Instagram and Facebook Page replies",
     ],
     extras: [],
   },

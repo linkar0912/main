@@ -18,6 +18,7 @@ const { metadata: rootMetadata } = await import("./layout");
 const { getSeoPages, SEO_CONTENT_UPDATED, seoCollections, seoPagePath } = await import("@/src/content/seo");
 const { BILLING_PLANS, FREE_BILLING_PLAN } = await import("@/src/lib/billing/catalog");
 const { LEGAL_ENTITY } = await import("@/src/lib/legal-entity");
+const { LEGAL_PAGE_DATES, isoLegalDate } = await import("@/src/lib/legal-page-dates");
 const { HELP_PAGES_UPDATED, MARKETING_PAGES_UPDATED } = await import("@/src/lib/seo-pages");
 
 afterEach(() => {
@@ -104,16 +105,13 @@ describe("sitemap.xml", () => {
     expect(lastModified("/pricing")).toBe(MARKETING_PAGES_UPDATED);
     expect(lastModified("/support")).toBe(HELP_PAGES_UPDATED);
     expect(lastModified("/contact")).toBe(HELP_PAGES_UPDATED);
-    // The legal pages carry LEGAL_ENTITY.effectiveDate ("10 October 2026"),
-    // except the three that gained the analytics disclosures on 13 October.
-    expect(LEGAL_ENTITY.effectiveDate).toBe("10 October 2026");
-    for (const path of ["/terms", "/refund-policy", "/acceptable-use", "/data-processing", "/data-deletion"]) {
-      expect(lastModified(path), path).toBe("2026-10-10");
-    }
-    for (const path of ["/privacy", "/cookies", "/service-providers"]) {
-      expect(lastModified(path), path).toBe("2026-10-13");
-    }
-    expect(resolveSitemap(core)).toContain("<loc>https://linkar.in/terms</loc>\n<lastmod>2026-10-10</lastmod>");
+    // Every legal page has the effective date it shows at the top.
+    expect(isoLegalDate("10 October 2026")).toBe("2026-10-10");
+    expect(isoLegalDate("3 January 2027")).toBe("2027-01-03");
+    expect(() => isoLegalDate("2026-10-10")).toThrow("Unreadable legal date");
+    for (const [path, date] of Object.entries(LEGAL_PAGE_DATES)) expect(lastModified(path), path).toBe(isoLegalDate(date));
+    expect(Object.keys(LEGAL_PAGE_DATES).sort()).toEqual(corePaths.slice(4).sort());
+    expect(resolveSitemap(core)).toContain(`<loc>https://linkar.in/terms</loc>\n<lastmod>${isoLegalDate(LEGAL_PAGE_DATES["/terms"])}</lastmod>`);
   });
 
   it("never takes a date from the build or request time", () => {

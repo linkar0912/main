@@ -9,6 +9,8 @@ import { isQuietNow, isWithinMessagingWindow, msUntilQuietEnd, msUntilWindowClos
 import { checkSendRateLimit } from "./send-rate-limiter";
 import { SendDeferredError } from "./send-deferral";
 import { lastInboundDmAt } from "./last-inbound-dm";
+import { contactAutomationsPaused } from "./manual-reply";
+import { ACCOUNT_OVER_LIMIT } from "../entitlements/error";
 import { currentReminder } from "./reminder";
 
 export type FlowFollowUpRunnerOptions = {
@@ -64,8 +66,8 @@ async function markKnownOutcome(
 /**
  * Delivers one scheduled flow follow-up through its ledger row. Skips - never
  * retries - when the automation was paused/deleted, the owner removed the
- * reminder, the person replied or opted out, or the 24-hour messaging window
- * closed while the nudge waited in the queue.
+ * reminder, the person replied or opted out, a teammate took over the chat, or
+ * the 24-hour messaging window closed while the nudge waited in the queue.
  */
 export async function processFlowFollowUp(
   job: FlowFollowUpJob,
@@ -116,6 +118,11 @@ export async function processFlowFollowUp(
     await skip("Recipient no longer exists", "WINDOW_CLOSED", false);
     return;
   }
+  if (contactAutomationsPaused(contact, Date.now())
+    || await repository.hasPausedParticipant(job.workspaceId, job.instagramAccountId, job.recipientId)) {
+    await skip("A teammate has taken over this chat", "SUPPRESSED");
+    return;
+  }
   // The window runs from the person's last inbound DM; with none on record it
   // counts as closed.
   const lastInboundAt = await lastInboundDmAt(repository, job.workspaceId, job.instagramAccountId, job.recipientId);
@@ -136,6 +143,10 @@ export async function processFlowFollowUp(
   const mapping = await repository.findWorkspaceByInstagramAccount(job.instagramAccountId);
   if (!mapping || mapping.workspaceId !== job.workspaceId) {
     await skip("Instagram account mapping is unavailable", "PROVIDER_REJECTED");
+    return;
+  }
+  if (mapping.connection.planLimitedAt) {
+    await skip(ACCOUNT_OVER_LIMIT, "SUPPRESSED");
     return;
   }
 

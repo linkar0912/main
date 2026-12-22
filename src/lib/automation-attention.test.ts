@@ -20,6 +20,22 @@ describe("automationAttention", () => {
     expect(automationAttention({ ...live, status: "PAUSED" }, input)).toBeNull();
   });
 
+  it("flags one that only its disconnected account keeps off, and says that it comes back", () => {
+    const waiting = { ...live, status: "PAUSED", pausedReason: "channel_disconnected", instagramAccountId: "ig_2" };
+    const page = { ...live, status: "PAUSED", pausedReason: "channel_disconnected", provider: "FACEBOOK", facebookPageId: "page_1" };
+    const nothing = { instagram: [instagram("CONNECTED")], facebook: [], failures: [], now: NOW };
+
+    expect(automationAttention(waiting, nothing)).toMatchObject({
+      reason: "connect", chip: "Not connected",
+      text: "The Instagram account it runs on isn't connected any more, so it can't reply. It comes back on when you connect the same account again.",
+    });
+    expect(automationAttention(page, nothing)?.text).toBe("Its Facebook Page isn't connected any more, so it can't reply. It comes back on when you connect the same Page again.");
+    // The account is back, or a person switched it off: nothing to fix.
+    expect(automationAttention(waiting, { ...nothing, instagram: [instagram("CONNECTED", "ig_2")] })).toBeNull();
+    expect(automationAttention({ ...waiting, pausedReason: "customer" }, nothing)).toBeNull();
+    expect(automationAttention({ ...waiting, pausedReason: "plan_limit" }, nothing)).toBeNull();
+  });
+
   it("asks to reconnect the pinned Instagram account when it expired", () => {
     const item = automationAttention({ ...live, instagramAccountId: "ig_2" }, {
       instagram: [instagram("CONNECTED"), instagram("EXPIRED", "ig_2", "@second")],

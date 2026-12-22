@@ -605,6 +605,7 @@ img.avatar.is-photo { background: transparent; object-fit: cover; }
 }
 .sidebar-link.is-active svg { color: var(--ink-strong); }
 .sidebar-link.is-active::before { content: none; }
+.sidebar-count { color: var(--accent-text); font-size: .8125rem; font-variant-numeric: tabular-nums; font-weight: 700; margin-left: auto; }
 .sidebar-spacer { flex: 1; }
 
 .signout-button {
@@ -2001,6 +2002,22 @@ a.section-nav-link.is-active:hover { color: var(--ink); }
   text-underline-offset: 3px;
 }
 .auth-page-frame .auth-page-foot a:hover { text-decoration-color: var(--accent, #fa0cf7); }
+/* /workspaces: the person's workspaces, and an invitation to one more. */
+.auth-page-frame .workspace-title { max-inline-size: 100%; overflow-wrap: anywhere; }
+.auth-page-frame .workspace-list { display: grid; gap: 10px; inline-size: 100%; list-style: none; margin: 0; padding: 0; text-align: start; }
+.auth-page-frame .workspace-list li {
+  align-items: center;
+  border: 1px solid var(--line, #e6e6ea);
+  border-radius: var(--radius-sm, 8px);
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  padding: 12px 14px;
+}
+.auth-page-frame .workspace-list-name { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.auth-page-frame .workspace-list-name strong { color: var(--ink-strong); font-size: var(--type-body); }
+.auth-page-frame .workspace-list-name small { color: var(--muted); font-size: var(--type-meta); }
+.auth-page-frame .workspace-signed-in { border-top: 1px solid var(--line, #e6e6ea); display: grid; gap: 10px; inline-size: 100%; justify-items: center; margin-top: 8px; overflow-wrap: anywhere; padding-top: 18px; }
 .auth-page-frame .form-error {
   background: var(--danger-soft, #fdeceb);
   border: 1px solid var(--danger-line, #f3cfcc);
@@ -3867,6 +3884,15 @@ a.section-nav-link.is-active:hover { background: transparent; color: var(--ink);
   padding: 12px 14px;
 }
 .contact-paused-note span { flex: 1 1 240px; }
+/* A teammate changed what is being edited: their values, and the choice. */
+.contact-theirs { border: 1px solid var(--line-strong); border-radius: 12px; font-size: .84rem; margin-top: 14px; padding: 12px 14px; }
+.contact-theirs p { margin: 0; }
+.contact-theirs ul { margin: 8px 0; padding-left: 18px; }
+.contact-theirs q { overflow-wrap: anywhere; white-space: pre-line; }
+.contact-answers { display: grid; gap: 12px; margin: 0; }
+.contact-answers dt { color: var(--slate); font-size: var(--type-meta); }
+.contact-answers dd { font-size: .92rem; margin: 2px 0 0; overflow-wrap: anywhere; }
+.contact-answers dd time { font-size: var(--type-meta); margin-left: 8px; }
 
 /* ═════════════════════════════════════════════════════════════════════════════
    No grey fills. Surfaces are white (panel) everywhere; separation comes from
@@ -4068,6 +4094,7 @@ a.section-nav-link.is-active:hover { background: transparent; color: var(--ink);
   position: relative;
 }
 .campaign-participants .participant-row .activity-row-grid { min-height: 64px; padding: 10px var(--surface-pad); }
+.campaign-participants .row-outcome { padding: 0 var(--surface-pad) 12px; }
 
 .campaign-participants .row-identity { align-items: center; display: flex; flex-direction: row; gap: 12px; min-width: 0; }
 .participant-initial {
@@ -6445,6 +6472,9 @@ select:where(:not([multiple]):not([size])):disabled { cursor: not-allowed; opaci
 .ibx-banner > span { flex: 1 1 auto; min-width: 0; }
 .ibx-banner button { flex: 0 0 auto; white-space: nowrap; }
 .ibx-banner.is-paused button { color: var(--accent-text); }
+/* Above the desk, so it is also there while a conversation covers the list. */
+.ibx-notice { flex: 0 0 auto; margin: 0 0 12px; }
+@media (max-width: 640px) { .ibx-notice { margin: 12px 12px 8px; } }
 
 /* ── Inbox: thread ───────────────────────────────────────────────────────── */
 .ibx-thread-blank .button { margin-top: 8px; }
@@ -7986,6 +8016,12 @@ th[aria-sort="none"] .ins-sort svg { opacity: .5; }
 .topbar-menu .menu-item.is-danger, .topbar-menu .menu-item.is-danger :is(svg, .menu-item-label) { color: var(--danger); }
 .topbar-menu .menu-item.is-danger:hover :is(svg, .menu-item-label) { color: var(--danger); }
 .menu-divider { background: var(--line); flex: 0 0 1px; height: 1px; margin: 6px -8px; }
+/* More than one workspace: which one is open, under the brand, and the notice in a tab that still shows another. */
+.sidebar-workspace { color: var(--muted); font-size: var(--type-meta); font-weight: 600; margin: -10px 10px 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workspace-notice-scrim { z-index: 90; }
+.workspace-notice { display: grid; gap: 14px; max-width: 460px; overflow-wrap: anywhere; padding: 24px; }
+.workspace-notice :is(h2, p) { margin: 0; }
+.workspace-notice .button-row { flex-wrap: wrap; justify-content: flex-end; }
 
 /* The theme row's small switch shows the current mode. */
 .menu-switch {
@@ -8406,6 +8442,7 @@ th[aria-sort="none"] .ins-sort svg { opacity: .5; }
 /* A long unbroken word in a tag must not widen the column past the time and action. */
 .ibx-row-copy { grid-template-columns: minmax(0, 1fr); }
 .ibx-row-tags > .ibx-tag { min-width: 0; }
+.ibx-row-tags:empty { display: none; }
 .ibx-row:hover .ibx-row-top strong, .ibx-row.is-selected .ibx-row-top strong { color: var(--ink); }
 .ibx-row:hover .ibx-row-preview { color: var(--slate); }
 .ibx-row.is-selected .ibx-row-top strong { font-weight: 750; }
@@ -8416,6 +8453,7 @@ th[aria-sort="none"] .ins-sort svg { opacity: .5; }
 .ibx-tag { background: transparent; border-radius: 0; color: var(--muted); font-weight: 600; line-height: 1.3; padding: 0; }
 .ibx-tag.is-due { background: var(--honey-soft); border-radius: 999px; color: var(--warning-ink); padding: 3px 8px; }
 .ibx-tag.is-muted { color: var(--muted); }
+.ibx-tag.is-failed { color: var(--danger); }
 .ibx-row-item.has-action :is(.ibx-row-preview, .ibx-row-tags) { padding-right: 72px; }
 .ibx-row-action {
   align-items: center;
@@ -9372,6 +9410,13 @@ th[aria-sort="none"] .ins-sort svg { opacity: .5; }
 .prefs-invite-email { flex: 1 1 260px; }
 .prefs-invite-role { flex: 0 0 140px; }
 .prefs-invite > .button { min-height: 44px; }
+.prefs-invite-link { display: grid; gap: 10px; padding: 16px 20px; }
+.prefs-invite-link p { color: var(--slate); font-size: .875rem; line-height: 1.5; margin: 0; overflow-wrap: anywhere; }
+.prefs-invite-link p strong { color: var(--ink); }
+.prefs-invite-link .prefs-invite-link-state:empty { display: none; }
+.prefs-invite-link-row { display: flex; gap: 10px; }
+.prefs-invite-link-row input { background: var(--panel); border: 1px solid var(--line-strong); border-radius: var(--radius-control, 8px); color: var(--ink); flex: 1 1 auto; font: inherit; font-size: .875rem; min-height: 44px; min-width: 0; padding: 0 12px; text-overflow: ellipsis; }
+.prefs-invite-link-row .button { flex: 0 0 auto; min-height: 44px; }
 .prefs-person { flex-wrap: wrap; min-height: 60px; }
 .prefs-person-who { align-items: center; display: flex; flex: 1 1 240px; gap: 12px; min-width: 0; }
 .prefs-person-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }

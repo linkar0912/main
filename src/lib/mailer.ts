@@ -2,7 +2,8 @@ import { logger } from "./logger";
 import { getServerEnv } from "./env";
 
 export type OutboundEmail = {
-  to: string;
+  /** One address, or several people who get the same email together and see each other. */
+  to: string | string[];
   subject: string;
   body: string;
   idempotencyKey?: string;
@@ -25,6 +26,11 @@ export function maskEmailAddress(address: string): string {
   return `${address[0]}***@${address.slice(at + 1)}`;
 }
 
+/** Every recipient of an email, masked, for the log. */
+function maskRecipients(to: string | string[]): string {
+  return [to].flat().map(maskEmailAddress).join(", ");
+}
+
 export function createMailer(configuration: {
   apiKey?: string;
   from?: string;
@@ -34,7 +40,7 @@ export function createMailer(configuration: {
   return {
     async send(email: OutboundEmail): Promise<EmailDeliveryResult> {
       if (!configuration.apiKey || !configuration.from) {
-        logger.warn("email delivery unavailable", { to: maskEmailAddress(email.to), subject: email.subject, reason: "not_configured" });
+        logger.warn("email delivery unavailable", { to: maskRecipients(email.to), subject: email.subject, reason: "not_configured" });
         return { delivered: false, reason: "not_configured" };
       }
 
@@ -47,23 +53,23 @@ export function createMailer(configuration: {
             "User-Agent": "Linkar/1.0 production-alerts",
             ...(email.idempotencyKey ? { "Idempotency-Key": email.idempotencyKey.slice(0, 256) } : {}),
           },
-          body: JSON.stringify({ from: configuration.from, to: [email.to], subject: email.subject, text: email.body }),
+          body: JSON.stringify({ from: configuration.from, to: [email.to].flat(), subject: email.subject, text: email.body }),
           signal: AbortSignal.timeout(configuration.timeoutMs ?? 10_000),
         });
         if (!response.ok) {
-          logger.error("email provider rejected request", { to: maskEmailAddress(email.to), subject: email.subject, status: response.status });
+          logger.error("email provider rejected request", { to: maskRecipients(email.to), subject: email.subject, status: response.status });
           return { delivered: false, reason: "provider_error", status: response.status };
         }
         const result = await response.json().catch(() => null) as { id?: unknown } | null;
         if (!result || typeof result.id !== "string") {
-          logger.error("email provider returned invalid response", { to: maskEmailAddress(email.to), subject: email.subject });
+          logger.error("email provider returned invalid response", { to: maskRecipients(email.to), subject: email.subject });
           return { delivered: false, reason: "provider_error", status: response.status };
         }
-        logger.info("email delivered", { to: maskEmailAddress(email.to), subject: email.subject, providerId: result.id });
+        logger.info("email delivered", { to: maskRecipients(email.to), subject: email.subject, providerId: result.id });
         return { delivered: true, id: result.id };
       } catch (error) {
         logger.error("email delivery failed", {
-          to: maskEmailAddress(email.to),
+          to: maskRecipients(email.to),
           subject: email.subject,
           error: error instanceof Error ? error.name : "UnknownError",
         });

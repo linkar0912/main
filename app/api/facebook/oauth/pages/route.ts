@@ -24,6 +24,10 @@ export async function GET(request: Request) {
   if (!selection) return NextResponse.json({ error: "Facebook Page selection expired" }, { status: 410 });
   try {
     const pages = await listFacebookPages(selection.userAccessToken, env.facebookApiVersion, undefined, env.facebookAppSecret);
+    // The screens select the first one, so that has to be the Page a
+    // Reconnect was for.
+    const requested = (id: string) => Number(id === selection.requestedPageId);
+    pages.sort((a, b) => requested(b.id) - requested(a.id));
     return NextResponse.json({
       data: pages.map(({ id, name, category }) => ({ id, name, ...(category ? { category } : {}) })),
     });

@@ -1,16 +1,21 @@
 import "server-only";
 
 import { createHash } from "node:crypto";
-import { AdminAuditPhase, BillingSubscriptionStatus, BillingWebhookState, Prisma, type PrismaClient } from "@prisma/client";
+import { AdminAuditPhase, BillingSubscriptionStatus, BillingWebhookState, type Prisma, type PrismaClient } from "@prisma/client";
 
 import { getServerEnv, type ServerEnv } from "@/src/lib/env";
 import { getEntitlementService } from "@/src/lib/entitlements/service";
 import { createId } from "@/src/lib/id";
+import { logger } from "@/src/lib/logger";
 import { prisma } from "@/src/lib/prisma";
+import { applySubscription } from "./apply-subscription";
 import { resolveLinkarPlanFromRazorpayId } from "./catalog";
+import { statusFromRazorpay } from "./observe";
 import { verifyWebhookSignature } from "./signatures";
-import { isLiveSubscriptionStatus, LAPSED_STATUSES, subscriptionStatusPrecedence } from "./subscription-status";
-import type { BillingInterval } from "./types";
+import type { SubscriptionObservation } from "./subscription-state";
+import { serializable } from "./sync";
+
+export { isStaleProviderEvent } from "./apply-subscription";
 
 const RELEVANT_EVENTS = new Set([
   "subscription.authenticated",
@@ -26,22 +31,7 @@ const RELEVANT_EVENTS = new Set([
   "subscription.updated",
 ]);
 
-export type NormalizedRazorpayEvent = {
-  eventType: string;
-  subscriptionId: string;
-  providerPlanId: string;
-  /** Null when the Razorpay plan id is not one of the configured plans. */
-  linkarPlanId: string | null;
-  interval: BillingInterval | null;
-  providerStatus: string;
-  status: BillingSubscriptionStatus;
-  providerCreatedAt: Date;
-  currentPeriodStart?: Date;
-  currentPeriodEnd?: Date;
-  customerId?: string;
-  workspaceId?: string;
-  attemptId?: string;
-};
+export type NormalizedRazorpayEvent = SubscriptionObservation;
 
 export class WebhookError extends Error {
   constructor(public readonly code: "billing_not_configured" | "invalid_webhook_signature" | "invalid_webhook_payload") {
@@ -82,20 +72,13 @@ function normalizedStatus(eventType: string, providerStatus: string): BillingSub
     completed: BillingSubscriptionStatus.COMPLETED,
     expired: BillingSubscriptionStatus.EXPIRED,
   };
-  const providerMapping: Record<string, BillingSubscriptionStatus> = {
-    created: BillingSubscriptionStatus.CREATED,
-    authenticated: BillingSubscriptionStatus.AUTHENTICATED,
-    active: BillingSubscriptionStatus.ACTIVE,
-    pending: BillingSubscriptionStatus.PENDING,
-    halted: BillingSubscriptionStatus.HALTED,
-    paused: BillingSubscriptionStatus.PAUSED,
-    cancelled: BillingSubscriptionStatus.CANCELLED,
-    completed: BillingSubscriptionStatus.COMPLETED,
-    expired: BillingSubscriptionStatus.EXPIRED,
-  };
-  const status = suffix === "updated" ? providerMapping[providerStatus] : mapping[suffix];
+  const status = suffix === "updated" ? statusFromRazorpay(providerStatus) : mapping[suffix];
   if (!status) throw new WebhookError("invalid_webhook_payload");
   return status;
+}
+
+function count(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : undefined;
 }
 
 export function normalizeRazorpaySubscriptionEvent(
@@ -115,6 +98,7 @@ export function normalizeRazorpaySubscriptionEvent(
   // endpoint. The repository falls back to the stored plan or ignores it.
   const trustedPlan = resolveLinkarPlanFromRazorpayId(providerPlanId, env);
   const notes = record(entity.notes);
+  const payment = record(record(payload?.payment)?.entity);
   const providerStatus = requiredString(entity.status);
   return {
     eventType,
@@ -128,29 +112,15 @@ export function normalizeRazorpaySubscriptionEvent(
     currentPeriodStart: unixDate(entity.current_start),
     currentPeriodEnd: unixDate(entity.current_end),
     customerId: typeof entity.customer_id === "string" ? entity.customer_id : undefined,
+    paymentMethod: typeof entity.payment_method === "string" ? entity.payment_method.toLowerCase() : undefined,
+    totalCount: count(entity.total_count),
+    paidCount: count(entity.paid_count),
+    remainingCount: count(entity.remaining_count),
+    paymentCaptured: payment?.status === "captured",
+    hasScheduledChanges: typeof entity.has_scheduled_changes === "boolean" ? entity.has_scheduled_changes : undefined,
     workspaceId: typeof notes?.workspace_id === "string" ? notes.workspace_id : undefined,
     attemptId: typeof notes?.attempt_id === "string" ? notes.attempt_id : undefined,
   };
-}
-
-const GRANT_EVENTS = new Set(["subscription.activated", "subscription.charged", "subscription.resumed"]);
-
-/**
- * Lapsed statuses (pending/halted/paused/cancelled/completed/expired, whether
- * from their own event or a subscription.updated) keep the current plan only
- * while the paid period runs; sweepLapsedBillingEntitlements downgrades them
- * once currentPeriodEnd passes, since no further webhook may arrive.
- */
-export function entitlementPlanForEvent(
-  event: Pick<NormalizedRazorpayEvent, "eventType" | "status" | "currentPeriodEnd"> & { linkarPlanId: string },
-  currentPlanId: string,
-  now: Date,
-): string {
-  if (GRANT_EVENTS.has(event.eventType)) return event.linkarPlanId;
-  if (LAPSED_STATUSES.has(event.status)) {
-    return event.currentPeriodEnd && event.currentPeriodEnd > now ? currentPlanId : "plan_free";
-  }
-  return currentPlanId;
 }
 
 export interface BillingWebhookRepository {
@@ -158,36 +128,20 @@ export interface BillingWebhookRepository {
     outcome: "applied" | "duplicate" | "stale" | "ignored";
     workspaceId?: string;
   }>;
+  /** Keeps a trace of a genuine webhook that could not be processed, so the owner hears about it. */
+  recordFailure(input: { eventId: string; eventType: string; payloadHash: string; failureCode: string; now: Date }): Promise<void>;
 }
 
 type WebhookPrismaClient = Pick<PrismaClient, "$transaction">;
-
-/**
- * Razorpay's created_at has one-second resolution and event ids are random, so
- * a same-second tie is ordered by lifecycle precedence instead (activated and
- * charged commonly share a second). Equal precedence applies: replaying the
- * same state is harmless, while dropping it could lose a paid activation.
- */
-export function isStaleProviderEvent(
-  lastAt: Date | null,
-  lastStatus: BillingSubscriptionStatus | null,
-  nextAt: Date,
-  nextStatus: BillingSubscriptionStatus,
-): boolean {
-  if (!lastAt) return false;
-  const timeDifference = nextAt.getTime() - lastAt.getTime();
-  if (timeDifference !== 0) return timeDifference < 0;
-  return lastStatus !== null && subscriptionStatusPrecedence(nextStatus) < subscriptionStatusPrecedence(lastStatus);
-}
-
-const APPLY_EVENT_ATTEMPTS = 4;
 
 export function createPrismaBillingWebhookRepository(client: WebhookPrismaClient = prisma): BillingWebhookRepository {
   type ApplyInput = Parameters<BillingWebhookRepository["applyEvent"]>[0];
 
   async function applyInTransaction(transaction: Prisma.TransactionClient, input: ApplyInput) {
+    // Razorpay sends an event again until it is answered; one that failed here gets a new chance.
+    await transaction.billingWebhookEvent.deleteMany({ where: { eventId: input.eventId, state: BillingWebhookState.FAILED } });
     const replayed = await transaction.billingWebhookEvent.findFirst({
-      where: { payloadHash: input.payloadHash },
+      where: { payloadHash: input.payloadHash, state: { not: BillingWebhookState.FAILED } },
       select: { id: true },
     });
     if (replayed) return { outcome: "duplicate" as const };
@@ -205,111 +159,45 @@ export function createPrismaBillingWebhookRepository(client: WebhookPrismaClient
       if ((error as { code?: string }).code === "P2002") return { outcome: "duplicate" as const };
       throw error;
     }
-    const ignore = async (outcome: "ignored" | "stale", workspaceId?: string) => {
-      await transaction.billingWebhookEvent.update({
-        where: { id: receipt.id }, data: { workspaceId, state: BillingWebhookState.IGNORED, processedAt: input.now },
-      });
-      return outcome === "stale" ? { outcome, workspaceId } : { outcome };
-    };
-    const current = await transaction.billingSubscription.findUnique({
-      where: { providerSubscriptionId: input.subscriptionId },
-    });
-    const attempt = current ? null : await transaction.billingCheckoutAttempt.findFirst({
-      where: {
-        ...(input.attemptId ? { id: input.attemptId } : { providerSubscriptionId: input.subscriptionId }),
-      },
-    });
-    const workspaceId = current?.workspaceId ?? attempt?.workspaceId;
-    // A known subscription keeps its stored plan when Razorpay reports a plan id
-    // we no longer map; an unknown subscription with an unknown plan is ignored.
-    const planId = input.linkarPlanId ?? current?.planId ?? null;
-    const interval = input.interval ?? current?.interval ?? null;
-    if (!workspaceId || !planId || !interval
-      || (input.workspaceId && input.workspaceId !== workspaceId) || (attempt && attempt.planId !== planId)) {
-      return ignore("ignored");
-    }
-    if (current && isStaleProviderEvent(current.lastProviderEventAt, current.status, input.providerCreatedAt, input.status)) {
-      return ignore("stale", workspaceId);
-    }
-    if (!current) {
-      // The workspace row is upserted by workspaceId, so an event for a different
-      // subscription would overwrite it. Only a live, not-older subscription may
-      // replace a terminal one; anything else (e.g. a late cancel of an old
-      // subscription) must not touch a paying workspace.
-      const occupant = await transaction.billingSubscription.findUnique({
-        where: { workspaceId },
-        select: { providerSubscriptionId: true, status: true, lastProviderEventAt: true },
-      });
-      if (occupant?.providerSubscriptionId && occupant.providerSubscriptionId !== input.subscriptionId && (
-        isLiveSubscriptionStatus(occupant.status)
-        || !isLiveSubscriptionStatus(input.status)
-        || (occupant.lastProviderEventAt && input.providerCreatedAt < occupant.lastProviderEventAt)
-      )) {
-        return ignore("ignored", workspaceId);
-      }
-    }
-    const providerPlanId = input.linkarPlanId ? input.providerPlanId : current?.providerPlanId ?? input.providerPlanId;
-    const entitlement = await transaction.workspaceEntitlement.findUnique({ where: { workspaceId } });
-    const currentPlanId = entitlement?.planId ?? "plan_free";
-    const nextPlanId = entitlementPlanForEvent({ ...input, linkarPlanId: planId }, currentPlanId, input.now);
-    await transaction.billingSubscription.upsert({
-      where: { workspaceId },
-      create: {
-        id: createId("billing"), workspaceId, planId, interval,
-        providerSubscriptionId: input.subscriptionId, providerCustomerId: input.customerId,
-        providerPlanId, status: input.status, providerStatus: input.providerStatus,
-        currentPeriodStart: input.currentPeriodStart, currentPeriodEnd: input.currentPeriodEnd,
-        lastProviderEventAt: input.providerCreatedAt, lastProviderEventId: input.eventId,
-      },
-      update: {
-        planId, interval, providerSubscriptionId: input.subscriptionId,
-        providerCustomerId: input.customerId, providerPlanId,
-        status: input.status, providerStatus: input.providerStatus,
-        currentPeriodStart: input.currentPeriodStart, currentPeriodEnd: input.currentPeriodEnd,
-        cancelAtPeriodEnd: input.status === BillingSubscriptionStatus.CANCELLED,
-        pendingPlanId: GRANT_EVENTS.has(input.eventType) ? null : undefined,
-        pendingInterval: GRANT_EVENTS.has(input.eventType) ? null : undefined,
-        lastProviderEventAt: input.providerCreatedAt, lastProviderEventId: input.eventId,
-      },
-    });
-    if (entitlement) {
-      await transaction.workspaceEntitlement.update({
-        where: { workspaceId }, data: { planId: nextPlanId, version: { increment: 1 } },
-      });
-    } else {
-      await transaction.workspaceEntitlement.create({ data: { workspaceId, planId: nextPlanId } });
-    }
+    const applied = await applySubscription(transaction, input, { now: input.now, eventId: input.eventId });
+    const { workspaceId } = applied;
     await transaction.billingWebhookEvent.update({
       where: { id: receipt.id },
-      data: { workspaceId, state: BillingWebhookState.PROCESSED, processedAt: input.now },
+      data: {
+        workspaceId, processedAt: input.now, failureCode: applied.problem ?? null,
+        state: applied.outcome === "applied" ? BillingWebhookState.PROCESSED : BillingWebhookState.IGNORED,
+      },
     });
+    if (applied.outcome !== "applied") {
+      return applied.outcome === "stale" ? { outcome: applied.outcome, workspaceId } : { outcome: applied.outcome };
+    }
     await transaction.adminAuditEvent.create({
       data: {
         id: createId("audit"), requestId: `razorpay:${input.eventId}`, phase: AdminAuditPhase.SUCCESS,
         actorUserId: "razorpay", actorEmail: "system@linkar.in", sessionId: input.eventId,
         action: "billing.webhook.apply", targetType: "billing_subscription", targetId: input.subscriptionId,
-        workspaceId, reason: input.eventType, before: { planId: currentPlanId },
-        after: { planId: nextPlanId, status: input.status }, ipHash: "provider", userAgent: "Razorpay webhook",
+        workspaceId, reason: input.eventType, before: { planId: applied.plan?.before ?? null },
+        after: { planId: applied.plan?.after ?? null, status: input.status }, ipHash: "provider", userAgent: "Razorpay webhook",
       },
     });
     return { outcome: "applied" as const, workspaceId };
   }
 
   return {
-    async applyEvent(input) {
-      // Serializable conflicts (P2034) are expected when Razorpay delivers
-      // several events for one subscription at once. The receipt insert rolls
-      // back with the failed attempt, so retrying is idempotent.
-      for (let attempt = 1; ; attempt += 1) {
-        try {
-          return await client.$transaction(
-            (transaction) => applyInTransaction(transaction, input),
-            { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
-          );
-        } catch (error) {
-          if ((error as { code?: string }).code !== "P2034" || attempt >= APPLY_EVENT_ATTEMPTS) throw error;
-        }
-      }
+    // The receipt insert rolls back with a failed attempt, so retrying is idempotent.
+    applyEvent: (input) => serializable(client, (transaction) => applyInTransaction(transaction, input)),
+
+    async recordFailure({ eventId, eventType, payloadHash, failureCode, now }) {
+      const failure = { eventType, payloadHash, state: BillingWebhookState.FAILED, failureCode, processedAt: now };
+      await client.$transaction(async (transaction) => {
+        const known = await transaction.billingWebhookEvent.findUnique({ where: { eventId }, select: { state: true } });
+        if (known && known.state !== BillingWebhookState.FAILED) return;
+        await transaction.billingWebhookEvent.upsert({
+          where: { eventId },
+          create: { id: createId("billing_event"), eventId, providerCreatedAt: now, ...failure },
+          update: { ...failure, receivedAt: now },
+        });
+      });
     },
   };
 }
@@ -329,14 +217,22 @@ export function createWebhookProcessor(dependencies: {
       }
       let payload: unknown;
       try { payload = JSON.parse(input.rawBody.toString("utf8")); } catch { throw new WebhookError("invalid_webhook_payload"); }
-      const normalized = normalizeRazorpaySubscriptionEvent(payload, dependencies.env);
-      if (!normalized) return { outcome: "ignored" as const };
-      const result = await dependencies.repository.applyEvent({
-        ...normalized,
-        eventId: input.eventId,
-        payloadHash: createHash("sha256").update(input.rawBody).digest("hex"),
-        now: dependencies.now?.() ?? new Date(),
-      });
+      const now = dependencies.now?.() ?? new Date();
+      const payloadHash = createHash("sha256").update(input.rawBody).digest("hex");
+      let result: Awaited<ReturnType<BillingWebhookRepository["applyEvent"]>>;
+      try {
+        const normalized = normalizeRazorpaySubscriptionEvent(payload, dependencies.env);
+        if (!normalized) return { outcome: "ignored" as const };
+        result = await dependencies.repository.applyEvent({ ...normalized, eventId: input.eventId, payloadHash, now });
+      } catch (error) {
+        // The signature was right, so this is a real event about real money.
+        const failureCode = error instanceof WebhookError ? error.code : "processing_failed";
+        const eventType = record(payload)?.event;
+        await dependencies.repository.recordFailure({
+          eventId: input.eventId, eventType: typeof eventType === "string" ? eventType.slice(0, 100) : "unknown", payloadHash, failureCode, now,
+        }).catch((failure: unknown) => logger.error("Could not record a failed Razorpay webhook", { error: failure instanceof Error ? failure.message : String(failure) }));
+        throw error;
+      }
       if (result.outcome === "applied" && result.workspaceId) dependencies.invalidate(result.workspaceId);
       return { outcome: result.outcome };
     },

@@ -148,11 +148,11 @@ describe("DM keyword replies", () => {
     expect(dms().map((call) => call.text)).toEqual(["Welcome!"]);
   });
 
-  it("runs every matching keyword flow by priority when several match", async () => {
+  it("answers with the highest priority when several keyword flows match", async () => {
     await addAutomation(repository, "Low", dmFlow(["price"], [{ type: "send_text", text: "low" }]), { priority: 1 });
     await addAutomation(repository, "High", dmFlow(["price"], [{ type: "send_text", text: "high" }]), { priority: 9 });
     await deliverInstagram(messagePayload({ from: person(), text: "price" }));
-    expect(dms().map((call) => call.text)).toEqual(["high", "low"]);
+    expect(dms().map((call) => call.text)).toEqual(["high"]);
   });
 
   it("does not answer echoes, deleted messages or reactions-only events", async () => {

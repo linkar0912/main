@@ -157,7 +157,7 @@ describe("WorkflowGallery", () => {
     fireEvent.click(lead);
     expect(guide.getAttribute("aria-expanded")).toBe("false");
     expect(lead.getAttribute("aria-expanded")).toBe("true");
-    expect(document.getElementById(lead.getAttribute("aria-controls") ?? "")?.textContent).toContain("Save the answer");
+    expect(document.getElementById(lead.getAttribute("aria-controls") ?? "")?.textContent).toContain("Send the matching reply");
 
     fireEvent.click(lead);
     expect(lead.getAttribute("aria-expanded")).toBe("true");
@@ -179,7 +179,7 @@ describe("WorkflowGallery", () => {
     const section = screen.getByRole("region", { name: "Ready-made Instagram DM automation workflows." });
     expect(section.getAttribute("data-reduced-motion-state")).toBe("visible");
     fireEvent.click(screen.getByRole("tab", { name: "Ask what someone needs" }));
-    expect(screen.getByRole("tabpanel").textContent).toContain("Save the answer");
+    expect(screen.getByRole("tabpanel").textContent).toContain("Send the matching reply");
     const exposedPanels = screen.getAllByRole("tabpanel");
     expect(exposedPanels).toHaveLength(1);
     expect(exposedPanels[0].textContent).not.toContain("Send the guide");

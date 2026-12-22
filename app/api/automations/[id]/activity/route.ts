@@ -40,6 +40,7 @@ const SAFE_FACEBOOK_ACTIVITY_CODES = new Set([
   "facebook_api_error",
   "facebook_delivery_failed",
   "daily_send_limit",
+  "monthly_limit",
   // Deliberate skips on a busy Page (see admitPublicReply), not failures.
   "public_reply_hourly_limit",
   "public_reply_tapered",
@@ -87,6 +88,7 @@ function toActivitySummary(
     state,
     followStatus,
     followCheckedAt,
+    ...(state === "FAILED" && participant.followCheckError ? { followCheckFailed: true } : {}),
     publicReplyStatus,
     publicReplyError,
     openingStatus,
@@ -163,7 +165,8 @@ export async function GET(request: Request, context: RouteContext) {
     repository.countParticipantFunnel(session.workspaceId, id),
     repository.listRecentWebhookEvents(session.workspaceId, PARTICIPANT_ACTIVITY_LIMIT * 5, "comment.created"),
   ]);
-  const usernamesByCommentId = new Map<string, string>();
+  const usernamesByCommentId = new Map(participants.flatMap(({ sourceCommentId, username }) =>
+    username ? [[sourceCommentId, username] as const] : []));
   for (const event of commentEvents) {
     const commentId = typeof event.payload.commentId === "string" ? event.payload.commentId : undefined;
     const username = typeof event.payload.senderUsername === "string"

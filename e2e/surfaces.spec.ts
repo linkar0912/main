@@ -59,11 +59,11 @@ test("template picker tiles show example flows and search narrows them", async (
   const channel = dialog.getByRole("group", { name: "Automation channel" });
   await expect(channel.getByRole("button", { name: "Instagram" })).toHaveAttribute("aria-pressed", "true");
   await expect(channel.locator('[data-brand-logo="instagram"]')).toBeVisible();
-  const followTile = dialog.getByRole("button", { name: /^Send a link after someone follows you/ });
-  await expect(followTile).toBeVisible();
+  const campaignTile = dialog.getByRole("button", { name: /^Write your own comment campaign/ });
+  await expect(campaignTile).toBeVisible();
   // Each tile spells out how the flow works, step by step, with no icon.
-  await expect(followTile.getByRole("listitem")).toHaveCount(3);
-  await expect(followTile.getByRole("listitem").first()).toHaveText(/Someone comments using a word you choose/);
+  await expect(campaignTile.getByRole("listitem")).toHaveCount(3);
+  await expect(campaignTile.getByRole("listitem").first()).toHaveText(/Someone comments using a word you choose/);
   await expect(dialog.locator(".template-picker-tile-icon")).toHaveCount(0);
 
   if (process.env.VISUAL_REVIEW) await dialog.screenshot({ path: "/tmp/linkar-template-channel-instagram.png" });
@@ -104,7 +104,7 @@ test("campaign activity filters by status chips and offers retries", async ({ ow
   const retries: unknown[] = [];
   await page.route(`**/api/automations/${automationId}/activity/retry`, (route) => {
     retries.push(route.request().postDataJSON());
-    return route.fulfill({ json: { data: { retried: true } } });
+    return route.fulfill({ json: { data: { outcome: "sent", message: "Sent. They have the first message now." } } });
   });
   await page.route(`**/api/automations/${automationId}/activity`, (route) =>
     route.fulfill({
@@ -171,6 +171,7 @@ test("campaign activity filters by status chips and offers retries", async ({ ow
   await expect(deliveredRow.getByRole("button", { name: /retry delivery/i })).toHaveCount(0);
   await failedRow.getByRole("button", { name: /retry delivery/i }).click();
   await expect.poll(() => retries).toContainEqual({ participantId: "participant_failed" });
+  await expect(failedRow.getByRole("status")).toHaveText("Sent. They have the first message now.");
 
   // Status chip narrows the feed.
   await page.getByRole("group", { name: "Filter by status" }).getByRole("button", { name: /needs attention/i }).click();

@@ -10,7 +10,13 @@ export type CommentTrigger = {
    * pattern, and `contains` is a substring check.
    */
   mode?: "any" | "all" | "exact" | "regex" | "contains";
-  /** Keywords that drop the comment even if the positive match passed. */
+  /**
+   * With `mode: "contains"`: the words together are one phrase, matched as
+   * whole words. Automations saved without it keep looking for each word
+   * separately, also inside longer words.
+   */
+  phrase?: boolean;
+  /** Words that drop the comment even if the positive match passed; whole words and phrases. */
   negativeKeywords?: string[];
   /** Override the private reply per media id. */
   replyPerMedia?: Record<string, string>;
@@ -29,7 +35,8 @@ export type MessageTrigger = {
   mode?: "any" | "all" | "exact" | "regex" | "contains";
 };
 
-// Fires when someone taps a Meta referral link (messaging_referral webhook).
+// Fires when someone taps a Meta referral link: at once in an existing chat
+// (messaging_referral webhook), with their first message or tap in a new one.
 export type ReferralTrigger = {
   type: "referral";
 };
@@ -129,7 +136,8 @@ export type FlowEmailCapture = {
   delivery?: EmailDelivery;
   /**
    * Optional webhook (Zapier/Make/n8n) that receives {email, automationId,
-   * automationName, capturedAt, fields} as JSON the moment collection completes.
+   * automationName, capturedAt, event} as JSON the moment the address is known,
+   * and once more with `fields` when the other questions are answered.
    */
   notifyUrl?: string;
   /** Extra questions asked after the email (conversational form). Answers are stored on the contact. */
@@ -218,6 +226,8 @@ export type FlowDefinitionV2 = {
     mediaSnapshots: MediaSnapshot[];
     match: "keyword" | "any";
     keywords: string[];
+    /** One message per person, however often they comment. On unless it is false. */
+    replyOncePerUser?: boolean;
   };
   publicReplies: string[];
   openingMessage: {
@@ -232,7 +242,7 @@ export type FlowDefinitionV2 = {
     notFollowingMessage: string;
     recheckButtonLabel: string;
   };
-  /** Optional per-automation daily cap on Meta sends, enforced by the runner. */
+  /** The most people it starts with in a day; whoever has started may finish. */
   dailySendLimit?: number;
   delivery: {
     text: string;
@@ -260,13 +270,18 @@ export type NormalizedEvent = {
   | "story_mention.received";
   text: string;
   commentId?: string;
+  /** The post it is on; for a comment on an ad, the post the ad promotes. */
   mediaId?: string;
+  /** The ad's own id, when the comment is on an ad for a post. */
+  adMediaId?: string;
   recipientId?: string;
   /** Set on a DM that replies to one of the account's Stories: the story's id. */
   storyId?: string;
   /** Comment author handle from the webhook payload, for {username} personalization. */
   senderUsername?: string;
   interactionPayload?: string;
+  /** Where somebody new came from, on their first message or tap: the referral link's ref, or the ad's id. */
+  referral?: string;
   /** First attachment on a DM ("image", "ig_reel", "like_heart", ...). */
   attachmentType?: string;
   attachmentUrl?: string;
@@ -280,6 +295,8 @@ export type NormalizedEvent = {
  */
 export type EvaluationContext = {
   isNewContact?: boolean;
+  /** Their contact, which a welcome is filed under. */
+  contactId?: string;
   /** An active story-reply flow matches this story reply, so plain DM flows step aside. */
   storyReplyClaimed?: boolean;
 };

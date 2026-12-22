@@ -227,6 +227,9 @@ model Workspace {
   suspendedReason          String?
   suspendedByUserId        String?
   deletionScheduledAt      DateTime?
+  // Closed by its owner from Settings (status DELETION_PENDING until undone).
+  closedAt                 DateTime?
+  closedByUserId           String?
   members                  WorkspaceMember[]
   connections              InstagramConnection[]
   facebookPages            FacebookPageConnection[]
@@ -251,6 +254,8 @@ model Workspace {
   onboarding               WorkspaceOnboarding?
   memberOnboarding         MemberOnboarding[]
   messagingOptOuts         MessagingOptOut[]
+  disconnectedMetaAccounts DisconnectedMetaAccount[]
+  assignmentNotices        AssignmentNotice[]
 
   @@index([status, createdAt])
   @@index([updatedAt, id])
@@ -337,6 +342,7 @@ model PlanDefinition {
   createdAt                DateTime                  @default(now())
   updatedAt                DateTime                  @updatedAt
   workspaceEntitlements    WorkspaceEntitlement[]
+  entitlementGrants        WorkspaceEntitlement[]    @relation("EntitlementGrant")
   billingSubscriptions     BillingSubscription[]
   billingCheckoutAttempts  BillingCheckoutAttempt[]
   premiumInviteCodes       PremiumInviteCode[]
@@ -363,6 +369,13 @@ model BillingSubscription {
   pendingInterval        BillingInterval?
   lastProviderEventAt    DateTime?
   lastProviderEventId    String?
+  // The end of the last period known to be paid. A failure or pause event never moves it.
+  paidThroughAt          DateTime?
+  paymentMethod          String?
+  lastCheckedAt          DateTime?
+  // "cancel", "change_now" or "change_later" while Razorpay's answer to it is still missing.
+  unconfirmedAction      String?
+  unconfirmedAt          DateTime?
   createdAt              DateTime                  @default(now())
   updatedAt              DateTime                  @updatedAt
   workspace              Workspace                 @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
@@ -381,6 +394,12 @@ model BillingCheckoutAttempt {
   providerSubscriptionId String?              @unique
   expiresAt              DateTime
   failureCode            String?
+  providerPlanId         String?
+  paymentId              String?
+  verifiedAt             DateTime?
+  lastCheckedAt          DateTime?
+  // Set once its Razorpay subscription is stored here or can no longer be paid.
+  settledAt              DateTime?
   createdAt              DateTime             @default(now())
   updatedAt              DateTime             @updatedAt
   workspace              Workspace            @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
@@ -411,15 +430,22 @@ model BillingWebhookEvent {
 }
 
 model WorkspaceEntitlement {
-  workspaceId String         @id
-  planId      String
-  overrides   Json           @default("{}")
-  version     Int            @default(1)
-  updatedAt   DateTime       @updatedAt
-  workspace   Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  plan        PlanDefinition @relation(fields: [planId], references: [id])
+  workspaceId    String          @id
+  // The plan that is paid for, or the owner's own choice while nothing is paid.
+  planId         String
+  overrides      Json            @default("{}")
+  // A plan the owner gave on top; each limit counts as the higher of the two.
+  grantPlanId    String?
+  // Keys of `overrides` that are extras ("at least"). Null: they replace the plan's value.
+  overrideFloors Json?
+  version        Int             @default(1)
+  updatedAt      DateTime        @updatedAt
+  workspace      Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  plan           PlanDefinition  @relation(fields: [planId], references: [id])
+  grantPlan      PlanDefinition? @relation("EntitlementGrant", fields: [grantPlanId], references: [id], onDelete: Restrict)
 
   @@index([planId])
+  @@index([grantPlanId])
 }
 
 model PremiumInviteCode {
@@ -501,6 +527,8 @@ model PlatformUserControl {
   suspendedReason      String?
   suspendedByUserId    String?
   sessionInvalidBefore DateTime?
+  // Sessions that began before this are over, however often they were refreshed.
+  signInInvalidBefore  DateTime?
   updatedAt            DateTime           @updatedAt
 
   @@index([status, updatedAt])
@@ -510,17 +538,45 @@ model InstagramConnection {
   id                   String           @id
   workspaceId          String
   igUserId             String
+  // Meta's other id for this account: the one that belongs to Linkar's app.
+  // Webhooks name an account by igUserId, but the deauthorize and data
+  // deletion callbacks may use this one. Null until the account signs in, or
+  // its token is refreshed, for the first time after this column was added.
+  appScopedUserId      String?
   username             String
   accessTokenEncrypted String
   tokenExpiresAt       DateTime?
   status               ConnectionStatus @default(CONNECTED)
   connectedAt          DateTime         @default(now())
   version              Int              @default(1)
+  // Beyond the plan's limit: still connected, but it does not answer.
+  planLimitedAt        DateTime?
   workspace            Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
   // One professional account has exactly one owning workspace.
   @@unique([igUserId])
   @@index([workspaceId, status])
+  @@index([appScopedUserId])
+}
+
+// Which workspace an Instagram account or Facebook Page belonged to before it
+// was disconnected. The connection and its token are gone; this stays so that
+// a deletion request from Meta still finds the data, and is removed with it.
+model DisconnectedMetaAccount {
+  id             String             @id
+  workspaceId    String
+  provider       AutomationProvider
+  // The Instagram account's igUserId, or the Facebook Page's id.
+  accountId      String
+  // The id Meta's callbacks may use instead: Instagram's app-scoped id, or the
+  // Facebook user who connected the Page.
+  metaUserId     String?
+  disconnectedAt DateTime           @default(now())
+  workspace      Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, provider, accountId])
+  @@index([provider, accountId])
+  @@index([provider, metaUserId])
 }
 
 model Automation {
@@ -567,6 +623,12 @@ model AutomationParticipant {
   automationId             String
   instagramAccountId       String
   igScopedUserId           String?
+  // The commenter's Instagram name, for {username} in the campaign's messages.
+  username                 String?
+  // "automation:person" while this row holds the person's one turn in a
+  // campaign that replies once per person. Null when the campaign does not, and
+  // once the row gave the turn back because nothing reached the person.
+  oncePerPersonKey         String?          @unique
   sourceCommentId          String
   sourceMediaId            String
   sourceMediaSnapshot      Json
@@ -590,6 +652,8 @@ model AutomationParticipant {
   deliveryClickedAt        DateTime?
   // A/B variant label recorded when the campaign opening message went out.
   variantLabel             String?
+  // The same for the link message.
+  deliveryVariantLabel     String?
   messagingWindowExpiresAt DateTime?
   // Set when a teammate takes over the conversation. The runner skips every
   // automated send while `pausedAt` is non-null.
@@ -703,12 +767,19 @@ model AutomationContact {
   // Automation that first brought this contact into the workspace (source attribution).
   sourceAutomationId      String?
   fields                  Json?
+  // The same answers with the question each one answers (contact-answers.ts).
+  // Answers from before this column are only in `fields`.
+  fieldAnswers            Json?
   awaitingFields          Json?
   suppressedAt            DateTime?
   // Automations stay silent for this person until this time - set when a
   // teammate replies by hand, cleared by "Resume automations".
   automationsPausedUntil  DateTime?
   automationsPausedReason String?
+  // When that pause began and which teammate (user id) set it. Nobody = a reply
+  // typed in the Instagram app, or a pause from before this was kept.
+  automationsPausedAt     DateTime?
+  automationsPausedBy     String?
   // Human-inbox workflow state. This is separate from suppression and lead status.
   inboxStatus             String               @default("OPEN")
   inboxFavorite           Boolean              @default(false)
@@ -739,6 +810,7 @@ model AutomationContact {
   updatedAt               DateTime             @updatedAt
   workspace               Workspace            @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   enrollments             SequenceEnrollment[]
+  assignmentNotices       AssignmentNotice[]
 
   @@unique([workspaceId, instagramAccountId, igScopedUserId], map: "AutomationContact_workspaceId_instagramAccountId_igScopedU_key")
   @@unique([id, workspaceId])
@@ -796,6 +868,25 @@ model MessagingOptOut {
 
   @@unique([workspaceId, instagramAccountId, igScopedUserId], map: "MessagingOptOut_person_key")
   @@index([instagramAccountId])
+}
+
+/// Tells a teammate, in the app, that a chat was given to them. One row per
+/// chat and teammate: giving it to them again renews the row, and opening the
+/// chat sets `seenAt`.
+model AssignmentNotice {
+  id          String            @id
+  workspaceId String
+  contactId   String
+  userId      String
+  byUserId    String?
+  reason      String?
+  createdAt   DateTime          @default(now())
+  seenAt      DateTime?
+  workspace   Workspace         @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  contact     AutomationContact @relation(fields: [contactId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
+
+  @@unique([contactId, userId])
+  @@index([workspaceId, userId, seenAt, createdAt])
 }
 
 model SequenceEnrollment {
@@ -961,6 +1052,8 @@ model FacebookPageConnection {
   status               ConnectionStatus @default(CONNECTED)
   connectedAt          DateTime         @default(now())
   version              Int              @default(1)
+  // Beyond the plan's limit: still connected, but it does not answer.
+  planLimitedAt        DateTime?
   workspace            Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade, onUpdate: NoAction)
 
   // One Facebook Page has exactly one owning workspace.
@@ -983,13 +1076,26 @@ model FacebookReplyRecipient {
   @@index([claimExpiresAt])
 }
 
+// One "delete my data" request from Meta. It is written down before anything
+// is deleted, and the worker works on it until it is COMPLETED.
 model DataDeletionRequest {
-  id                String    @id
-  confirmationCode  String    @unique
-  signedRequestHash String    @unique
+  id                String              @id
+  confirmationCode  String              @unique
+  signedRequestHash String              @unique
   status            String
-  requestedAt       DateTime  @default(now())
+  requestedAt       DateTime            @default(now())
   completedAt       DateTime?
+  // Null on requests from before they were recorded first.
+  provider          AutomationProvider?
+  // Who asked, and the accounts or Pages that turned out to be theirs. Both
+  // are erased when the request is completed.
+  metaUserId        String?
+  accountIds        String[]            @default([])
+  // How many accounts or Pages were theirs. Null = not looked up yet.
+  matchedAccounts   Int?
+  attempts          Int                 @default(0)
+  lastAttemptAt     DateTime?
+  lastErrorCode     String?
 
   @@index([requestedAt])
 }
@@ -1034,7 +1140,11 @@ model AdminIncident {
   acknowledgedAt     DateTime?
   acknowledgedBy     String?
   resolvedAt         DateTime?
+  // The severity the last alert email was sent for, and when the incident last
+  // got worse. Together they say whether another email is due.
   notificationSentAt DateTime?
+  notifiedSeverity   AdminIncidentSeverity?
+  escalatedAt        DateTime?
   recoverySentAt     DateTime?
   createdAt          DateTime              @default(now())
   updatedAt          DateTime              @updatedAt

@@ -5,6 +5,17 @@ import { securityHeaderRules } from "./src/lib/security/headers";
 // src/lib/security/headers.ts, where they are unit tested.
 const isProduction = process.env.NODE_ENV === "production";
 
+// The pictures in public/. Next sends them with max-age=0, so Cloudflare keeps
+// none of them and every visitor fetches them from the server. Their names do
+// not change with their content, so not "immutable": a day, after which a
+// replaced picture shows up by itself. /_next/image already sends 31 days, but
+// Cloudflare only keeps addresses that end in a file extension unless a cache
+// rule says otherwise (docs/owner-setup.md).
+const pictureCacheRules = ["/marketing/:path*", "/brand/:path*"].map((source) => ({
+  source,
+  headers: [{ key: "Cache-Control", value: "public, max-age=86400, stale-while-revalidate=604800" }],
+}));
+
 const nextConfig: NextConfig = {
   allowedDevOrigins: ["127.0.0.1", "localhost"],
   poweredByHeader: false,
@@ -62,7 +73,7 @@ const nextConfig: NextConfig = {
     cssChunking: { type: "graph", weightDistribution: 0.5 },
   },
   async headers() {
-    return securityHeaderRules(isProduction);
+    return [...securityHeaderRules(isProduction), ...(isProduction ? pictureCacheRules : [])];
   },
 };
 

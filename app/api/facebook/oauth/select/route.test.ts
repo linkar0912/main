@@ -16,7 +16,10 @@ const mocks = vi.hoisted(() => ({
   deleteCookie: vi.fn(),
   assertEntitled: vi.fn(),
   getMemberRole: vi.fn(),
+  restoreChannelAutomations: vi.fn(),
 }));
+
+vi.mock("@/src/lib/automation/channel-return", () => ({ restoreChannelAutomations: mocks.restoreChannelAutomations }));
 
 vi.mock("@/src/lib/auth/session", () => ({
   getValidatedSession: mocks.getValidatedSession,
@@ -89,6 +92,17 @@ describe("POST /api/facebook/oauth/select", () => {
     mocks.upsertFacebookPage.mockReset();
     mocks.deleteCookie.mockReset();
     mocks.assertEntitled.mockReset().mockResolvedValue(undefined);
+    mocks.restoreChannelAutomations.mockReset().mockResolvedValue({ restored: 0, overLimit: 0 });
+  });
+
+  it("brings back the Page's automations and says how many", async () => {
+    mocks.restoreChannelAutomations.mockResolvedValue({ restored: 2, overLimit: 1 });
+
+    const response = await POST(selectRequest());
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ connected: true, restored: 2, overLimit: 1 });
+    expect(mocks.restoreChannelAutomations).toHaveBeenCalledWith("workspace_1", { provider: "FACEBOOK", facebookPageId: "page_1" }, expect.anything());
   });
 
   it("refuses a plain member before reading the selection or calling Meta", async () => {
@@ -125,7 +139,7 @@ describe("POST /api/facebook/oauth/select", () => {
     const response = await POST(selectRequest());
 
     expect(response.status).toBe(403);
-    await expect(response.json()).resolves.toEqual({ error: "entitlement_required", capability: "facebook" });
+    await expect(response.json()).resolves.toEqual({ error: "entitlement_required", capability: "facebook", plan: null });
     expect(mocks.upsertFacebookPage).not.toHaveBeenCalled();
   });
 
@@ -160,16 +174,16 @@ describe("POST /api/facebook/oauth/select", () => {
     const response = await POST(selectRequest("page_1"));
 
     expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual({ connected: true });
+    await expect(response.json()).resolves.toMatchObject({ connected: true });
     expect(mocks.assertEntitled).toHaveBeenCalledWith("workspace_1", "facebook", 0);
     expect(mocks.upsertFacebookPage).toHaveBeenCalledWith(expect.objectContaining({
       workspaceId: "workspace_1",
       pageId: "page_1",
       status: "CONNECTED",
-    }));
+    }), { limit: 1 });
   });
 
-  it("keeps the plan's Facebook switch, and the other Pages' count, when renewing a stored Page", async () => {
+  it("keeps the plan's Facebook switch when renewing a stored Page", async () => {
     const expiredPage = { id: "fb_row_1", workspaceId: "workspace_1", pageId: "page_1", pageName: "Linkar Page", status: "EXPIRED" };
     mocks.assertEntitled.mockImplementation(
       createEntitlementService(createMemoryEntitlementRepository({ overrides: { facebookEnabled: false } })).assertEntitled,
@@ -178,37 +192,27 @@ describe("POST /api/facebook/oauth/select", () => {
 
     const switchedOff = await POST(selectRequest("page_1"));
     expect(switchedOff.status).toBe(403);
-    await expect(switchedOff.json()).resolves.toEqual({ error: "entitlement_required", capability: "facebook" });
-
-    // Over the limit (after a downgrade, say): the other Page still counts,
-    // as it does for an Instagram reconnect.
-    onFreePlan();
-    mocks.listStoredPages.mockResolvedValue([
-      expiredPage,
-      { id: "fb_row_2", workspaceId: "workspace_1", pageId: "page_2", pageName: "Second Page", status: "CONNECTED" },
-    ]);
-    const overLimit = await POST(selectRequest("page_1"));
-    expect(overLimit.status).toBe(409);
-    await expect(overLimit.json()).resolves.toEqual({ error: "limit_reached", capability: "facebook", used: 1, limit: 1 });
-
+    await expect(switchedOff.json()).resolves.toEqual({ error: "entitlement_required", capability: "facebook", plan: null });
     expect(mocks.upsertFacebookPage).not.toHaveBeenCalled();
   });
 
-  it("still refuses a second, different Page on the Free plan", async () => {
+  it("says so when the store has no room for a second, different Page on the Free plan", async () => {
     onFreePlan();
+    // Counting and adding are one step in the store (plan-room.postgres.test.ts).
+    const { EntitlementError } = await import("@/src/lib/entitlements/service");
+    mocks.upsertFacebookPage.mockRejectedValue(new EntitlementError("limit_reached", "facebook", 1, 1));
     mocks.listGraphPages.mockResolvedValue([
       { id: "page_1", name: "Linkar Page", accessToken: "page-token" },
       { id: "page_2", name: "Second Page", accessToken: "page-token-2" },
-    ]);
-    mocks.listStoredPages.mockResolvedValue([
-      { id: "fb_row_1", workspaceId: "workspace_1", pageId: "page_1", pageName: "Linkar Page", status: "EXPIRED" },
     ]);
 
     const response = await POST(selectRequest("page_2"));
 
     expect(response.status).toBe(409);
-    await expect(response.json()).resolves.toEqual({ error: "limit_reached", capability: "facebook", used: 1, limit: 1 });
-    expect(mocks.upsertFacebookPage).not.toHaveBeenCalled();
+    await expect(response.json()).resolves.toEqual({
+      error: "limit_reached", capability: "facebook", used: 1, limit: 1, plan: { key: "creator", name: "Creator" },
+    });
+    expect(mocks.upsertFacebookPage).toHaveBeenCalledWith(expect.objectContaining({ pageId: "page_2" }), { limit: 1 });
   });
 
   it("explains that full control of the Page is needed when Meta refuses the subscription for lack of it", async () => {

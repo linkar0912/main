@@ -48,6 +48,7 @@ describe("resolveInvitation", () => {
 
   it("returns invalid when the invitation was already accepted", async () => {
     const repository = createMemoryRepository();
+    await repository.ensureWorkspace("ws_1", "founder@example.com");
     const raw = "raw-token";
     const invitation = await repository.createInvitation({
       workspaceId: "ws_1",

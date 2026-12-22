@@ -1,5 +1,6 @@
 import { createHmac } from "node:crypto";
 import Redis from "ioredis";
+import { visitorNetwork } from "@/src/lib/auth/client-address";
 import { logger } from "@/src/lib/logger";
 
 export type LoginAttemptLimiter = {
@@ -145,7 +146,7 @@ export class LoginRateLimitStore {
 }
 
 export function loginRateLimitKey(secret: string, email: string, clientAddress: string): string {
-  return createHmac("sha256", secret).update(`${email.toLowerCase()}\0${clientAddress}`).digest("hex");
+  return createHmac("sha256", secret).update(`${email.toLowerCase()}\0${visitorNetwork(clientAddress)}`).digest("hex");
 }
 
 /**
@@ -155,5 +156,5 @@ export function loginRateLimitKey(secret: string, email: string, clientAddress: 
  */
 export function networkRateLimitKey(secret: string, scope: string, clientAddress: string): string | null {
   if (!clientAddress || clientAddress === "unknown") return null;
-  return createHmac("sha256", secret).update(`network\0${scope}\0${clientAddress}`).digest("hex");
+  return createHmac("sha256", secret).update(`network\0${scope}\0${visitorNetwork(clientAddress)}`).digest("hex");
 }

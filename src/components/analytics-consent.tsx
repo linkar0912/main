@@ -23,7 +23,7 @@ const noopSubscribe = () => () => {};
 const readConsentRequired = () => timeZoneRequiresConsent(visitorTimeZone());
 
 /**
- * Whether this visitor is asked before analytics cookies are set (see
+ * Whether this visitor is asked before Google Analytics loads (see
  * timeZoneRequiresConsent). True during server rendering, the cautious answer.
  */
 export function useConsentRequired(): boolean {
@@ -59,7 +59,7 @@ export function AnalyticsConsentBanner() {
   return (
     <section ref={bannerRef} className={styles.banner} aria-label="Analytics cookies">
       <p>
-        We&#8217;d like to use Google Analytics cookies to see which pages are useful. They stay off unless you accept.{" "}
+        We&#8217;d like to use Google Analytics, with cookies, to see which pages are useful. It stays off unless you accept.{" "}
         <Link href="/cookies">Cookies statement</Link>
       </p>
       <div className={styles.actions}>
@@ -77,7 +77,7 @@ export function AnalyticsConsentBanner() {
 const consentLabels: Record<"granted" | "denied" | "unsetAsked" | "unsetDefault", string> = {
   granted: "You have accepted analytics cookies.",
   denied: "You have declined analytics cookies.",
-  unsetAsked: "You have not made a choice yet, so analytics cookies are off.",
+  unsetAsked: "You have not made a choice yet, so Google Analytics is off.",
   unsetDefault: "You have not made a choice, so analytics cookies are on. You can decline them here.",
 };
 

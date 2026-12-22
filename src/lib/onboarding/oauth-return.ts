@@ -1,4 +1,5 @@
 import type { NextResponse } from "next/server";
+import { connectResultQuery, type ConnectResult } from "../meta/connect-result";
 
 /**
  * Lets the existing Instagram / Facebook connect flows come back into
@@ -21,8 +22,8 @@ export function readsOnboardingReturn(cookieValue: string | undefined): boolean 
 }
 
 /** "/onboarding?meta=connected" or the usual "/settings?meta=connected". */
-export function connectResultPath(channel: ConnectChannel, status: string, toOnboarding: boolean): string {
-  return `${toOnboarding ? "/onboarding" : "/settings"}?${channel}=${encodeURIComponent(status)}`;
+export function connectResultPath(channel: ConnectChannel, status: string, toOnboarding: boolean, result: ConnectResult = {}): string {
+  return `${toOnboarding ? "/onboarding" : "/settings"}?${new URLSearchParams({ [channel]: status, ...connectResultQuery(result) })}`;
 }
 
 export function setOnboardingReturnCookie(response: NextResponse, secure: boolean): NextResponse {

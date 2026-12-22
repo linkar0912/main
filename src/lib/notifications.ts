@@ -51,9 +51,13 @@ export function resetNotificationDedupeForTests(): void {
   recentKeys.clear();
 }
 
+/** The most people the mail service puts on one email. */
+const MAX_RECIPIENTS_TOGETHER = 50;
+
 /**
  * Emails every OWNER/ADMIN in the workspace once per dedupe window for the
- * given key. Never throws - alerting must not break event processing.
+ * given key. Never throws - alerting must not break event processing. Returns
+ * whether it reached anybody.
  */
 export async function notifyWorkspaceManagers(
   workspaceId: string,
@@ -61,6 +65,33 @@ export async function notifyWorkspaceManagers(
   subject: string,
   body: string,
   now = Date.now(),
+): Promise<boolean> {
+  return notifyManagers(workspaceId, dedupeKey, subject, body, now, (recipients) => recipients.map((to) => [to]));
+}
+
+/**
+ * The same, as one email to all of them together: for good news such as a new
+ * lead, which can come a thousand times a day. An account that needs action
+ * goes to each manager on their own, so one bad address stops nobody else.
+ */
+export async function notifyManagersTogether(
+  workspaceId: string,
+  dedupeKey: string,
+  subject: string,
+  body: string,
+  now = Date.now(),
+): Promise<boolean> {
+  return notifyManagers(workspaceId, dedupeKey, subject, body, now, (recipients) => [recipients.slice(0, MAX_RECIPIENTS_TOGETHER)]);
+}
+
+async function notifyManagers(
+  workspaceId: string,
+  dedupeKey: string,
+  subject: string,
+  body: string,
+  now: number,
+  /** The people on each email. */
+  addressed: (recipients: string[]) => string[][],
 ): Promise<boolean> {
   if (notificationRecentlySent(dedupeKey, now)) {
     // Caller asked to suppress; log at debug so operators can confirm the
@@ -82,16 +113,19 @@ export async function notifyWorkspaceManagers(
     // Send in parallel but log per-recipient failures so a misconfigured
     // email address (or a single transient SMTP error) does not silently
     // mask itself in the success path.
-    const results = await Promise.allSettled(recipients.map((to) => sendEmail({ to, subject, body })));
-    let failed = 0;
+    const emails = addressed(recipients);
+    const results = await Promise.allSettled(emails.map((to) => sendEmail({ to: to.length === 1 ? to[0] : to, subject, body })));
+    let delivered = 0;
     for (const [index, result] of results.entries()) {
       // sendEmail reports provider and configuration failures as a result,
       // not a throw, so an undelivered result is a failure too.
-      if (result.status === "fulfilled" && result.value.delivered) continue;
-      failed += 1;
+      if (result.status === "fulfilled" && result.value.delivered) {
+        delivered += emails[index].length;
+        continue;
+      }
       logger.warn("workspace manager notification send failed", {
         workspaceId,
-        to: maskEmailAddress(recipients[index]),
+        to: emails[index].map(maskEmailAddress).join(", "),
         subject,
         error: result.status === "rejected"
           ? result.reason instanceof Error ? result.reason.message : String(result.reason)
@@ -101,16 +135,13 @@ export async function notifyWorkspaceManagers(
     // Record the dedupe key only when at least one send went through; if
     // every recipient failed (e.g. the mailer is down), leave the key unset
     // so the next event can retry instead of blocking for the full window.
-    if (failed < recipients.length) {
+    if (delivered > 0) {
       rememberNotification(dedupeKey, now);
+      logger.info("workspace manager notification sent", { workspaceId, subject, recipients: recipients.length, delivered });
+      return true;
     }
-    logger.info("workspace manager notification sent", {
-      workspaceId,
-      subject,
-      recipients: recipients.length,
-      failed,
-    });
-    return true;
+    logger.error("workspace manager notification reached nobody", { workspaceId, subject, recipients: recipients.length, delivered: 0 });
+    return false;
   } catch (error) {
     logger.error("workspace manager notification failed", {
       workspaceId,

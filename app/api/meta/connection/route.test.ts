@@ -145,38 +145,24 @@ describe("DELETE /api/meta/connection", () => {
     expect(stillUnrelated?.state).toBe("FOLLOW_REQUIRED");
   });
 
-  it("expires participants before deleting the connection record", async () => {
+  it("pauses the account's automations but keeps their link to it", async () => {
     const connection = await repository.upsertConnection({
-      workspaceId: "workspace_1",
-      igUserId: "ig_order",
-      username: "creator2",
-      accessTokenEncrypted: "sealed-token-2",
-      status: "CONNECTED",
+      workspaceId: "workspace_1", igUserId: "ig_order", username: "creator2", accessTokenEncrypted: "sealed-token-2", status: "CONNECTED",
     });
-
-    const calls: string[] = [];
-    const expireSpy = vi.spyOn(repository, "expireParticipantsByInstagramAccount").mockImplementation(async () => {
-      calls.push("expire");
-      expect(await repository.listConnections("workspace_1")).toHaveLength(1);
-      return 0;
+    const automation = await repository.createAutomation("workspace_1", {
+      name: "Guide", instagramAccountId: "ig_order",
+      definition: { version: 1, trigger: { type: "message", keywords: [], match: "any" }, conditions: [], actions: [{ type: "send_text", text: "Hi" }] },
     });
-    const deleteSpy = vi.spyOn(repository, "deleteConnection").mockImplementation(async () => {
-      calls.push("delete");
-      return true;
+    await repository.updateAutomation("workspace_1", automation.id, { status: "ACTIVE" });
+
+    expect((await DELETE(deleteRequest({ id: connection.id }))).status).toBe(200);
+
+    expect(await repository.getAutomation("workspace_1", automation.id)).toMatchObject({
+      status: "PAUSED", pausedReason: "channel_disconnected", instagramAccountId: "ig_order",
     });
-
-    const response = await DELETE(deleteRequest({ id: connection.id }));
-
-    expect(response.status).toBe(200);
-    expect(calls).toEqual(["expire", "delete"]);
-    expect(expireSpy).toHaveBeenCalledWith("ig_order", "Instagram account disconnected");
-    expect(deleteSpy).toHaveBeenCalledWith("workspace_1", connection.id);
-
-    expireSpy.mockRestore();
-    deleteSpy.mockRestore();
   });
 
-  it("returns a clear error instead of an unhandled exception when deleteConnection fails after participants are already expired", async () => {
+  it("returns a clear error and changes nothing when the connection cannot be removed", async () => {
     const connection = await repository.upsertConnection({
       workspaceId: "workspace_1",
       igUserId: "ig_fails",

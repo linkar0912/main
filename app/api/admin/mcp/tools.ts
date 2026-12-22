@@ -5,6 +5,7 @@ import { z } from "zod";
 import { DeletionTargetSchema } from "@/src/lib/admin/deletion/target-schema";
 import type { AdminKeyPrincipal } from "@/src/lib/admin/mcp/principal";
 import type { McpTool, McpToolResult } from "@/src/lib/admin/mcp/protocol";
+import { AUDIT_PHASES } from "@/src/lib/admin/audit/query-schema";
 import { adminOperationActions, adminOperationKinds, adminOperationStatuses } from "@/src/lib/admin/operations/types";
 import { PlanValuesSchema } from "@/src/lib/admin/plan-service";
 import { EntitlementOverridesSchema } from "@/src/lib/entitlements/types";
@@ -38,6 +39,7 @@ import * as usersRoute from "../users/route";
 import * as workspaceRoute from "../workspaces/[workspaceId]/route";
 import * as workspacePauseRoute from "../workspaces/[workspaceId]/automations/pause/route";
 import * as workspaceResumeRoute from "../workspaces/[workspaceId]/automations/resume/route";
+import * as workspaceBillingRoute from "../workspaces/[workspaceId]/billing/route";
 import * as workspaceEntitlementRoute from "../workspaces/[workspaceId]/entitlement/route";
 import * as workspaceExportRoute from "../workspaces/[workspaceId]/export/route";
 import * as workspaceLifecycleRoute from "../workspaces/[workspaceId]/lifecycle/route";
@@ -88,14 +90,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function text(body: unknown, isError = false): McpToolResult {
+function text(body: unknown, isError = false, cut = false): McpToolResult {
   const full = typeof body === "string" ? body : JSON.stringify(body, null, 2);
   if (isError) return { isError: true, content: [{ type: "text", text: full }] };
-  if (full.length <= MAX_RESULT_CHARACTERS) return { content: [{ type: "text", text: full }] };
+  if (full.length <= MAX_RESULT_CHARACTERS && !cut) return { content: [{ type: "text", text: full }] };
   return {
     content: [
       { type: "text", text: full.slice(0, MAX_RESULT_CHARACTERS) },
-      { type: "text", text: `[Cut short: showing the first ${MAX_RESULT_CHARACTERS.toLocaleString("en-US")} of ${full.length.toLocaleString("en-US")} characters. Narrow the request, or download the full file from the owner console.]` },
+      { type: "text", text: `[Cut short: showing the first ${MAX_RESULT_CHARACTERS.toLocaleString("en-US")}${cut ? "" : ` of ${full.length.toLocaleString("en-US")}`} characters. Narrow the request, or download the full file from the owner console.]` },
     ],
   };
 }
@@ -107,7 +109,7 @@ function invalidArguments(issues: Issue[]): McpToolResult {
 }
 
 function routeResult(result: AdminRouteResult): McpToolResult {
-  if (result.ok) return text(result.body);
+  if (result.ok) return text(result.body, false, result.cut);
   const body = isRecord(result.body) ? result.body : {};
   return text({
     status: result.status,
@@ -192,8 +194,9 @@ const Provider = z.enum(["instagram", "facebook"]);
 const IntegrationId = z.string().min(1).max(128).describe("Connection id from list_integrations.");
 const Queue = z.enum(ADMIN_QUEUE_NAMES).describe("webhooks: realtime events and follow-ups. bulk: broadcasts and lead delivery.");
 const AuditText = z.string().trim().min(1).max(500).optional();
+const AuditDate = z.union([IsoDate, z.iso.date()]).optional().describe("A time (2026-12-22T09:00:00+05:30) or a day (2026-12-22, that whole day in India).");
 const AUDIT_FILTERS = {
-  actor: AuditText.describe("Owner email or user id."),
+  actor: AuditText.describe("Who did it: their email, part of it, or their full user id."),
   action: AuditText.describe("Audit action, e.g. workspace.suspend."),
   targetType: AuditText,
   targetId: AuditText,
@@ -201,9 +204,9 @@ const AUDIT_FILTERS = {
   requestId: AuditText,
   origin: AuditText.describe("Where the change came from; MCP calls are recorded as \"mcp\"."),
   mcpKeyId: AuditText.describe("Only changes made with this MCP key (keyId from whoami)."),
-  phase: z.enum(["ATTEMPT", "SUCCESS", "FAILURE"]).optional(),
-  from: IsoDate.optional(),
-  to: IsoDate.optional(),
+  phase: z.enum(AUDIT_PHASES).optional().describe("UNFINISHED: started, but no result ever reached the log; the change may have been made."),
+  from: AuditDate,
+  to: AuditDate,
 };
 
 const OPERATION_ACTIONS = [...new Set(Object.values(adminOperationActions).flat())] as [string, ...string[]];
@@ -240,6 +243,11 @@ export const adminMcpToolCatalog: readonly AdminMcpToolSpec[] = [
     input: { queue: Queue, jobIds: z.array(z.string().min(1).max(200)).min(1).max(100) },
     request: ({ jobIds }) => ({ body: { action: "retry_failed_jobs", jobIds } }),
   }),
+  routeTool({
+    name: "discard_failed_queue_jobs", destructive: true, title: "Discard failed jobs", description: "Removes reviewed failed jobs from a queue's list for good; they can't be retried afterwards. Give either jobIds (from list_failed_queue_jobs) or failedBefore, which removes every job that had failed by that time. Records in the console are not changed.", access: "write", method: "PATCH", route: "/api/admin/system/queues/[queue]", handler: queueRoute.PATCH,
+    input: { queue: Queue, jobIds: z.array(z.string().min(1).max(200)).min(1).max(100).optional(), failedBefore: z.iso.datetime().optional() },
+    request: ({ jobIds, failedBefore }) => ({ body: { action: "discard_failed_jobs", jobIds, failedBefore } }),
+  }),
 
   // Users
   routeTool({ name: "search_users", title: "Search users", description: "Lists Supabase Auth users with their Linkar access and workspace memberships. search matches email or id. Reads at most the first 5,000 identities and says when it stops early.", access: "read", method: "GET", route: "/api/admin/users", handler: usersRoute.GET, input: { search: z.string().trim().min(1).max(200).optional(), limit: Limit, cursor: Cursor } }),
@@ -267,20 +275,23 @@ export const adminMcpToolCatalog: readonly AdminMcpToolSpec[] = [
     input: { workspaceId: WorkspaceId, name: z.string().trim().min(1).max(120).optional(), slug: z.string().trim().min(3).max(64).optional(), version: Version },
     check: ({ name, slug }) => name === undefined && slug === undefined ? { path: "name", message: "Give a new name, a new slug, or both." } : null,
   }),
-  routeTool({ name: "set_workspace_lifecycle", title: "Suspend or restore workspace", description: "SUSPEND stops the workspace's automations and blocks its members; RESTORE reopens it.", destructive: true, access: "write", method: "POST", route: "/api/admin/workspaces/[workspaceId]/lifecycle", handler: workspaceLifecycleRoute.POST, input: { workspaceId: WorkspaceId, action: z.enum(["SUSPEND", "RESTORE"]), version: Version } }),
+  routeTool({ name: "set_workspace_lifecycle", title: "Suspend or restore workspace", description: "SUSPEND stops the workspace's automations and blocks its members; RESTORE reopens it. A suspended customer can't open Billing, so when get_workspace_billing shows a subscription that renews, SUSPEND needs stopRenewal: ask the operator.", destructive: true, access: "write", method: "POST", route: "/api/admin/workspaces/[workspaceId]/lifecycle", handler: workspaceLifecycleRoute.POST, input: { workspaceId: WorkspaceId, action: z.enum(["SUSPEND", "RESTORE"]), version: Version, stopRenewal: z.boolean().optional().describe("With SUSPEND: true ends the subscription at Razorpay after the paid period, which can't be undone. false lets it go on charging.") } }),
+  routeTool({ name: "get_workspace_billing", title: "Workspace payments", description: "The workspace's Razorpay subscription: plan, price, status, next payment, paid period, and payments that need the operator. subscription is null when nothing is paid.", access: "read", method: "GET", route: "/api/admin/workspaces/[workspaceId]/billing", handler: workspaceBillingRoute.GET, input: { workspaceId: WorkspaceId } }),
+  routeTool({ name: "run_workspace_billing_action", openWorld: true, title: "Check or stop a subscription", description: "check asks Razorpay how the workspace's payments stand and updates Linkar's record. stop_renewal ends the subscription after the paid period; that can't be undone.", destructive: true, access: "write", method: "POST", route: "/api/admin/workspaces/[workspaceId]/billing", handler: workspaceBillingRoute.POST, input: { workspaceId: WorkspaceId, action: z.enum(["check", "stop_renewal"]) } }),
   routeTool({ name: "change_workspace_member", destructive: true, title: "Change workspace member", description: "Adds an existing user to the workspace, changes their role, or transfers ownership to them. role (ADMIN or MEMBER) is needed for ADD and CHANGE_ROLE.", access: "write", method: "POST", route: "/api/admin/workspaces/[workspaceId]/members", handler: workspaceMembersRoute.POST, input: { workspaceId: WorkspaceId, action: z.enum(["ADD", "CHANGE_ROLE", "TRANSFER_OWNERSHIP"]), userId: UserId, role: z.enum(["ADMIN", "MEMBER"]).optional() } }),
   routeTool({ name: "remove_workspace_member", title: "Remove workspace member", description: "Removes a member from the workspace. The owner cannot be removed; transfer ownership first.", destructive: true, access: "write", method: "DELETE", route: "/api/admin/workspaces/[workspaceId]/members", handler: workspaceMembersRoute.DELETE, input: { workspaceId: WorkspaceId, userId: UserId }, request: ({ userId }) => ({ query: { userId } }) }),
-  routeTool({ name: "get_workspace_entitlement", title: "Workspace plan and limits", description: "The workspace's plan, any per-workspace overrides, the resulting limits and the entitlement version.", access: "read", method: "GET", route: "/api/admin/workspaces/[workspaceId]/entitlement", handler: workspaceEntitlementRoute.GET, input: { workspaceId: WorkspaceId } }),
-  routeTool({ name: "update_workspace_entitlement", title: "Change workspace plan or limits", description: "Moves the workspace to a plan (planId from list_plans). overrides holds per-workspace exceptions: pass {} to use the plan's values, a number to change a limit, null for unlimited, or a boolean for a feature switch.", access: "write", method: "PATCH", route: "/api/admin/workspaces/[workspaceId]/entitlement", handler: workspaceEntitlementRoute.PATCH, input: { workspaceId: WorkspaceId, planId: z.string().min(1).max(128), overrides: EntitlementOverridesSchema, version: Version.describe("Entitlement version from get_workspace_entitlement.") } }),
-  routeTool({ name: "pause_workspace_automations", title: "Pause all automations", description: "Pauses every active automation in the workspace and remembers which ones, so resume_workspace_automations re-activates exactly those.", access: "write", method: "POST", route: "/api/admin/workspaces/[workspaceId]/automations/pause", handler: workspacePauseRoute.POST, input: { workspaceId: WorkspaceId, version: Version } }),
-  routeTool({ name: "resume_workspace_automations", title: "Resume paused automations", description: "Re-activates the automations the last pause_workspace_automations stopped, skipping any edited since.", access: "write", method: "POST", route: "/api/admin/workspaces/[workspaceId]/automations/resume", handler: workspaceResumeRoute.POST, input: { workspaceId: WorkspaceId, version: Version } }),
+  routeTool({ name: "get_workspace_entitlement", title: "Workspace plan and limits", description: "The workspace's plan, the plan the owner gave beside a paid one (grantPlan), any per-workspace overrides, the limits that result (effective) and the entitlement version.", access: "read", method: "GET", route: "/api/admin/workspaces/[workspaceId]/entitlement", handler: workspaceEntitlementRoute.GET, input: { workspaceId: WorkspaceId } }),
+  routeTool({ name: "update_workspace_entitlement", title: "Change workspace plan or limits", description: "Gives the workspace a plan (planId from list_plans). For a paying customer it is kept beside the paid plan and the higher limits count. overrides holds per-workspace exceptions: pass {} to use the plan's values, a number to change a limit, null for unlimited, or a boolean for a feature switch.", access: "write", method: "PATCH", route: "/api/admin/workspaces/[workspaceId]/entitlement", handler: workspaceEntitlementRoute.PATCH, input: { workspaceId: WorkspaceId, planId: z.string().min(1).max(128), overrides: EntitlementOverridesSchema, version: Version.describe("Entitlement version from get_workspace_entitlement.") } }),
+  routeTool({ name: "pause_workspace_automations", title: "Pause all automations", description: "Pauses every live automation in the workspace and marks each one, so resume_workspace_automations switches exactly those on again, also after several pauses. Sequences and broadcasts keep going; suspending the workspace stops those too.", access: "write", method: "POST", route: "/api/admin/workspaces/[workspaceId]/automations/pause", handler: workspacePauseRoute.POST, input: { workspaceId: WorkspaceId, version: Version } }),
+  routeTool({ name: "resume_workspace_automations", title: "Resume paused automations", description: "Switches on every automation that was paused with pause_workspace_automations, however often that ran, and nothing the customer switched off. overPlanLimit counts those the plan has no room for, accountDisconnected those that come back when their account is connected again.", access: "write", method: "POST", route: "/api/admin/workspaces/[workspaceId]/automations/resume", handler: workspaceResumeRoute.POST, input: { workspaceId: WorkspaceId, version: Version } }),
   routeTool({ name: "export_workspace", title: "Export workspace data", description: "Exports the workspace's members, automations and contacts as CSV or JSON. Copies customer data, so give a reason. Refused above 50,000 rows.", access: "write", method: "POST", route: "/api/admin/workspaces/[workspaceId]/export", handler: workspaceExportRoute.POST, input: { workspaceId: WorkspaceId, format: z.enum(["csv", "json"]) } }),
 
   // Plans and invite codes
   routeTool({ name: "list_plans", title: "List plans", description: "Every plan template with its limits, feature switches, active state and version.", access: "read", method: "GET", route: "/api/admin/plans", handler: plansRoute.GET, input: {} }),
   routeTool({ name: "create_plan", title: "Create plan", description: "Creates a plan template. A null limit means unlimited.", access: "write", method: "POST", route: "/api/admin/plans", handler: plansRoute.POST, input: { key: z.string().min(2).max(40), ...PlanValuesSchema.shape } }),
   routeTool({ name: "update_plan", title: "Update plan", description: "Replaces a plan template's name, limits and feature switches. Workspaces on the plan get the new limits.", access: "write", method: "PATCH", route: "/api/admin/plans/[planId]", handler: planRoute.PATCH, input: { planId: z.string().min(1).max(128), ...PlanValuesSchema.shape, version: Version } }),
-  routeTool({ name: "retire_plan", title: "Retire plan", description: "Retires a plan so it can no longer be chosen. Workspaces already on it keep it.", destructive: true, access: "write", method: "DELETE", route: "/api/admin/plans/[planId]", handler: planRoute.DELETE, input: { planId: z.string().min(1).max(128), version: Version } }),
+  routeTool({ name: "retire_plan", title: "Retire plan", description: "Retires a plan so it can no longer be sold or given out. Workspaces already on it keep it, and unused invite codes for it work until they are revoked. bring_back_plan undoes it.", destructive: true, access: "write", method: "DELETE", route: "/api/admin/plans/[planId]", handler: planRoute.DELETE, input: { planId: z.string().min(1).max(128), version: Version } }),
+  routeTool({ name: "bring_back_plan", title: "Bring back a retired plan", description: "Undoes retire_plan: the plan can be sold and given out again.", access: "write", method: "POST", route: "/api/admin/plans/[planId]", handler: planRoute.POST, input: { planId: z.string().min(1).max(128), version: Version }, request: ({ version }) => ({ body: { action: "bring_back", version } }) }),
   routeTool({ name: "list_invite_codes", title: "List premium invite codes", description: "Premium invite codes with their plan, duration, expiry, redemption and revocation state.", access: "read", method: "GET", route: "/api/admin/invite-codes", handler: inviteCodesRoute.GET, input: {} }),
   routeTool({ name: "create_invite_code", title: "Create premium invite code", description: "Creates a code that grants a plan (planKey from list_plans) when redeemed. expiresAt is when the code stops being redeemable.", access: "write", method: "POST", route: "/api/admin/invite-codes", handler: inviteCodesRoute.POST, input: { label: z.string().trim().min(2).max(120), planKey: z.string().trim().min(2).max(40), expiresAt: z.string().datetime().nullable().optional() } }),
   routeTool({ name: "revoke_invite_code", title: "Revoke invite code", description: "Stops an unredeemed invite code from being redeemed.", destructive: true, access: "write", method: "DELETE", route: "/api/admin/invite-codes/[id]", handler: inviteCodeRoute.DELETE, input: { id: z.string().min(1).max(128) } }),
@@ -295,10 +306,10 @@ export const adminMcpToolCatalog: readonly AdminMcpToolSpec[] = [
 
   // Operations
   routeTool({ name: "list_operations", title: "List operations", description: `Lists automations, sequences, broadcasts, contacts, tracked links, deliveries or webhook events across workspaces. Statuses by kind: ${describeByKind(adminOperationStatuses)}.`, access: "read", method: "GET", route: "/api/admin/operations/[kind]", handler: operationsRoute.GET, input: { kind: z.enum(adminOperationKinds), workspaceId: WorkspaceId.optional(), status: z.string().regex(/^[A-Z_]{2,40}$/).optional(), text: z.string().trim().min(1).max(120).optional(), provider: Provider.optional(), from: IsoDate.optional(), to: IsoDate.optional(), cursor: Cursor, limit: Limit } }),
-  routeTool({ name: "get_operation", title: "Operation details", description: "One automation, sequence, broadcast, contact, tracked link, delivery or webhook event, with its version.", access: "read", method: "GET", route: "/api/admin/operations/[kind]/[id]", handler: operationRoute.GET, input: { kind: z.enum(adminOperationKinds), id: z.string().min(1).max(200) } }),
+  routeTool({ name: "get_operation", title: "Operation details", description: "One automation, sequence, broadcast, contact, tracked link, delivery or webhook event, with its version. An automation also lists its saved versions (number, name, status, date) for restore_version. A webhook event also lists its steps: what each automation did with it (SENT, FAILED, UNKNOWN: may have arrived, SKIPPED, RUNNING, PENDING) and why. effects says, per command, what it would do to this very record, or why it is refused (refused) and which command to use instead.", access: "read", method: "GET", route: "/api/admin/operations/[kind]/[id]", handler: operationRoute.GET, input: { kind: z.enum(adminOperationKinds), id: z.string().min(1).max(200) } }),
   routeTool({
     name: "run_operation_command", title: "Run operation command", destructive: true, openWorld: true, access: "write", method: "PATCH", route: "/api/admin/operations/[kind]/[id]", handler: operationRoute.PATCH,
-    description: `Runs a command on one record. Actions by kind: ${describeByKind(adminOperationActions)}. input carries the fields some actions need: automation update {name?, definition?}, automation restore_version {versionNumber}, sequence update {name?}, contact update {leadStatus?, notes?, assigneeUserId?}, tracked_link update_destination {destination: https URL}. contact export_one returns CSV.`,
+    description: `Runs a command on one record. Actions by kind: ${describeByKind(adminOperationActions)}. input carries the fields some actions need: automation update {name?, definition?}, automation restore_version {versionNumber: a number from get_operation's versions}, sequence update {name?}, contact update {leadStatus?, notes?, assigneeUserId?}, tracked_link update_destination {destination: https URL}. contact export_one returns CSV. Turning an automation on, or restoring a version, needs what the customer's own buttons need (a connected account, a complete setup, room in the plan); a refusal says what is missing. webhook reprocess (Replay event) sends again only what certainly never reached the person, at most 3 times per event; its message says what is tried again and what is left alone, and get_operation shows the outcome a minute later. contact delete removes the person for good, with their messages, events and place in sequences; if they opted out, that is kept so nobody writes to them again. tracked_link delete is refused while an automation, sequence or waiting broadcast uses the link; disable it instead, which keeps its clicks.`,
     input: { kind: z.enum(adminOperationKinds), id: z.string().min(1).max(200), action: z.enum(OPERATION_ACTIONS), version: Version, input: z.record(z.string(), z.unknown()).optional() },
     check: ({ kind, action }) => adminOperationActions[kind].includes(action) ? null : { path: "action", message: `${kind} accepts: ${adminOperationActions[kind].join(", ")}` },
   }),
@@ -315,7 +326,7 @@ export const adminMcpToolCatalog: readonly AdminMcpToolSpec[] = [
 
   // Audit
   routeTool({ name: "search_audit_log", title: "Search audit log", description: "Privileged admin events, newest first, with actor, action, target, reason, phase and before/after snapshots.", access: "read", method: "GET", route: "/api/admin/audit", handler: auditRoute.GET, input: { ...AUDIT_FILTERS, cursor: Cursor } }),
-  routeTool({ name: "export_audit_log", title: "Export audit log", description: "Exports matching audit events as CSV (at most 10,000 rows). The export itself is audited.", access: "write", method: "POST", route: "/api/admin/audit/export", handler: auditExportRoute.POST, input: AUDIT_FILTERS }),
+  routeTool({ name: "export_audit_log", title: "Export audit log", description: "Exports matching audit events as CSV, newest first. A long file is cut off here with a note: use from and to to fetch it in parts, or download the whole file from the owner console. The export itself is audited.", access: "write", method: "POST", route: "/api/admin/audit/export", handler: auditExportRoute.POST, input: AUDIT_FILTERS }),
 ];
 
 /** The tools for one MCP request; a read-only key is listed only the read tools. */

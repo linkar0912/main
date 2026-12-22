@@ -327,16 +327,21 @@ export class MetaClient {
     if (data.success !== true) throw new MetaApiError("Meta did not confirm the webhook removal", 502);
   }
 
-  async getOwnProfile(connection: MetaConnection): Promise<{ id: string; username: string }> {
+  /**
+   * `id` is the professional account id that webhooks use. `appScopedId` is
+   * Meta's other id for the same account (the profile's own `id` field), which
+   * the deauthorize and data deletion callbacks may use.
+   */
+  async getOwnProfile(connection: MetaConnection): Promise<{ id: string; username: string; appScopedId?: string }> {
     const url = new URL(`${this.baseUrl}/${this.apiVersion}/me`);
-    url.searchParams.set("fields", "user_id,username");
+    url.searchParams.set("fields", "id,user_id,username");
     const data = await this.request(url, connection.accessToken);
     const id = typeof data.user_id === "string" ? data.user_id :
       typeof data.user_id === "number" ? String(data.user_id) : "";
     if (!id || typeof data.username !== "string") {
       throw new MetaApiError("Meta did not return the connected Instagram profile", 502);
     }
-    return { id, username: data.username };
+    return { id, username: data.username, ...(typeof data.id === "string" && data.id ? { appScopedId: data.id } : {}) };
   }
 
   /** Best-effort avatar lookup for a connected professional account; null when Meta declines. */

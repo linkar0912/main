@@ -10,7 +10,9 @@ import { checkSendRateLimit } from "./send-rate-limiter";
 import { findSendDeferral, SendDeferredError } from "./send-deferral";
 import { lastInboundDmAt } from "./last-inbound-dm";
 import { contactAutomationsPaused } from "./manual-reply";
-import { withBroadcastOptOutLine } from "./broadcast-opt-out";
+import { MAX_BROADCAST_TEXT_WITH_OPT_OUT, withBroadcastOptOutLine } from "./broadcast-opt-out";
+import { personalize } from "./personalize";
+import { ACCOUNT_OVER_LIMIT } from "../entitlements/error";
 
 export type BroadcastRunnerOptions = {
   client?: {
@@ -177,6 +179,10 @@ async function deliverBroadcastRecipient(
     await skipRecipient(repository, job, "Instagram account mapping is unavailable", "PROVIDER_REJECTED");
     return;
   }
+  if (mapping.connection.planLimitedAt) {
+    await skipRecipient(repository, job, ACCOUNT_OVER_LIMIT, "SUPPRESSED");
+    return;
+  }
 
   if (!options.client || !options.tokenEncryptionKey) {
     await skipRecipient(repository, job, "Meta delivery is disabled", "SUPPRESSED");
@@ -214,6 +220,17 @@ async function deliverBroadcastRecipient(
     igUserId: mapping.connection.igUserId,
     accessToken: unsealSecret(mapping.connection.accessTokenEncrypted, options.tokenEncryptionKey),
   };
+  // The row was stored with the text as written, before anyone's name was
+  // known. It takes the text this person gets: the inbox shows it, and the
+  // echo check has to recognise it as Linkar's own.
+  let { payload } = persisted;
+  if (typeof payload.text === "string") {
+    const text = personalize(payload.text, { username: contact.instagramUsername ?? "there" }, MAX_BROADCAST_TEXT_WITH_OPT_OUT);
+    if (text !== payload.text) {
+      payload = { ...payload, text };
+      await repository.setUnsentDeliveryPayload(persisted.deliveryKey, payload);
+    }
+  }
   const delivery = await executeOutboundDelivery({
     deliveryKey: persisted.deliveryKey,
     workspaceId: persisted.workspaceId,
@@ -221,7 +238,7 @@ async function deliverBroadcastRecipient(
     instagramAccountId: persisted.instagramAccountId,
     recipientId: persisted.recipientId,
     kind: "BROADCAST_RECIPIENT",
-    payload: persisted.payload,
+    payload,
     claimLeaseMs: options.claimLeaseMs ?? 30_000,
     repository,
   }, async (payload) => {
