@@ -127,7 +127,7 @@ describe("HelpScreen search", () => {
     vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => ({ data: {} }) }) as Response));
     render(<HelpScreen supportEmail="support@example.com" />);
     fireEvent.click(screen.getByText("Which Instagram accounts work?"));
-    expect(screen.getByText(/You don’t need a Facebook Page/)).toBeTruthy();
+    expect(screen.getByText(/You don['’]t need a Facebook Page/)).toBeTruthy();
     expect(screen.queryByText(/linked to a Facebook Page/)).toBeNull();
   });
 

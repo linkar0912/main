@@ -960,7 +960,7 @@ select:where(:not([multiple]):not([size])):disabled { cursor: not-allowed; opaci
 @media (prefers-reduced-motion: reduce) {
 .sidebar, .scrim { animation: none !important; }
 }
-:is(.tracked-link-form, .sequence-composer) .field-error { color: var(--danger); font-size: .8125rem; font-weight: 600; line-height: 1.45; }
+:is(.tracked-link-form, .sequence-composer, .composer-card) .field-error { color: var(--danger); font-size: .8125rem; font-weight: 600; line-height: 1.45; }
 :is(.tracked-link-form, .sequence-composer) :is(input, textarea)[aria-invalid="true"] { border-color: var(--danger); }
 @media (max-width: 600px) {
 :is(.dashboard-page, .automation-sections, .insights-page, .campaign-analytics-page) :is(.button, .list-toggle) { min-height: 44px; }
