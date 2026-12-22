@@ -384,6 +384,41 @@ describe("normalizeWebhook", () => {
   });
 });
 
+describe("comments on ads", () => {
+  const onMedia = (media: Record<string, unknown>) => {
+    const [{ mediaId, adMediaId }] = normalizeWebhook({
+      object: "instagram",
+      entry: [{ id: "ig_1", time: 1760090400, changes: [{ field: "comments", value: { id: "c_1", text: "guide", from: { id: "person" }, media } }] }],
+    });
+    return { mediaId, adMediaId };
+  };
+
+  it("belong to the post the ad promotes, and remember the ad", () => {
+    expect(onMedia({ id: "ad_media", ad_id: "1202", ad_title: "Autumn", original_media_id: "post", media_product_type: "AD" })).toEqual({ mediaId: "post", adMediaId: "ad_media" });
+  });
+
+  it("stay on the ad when it promotes no post", () => {
+    expect(onMedia({ id: "ad_media", ad_id: "1202", media_product_type: "AD" })).toEqual({ mediaId: "ad_media", adMediaId: undefined });
+    expect(onMedia({ id: "post", original_media_id: "post" })).toEqual({ mediaId: "post", adMediaId: undefined });
+  });
+});
+
+describe("where somebody new came from", () => {
+  const referralOf = (part: Record<string, unknown>) => normalizeWebhook({
+    object: "instagram",
+    entry: [{ id: "ig_1", time: 1760090400123, messaging: [{ sender: { id: "person" }, recipient: { id: "ig_1" }, timestamp: 1760090400456, ...part }] }],
+  }).map(({ type, text, referral }) => ({ type, text, referral }));
+
+  it.each([
+    ["a link, in a message", { message: { mid: "m", text: "Hi", referral: { ref: "store_qr", source: "SHORTLINKS", type: "OPEN_THREAD" } } }, "message.received", "Hi", "store_qr"],
+    ["an ad, in a message", { message: { mid: "m", text: "Hi", referral: { ad_id: "1202", source: "ADS", type: "OPEN_THREAD" } } }, "message.received", "Hi", "1202"],
+    ["a link, in a tap", { postback: { mid: "m", title: "Prices", payload: "P", referral: { ref: "store_qr" } } }, "postback.received", "Prices", "store_qr"],
+    ["a shop product, which is no referral", { message: { mid: "m", text: "Hi", referral: { product: { id: "1" } } } }, "message.received", "Hi", undefined],
+  ])("reads %s", (_label, part, type, text, referral) => {
+    expect(referralOf(part)).toEqual([{ type, text, referral }]);
+  });
+});
+
 describe("normalizeUnsentMessages", () => {
   const item = (sender: string, recipient: string, message: Record<string, unknown>) =>
     ({ sender: { id: sender }, recipient: { id: recipient }, timestamp: 1760090400456, message });

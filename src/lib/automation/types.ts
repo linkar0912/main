@@ -29,7 +29,8 @@ export type MessageTrigger = {
   mode?: "any" | "all" | "exact" | "regex" | "contains";
 };
 
-// Fires when someone taps a Meta referral link (messaging_referral webhook).
+// Fires when someone taps a Meta referral link: at once in an existing chat
+// (messaging_referral webhook), with their first message or tap in a new one.
 export type ReferralTrigger = {
   type: "referral";
 };
@@ -260,13 +261,18 @@ export type NormalizedEvent = {
   | "story_mention.received";
   text: string;
   commentId?: string;
+  /** The post it is on; for a comment on an ad, the post the ad promotes. */
   mediaId?: string;
+  /** The ad's own id, when the comment is on an ad for a post. */
+  adMediaId?: string;
   recipientId?: string;
   /** Set on a DM that replies to one of the account's Stories: the story's id. */
   storyId?: string;
   /** Comment author handle from the webhook payload, for {username} personalization. */
   senderUsername?: string;
   interactionPayload?: string;
+  /** Where somebody new came from, on their first message or tap: the referral link's ref, or the ad's id. */
+  referral?: string;
   /** First attachment on a DM ("image", "ig_reel", "like_heart", ...). */
   attachmentType?: string;
   attachmentUrl?: string;

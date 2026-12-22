@@ -1092,6 +1092,11 @@ export function resolveReplyForMedia(
   return trigger.replyPerMedia[mediaId];
 }
 
+/** Whether an event is on one of these posts; a comment on an ad is on the ad and on the post it promotes. */
+export function isOnMedia({ mediaId, adMediaId }: NormalizedEvent, mediaIds: string[]): boolean {
+  return mediaIds.some((id) => id === mediaId || id === adMediaId);
+}
+
 function matchesConditions(
   conditions: FlowCondition[],
   event: NormalizedEvent,
@@ -1102,7 +1107,7 @@ function matchesConditions(
       const text = subject();
       return Boolean(text) && firstMatchingKeyword(text as MatchSubject, condition.keywords, "contains") !== undefined;
     }
-    return Boolean(event.mediaId && condition.mediaIds.includes(event.mediaId));
+    return isOnMedia(event, condition.mediaIds);
   });
 }
 
@@ -1198,7 +1203,7 @@ export function evaluateTrigger(
 
   if (trigger.type === "comment") {
     if (event.type !== "comment.created") return NO_TRIGGER_MATCH;
-    if (trigger.mediaIds.length > 0 && (!event.mediaId || !trigger.mediaIds.includes(event.mediaId))) {
+    if (trigger.mediaIds.length > 0 && !isOnMedia(event, trigger.mediaIds)) {
       return NO_TRIGGER_MATCH;
     }
     if (trigger.match === "keyword" && !keywordsMatch(trigger.keywords, trigger.mode)) {
@@ -1207,7 +1212,7 @@ export function evaluateTrigger(
     const text = textSubject();
     if (text && matchesNegative(text, trigger.negativeKeywords)) return NO_TRIGGER_MATCH;
   } else if (trigger.type === "referral") {
-    if (event.type !== "referral.received") return NO_TRIGGER_MATCH;
+    if (event.type !== "referral.received" && !event.referral) return NO_TRIGGER_MATCH;
   } else if (trigger.type === "optin") {
     if (event.type !== "optin.received") return NO_TRIGGER_MATCH;
   } else if (trigger.type === "story_mention") {

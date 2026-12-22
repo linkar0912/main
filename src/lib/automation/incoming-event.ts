@@ -25,7 +25,9 @@ export function inboundEvent(event: NormalizedEvent, receivedAt: number): Record
     recipientId: event.recipientId,
     senderUsername: event.senderUsername,
     mediaId: event.mediaId,
+    adMediaId: event.adMediaId,
     commentId: event.commentId,
+    referral: event.referral,
     attachmentType: event.attachmentType,
     attachmentUrl: event.attachmentUrl,
   };

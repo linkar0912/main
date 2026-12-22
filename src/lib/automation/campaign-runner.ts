@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { matchCampaign, selectPublicReply } from "./campaign-match";
+import { isOnMedia } from "./match";
 import { createInteractionPayload, decodeInteractionPayloadShape, readInteractionPayload } from "./postback";
 import type { FlowDefinitionV2, MediaSnapshot, NormalizedEvent } from "./types";
 import { withinSchedule } from "./types";
@@ -480,7 +481,7 @@ async function resolveNextMedia(
   if (event.type !== "comment.created" || !mediaId) return null;
 
   if (automation.boundMediaId) {
-    if (automation.boundMediaId !== mediaId) return null;
+    if (!isOnMedia(event, [automation.boundMediaId])) return null;
     return {
       automation: {
         ...automation,
