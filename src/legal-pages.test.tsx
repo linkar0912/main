@@ -13,6 +13,7 @@ import ServiceProvidersPage, { metadata as serviceProvidersMetadata } from "@/ap
 import SupportPage, { metadata as supportMetadata } from "@/app/support/page";
 import TermsPage, { metadata as termsMetadata } from "@/app/terms/page";
 import { ANALYTICS_CONSENT_COOKIE } from "@/src/lib/analytics-consent";
+import { CLOSED_WORKSPACE_DAYS } from "@/src/lib/auth/membership";
 import { PARTICIPANT_RETENTION_MS } from "@/src/lib/automation/participant-retention";
 import { LEGAL_FILL_ME } from "@/src/lib/legal-entity";
 import { LEGAL_PAGE_DATES, type LegalPagePath } from "@/src/lib/legal-page-dates";
@@ -208,5 +209,13 @@ describe("public legal and support pages", () => {
     fireEvent.click(within(controls).getByRole("button", { name: "Decline analytics" }));
     expect(document.cookie).toContain(`${ANALYTICS_CONSENT_COOKIE}=denied`);
     expect(within(controls).getByRole("button", { name: "Decline analytics" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it.each([["/terms", TermsPage], ["/data-deletion", DataDeletionPage]] as const)("%s describes closing a workspace as it works", (_path, Page) => {
+    render(<Page />);
+    const text = article().textContent ?? "";
+    for (const fact of [/owner of a workspace can close it .*in Settings under General/, /automations stop/, /accounts are disconnected/, /paid plan no longer renews/, new RegExp(`${CLOSED_WORKSPACE_DAYS} days`), /can reopen it/]) {
+      expect(text).toMatch(fact);
+    }
   });
 });

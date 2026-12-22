@@ -32,6 +32,10 @@ export type WorkspaceBootstrap = {
   onboarding?: OnboardingSummary | null;
   /** A paid plan picked on /pricing that is still waiting for checkout (owners only). */
   planIntent?: PlanIntent | null;
+  /** The workspace this answer is about; absent from older payloads. */
+  workspaceId?: string;
+  /** Every workspace the person is in. `open` is false for one that is suspended or closing. */
+  workspaces?: Array<{ id: string; name: string; open: boolean }>;
 };
 
 /**
@@ -48,6 +52,10 @@ export type AccountProfile = {
   planName?: string;
   memberSince: string | null;
   emailVerified: boolean;
+  /** False for someone who only ever signed in with Google or Facebook. */
+  hasPassword?: boolean;
+  /** Whether a password change needs the code of an authenticator app. */
+  authenticator?: boolean;
 };
 
 export type InstagramConnectionSummary = {
@@ -72,8 +80,8 @@ export type FacebookPageSummary = {
 };
 
 export type TeamOverview = {
-  /** `id` is what PATCH /api/team/members/:id takes; older payloads may lack it. */
-  members: Array<{ id?: string; email: string; role: string }>;
+  /** `id` is what /api/team/members/:id takes; older payloads may lack it. `joined`: they have signed in here. */
+  members: Array<{ id?: string; email: string; role: string; joined?: boolean }>;
   invitations: Array<{ id: string; email: string; role: string; expiresAt: string }>;
 };
 

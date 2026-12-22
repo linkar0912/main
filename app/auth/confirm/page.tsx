@@ -5,6 +5,7 @@ import { MarketingFooter } from "@/src/components/marketing/marketing-footer";
 import { SubmitButton } from "@/src/components/auth/submit-button";
 import { sanitizeInvite } from "@/src/lib/auth/auth-redirect";
 import { parseEmailOtpType } from "@/src/lib/auth/email-otp";
+import { messageFor, queryText, type QueryValue } from "@/src/lib/auth/page-params";
 import { safeNextPath } from "@/src/lib/auth/session";
 import { PRODUCT_NAME } from "@/src/lib/branding";
 import { getServerEnv } from "@/src/lib/env";
@@ -21,7 +22,13 @@ export const metadata: Metadata = {
 };
 
 type ConfirmPageProps = {
-  searchParams: Promise<{ token_hash?: string; type?: string; next?: string; invite?: string; plan?: string; interval?: string }>;
+  searchParams: Promise<Partial<Record<"token_hash" | "type" | "next" | "invite" | "plan" | "interval" | "error", QueryValue>>>;
+};
+
+// The link itself was not looked at, so it still works.
+const ERRORS: Record<string, string> = {
+  unavailable: "We could not check your link just now. It still works: try again in a minute.",
+  locked: "Too many links were opened from your network. Your link still works: try again in ten minutes.",
 };
 
 /**
@@ -36,13 +43,15 @@ type ConfirmPageProps = {
 export default async function ConfirmPage({ searchParams }: ConfirmPageProps) {
   const { publicSiteUrl } = getServerEnv();
   const params = await searchParams;
-  const tokenHash = typeof params.token_hash === "string" && params.token_hash.length <= 512 ? params.token_hash : "";
-  const type = parseEmailOtpType(params.type);
-  const next = safeNextPath(params.next);
-  const invite = sanitizeInvite(params.invite);
+  const token = queryText(params.token_hash);
+  const tokenHash = token.length <= 512 ? token : "";
+  const type = parseEmailOtpType(queryText(params.type));
+  const next = safeNextPath(queryText(params.next));
+  const invite = sanitizeInvite(queryText(params.invite));
   const recovery = type === "recovery";
   // The plan picked on /pricing, for a link opened in another browser.
-  const planIntent = type === "signup" && !invite ? parsePlanIntent(params.plan, params.interval) : null;
+  const planIntent = type === "signup" && !invite ? parsePlanIntent(queryText(params.plan), queryText(params.interval)) : null;
+  const error = messageFor(ERRORS, queryText(params.error));
 
   return (
     <div data-header-tone="light">
@@ -57,6 +66,7 @@ export default async function ConfirmPage({ searchParams }: ConfirmPageProps) {
                   ? "Continue to choose a new password for your account."
                   : `Continue to confirm your email address and open ${PRODUCT_NAME}.`}
               </p>
+              {error ? <p className="form-error" role="alert">{error}</p> : null}
               <form method="post" action="/api/auth/confirm" className="login-form">
                 <input type="hidden" name="token_hash" value={tokenHash} />
                 <input type="hidden" name="type" value={type} />

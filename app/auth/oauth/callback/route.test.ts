@@ -14,6 +14,7 @@ const LOCAL_ENV = {
   authSessionSecret: SECRET,
   supabaseUrl: "https://testref.supabase.co",
   platformOwnerUserIds: [] as string[],
+  trustedProxyHops: 1,
 };
 
 const PRODUCTION_ENV = {
@@ -31,7 +32,8 @@ const mocks = vi.hoisted(() => ({
   findWorkspaceIdByMemberUserId: vi.fn(),
   bindMemberUserId: vi.fn(),
   findInvitationByTokenHash: vi.fn(),
-  ensureWorkspace: vi.fn(),
+  listWorkspaceMembershipsByUserId: vi.fn(),
+  startWorkspace: vi.fn(),
   acceptInvitation: vi.fn(),
   loggerWarn: vi.fn(),
   loggerError: vi.fn(),
@@ -49,10 +51,12 @@ vi.mock("@/src/lib/repository-provider", () => ({
     findWorkspaceIdByMemberUserId: mocks.findWorkspaceIdByMemberUserId,
     bindMemberUserId: mocks.bindMemberUserId,
     findInvitationByTokenHash: mocks.findInvitationByTokenHash,
-    ensureWorkspace: mocks.ensureWorkspace,
+    listWorkspaceMembershipsByUserId: mocks.listWorkspaceMembershipsByUserId,
+    startWorkspace: mocks.startWorkspace,
     acceptInvitation: mocks.acceptInvitation,
   }),
 }));
+vi.mock("@/src/lib/auth/seat-limit", () => ({ teamSeatLimit: async () => 5 }));
 vi.mock("@/src/lib/id", () => ({ createId: (prefix: string) => `${prefix}_fixed` }));
 vi.mock("@/src/lib/logger", () => ({ logger: { warn: mocks.loggerWarn, error: mocks.loggerError, info: vi.fn() } }));
 
@@ -101,8 +105,9 @@ beforeEach(() => {
   mocks.findWorkspaceIdByMemberUserId.mockReset().mockResolvedValue(null);
   mocks.bindMemberUserId.mockReset().mockResolvedValue(true);
   mocks.findInvitationByTokenHash.mockReset().mockResolvedValue(null);
-  mocks.ensureWorkspace.mockReset();
-  mocks.acceptInvitation.mockReset();
+  mocks.listWorkspaceMembershipsByUserId.mockReset().mockResolvedValue([]);
+  mocks.startWorkspace.mockReset().mockResolvedValue({ workspaceId: "workspace_fixed", created: true });
+  mocks.acceptInvitation.mockReset().mockResolvedValue({ workspaceId: "ws_invited" });
   mocks.loggerWarn.mockReset();
   mocks.loggerError.mockReset();
 });
@@ -130,11 +135,27 @@ describe("GET /auth/oauth/callback", () => {
     expect(location(response)).toBe("http://localhost:3000/login?error=oauth&next=%2Fautomations&invite=raw-token");
   });
 
+  it("says to try again in a minute when Supabase limits this server or does not answer", async () => {
+    mocks.exchangeCodeForSession.mockResolvedValue({ data: { user: null }, error: { status: 429, code: "over_request_rate_limit", message: "Request rate limit reached" } });
+    expect(location(await GET(callbackRequest("?code=abc&next=/automations")))).toBe("http://localhost:3000/login?error=oauth-unavailable&next=%2Fautomations");
+  });
+
+  it("asks Supabase about 15 codes a minute from one visitor, and says so after that", async () => {
+    mocks.exchangeCodeForSession.mockResolvedValue({ data: { user: null }, error: { status: 400, code: "bad_code_verifier", message: "bad code" } });
+    const answers: (string | null)[] = [];
+    for (let i = 0; i < 20; i += 1) {
+      const request = new Request(`http://localhost:3000/auth/oauth/callback?code=made-up-${i}`, { headers: { "cf-connecting-ip": "203.0.113.77" } });
+      answers.push(new URL(location(await GET(request))).searchParams.get("error"));
+    }
+    expect(answers).toEqual([...Array(15).fill("oauth"), ...Array(5).fill("busy")]);
+    expect(mocks.exchangeCodeForSession).toHaveBeenCalledTimes(15);
+  });
+
   it("logs in (no provisioning) when the email already belongs to a workspace", async () => {
     mocks.findWorkspaceIdByMemberEmail.mockResolvedValue("ws_existing");
     const response = await GET(callbackRequest("?code=abc&next=/automations"));
     expect(location(response)).toBe("http://localhost:3000/automations");
-    expect(mocks.ensureWorkspace).not.toHaveBeenCalled();
+    expect(mocks.startWorkspace).not.toHaveBeenCalled();
     expect(mocks.acceptInvitation).not.toHaveBeenCalled();
   });
 
@@ -148,14 +169,14 @@ describe("GET /auth/oauth/callback", () => {
   it("accepts a valid invite for a first-time OAuth sign-in", async () => {
     mocks.findInvitationByTokenHash.mockResolvedValue(invitation("person@example.com"));
     const response = await GET(callbackRequest("?code=abc&next=/automations&invite=raw-token"));
-    expect(mocks.acceptInvitation).toHaveBeenCalledWith("inv_1", expect.any(String), "user-oauth");
-    expect(mocks.ensureWorkspace).not.toHaveBeenCalled();
+    expect(mocks.acceptInvitation).toHaveBeenCalledWith("inv_1", expect.any(String), "user-oauth", 5);
+    expect(mocks.startWorkspace).not.toHaveBeenCalled();
     expect(location(response)).toBe("http://localhost:3000/automations");
   });
 
   it("provisions a fresh workspace for a first-time OAuth sign-in with no invite", async () => {
     const response = await GET(callbackRequest("?code=abc&next=/automations"));
-    expect(mocks.ensureWorkspace).toHaveBeenCalledWith("workspace_fixed", "person@example.com", "user-oauth");
+    expect(mocks.startWorkspace).toHaveBeenCalledWith({ workspaceId: "workspace_fixed", email: "person@example.com", userId: "user-oauth", unless: "member" });
     expect(location(response)).toBe("http://localhost:3000/automations");
   });
 
@@ -165,7 +186,7 @@ describe("GET /auth/oauth/callback", () => {
       const response = await GET(callbackRequest("?code=abc", returnCookie({ next: "/automations", invite: "tok" })));
 
       expect(mocks.findInvitationByTokenHash).toHaveBeenCalledWith(hashToken("tok"));
-      expect(mocks.acceptInvitation).toHaveBeenCalledWith("inv_1", expect.any(String), "user-oauth");
+      expect(mocks.acceptInvitation).toHaveBeenCalledWith("inv_1", expect.any(String), "user-oauth", 5);
       expect(location(response)).toBe("http://localhost:3000/automations");
       expect(deletionOf(response, FACEBOOK_SIGNIN_RETURN_COOKIE)).toBeDefined();
     });
@@ -229,7 +250,7 @@ describe("GET /auth/oauth/callback", () => {
     const response = await GET(callbackRequest("?code=abc", returnCookie({ next: "/automations", invite: "tok" })));
     expect(mocks.signOut).toHaveBeenCalledWith({ scope: "local" });
     expect(location(response)).toBe("http://localhost:3000/login?error=oauth-no-email&next=%2Fautomations&invite=tok");
-    expect(mocks.ensureWorkspace).not.toHaveBeenCalled();
+    expect(mocks.startWorkspace).not.toHaveBeenCalled();
   });
 
   it("answers a database failure while provisioning with a redirect, not an error page, and signs the session out", async () => {
@@ -246,7 +267,7 @@ describe("GET /auth/oauth/callback", () => {
     mocks.findInvitationByTokenHash.mockResolvedValue(invitation("work@company.com"));
     const response = await GET(callbackRequest("?code=abc", returnCookie({ next: "/automations", invite: "tok" })));
     expect(location(response)).toBe("http://localhost:3000/login?error=invite-mismatch&next=%2Fautomations&invite=tok");
-    expect(mocks.ensureWorkspace).not.toHaveBeenCalled();
+    expect(mocks.startWorkspace).not.toHaveBeenCalled();
     expect(mocks.acceptInvitation).not.toHaveBeenCalled();
     expect(mocks.signOut).toHaveBeenCalledWith({ scope: "local" });
   });
@@ -254,14 +275,16 @@ describe("GET /auth/oauth/callback", () => {
   it("refuses an unknown invite token for a new account", async () => {
     const response = await GET(callbackRequest("?code=abc&next=/automations&invite=bogus"));
     expect(location(response)).toBe("http://localhost:3000/login?error=invite-mismatch&next=%2Fautomations&invite=bogus");
-    expect(mocks.ensureWorkspace).not.toHaveBeenCalled();
+    expect(mocks.startWorkspace).not.toHaveBeenCalled();
   });
 
-  it("lets an existing member through whatever invite came along", async () => {
+  it("signs someone with a workspace in and shows them the invitation they came with, whoever it is for", async () => {
     mocks.findWorkspaceIdByMemberUserId.mockResolvedValue("ws_existing");
     mocks.findInvitationByTokenHash.mockResolvedValue(invitation("work@company.com"));
     const response = await GET(callbackRequest("?code=abc", returnCookie({ next: "/automations", invite: "tok" })));
-    expect(location(response)).toBe("http://localhost:3000/automations");
+    expect(location(response)).toBe("http://localhost:3000/workspaces?invite=tok&next=%2Fautomations");
+    expect(deletionOf(response, FACEBOOK_SIGNIN_RETURN_COOKIE)).toBeDefined();
+    expect(mocks.acceptInvitation).not.toHaveBeenCalled();
     expect(mocks.signOut).not.toHaveBeenCalled();
   });
 
@@ -272,7 +295,7 @@ describe("GET /auth/oauth/callback", () => {
       headers: { cookie: returnCookie({ next: "/admin" }, PRODUCTION_ENV) },
     }));
     expect(location(response)).toBe("https://admin.linkar.in/admin");
-    expect(mocks.ensureWorkspace).not.toHaveBeenCalled();
+    expect(mocks.startWorkspace).not.toHaveBeenCalled();
     expect(mocks.findWorkspaceIdByMemberUserId).not.toHaveBeenCalled();
     expect(mocks.signOut).not.toHaveBeenCalled();
   });
@@ -282,7 +305,7 @@ describe("GET /auth/oauth/callback", () => {
     mocks.exchangeCodeForSession.mockResolvedValue({ data: { user: { id: OWNER_ID, email: "owner@example.com" } }, error: null });
     const response = await GET(callbackRequest("?code=abc", returnCookie({ next: "/administrator" })));
     expect(location(response)).toBe("http://localhost:3000/administrator");
-    expect(mocks.ensureWorkspace).toHaveBeenCalledWith("workspace_fixed", "owner@example.com", OWNER_ID);
+    expect(mocks.startWorkspace).toHaveBeenCalledWith({ workspaceId: "workspace_fixed", email: "owner@example.com", userId: OWNER_ID, unless: "member" });
   });
 
   describe("PKCE verifier cookies", () => {

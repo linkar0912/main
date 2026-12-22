@@ -1,5 +1,6 @@
 import "server-only";
 
+import { noteAuthEmailFailure } from "@/src/lib/auth/auth-email-failures";
 import { createSupabaseAdminClient } from "@/src/lib/supabase/admin";
 import { getServerEnv } from "@/src/lib/env";
 import { createId } from "@/src/lib/id";
@@ -32,7 +33,15 @@ export async function createAdminUser(input: { email: string; mode: "INVITE" | "
   }
   const result = await auth.createUser({ email, email_confirm: input.confirmed === true });
   if (result.error || !result.data.user) authFailure(result.error, "user_create_failed");
-  return { id: result.data.user.id, email, invited: false, confirmed: input.confirmed === true };
+  // The account has no password yet, and nothing else tells them about it.
+  const { error } = await sendPasswordLink(email);
+  if (error) await noteAuthEmailFailure("password reset", error);
+  return { id: result.data.user.id, email, invited: false, confirmed: input.confirmed === true, passwordLinkSent: !error };
+}
+
+/** The same email as "Forgot your password?", whose link also confirms the address. */
+function sendPasswordLink(email: string) {
+  return createSupabaseAdminClient().auth.resetPasswordForEmail(email, { redirectTo: `${getServerEnv().appUrl}/auth/confirm?type=recovery` });
 }
 
 export async function updateAdminUser(userId: string, input: { email: string; confirmEmail?: boolean }) {
@@ -55,6 +64,8 @@ export async function setAdminUserAccess(userId: string, input: {
   assertUserTargetAllowed(userId);
   const auth = createSupabaseAdminClient().auth.admin;
   const now = new Date();
+  // Both, so a session cannot come back with its next token (session-cutoff.ts).
+  const everySession = { sessionInvalidBefore: now, signInInvalidBefore: now };
   // The Supabase Auth ban and the Linkar access status are separate controls.
   // Banning cuts existing Linkar sessions; unbanning only lifts the Auth ban,
   // so a suspension recorded separately stays in force until it is restored.
@@ -66,8 +77,8 @@ export async function setAdminUserAccess(userId: string, input: {
     if (input.action === "BAN") {
       await prisma.platformUserControl.upsert({
         where: { userId },
-        create: { userId, sessionInvalidBefore: now },
-        update: { sessionInvalidBefore: now },
+        create: { userId, ...everySession },
+        update: everySession,
       });
     }
     return { userId, action: input.action, authBannedUntil: result.data?.user ? activeBanUntil(result.data.user, now) : null, at: now.toISOString() };
@@ -83,8 +94,8 @@ export async function setAdminUserAccess(userId: string, input: {
   if (input.action === "REVOKE_LINKAR_SESSIONS") {
     await prisma.platformUserControl.upsert({
       where: { userId },
-      create: { userId, sessionInvalidBefore: now },
-      update: { sessionInvalidBefore: now },
+      create: { userId, ...everySession },
+      update: everySession,
     });
     return { userId, action: input.action, sessionInvalidBefore: now.toISOString() };
   }
@@ -98,14 +109,14 @@ export async function setAdminUserAccess(userId: string, input: {
       suspendedAt: suspended ? now : null,
       suspendedReason: suspended ? input.reason : null,
       suspendedByUserId: suspended ? input.actorUserId : null,
-      sessionInvalidBefore: suspended ? now : null,
+      ...(suspended ? everySession : {}),
     },
     update: {
       status: suspended ? "SUSPENDED" : "ACTIVE",
       suspendedAt: suspended ? now : null,
       suspendedReason: suspended ? input.reason : null,
       suspendedByUserId: suspended ? input.actorUserId : null,
-      ...(suspended ? { sessionInvalidBefore: now } : {}),
+      ...(suspended ? everySession : {}),
     },
   });
   return { userId, action: input.action, status: suspended ? "SUSPENDED" : "ACTIVE", at: now.toISOString() };
@@ -118,7 +129,7 @@ export async function sendAdminPasswordReset(userId: string) {
   if (found.error && found.error.status !== 404) throw new AdminWorkspaceError(502, "auth_provider_unavailable");
   const email = found.data.user?.email;
   if (found.error || !email) throw new AdminWorkspaceError(404, "user_not_found");
-  const reset = await client.auth.resetPasswordForEmail(email, { redirectTo: `${getServerEnv().appUrl}/auth/confirm` });
+  const reset = await sendPasswordLink(email);
   if (reset.error) authFailure(reset.error, "password_reset_failed");
   return { userId, email, sent: true };
 }

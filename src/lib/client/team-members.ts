@@ -25,6 +25,11 @@ export function loadTeamMembers(): Promise<TeamMember[]> {
   return membersRequest;
 }
 
+/** After someone was removed: the next screen that needs the list asks again. */
+export function forgetTeamMembers(): void {
+  membersRequest = undefined;
+}
+
 /** Workspace members keyed by userId -> email. Empty until loaded. */
 export function useTeamMembers(): Map<string, string> {
   const [members, setMembers] = useState<Map<string, string>>(new Map());

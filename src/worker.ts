@@ -35,6 +35,7 @@ import { sweepLapsedBillingEntitlements } from "./lib/billing/expiry-sweep";
 import { answerFromFreedRoom } from "./lib/billing/freed-accounts";
 import { reconcileProductionBilling } from "./lib/billing/reconcile";
 import { processAdminDeletion } from "./lib/admin/deletion/processor";
+import { sweepClosedWorkspaces } from "./lib/admin/deletion/closed-workspaces";
 import { createDeliveryTiming, instrumentRepository } from "./lib/automation/delivery-timing";
 import { createSystemMonitor } from "./lib/admin/system/monitor";
 import { reportDatabaseLatency } from "./lib/database-latency";
@@ -404,4 +405,12 @@ if (!env.redisUrl) {
       logger.info("Sequence sweep", totals);
     }
   }, { firstRunDelayMs: 45_000 });
+
+  // Workspaces their owners closed: the data goes once that can't be undone any more.
+  if (env.databaseUrl) {
+    background.every("Closed workspaces", 15 * 60 * 1_000, async () => {
+      const totals = await sweepClosedWorkspaces();
+      if (totals.disconnected || totals.deletions || totals.failed) logger.info("Closed workspaces", totals);
+    }, { firstRunDelayMs: 60_000 });
+  }
 }

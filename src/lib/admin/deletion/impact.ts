@@ -77,17 +77,19 @@ async function previewWorkspace(id: string): Promise<DeletionImpact> {
   // Fourteen statements in one snapshot: Prisma's 5 s default ran out on a
   // 1,000-row workspace at production round-trip times.
   return prisma.$transaction(async (transaction) => {
-    const workspace = await transaction.workspace.findUnique({ where: { id }, select: { name: true, status: true, deletionScheduledAt: true } });
+    const workspace = await transaction.workspace.findUnique({ where: { id }, select: { name: true, status: true, deletionScheduledAt: true, closedAt: true } });
     if (!workspace) throw new AdminWorkspaceError(404, "workspace_not_found");
+    // Its owner asked for the deletion themselves, so it may go at any time.
+    const closedByOwner = workspace.status === "DELETION_PENDING" && workspace.closedAt !== null;
     // Suspended workspaces are the usual deletion candidates. A workspace already
     // locked by a deletion job belongs to that job. The processor re-runs this
     // preview only while VALIDATE is incomplete, which is before CANCEL_WORK
     // suspends and locks the workspace, so the recorded status stays stable.
-    if (workspace.deletionScheduledAt || workspace.status === "DELETION_PENDING") throw new AdminWorkspaceError(409, "deletion_in_progress");
-    if (workspace.status !== "ACTIVE" && workspace.status !== "SUSPENDED") throw new AdminWorkspaceError(409, "workspace_not_deletable");
+    if (!closedByOwner && (workspace.deletionScheduledAt || workspace.status === "DELETION_PENDING")) throw new AdminWorkspaceError(409, "deletion_in_progress");
+    if (!closedByOwner && workspace.status !== "ACTIVE" && workspace.status !== "SUSPENDED") throw new AdminWorkspaceError(409, "workspace_not_deletable");
     const members = await transaction.workspaceMember.findMany({ where: { workspaceId: id }, select: { userId: true } });
     const userIds = members.flatMap((member) => member.userId ? [member.userId] : []).sort();
-    if (userIds.some((userId) => getServerEnv().platformOwnerUserIds.includes(userId.toLowerCase()))) {
+    if (!closedByOwner && userIds.some((userId) => getServerEnv().platformOwnerUserIds.includes(userId.toLowerCase()))) {
       throw new AdminWorkspaceError(403, "protected_target");
     }
     const [automations, contacts, participants, executions, webhookEvents, deliveries, integrations, sequences, broadcasts, trackedLinks] = await Promise.all([

@@ -351,6 +351,9 @@ export function WorkspaceDetailScreen({
   const problems: Array<{ tone: "warning" | "danger"; text: React.ReactNode; tab?: WorkspaceTab }> = [];
   if (deletionLocked) problems.push({ tone: "danger", text: "Queued for permanent deletion. It can't be suspended or reactivated." });
   if (suspended) problems.push({ tone: "danger", text: <>Suspended{workspace.suspendedReason ? `: ${workspace.suspendedReason}` : "."}</> });
+  if (workspace.status === "DELETION_PENDING" && workspace.deletionScheduledAt) {
+    problems.push({ tone: "danger", text: <>Its owner closed it and can still reopen it. Data deletion: <RelativeTime inline value={workspace.deletionScheduledAt} />.</> });
+  }
   for (const account of accounts.filter((item) => isProblemStatus(item.status))) {
     problems.push({ tone: "danger", text: <>{account.name} is {account.status === "EXPIRED" ? "expired" : "disconnected"}, so its automations can&apos;t reply.</>, tab: "accounts" });
   }

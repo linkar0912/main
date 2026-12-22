@@ -1,3 +1,4 @@
+import type { WorkspaceMembershipStore } from "./auth/membership";
 import type { PauseReason } from "./automation/pause-reason";
 import type { FlowDefinition, MediaSnapshot } from "./automation/types";
 
@@ -820,11 +821,13 @@ export type ApplicationAccessState = {
   userStatus: PlatformUserStatus;
   workspaceStatus: WorkspaceStatus;
   sessionInvalidBefore: string | null;
+  /** Compared with when the session began, not with its latest token. */
+  signInInvalidBefore?: string | null;
 };
 
 /**
- * Everything session validation needs in one round trip: the caller's first
- * membership (with the workspace lifecycle status joined in) plus their
+ * Everything session validation needs in one round trip: the membership the
+ * caller has open (with the workspace lifecycle status joined in) plus their
  * platform control flags. Replaces the serial
  * listWorkspaceMembershipsByUserId -> getApplicationAccessState pair that
  * put two to three sequential database queries on every authenticated
@@ -838,6 +841,7 @@ export type SessionAccessSnapshot = ApplicationAccessState & {
 export type PlatformUserControlState = {
   status: PlatformUserStatus;
   sessionInvalidBefore: string | null;
+  signInInvalidBefore?: string | null;
 };
 
 export type InvitationRecord = {
@@ -863,11 +867,16 @@ export type ParticipantFunnelCounts = {
   linkSent: number;
 };
 
-export interface AutomationRepository {
+export interface AutomationRepository extends WorkspaceMembershipStore {
   ensureWorkspace(workspaceId: string, ownerEmail: string, ownerUserId?: string): Promise<void>;
   listMembers(workspaceId: string): Promise<MemberRecord[]>;
   listWorkspaceMembershipsByUserId(userId: string): Promise<MemberRecord[]>;
-  getSessionAccessSnapshot(userId: string): Promise<SessionAccessSnapshot | null>;
+  /**
+   * `preferredWorkspaceId` is used when the user is a member there and it is
+   * open. Otherwise their first open workspace, and only when none is open
+   * the first one of all, so the caller can say why.
+   */
+  getSessionAccessSnapshot(userId: string, preferredWorkspaceId?: string | null): Promise<SessionAccessSnapshot | null>;
   findWorkspaceIdByMemberUserId(userId: string): Promise<string | null>;
   bindMemberUserId(workspaceId: string, email: string, userId: string): Promise<boolean>;
   setWorkspaceLifecycle(workspaceId: string, change: WorkspaceLifecycleChange): Promise<boolean>;
@@ -875,19 +884,30 @@ export interface AutomationRepository {
   getApplicationAccessState(userId: string, workspaceId: string): Promise<ApplicationAccessState | null>;
   getPlatformUserControlState(userId: string): Promise<PlatformUserControlState>;
   /**
-   * Rejects every access token issued before `at` for this user (password
-   * reset, "sign out everywhere"). Supabase's signOut only revokes refresh
-   * tokens; already-issued JWTs stay valid until expiry without this.
+   * Rejects every session this user started before `at` (password reset, "sign
+   * out everywhere"), and every access token issued before it. Supabase's
+   * signOut only revokes refresh tokens; already-issued JWTs stay valid until
+   * expiry without this.
    */
   revokeUserSessions(userId: string, at: string): Promise<void>;
   getMemberRole(workspaceId: string, email: string): Promise<MemberRole | null>;
   addMember(workspaceId: string, email: string, role: MemberRole, userId?: string): Promise<{ created: boolean }>;
   updateMemberRole(workspaceId: string, email: string, role: MemberRole): Promise<boolean>;
   removeMember(workspaceId: string, email: string): Promise<boolean>;
-  createInvitation(input: CreateInvitationInput): Promise<InvitationRecord>;
+  /**
+   * Replaces the invitation this address already has in the workspace. With a
+   * `memberLimit` it throws SeatLimitError when members and open invitations
+   * leave no seat.
+   */
+  createInvitation(input: CreateInvitationInput, memberLimit?: number | null): Promise<InvitationRecord>;
+  /** Open ones only, newest first. */
   listInvitations(workspaceId: string): Promise<InvitationRecord[]>;
   findInvitationByTokenHash(tokenHash: string): Promise<InvitationRecord | null>;
-  acceptInvitation(id: string, now: string, userId?: string): Promise<InvitationRecord | null>;
+  /**
+   * Null when it cannot be used any more, or its workspace is not open. With a
+   * `memberLimit` it throws SeatLimitError, and stays open, when the team is full.
+   */
+  acceptInvitation(id: string, now: string, userId?: string, memberLimit?: number | null): Promise<InvitationRecord | null>;
   revokeInvitation(workspaceId: string, id: string): Promise<boolean>;
   countParticipantsByState(workspaceId: string, automationId?: string): Promise<Record<string, number>>;
   /** Returns the number of participants for one sender on a single automation (for once-per-user). */

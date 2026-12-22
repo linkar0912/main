@@ -201,6 +201,12 @@ describe("WorkspaceDetailScreen follow-up", () => {
     expect(screen.getByText(/Queued for permanent deletion/)).toBeTruthy();
   });
 
+  it("says when a workspace was closed by its own owner, and until when that can be undone", () => {
+    const deletionScheduledAt = new Date(Date.now() + 3 * 86_400_000).toISOString();
+    const { container } = render(<WorkspaceDetailScreen workspace={{ ...workspace, status: "DELETION_PENDING" as const, deletionScheduledAt }} />);
+    expect(container.textContent).toContain("Its owner closed it and can still reopen it. Data deletion: ");
+  });
+
   it("offers reactivation instead of suspension for a suspended workspace", async () => {
     const fetchMock = vi.fn().mockResolvedValue(Response.json({ data: {} }));
     vi.stubGlobal("fetch", fetchMock);

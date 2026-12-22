@@ -9,13 +9,14 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/src/lib/auth/session", () => ({ getValidatedSession: mocks.getValidatedSession }));
 vi.mock("@/src/lib/repository-provider", () => ({ getRepository: () => mocks.repository }));
 
-const { PATCH } = await import("./route");
+const { DELETE, PATCH } = await import("./route");
 
 async function seedTeam() {
   const repository = createMemoryRepository();
-  await repository.addMember("w1", "owner@linkar.in", "OWNER", "u_owner");
+  await repository.ensureWorkspace("w1", "owner@linkar.in", "u_owner");
   await repository.addMember("w1", "admin@linkar.in", "ADMIN", "u_admin");
   await repository.addMember("w1", "member@linkar.in", "MEMBER", "u_member");
+  await repository.addMember("w1", "invited@linkar.in", "MEMBER");
   await repository.addMember("w2", "elsewhere@linkar.in", "MEMBER", "u_elsewhere");
   mocks.repository = repository;
   const byEmail = async (workspaceId: string, email: string) => (await repository.listMembers(workspaceId)).find((member) => member.email === email)!;
@@ -32,6 +33,10 @@ function patch(memberId: string, body: unknown) {
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
   }), { params: Promise.resolve({ memberId }) });
+}
+
+function remove(memberId: string) {
+  return DELETE(new Request(`https://app.linkar.in/api/team/members/${memberId}`, { method: "DELETE" }), { params: Promise.resolve({ memberId }) });
 }
 
 describe("PATCH /api/team/members/:memberId", () => {
@@ -95,11 +100,35 @@ describe("PATCH /api/team/members/:memberId", () => {
     expect(await repository.getMemberRole("w1", "admin@linkar.in")).toBe("ADMIN");
   });
 
-  it("only offers Admin and Member", async () => {
+  it("lets the owner hand the workspace over, and stays in it as an admin", async () => {
+    const { repository, byEmail } = await seedTeam();
+    as("u_owner", "owner@linkar.in");
+    const member = await byEmail("w1", "member@linkar.in");
+    const response = await patch(member.id, { role: "OWNER" });
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ member: { id: member.id, email: "member@linkar.in", role: "OWNER" } });
+    expect(await repository.getMemberRole("w1", "member@linkar.in")).toBe("OWNER");
+    expect(await repository.getMemberRole("w1", "owner@linkar.in")).toBe("ADMIN");
+  });
+
+  it("hands over only from the owner, and only to someone who has signed in", async () => {
+    const { repository, byEmail } = await seedTeam();
+    as("u_admin", "admin@linkar.in");
+    const byAdmin = await patch((await byEmail("w1", "member@linkar.in")).id, { role: "OWNER" });
+    expect([byAdmin.status, await byAdmin.json()]).toEqual([403, { error: "owner_only" }]);
+    expect((await patch((await byEmail("w1", "admin@linkar.in")).id, { role: "OWNER" })).status).toBe(403);
+
+    as("u_owner", "owner@linkar.in");
+    const toInvited = await patch((await byEmail("w1", "invited@linkar.in")).id, { role: "OWNER" });
+    expect([toInvited.status, await toInvited.json()]).toEqual([409, { error: "not_joined" }]);
+    expect(await repository.getMemberRole("w1", "owner@linkar.in")).toBe("OWNER");
+  });
+
+  it("only offers the three roles", async () => {
     const { byEmail } = await seedTeam();
     as("u_owner", "owner@linkar.in");
     const member = await byEmail("w1", "member@linkar.in");
-    for (const body of [{ role: "OWNER" }, { role: "admin" }, {}, { role: "ADMIN", email: "x@y.z" }]) {
+    for (const body of [null, { role: "admin" }, {}, { role: "ADMIN", email: "x@y.z" }]) {
       const response = await patch(member.id, body);
       expect(response.status).toBe(400);
     }
@@ -119,5 +148,57 @@ describe("PATCH /api/team/members/:memberId", () => {
     await seedTeam();
     mocks.getValidatedSession.mockResolvedValue(null);
     expect((await patch("anything", { role: "ADMIN" })).status).toBe(401);
+  });
+});
+
+describe("DELETE /api/team/members/:memberId", () => {
+  beforeEach(() => {
+    mocks.getValidatedSession.mockReset();
+    mocks.repository = null;
+  });
+
+  it("lets the owner and admins remove someone, who has no way in from then on", async () => {
+    const { repository, byEmail } = await seedTeam();
+    as("u_owner", "owner@linkar.in");
+    const response = await remove((await byEmail("w1", "member@linkar.in")).id);
+    expect([response.status, await response.json()]).toEqual([200, { ok: true }]);
+    expect(await repository.getMemberRole("w1", "member@linkar.in")).toBeNull();
+    expect(await repository.getSessionAccessSnapshot("u_member")).toBeNull();
+
+    as("u_admin", "admin@linkar.in");
+    expect((await remove((await byEmail("w1", "invited@linkar.in")).id)).status).toBe(200);
+    expect((await repository.listMembers("w1")).map(({ email }) => email)).toEqual(["owner@linkar.in", "admin@linkar.in"]);
+  });
+
+  it("never removes the owner, and members remove nobody", async () => {
+    const { repository, byEmail } = await seedTeam();
+    as("u_admin", "admin@linkar.in");
+    const owner = await remove((await byEmail("w1", "owner@linkar.in")).id);
+    expect([owner.status, await owner.json()]).toEqual([403, { error: "cannot_remove_owner" }]);
+    as("u_member", "member@linkar.in");
+    const byMember = await remove((await byEmail("w1", "admin@linkar.in")).id);
+    expect([byMember.status, await byMember.json()]).toEqual([403, { error: "forbidden" }]);
+    expect(await repository.listMembers("w1")).toHaveLength(4);
+  });
+
+  it("lets anyone but the owner leave", async () => {
+    const { repository } = await seedTeam();
+    as("u_member", "member@linkar.in");
+    expect((await remove("me")).status).toBe(200);
+    expect(await repository.getMemberRole("w1", "member@linkar.in")).toBeNull();
+
+    as("u_owner", "owner@linkar.in");
+    const owner = await remove("me");
+    expect([owner.status, await owner.json()]).toEqual([409, { error: "owner_cannot_leave" }]);
+    expect(await repository.getMemberRole("w1", "owner@linkar.in")).toBe("OWNER");
+  });
+
+  it("scopes the member to the caller's workspace and needs a session", async () => {
+    const { repository, byEmail } = await seedTeam();
+    as("u_owner", "owner@linkar.in");
+    expect((await remove((await byEmail("w2", "elsewhere@linkar.in")).id)).status).toBe(404);
+    expect(await repository.getMemberRole("w2", "elsewhere@linkar.in")).toBe("MEMBER");
+    mocks.getValidatedSession.mockResolvedValue(null);
+    expect((await remove("me")).status).toBe(401);
   });
 });

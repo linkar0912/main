@@ -24,6 +24,7 @@ import {
 import { useAccountIdentity } from "./app-shell";
 import { FacebookGlyph } from "./facebook-glyph";
 import { InstagramGlyph } from "./instagram-glyph";
+import { CLOSED_WORKSPACE_DAYS } from "@/src/lib/auth/membership";
 import { helpArticleMatchesQuery, normalizeHelpQuery } from "@/src/lib/help-search";
 import { PageHeader } from "./page-header";
 
@@ -627,9 +628,10 @@ const TOPICS: Topic[] = [
         q: "How do I change my password?",
         a: (
           <>
-            <Link href="/profile">My profile</Link> → Password &amp; sessions. Updating your password
-            keeps your other devices signed in; &ldquo;Sign out all&rdquo; invalidates every session
-            across all devices, including the one you&apos;re using.
+            <Link href="/profile">My profile</Link> → Password. Updating your password signs out your
+            other devices within an hour; &ldquo;Sign out all&rdquo; ends every session at once,
+            including the one you&apos;re using. If you forgot your password, or only ever signed in
+            with Google or Facebook, the same page emails you a link to choose one.
           </>
         ),
       },
@@ -657,9 +659,11 @@ const TOPICS: Topic[] = [
         q: "How do I export or delete my data?",
         a: (
           <>
-            Contact exports live with your contacts when your plan includes exports. For deletion, see{" "}
-            <a href="/data-deletion">Data deletion</a> - it covers both the self-serve route and
-            an owner-initiated request, and returns a confirmation code to keep.
+            Contact exports live with your contacts when your plan includes exports. To delete a
+            workspace, its owner closes it in <Link href="/settings?section=general">Settings, under
+            General</Link>. Everything in it stops at once and is deleted {CLOSED_WORKSPACE_DAYS} days later;
+            until then the owner can reopen it. To delete your sign-in account as well, see{" "}
+            <a href="/data-deletion">Data deletion</a>.
           </>
         ),
       },

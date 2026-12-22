@@ -34,6 +34,8 @@ export type AdminSystemSnapshot = {
   queues: AdminQueueSnapshot[];
   stuckClaims: number | null;
   webhookThroughput: { lastHour: number | null };
+  /** Confirmation and password emails that Supabase Auth did not send; null when unknown. */
+  authEmails?: { lastHour: number; latest: string | null } | null;
   deletionJobs: { queued: number | null; running: number | null; failed: number | null };
   billing: { configured: boolean; failedWebhooksLastHour: number | null; driftedSubscriptions: number | null };
   incidents: AdminIncidentSummary[];

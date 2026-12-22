@@ -1,6 +1,8 @@
 import "server-only";
 
+import type { AuthEmailFailures } from "@/src/lib/auth/auth-email-failures";
 import { prisma } from "@/src/lib/prisma";
+import { AUTH_EMAILS_FINGERPRINT, authEmailIncidents } from "./auth-emails";
 
 export type IncidentSeverity = "WARNING" | "CRITICAL";
 export type IncidentStatus = "OPEN" | "ACKNOWLEDGED" | "RESOLVED";
@@ -45,6 +47,8 @@ type IncidentSnapshot = {
   }>;
   stuckClaims: number | null;
   deletionJobs: { failed: number | null };
+  /** Null when they could not be counted. */
+  authEmails?: AuthEmailFailures | null;
   billing: { configured: boolean; failedWebhooksLastHour: number | null; driftedSubscriptions: number | null };
 };
 
@@ -107,6 +111,7 @@ export function evaluateSystemIncidents(snapshot: IncidentSnapshot, now = new Da
   if ((snapshot.deletionJobs.failed ?? 0) > 0) {
     incidents.push(candidate("deletions:failed", "deletions", "Deletion jobs failed", `${snapshot.deletionJobs.failed} deletion jobs need operator review.`, "WARNING"));
   }
+  incidents.push(...authEmailIncidents(snapshot.authEmails));
   if (!snapshot.billing.configured) {
     incidents.push(candidate("billing:configuration", "billing", "Razorpay is not configured", "Required production billing values are missing.", "CRITICAL"));
   }
@@ -131,6 +136,7 @@ export function unobservedIncidentFingerprints(snapshot: IncidentSnapshot): Set<
   const unknown = new Set<string>();
   if (snapshot.stuckClaims === null) unknown.add("deliveries:expired-claims");
   if (snapshot.deletionJobs.failed === null) unknown.add("deletions:failed");
+  if (snapshot.authEmails === null) unknown.add(AUTH_EMAILS_FINGERPRINT);
   if (snapshot.billing.failedWebhooksLastHour === null) unknown.add("billing:webhooks:failed");
   if (snapshot.billing.driftedSubscriptions === null) unknown.add("billing:subscriptions:drift");
   for (const queue of snapshot.queues) {

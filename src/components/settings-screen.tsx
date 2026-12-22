@@ -12,6 +12,7 @@ import {
   ChevronRight,
   Info,
   Plus,
+  Building2,
   Clock,
   CreditCard,
   ExternalLink,
@@ -33,13 +34,16 @@ import { Collapse } from "./ui/collapse";
 import { RelativeTime } from "./ui/relative-time";
 import { StatusBadge, type StatusTone } from "./ui/status-badge";
 import { StatusSummary } from "./ui/status-summary";
+import { InvitationLink, type SharedInvitation } from "./settings/invitation-link";
 import { PrefsGroupHead, PrefsRow, PrefsSectionHead } from "./settings/prefs";
+import { GeneralSettings } from "./settings/workspace-general";
 import type { ConnectionStatus } from "@/src/lib/repository";
 import { PRODUCT_NAME } from "@/src/lib/branding";
 import { parsePlanIntent } from "@/src/lib/billing/plan-intent";
 import { isMarketingPath } from "@/src/lib/site-routing";
 import { formatDate } from "@/src/lib/format-date";
 import { toReadableApiError } from "@/src/lib/api-error-message";
+import { forgetTeamMembers } from "@/src/lib/client/team-members";
 import { Skeleton } from "./skeleton";
 import { PageHeader } from "./page-header";
 import {
@@ -101,13 +105,14 @@ type FacebookHealth = {
   requiredFields: string[];
 };
 
-const SETTINGS_SECTIONS = ["connections", "delivery", "billing", "team", "policies", "security"] as const;
+const SETTINGS_SECTIONS = ["connections", "delivery", "billing", "team", "general", "policies", "security"] as const;
 
 /** One line per section for the phone drill-in list (hidden on wider screens). */
 const SECTION_HINTS: Record<(typeof SETTINGS_SECTIONS)[number], string> = {
   connections: "Instagram accounts and Facebook Pages",
   delivery: "Quiet hours and safeguards",
   team: "Members and invitations",
+  general: "Workspace name, leaving and closing",
   billing: "Plan, usage and invite codes",
   policies: "Support, terms and privacy",
   security: "Password and sign-in",
@@ -159,12 +164,14 @@ function inviteErrorMessage(payload: InviteErrorPayload): string {
       return "Enter a valid email address.";
     case "limit_reached":
       return typeof payload.limit === "number"
-        ? `Your plan includes ${payload.limit} team ${payload.limit === 1 ? "seat" : "seats"}, and pending invitations count toward them. Revoke an invitation or upgrade in Billing to add someone.`
-        : "Your plan has no team seats left, and pending invitations count toward the limit. Revoke an invitation or upgrade in Billing to add someone.";
+        ? `Your plan includes ${payload.limit} team ${payload.limit === 1 ? "seat" : "seats"}, and pending invitations count toward them. Remove someone, revoke an invitation or upgrade in Billing to add someone.`
+        : "Your plan has no team seats left, and pending invitations count toward the limit. Remove someone, revoke an invitation or upgrade in Billing to add someone.";
     case "entitlement_required":
       return "Your current plan does not include teammates. Upgrade in Billing to invite people to this workspace.";
+    case "rate_limited":
+      return "That is a lot of invitations in one hour. Try again a little later.";
     default:
-      return "Could not send the invitation.";
+      return "Could not create the invitation.";
   }
 }
 type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
@@ -250,6 +257,10 @@ export function SettingsScreen() {
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState("MEMBER");
   const [inviteBusy, setInviteBusy] = useState(false);
+  // The link of the invitation made last: this is the only time it can be shown.
+  const [sharedInvitation, setSharedInvitation] = useState<SharedInvitation | null>(null);
+  // Removing someone, or making them the owner, takes a second step in their row.
+  const [memberStep, setMemberStep] = useState<{ id: string; step: "remove" | "owner"; busy: boolean } | null>(null);
   const [quietEnabled, setQuietEnabled] = useState(false);
   const [quietStart, setQuietStart] = useState(22);
   const [quietEnd, setQuietEnd] = useState(8);
@@ -510,39 +521,43 @@ export function SettingsScreen() {
     setTeam(await getTeamOverview());
   }
 
-  async function sendInvitation(event: React.FormEvent<HTMLFormElement>) {
+  function sendInvitation(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (inviteBusy) return;
+    void invite(inviteEmail.trim(), inviteRole).then((created) => {
+      if (created) setInviteEmail("");
+    });
+  }
+
+  /** Invites someone, or gives someone already invited a new link; the server replaces the old one. */
+  async function invite(email: string, role: string): Promise<boolean> {
+    if (inviteBusy) return false;
     setInviteBusy(true);
     setTeamError("");
     setTeamNotice("");
-    const invitedEmail = inviteEmail.trim();
-    let emailDelivered = true;
+    setSharedInvitation(null);
+    const replaced = team?.invitations.some((invitation) => invitation.email.toLowerCase() === email.toLowerCase()) ?? false;
+    let created: { emailDelivered?: boolean; link?: string } | null;
     try {
       const response = await fetch("/api/team/invitations", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ email: inviteEmail, role: inviteRole }),
+        body: JSON.stringify({ email, role }),
       });
       if (!response.ok) {
         const payload = await response.json().catch(() => null) as InviteErrorPayload;
         throw new Error(inviteErrorMessage(payload));
       }
-      const created = await response.json().catch(() => null) as { emailDelivered?: boolean } | null;
-      emailDelivered = created?.emailDelivered !== false;
+      created = await response.json().catch(() => null) as typeof created;
     } catch (error) {
-      setTeamError(error instanceof Error ? error.message : "Could not send the invitation.");
+      setTeamError(error instanceof Error ? error.message : "Could not create the invitation.");
       setInviteBusy(false);
-      return;
+      return false;
     }
     // The invitation exists from here on. A failed list refresh must not read
     // as a failed invite, or people send it again.
-    setInviteEmail("");
-    if (emailDelivered) {
-      setTeamNotice(`Invitation sent to ${invitedEmail}.`);
-    } else {
-      setTeamError("The invitation was saved, but the email could not be sent. Revoke it and invite again once email delivery is working.");
-    }
+    const emailed = created?.emailDelivered !== false;
+    if (created?.link) setSharedInvitation({ email, link: created.link, emailed, replaced });
+    else if (emailed) setTeamNotice(`Invitation sent to ${email}.`);
     try {
       await refreshTeam();
     } catch {
@@ -550,6 +565,7 @@ export function SettingsScreen() {
     } finally {
       setInviteBusy(false);
     }
+    return true;
   }
 
   useEffect(() => () => window.clearTimeout(roleSavedTimerRef.current), []);
@@ -591,11 +607,42 @@ export function SettingsScreen() {
     }
   }
 
+  /** The confirmed second step: they lose access, or take the workspace over. */
+  async function changeMember(memberId: string, email: string, step: "remove" | "owner") {
+    setMemberStep({ id: memberId, step, busy: true });
+    setTeamError("");
+    setTeamNotice("");
+    const fallback = step === "remove" ? `Could not remove ${email}. Try again in a moment.` : `Could not make ${email} the owner. Try again in a moment.`;
+    try {
+      const response = await fetch(`/api/team/members/${encodeURIComponent(memberId)}`, step === "remove" ? { method: "DELETE" } : {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ role: "OWNER" }),
+      });
+      if (!response.ok) {
+        const payload = await response.json().catch(() => null) as { error?: string } | null;
+        throw new Error(memberErrorMessage(payload?.error, email, fallback));
+      }
+      setMemberStep(null);
+      setTeamNotice(step === "remove" ? `${email} no longer has access.` : `${email} owns this workspace now. You are an admin.`);
+      if (step === "remove") forgetTeamMembers();
+      else {
+        setViewerRole("ADMIN");
+        notifyWorkspaceChanged();
+      }
+      await refreshTeam().catch(() => setTeamError("The team list could not refresh. Reload the page to see the change."));
+    } catch (error) {
+      setMemberStep(null);
+      setTeamError(error instanceof Error ? error.message : fallback);
+    }
+  }
+
   async function revokeInvitation(id: string) {
     if (revokingId) return;
     setRevokingId(id);
     setTeamError("");
     setTeamNotice("");
+    setSharedInvitation(null);
     try {
       const response = await fetch(`/api/team/invitations?id=${encodeURIComponent(id)}`, { method: "DELETE" });
       if (!response.ok) throw new Error("Could not revoke the invitation.");
@@ -698,6 +745,7 @@ export function SettingsScreen() {
         { key: "connections", label: "Connections", icon: Plug, count: connectionsLoading || connectionsLoadError ? undefined : connections.length + facebookPages.length },
         { key: "delivery", label: "Delivery", icon: Clock },
         { key: "team", label: "Team", icon: Users, count: team ? sectionCounts.team : undefined },
+        { key: "general", label: "General", icon: Building2 },
       ],
     },
     {
@@ -1096,8 +1144,8 @@ export function SettingsScreen() {
               {teamManageable && team ? (
                 <>
                   <section className="prefs-group" aria-label="Invite a teammate">
-                    <PrefsGroupHead title="Invite a teammate" description="They get an email with a link to join. Invitations expire after 7 days and must be accepted with the invited email address." />
-                    <form className="prefs-card prefs-invite" onSubmit={(event) => void sendInvitation(event)}>
+                    <PrefsGroupHead title="Invite a teammate" description="You get a link to share with them. It works for 7 days, and only for the email address you enter here." />
+                    <form className="prefs-card prefs-invite" onSubmit={sendInvitation}>
                       <label className="field prefs-invite-email"><span>Email address</span><input value={inviteEmail} onChange={(event) => setInviteEmail(event.target.value)} type="email" inputMode="email" autoComplete="off" spellCheck={false} placeholder="teammate@example.com" required /></label>
                       <label className="field prefs-invite-role"><span>Role</span>
                         <select value={inviteRole} onChange={(event) => setInviteRole(event.target.value)}>
@@ -1105,8 +1153,9 @@ export function SettingsScreen() {
                           <option value="ADMIN">Admin</option>
                         </select>
                       </label>
-                      <button className="button button-primary" type="submit" disabled={inviteBusy}><UserPlus size={15} aria-hidden="true" /> {inviteBusy ? "Inviting…" : "Send invite"}</button>
+                      <button className="button button-primary" type="submit" disabled={inviteBusy}><UserPlus size={15} aria-hidden="true" /> {inviteBusy ? "Inviting…" : "Invite"}</button>
                     </form>
+                    {sharedInvitation ? <InvitationLink key={sharedInvitation.link} invitation={sharedInvitation} /> : null}
                   </section>
 
                   <section className="prefs-group" aria-labelledby="members-title">
@@ -1117,13 +1166,14 @@ export function SettingsScreen() {
                         // Your own row and the owner's never change here.
                         const memberId = member.id;
                         const editable = Boolean(memberId) && Boolean(viewerEmail) && !isViewer && member.role !== "OWNER";
+                        const step = memberStep?.id === memberId ? memberStep : null;
                         return (
                           <li className="prefs-row prefs-person" key={member.email}>
                             <span className="prefs-person-who">
                               <span className="avatar avatar-small" aria-hidden="true">{member.email.slice(0, 2).toUpperCase()}</span>
                               <span className="prefs-person-copy">
                                 <strong>{member.email}</strong>
-                                {isViewer ? <small>You</small> : null}
+                                {isViewer ? <small>You</small> : member.joined === false ? <small>Has not signed in yet</small> : null}
                               </span>
                             </span>
                             {editable && memberId ? (
@@ -1135,16 +1185,44 @@ export function SettingsScreen() {
                                     value={member.role}
                                     disabled={roleSavingId === memberId}
                                     aria-busy={roleSavingId === memberId || undefined}
-                                    onChange={(event) => void changeMemberRole(memberId, member.email, event.target.value === "ADMIN" ? "ADMIN" : "MEMBER")}
+                                    onChange={(event) => {
+                                      if (event.target.value === "OWNER") setMemberStep({ id: memberId, step: "owner", busy: false });
+                                      else void changeMemberRole(memberId, member.email, event.target.value === "ADMIN" ? "ADMIN" : "MEMBER");
+                                    }}
                                   >
+                                    {viewerRole === "OWNER" && member.joined ? <option value="OWNER">Owner</option> : null}
                                     <option value="ADMIN">Admin</option>
                                     <option value="MEMBER">Member</option>
                                   </select>
                                 </label>
+                                <button
+                                  className="button button-ghost button-small prefs-danger-text"
+                                  type="button"
+                                  disabled={step?.busy}
+                                  aria-expanded={step?.step === "remove"}
+                                  aria-label={`Remove ${member.email}`}
+                                  onClick={() => setMemberStep({ id: memberId, step: "remove", busy: false })}
+                                >
+                                  Remove
+                                </button>
                               </span>
                             ) : (
                               <span className="prefs-person-role">{roleLabel(member.role)}</span>
                             )}
+                            {step && memberId ? (
+                              <InlineConfirm
+                                key={step.step}
+                                label={step.step === "remove" ? `Confirm removing ${member.email}` : `Confirm making ${member.email} the owner`}
+                                message={step.step === "remove"
+                                  ? <>Remove <strong>{member.email}</strong>? They lose access right away, on every device. What they built stays, and conversations assigned to them become unassigned.</>
+                                  : <>Make <strong>{member.email}</strong> the owner? They take over billing, and you become an admin. Only they can hand it back. A paid plan keeps charging the payment method it was bought with.</>}
+                                confirmLabel={step.step === "remove" ? "Remove from workspace" : "Make owner"}
+                                busyLabel={step.step === "remove" ? "Removing…" : "Changing…"}
+                                busy={step.busy}
+                                onConfirm={() => void changeMember(memberId, member.email, step.step)}
+                                onCancel={() => setMemberStep(null)}
+                              />
+                            ) : null}
                           </li>
                         );
                       })}
@@ -1161,6 +1239,15 @@ export function SettingsScreen() {
                               <span className="avatar avatar-small is-pending" aria-hidden="true">{invitation.email.slice(0, 2).toUpperCase()}</span>
                               <span className="prefs-person-copy"><strong>{invitation.email}</strong><small>{roleLabel(invitation.role)}, invite expires <RelativeTime value={invitation.expiresAt} inline /></small></span>
                             </span>
+                            <button
+                              className="button button-ghost button-small"
+                              type="button"
+                              disabled={inviteBusy}
+                              aria-label={`New link for ${invitation.email}`}
+                              onClick={() => void invite(invitation.email, invitation.role)}
+                            >
+                              New link
+                            </button>
                             <button
                               className="button button-ghost button-small prefs-danger-text"
                               type="button"
@@ -1199,6 +1286,8 @@ export function SettingsScreen() {
               )}
             </section>
           )}
+
+          {section === "general" && <GeneralSettings back={back} />}
 
           {section === "billing" && (
             <section className="prefs-section settings-billing" aria-label="Billing">
@@ -1288,6 +1377,24 @@ function facebookPagesError(status: number, error: string | undefined, fallback:
 
 function roleLabel(role: string): string {
   return role.charAt(0) + role.slice(1).toLowerCase();
+}
+
+/** A sentence for a refused removal or handover (/api/team/members/:id). */
+function memberErrorMessage(code: string | undefined, email: string, fallback: string): string {
+  switch (code) {
+    case "cannot_remove_owner":
+      return "The owner can’t be removed. They can hand the workspace over first.";
+    case "owner_only":
+      return "Only the owner can hand the workspace over.";
+    case "not_joined":
+      return `${email} has to sign in to this workspace once before they can own it.`;
+    case "forbidden":
+      return "Only workspace owners and admins can manage the team.";
+    case "not_found":
+      return `${email} is no longer in this workspace. Reload to see the current team.`;
+    default:
+      return fallback;
+  }
 }
 
 /** A sentence for a refused role change (PATCH /api/team/members/:id). */

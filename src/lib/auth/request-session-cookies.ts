@@ -16,9 +16,11 @@ import { sessionCookieSelector, supabaseSessionStorageKey } from "@/src/lib/auth
  */
 export async function requestSessionCookies(supabaseUrl: string) {
   const cookieStore = await cookies();
-  const selectSession = sessionCookieSelector(supabaseSessionStorageKey(supabaseUrl), (await headers()).get("cookie"));
+  const requestHeaders = await headers();
+  const selectSession = sessionCookieSelector(supabaseSessionStorageKey(supabaseUrl), requestHeaders.get("cookie"));
   return {
     cookieStore,
+    requestHeaders,
     getAll: () => selectSession(cookieStore.getAll()).cookies,
     // Whom a swapped-in session must belong to (see SessionCookieSelection),
     // as decided from what the browser sent, before anything is written.

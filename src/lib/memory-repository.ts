@@ -51,7 +51,6 @@ import type {
   MemberOnboardingPatch,
   EnsureOutboundDeliveryInput,
   OutboundDeliveryRecord,
-  WorkspaceStatus,
   HelpSearchRecord,
   HelpFeedbackRecord,
   InboxContactQuery,
@@ -65,6 +64,8 @@ import type { EmailCaptureField } from "./automation/types";
 import { MESSAGING_WINDOW_MS } from "./messaging-window";
 import { normalizeHelpQuery } from "./help-search";
 import { decodeInboxCursor, encodeInboxCursor } from "./inbox-cursor";
+import { SeatLimitError } from "./auth/membership";
+import { memoryMembershipStore, type MemoryWorkspace } from "./auth/membership-memory";
 
 function now(): string {
   return new Date().toISOString();
@@ -164,20 +165,12 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
   const automationVersions = new Map<string, AutomationVersionRecord[]>();
   // Tracked short links: keyed by link id; clicks keyed by link id too.
   const trackedLinks = new Map<string, TrackedLinkRecord>();
-  const sessionInvalidBeforeByUserId = new Map<string, string>();
+  const userSessionCutoffs = new Map<string, { sessionInvalidBefore: string; signInInvalidBefore: string }>();
   const trackedLinkSlugs = new Map<string, string>(); // slug (globally unique) -> link id
   const trackedLinkClicks = new Map<string, TrackedLinkClickRecord[]>();
-  // email -> workspaceId, mirroring WorkspaceMember rows for login lookups.
-  const memberWorkspacesByEmail = new Map<string, string>();
   const membersByEmail = new Map<string, MemberRecord>();
   const invitationsById = new Map<string, InvitationRecord>();
-  const workspaceLifecycle = new Map<string, {
-    status: WorkspaceStatus;
-    suspendedAt?: string;
-    suspendedReason?: string;
-    suspendedByUserId?: string;
-    deletionScheduledAt?: string;
-  }>();
+  const workspaceLifecycle = new Map<string, MemoryWorkspace>();
   // Keyed by `${workspaceId}:${providerEventId}` so replays stay idempotent.
   const webhookEvents = new Map<string, WebhookEventRecord & { workspaceId: string }>();
   const helpSearches = new Map<string, HelpSearchRecord>();
@@ -189,8 +182,16 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
     const key = `${workspaceId}:${email.toLowerCase()}`;
     if (membersByEmail.has(key)) return { created: false };
     membersByEmail.set(key, { id: createId("member"), workspaceId, email: email.toLowerCase(), role, userId });
-    memberWorkspacesByEmail.set(email.toLowerCase(), workspaceId);
     return { created: true };
+  }
+
+  function openInvitations(workspaceId: string): InvitationRecord[] {
+    return [...invitationsById.values()].filter((invitation) => invitation.workspaceId === workspaceId
+      && !invitation.acceptedAt && !invitation.revokedAt && invitation.expiresAt > now());
+  }
+
+  function sessionCutoff(userId: string) {
+    return userSessionCutoffs.get(userId) ?? { sessionInvalidBefore: null, signInInvalidBefore: null };
   }
 
   function latestSenderUsername(workspaceId: string, accountId: string, recipientId: string): { instagramUsername?: string } {
@@ -281,10 +282,11 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
   }
 
   return {
+    ...memoryMembershipStore({ members: membersByEmail, workspaces: workspaceLifecycle, connections }),
+
     async ensureWorkspace(workspaceId, ownerEmail, ownerUserId) {
       if (!ownerEmail) return;
       const email = ownerEmail.toLowerCase();
-      memberWorkspacesByEmail.set(email, workspaceId);
       workspaceLifecycle.set(workspaceId, workspaceLifecycle.get(workspaceId) ?? { status: "ACTIVE" });
       const key = `${workspaceId}:${email}`;
       if (!membersByEmail.has(key)) {
@@ -308,19 +310,19 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return copy([...membersByEmail.values()].filter((member) => member.userId === userId));
     },
 
-    async getSessionAccessSnapshot(userId) {
-      const member = [...membersByEmail.values()]
-        .filter((candidate) => candidate.userId === userId)
-        .sort((a, b) => a.workspaceId.localeCompare(b.workspaceId) || a.id.localeCompare(b.id))[0];
+    async getSessionAccessSnapshot(userId, preferredWorkspaceId) {
+      const members = [...membersByEmail.values()]
+        .filter((candidate) => candidate.userId === userId && workspaceLifecycle.has(candidate.workspaceId))
+        .sort((a, b) => a.workspaceId.localeCompare(b.workspaceId) || a.id.localeCompare(b.id));
+      const open = members.filter((candidate) => workspaceLifecycle.get(candidate.workspaceId)!.status === "ACTIVE");
+      const member = open.find((candidate) => candidate.workspaceId === preferredWorkspaceId) ?? open[0] ?? members[0];
       if (!member) return null;
-      const lifecycle = workspaceLifecycle.get(member.workspaceId);
-      if (!lifecycle) return null;
       return {
         workspaceId: member.workspaceId,
         email: member.email,
         userStatus: "ACTIVE",
-        workspaceStatus: lifecycle.status,
-        sessionInvalidBefore: sessionInvalidBeforeByUserId.get(userId) ?? null,
+        workspaceStatus: workspaceLifecycle.get(member.workspaceId)!.status,
+        ...sessionCutoff(userId),
       };
     },
 
@@ -331,7 +333,8 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
     async bindMemberUserId(workspaceId, email, userId) {
       const key = `${workspaceId}:${email.toLowerCase()}`;
       const member = membersByEmail.get(key);
-      if (!member) return false;
+      // As in Postgres: a seat another sign-in account holds stays theirs.
+      if (!member || (member.userId && member.userId !== userId)) return false;
       const collision = [...membersByEmail.values()].some(
         (candidate) => candidate.workspaceId === workspaceId && candidate.userId === userId && candidate.id !== member.id,
       );
@@ -343,6 +346,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
     async setWorkspaceLifecycle(workspaceId, change) {
       if (!workspaceLifecycle.has(workspaceId)) return false;
       workspaceLifecycle.set(workspaceId, {
+        name: workspaceLifecycle.get(workspaceId)?.name,
         status: change.status,
         ...(change.status === "SUSPENDED" ? {
           suspendedAt: change.at,
@@ -369,16 +373,17 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return {
         userStatus: "ACTIVE",
         workspaceStatus: lifecycle.status,
-        sessionInvalidBefore: sessionInvalidBeforeByUserId.get(userId) ?? null,
+        ...sessionCutoff(userId),
       };
     },
 
     async getPlatformUserControlState(userId) {
-      return { status: "ACTIVE", sessionInvalidBefore: sessionInvalidBeforeByUserId.get(userId) ?? null };
+      return { status: "ACTIVE", ...sessionCutoff(userId) };
     },
 
     async revokeUserSessions(userId, at) {
-      sessionInvalidBeforeByUserId.set(userId, new Date(at).toISOString());
+      const cutoff = new Date(at).toISOString();
+      userSessionCutoffs.set(userId, { sessionInvalidBefore: cutoff, signInInvalidBefore: cutoff });
     },
 
     async getMemberRole(workspaceId, email) {
@@ -403,17 +408,34 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       const member = membersByEmail.get(key);
       if (!member || member.role === "OWNER") return false;
       membersByEmail.delete(key);
+      memberOnboarding.delete(key);
+      for (const invitation of [...invitationsById.values()]) {
+        if (invitation.workspaceId === workspaceId && invitation.email === member.email && invitation.acceptedAt) invitationsById.delete(invitation.id);
+      }
+      for (const [id, contact] of contacts) {
+        if (member.userId && contact.workspaceId === workspaceId && contact.assigneeUserId === member.userId) contacts.set(id, { ...contact, assigneeUserId: undefined });
+      }
       return true;
     },
 
-    async createInvitation(input: CreateInvitationInput) {
-      const record: InvitationRecord = { id: createId("invitation"), createdAt: now(), ...input };
+    async createInvitation(input: CreateInvitationInput, memberLimit = null) {
+      const email = input.email.toLowerCase();
+      if (memberLimit !== null) {
+        const members = [...membersByEmail.values()].filter((member) => member.workspaceId === input.workspaceId).length;
+        const waiting = openInvitations(input.workspaceId).filter((invitation) => invitation.email !== email).length;
+        if (members + waiting >= memberLimit) throw new SeatLimitError(members + waiting, memberLimit);
+      }
+      // One invitation per address and workspace, as in Postgres.
+      for (const invitation of [...invitationsById.values()]) {
+        if (invitation.workspaceId === input.workspaceId && invitation.email === email) invitationsById.delete(invitation.id);
+      }
+      const record: InvitationRecord = { id: createId("invitation"), createdAt: now(), ...input, email };
       invitationsById.set(record.id, record);
       return copy(record);
     },
 
     async listInvitations(workspaceId) {
-      return copy([...invitationsById.values()].filter((invitation) => invitation.workspaceId === workspaceId));
+      return copy(openInvitations(workspaceId).sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
     },
 
     async findInvitationByTokenHash(tokenHash) {
@@ -421,18 +443,26 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return record ? copy(record) : null;
     },
 
-    async acceptInvitation(id, nowIso, userId) {
+    async acceptInvitation(id, nowIso, userId, memberLimit = null) {
       const record = invitationsById.get(id);
       if (!record || record.acceptedAt || record.revokedAt || record.expiresAt <= nowIso) return null;
+      if (workspaceLifecycle.get(record.workspaceId)?.status !== "ACTIVE") return null;
+      const members = [...membersByEmail.values()].filter((member) => member.workspaceId === record.workspaceId);
+      const seated = members.find((member) => member.email === record.email || (userId && member.userId === userId));
+      if (!seated) {
+        if (memberLimit !== null && members.length >= memberLimit) throw new SeatLimitError(members.length, memberLimit);
+        await addMember(record.workspaceId, record.email, record.role, userId);
+      } else if (!seated.userId && userId) {
+        membersByEmail.set(`${record.workspaceId}:${seated.email}`, { ...seated, userId });
+      }
       const accepted: InvitationRecord = { ...record, acceptedAt: nowIso };
       invitationsById.set(id, accepted);
-      await addMember(record.workspaceId, record.email, record.role, userId);
       return copy(accepted);
     },
 
     async revokeInvitation(workspaceId, id) {
       const record = invitationsById.get(id);
-      if (!record || record.workspaceId !== workspaceId || record.acceptedAt) return false;
+      if (!record || record.workspaceId !== workspaceId || record.acceptedAt || record.revokedAt) return false;
       invitationsById.set(id, { ...record, revokedAt: now() });
       return true;
     },
@@ -691,7 +721,11 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
     },
 
     async findWorkspaceIdByMemberEmail(email) {
-      return memberWorkspacesByEmail.get(email.toLowerCase()) ?? null;
+      // As in Postgres: a seat nobody has claimed yet comes first.
+      const member = [...membersByEmail.values()]
+        .filter((candidate) => candidate.email === email.toLowerCase())
+        .sort((a, b) => (a.userId ?? "").localeCompare(b.userId ?? "") || a.workspaceId.localeCompare(b.workspaceId))[0];
+      return member?.workspaceId ?? null;
     },
 
     async listAutomations(workspaceId) {

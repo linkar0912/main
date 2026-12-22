@@ -70,6 +70,22 @@ describe("AppShell", () => {
     expect(scrollTo).toHaveBeenCalledWith({ top: 0, left: 0, behavior: "instant" });
   });
 
+  it("names the open workspace and offers the others to someone in more than one", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => ({
+      ok: true,
+      json: async () => ({
+        data: String(input).includes("/api/workspace/bootstrap")
+          ? { email: "alex.rivera@example.com", role: "MEMBER", plan: "free", platformOwner: false, workspaceId: "ws_b", workspaces: [{ id: "ws_a", name: "Alex's shop", open: true }, { id: "ws_b", name: "Priya's bakery", open: true }] }
+          : [],
+      }),
+    } as Response)));
+    render(<AppShell><main>Workspace</main></AppShell>);
+
+    expect((await within(screen.getByRole("complementary", { name: "Workspace sidebar" })).findByText("Priya's bakery")).className).toBe("sidebar-workspace");
+    fireEvent.click(await screen.findByRole("button", { name: "Account menu" }));
+    expect(screen.getAllByRole("menuitemradio").map((item) => [item.textContent, item.getAttribute("aria-checked")])).toEqual([["Alex's shop", "false"], ["Priya's bakery", "true"]]);
+  });
+
   it("shows the signed-in user's actual workspace role", async () => {
     stubShellFetch("MEMBER");
 

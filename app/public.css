@@ -731,6 +731,21 @@ a.setup-row:hover .setup-cta, button.setup-row:hover .setup-cta { color: var(--i
   text-underline-offset: 3px;
 }
 .auth-page-frame .auth-page-foot a:hover { text-decoration-color: var(--accent, #fa0cf7); }
+.auth-page-frame .workspace-title { max-inline-size: 100%; overflow-wrap: anywhere; }
+.auth-page-frame .workspace-list { display: grid; gap: 10px; inline-size: 100%; list-style: none; margin: 0; padding: 0; text-align: start; }
+.auth-page-frame .workspace-list li {
+  align-items: center;
+  border: 1px solid var(--line, #e6e6ea);
+  border-radius: var(--radius-sm, 8px);
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  padding: 12px 14px;
+}
+.auth-page-frame .workspace-list-name { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.auth-page-frame .workspace-list-name strong { color: var(--ink-strong); font-size: var(--type-body); }
+.auth-page-frame .workspace-list-name small { color: var(--muted); font-size: var(--type-meta); }
+.auth-page-frame .workspace-signed-in { border-top: 1px solid var(--line, #e6e6ea); display: grid; gap: 10px; inline-size: 100%; justify-items: center; margin-top: 8px; overflow-wrap: anywhere; padding-top: 18px; }
 .auth-page-frame .form-error {
   background: var(--danger-soft, #fdeceb);
   border: 1px solid var(--danger-line, #f3cfcc);
