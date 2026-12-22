@@ -1,6 +1,7 @@
 import { createId } from "../id";
 import { logger } from "../logger";
 import { MetaApiError } from "../meta/client";
+import { connectionExpiredNotice } from "../meta/connection-expired";
 import {
   ACCOUNT_RECOVERING_REASON,
   ACCOUNT_THROTTLED_REASON,
@@ -198,8 +199,7 @@ async function expireInvalidInstagramConnection(
     await notifyWorkspaceManagers(
       mapping.workspaceId,
       `token-expired:${mapping.connection.id}`,
-      `Action needed: reconnect @${mapping.connection.username}`,
-      `The Instagram connection for @${mapping.connection.username} expired, so its automations cannot deliver right now. Reconnect the account from Settings to resume.`,
+      ...connectionExpiredNotice(mapping.connection.username),
     );
   } catch (error) {
     logger.warn("Could not mark Instagram connection expired", {

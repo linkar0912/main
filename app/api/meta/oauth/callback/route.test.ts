@@ -112,7 +112,8 @@ describe("GET /api/meta/oauth/callback", () => {
 
     const response = await GET(returningWith());
 
-    expect(response.headers.get("location")).toBe("https://app.linkar.in/settings?meta=connected&name=linkar");
+    // It had expired, so the page says that nobody was answered meanwhile.
+    expect(response.headers.get("location")).toBe("https://app.linkar.in/settings?meta=connected&name=linkar&missed=1");
     expect(mocks.upsertConnection).toHaveBeenCalledWith(expect.objectContaining({
       workspaceId: "w1",
       igUserId: IG_USER_ID,

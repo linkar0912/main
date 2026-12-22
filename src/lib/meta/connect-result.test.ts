@@ -19,6 +19,11 @@ describe("what the screen says after a connect", () => {
       .toBe("Facebook Page is connected and ready to reply to comments. 2 automations that stopped when it was disconnected are back on.");
   });
 
+  it("says that nobody was answered while the account waited to be reconnected", () => {
+    expect(describeInstagramReturn("connected", roundTrip({ name: "shop", missed: true })))
+      .toBe("@shop is connected again. People who wrote while it was expired got no automatic reply, so check the Inbox and the Instagram app.");
+  });
+
   it("explains that nothing changed when Instagram was signed in as somebody else", () => {
     expect(describeInstagramReturn("different-account", roundTrip({ name: "my.other", wanted: "shop" })))
       .toBe("Instagram signed you in as @my.other, so nothing was changed. To reconnect @shop, press Reconnect again and sign in to Instagram as @shop.");

@@ -112,7 +112,7 @@ export function deriveAttentionItems({ connections, automations, automationsKnow
       key: `connection:${connection.kind}:${connection.name}`,
       tone: "danger",
       chip: expired ? "Expired" : "Disconnected",
-      text: `${connectionName(connection)} needs reconnecting. Nothing replies on it until you do.`,
+      text: `${connectionName(connection)} needs reconnecting. Nothing replies on it until you do${connection.kind === "instagram" ? ", and messages from that time are not answered later. Check the Inbox and the Instagram app." : "."}`,
       action: { kind: "link", label: "Reconnect", href: "/settings" },
     });
   }

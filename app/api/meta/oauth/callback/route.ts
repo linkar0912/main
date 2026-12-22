@@ -117,8 +117,8 @@ export async function GET(request: Request) {
       const wanted = connections.find((candidate) => candidate.igUserId === responseState.accountId);
       return withoutStateCookie(redirectTo("different-account", { name: profile.username, wanted: wanted?.username }));
     }
-    const known = !responseState.accountId
-      && connections.some((candidate) => candidate.igUserId === profile.id && candidate.status === "CONNECTED");
+    const before = connections.find((candidate) => candidate.igUserId === profile.id)?.status;
+    const known = !responseState.accountId && before === "CONNECTED";
     const connection = { igUserId: profile.id, accessToken: token.accessToken };
     // Best-effort: a rejected/degraded subscription must not undo a successful sign-in.
     // The settings health check reports whatever Meta is (not) sending.
@@ -160,7 +160,7 @@ export async function GET(request: Request) {
     });
     const returned = await restoreChannelAutomations(responseState.workspaceId, { provider: "INSTAGRAM", instagramAccountId: profile.id }, repository);
     clearProfilePictureCache(profile.id);
-    const response = redirectTo("connected", { name: profile.username, known, ...returned });
+    const response = redirectTo("connected", { name: profile.username, known, missed: before === "EXPIRED", ...returned });
     response.cookies.delete(META_OAUTH_STATE_COOKIE);
     return response;
   } catch (error) {

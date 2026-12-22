@@ -2,6 +2,7 @@ import type { AutomationRepository } from "../repository";
 import { sealSecret, unsealSecret } from "../security/secrets";
 import { notifyWorkspaceManagers } from "../notifications";
 import { logger } from "../logger";
+import { connectionExpiredNotice } from "./connection-expired";
 import { MetaOAuthError } from "./oauth";
 
 type RefreshResult = { accessToken: string; expiresIn?: number };
@@ -58,8 +59,7 @@ export async function refreshExpiringInstagramTokens(
         void notifyWorkspaceManagers(
           connection.workspaceId,
           `token-expired:${connection.id}`,
-          `Action needed: reconnect @${connection.username}`,
-          `The Instagram connection for @${connection.username} expired, so its automations cannot deliver right now. Reconnect the account from Settings to resume.`,
+          ...connectionExpiredNotice(connection.username),
         ).catch(() => undefined);
       }
       failed += 1;

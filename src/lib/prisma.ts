@@ -60,6 +60,7 @@ import { FOLLOWED_STATES, OPTED_IN_OR_LATER_STATES } from "./automation/activity
 import { normalizeHelpQuery } from "./help-search";
 import { decodeInboxCursor, encodeInboxCursor } from "./inbox-cursor";
 import { createMetaAccountStore } from "./meta/account-store";
+import { createConversationStore } from "./meta/conversation-store";
 
 type WorkspaceOnboardingRow = {
   workspaceId: string;
@@ -3044,6 +3045,9 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
         if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P2002") throw error;
       }
     },
+
+    // What accounts receive, take back and answer in the Instagram app.
+    ...createConversationStore(client, mapContact),
 
     async listRecentWebhookEvents(workspaceId, limit, eventType) {
       const records = await client.webhookEvent.findMany({

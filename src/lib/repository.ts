@@ -588,6 +588,21 @@ export type RecordWebhookEventInput = {
   payload: Record<string, unknown>;
 };
 
+/** Something an Instagram account received: a message with the person who wrote it, or a comment. */
+export type RecordInboundEventInput = RecordWebhookEventInput & {
+  /** Decides the workspace. */
+  instagramAccountId: string;
+  /** Who wrote it, and when. Left out for a comment, which makes nobody a contact. */
+  contact?: { igScopedUserId: string; seenAt: string };
+};
+
+export type RecordInboundEventResult = {
+  workspaceId: string;
+  contact?: TouchContactResult;
+  /** They took the message back before it was handled: its text is gone and nothing should answer it. */
+  unsent: boolean;
+};
+
 export type SequenceStep = {
   id: string;
   /** Hours to wait after the previous step (0 = immediately on enrollment). */
@@ -1477,6 +1492,13 @@ export interface AutomationRepository {
   // Webhook activity inbox (persisted summaries of every inbound event).
   /** Idempotent per (workspaceId, providerEventId); never throws on duplicates. */
   recordWebhookEvent(workspaceId: string, input: RecordWebhookEventInput): Promise<void>;
+  /**
+   * Stores what an account received in the workspace it belongs to, also while
+   * its connection has expired. A message and its sender are one write: both
+   * are there afterwards, or neither is. Storing the same event again keeps the
+   * first. Null when no active workspace has the account.
+   */
+  recordInboundEvent(input: RecordInboundEventInput): Promise<RecordInboundEventResult | null>;
   listRecentWebhookEvents(workspaceId: string, limit: number, eventType?: string): Promise<WebhookEventRecord[]>;
   listInboundEventsForRecipient(
     workspaceId: string,

@@ -41,6 +41,7 @@ import {
 } from "./outbound-delivery";
 import { processLeadDelivery } from "./lead-delivery";
 import { contactAutomationsPaused } from "./manual-reply";
+import { inboundEvent } from "./incoming-event";
 import { underlyingRepository, type DeliveryTimingObserver } from "./delivery-timing";
 
 export type AutomationRunnerClient = CampaignRunnerClient;
@@ -325,16 +326,6 @@ function isDefaultReplyFlow(automation: AutomationRecord): boolean {
     && definition.trigger.match === "any"
     && definition.conditions.length === 0;
 }
-
-/** Inbound events that represent a person reaching out on the DM side of the account. */
-const CONTACT_TOUCH_EVENT_TYPES: NormalizedEvent["type"][] = [
-  "message.received",
-  "quick_reply.received",
-  "postback.received",
-  "optin.received",
-  "referral.received",
-  "story_mention.received",
-];
 
 /**
  * Invalid email replies tolerated before the collector stops asking: one prompt plus
@@ -747,6 +738,15 @@ async function queueOrDeliverLead(
   }
 }
 
+/** A STOP-style message; the same word in a comment is not a request to stop messages. */
+function isOptOut(event: NormalizedEvent): boolean {
+  return (event.type === "message.received" || event.type === "quick_reply.received") && isOptOutCommand(event.text);
+}
+
+async function suppressSender(workspaceId: string, event: NormalizedEvent, repository: AutomationRepository): Promise<void> {
+  await repository.suppressContact(workspaceId, event.accountId, event.recipientId!, new Date(event.timestamp).toISOString());
+}
+
 /**
  * Honors opt-outs before anything else runs: a STOP-style reply permanently
  * suppresses the sender (no automated send of any kind afterwards), clears any
@@ -760,16 +760,11 @@ async function processOptOut(
   repository: AutomationRepository,
   options: RunnerOptions,
 ): Promise<RunnerResult | null> {
-  if (!event.recipientId) return null;
-  const dmSideText = event.type === "message.received" || event.type === "quick_reply.received";
-  const wantsOut = dmSideText && isOptOutCommand(event.text);
-  if (!wantsOut) return null;
+  if (!event.recipientId || !isOptOut(event)) return null;
 
   if (contact?.suppressedAt) return { matched: 0, sent: 0, skipped: 0, failed: 0 }; // already opted out - stay silent
 
-  // First-ever interaction may be the opt-out itself; make sure a row exists.
-  await repository.touchContact(mapping.workspaceId, event.accountId, event.recipientId, new Date(event.timestamp).toISOString());
-  await repository.suppressContact(mapping.workspaceId, event.accountId, event.recipientId, new Date(event.timestamp).toISOString());
+  await suppressSender(mapping.workspaceId, event, repository);
 
   if (options.client && options.tokenEncryptionKey) {
     try {
@@ -1292,34 +1287,10 @@ function unwrap<T>(settled: Settled<T>): T {
   return settled.value;
 }
 
-/** Writes the runner started early and only needs settled before the job ends. */
-type DeferredWrites = { contactTouch?: Promise<Settled<unknown>> };
-
 export async function processNormalizedEvent(
   event: NormalizedEvent,
   repository: AutomationRepository,
   options: RunnerOptions = {},
-): Promise<RunnerResult | CampaignRunnerResult> {
-  const deferred: DeferredWrites = {};
-  let result: RunnerResult | CampaignRunnerResult;
-  try {
-    result = await processEvent(event, repository, options, deferred);
-  } catch (error) {
-    await deferred.contactTouch;
-    throw error;
-  }
-  // A contact touch that ran alongside the send still has to land: a failure
-  // fails the job, and the retry is idempotent (claims and the ledger stop a
-  // second send) while the touch runs again.
-  if (deferred.contactTouch) unwrap(await deferred.contactTouch);
-  return result;
-}
-
-async function processEvent(
-  event: NormalizedEvent,
-  repository: AutomationRepository,
-  options: RunnerOptions,
-  deferred: DeferredWrites,
 ): Promise<RunnerResult | CampaignRunnerResult> {
   // The workspace lookup and the gatekeeping reads used to be two serial
   // rounds. The account's workspace almost never changes, so the reads start
@@ -1332,12 +1303,20 @@ async function processEvent(
   const workspaceHints = workspaceHintsFor(repository);
   const hint = workspaceHints.get(event.accountId);
   if (hint) void prefetchDeliveryEntitlements(hint);
-  const [mapping, speculative] = await Promise.all([
+  // The event is stored in the same round, so that costs the person no wait and
+  // nothing is ever answered that is not in the inbox: a failed write fails the
+  // job before anything went out, and the retry starts from the beginning.
+  const [incoming, mapping, speculative] = await Promise.all([
+    repository.recordInboundEvent(inboundEvent(event, options.receivedAt ?? Date.now()))
+      .catch((error: unknown) => { throw retryableAutomationError(error); }),
     repository.findWorkspaceByInstagramAccount(event.accountId),
     hint ? settle(readEventGatekeeping(repository, hint, event, readSourceParticipant)) : undefined,
   ]);
-  if (!mapping) {
+  if (!mapping || !incoming) {
     workspaceHints.delete(event.accountId);
+    // An account that has to be connected again keeps its messages, but nobody
+    // is answered, now or once it is back. A STOP counts all the same.
+    if (incoming?.contact && isOptOut(event)) await suppressSender(incoming.workspaceId, event, repository);
     return { matched: 0, sent: 0, skipped: 0, failed: 0 };
   }
   rememberWorkspaceHint(workspaceHints, event.accountId, mapping.workspaceId);
@@ -1349,32 +1328,8 @@ async function processEvent(
     return { matched: 0, sent: 0, skipped: 0, failed: 0 };
   }
 
-  // Persist a compact summary for the workspace activity inbox. Idempotent per
-  // event id, and never allowed to break event processing.
-  void repository.recordWebhookEvent(mapping.workspaceId, {
-      providerEventId: event.id,
-      eventType: event.type,
-      receivedAt: new Date(options.receivedAt ?? Date.now()).toISOString(),
-      payload: {
-        accountId: event.accountId,
-        ...(event.storyId ? { storyId: event.storyId } : {}),
-        ...(event.interactionPayload ? { interactionPayload: event.interactionPayload } : {}),
-        ...(event.recipientId ? { recipientId: event.recipientId } : {}),
-        ...(event.senderUsername ? { senderUsername: event.senderUsername } : {}),
-        ...(event.mediaId ? { mediaId: event.mediaId } : {}),
-        ...(event.commentId ? { commentId: event.commentId } : {}),
-        ...(event.attachmentType ? { attachmentType: event.attachmentType } : {}),
-        ...(event.attachmentUrl ? { attachmentUrl: event.attachmentUrl } : {}),
-        text: event.text ?? "",
-        replayVersion: 1,
-        timestamp: event.timestamp,
-      },
-    }).catch((error) => {
-    logger.warn("Failed to persist webhook activity", {
-      eventId: event.id,
-      error: error instanceof Error ? error.message : String(error),
-    });
-  });
+  // Taken back before it got here: there is nothing left to answer.
+  if (incoming.unsent) return { matched: 0, sent: 0, skipped: 0, failed: 0 };
 
   // Opt-outs win over everything: a STOP-style reply permanently suppresses the
   // sender and is answered once. Suppressed senders are invisible to every engine
@@ -1384,44 +1339,12 @@ async function processEvent(
     if (optOut) return optOut;
   }
 
-  // Every legitimate inbound sender belongs in the workspace contact registry.
-  // Besides powering first-contact triggers and email capture, this is the source
-  // of truth for Contacts and for opening a conversation from Inbox. Touched before
-  // any early return (suppressed/paused/capture) so the registry sees every event.
-  let evaluationContext: EvaluationContext = {};
-  const needsContactTracking = automations.some(
-    (automation) =>
-      automation.definition.version === 1
-      && (automation.definition.trigger.type === "first_contact"
-        || Boolean(automation.definition.emailCapture)
-        || Boolean(automation.definition.followUps?.length)),
-  );
-  if (event.recipientId && CONTACT_TOUCH_EVENT_TYPES.includes(event.type)) {
-    // `contact` was read in the parallel round above, so the touch is a single
-    // write instead of a read-then-write in front of every send.
-    const touching = repository.touchContact(
-      mapping.workspaceId,
-      event.accountId,
-      event.recipientId,
-      new Date(event.timestamp).toISOString(),
-      contact,
-    );
-    if (!needsContactTracking) {
-      // Nothing below reads the touch's result, so it runs alongside the
-      // reply instead of in front of it; processNormalizedEvent waits for it
-      // before the job finishes.
-      deferred.contactTouch = settle(touching);
-    } else {
-      const touch = await touching;
-      // A contact's createdAt is the timestamp of the earliest event seen from
-      // them, so this event is their first contact exactly when nothing earlier
-      // exists. Unlike `touch.created`, that still holds when the job is retried
-      // after the first attempt already created the row.
-      evaluationContext = {
-        isNewContact: touch.created || Date.parse(touch.record.createdAt) >= event.timestamp,
-      };
-    }
-  }
+  // A contact's createdAt is the timestamp of the earliest event seen from them,
+  // so this event is their first contact exactly when nothing earlier exists.
+  // Unlike `created`, that still holds when the job is retried.
+  let evaluationContext: EvaluationContext = incoming.contact
+    ? { isNewContact: incoming.contact.created || Date.parse(incoming.contact.record.createdAt) >= event.timestamp }
+    : {};
   // A reply to a Story belongs to a matching story-reply flow when one exists;
   // generic DM flows then stay quiet so the person gets a single answer.
   if (event.storyId) {

@@ -2092,6 +2092,19 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       }
     },
 
+    async recordInboundEvent({ instagramAccountId, contact, ...event }) {
+      const account = [...connections.values()].find((candidate) => candidate.igUserId === instagramAccountId && candidate.status !== "DISCONNECTED");
+      if (!account || (workspaceLifecycle.get(account.workspaceId)?.status ?? "ACTIVE") !== "ACTIVE") return null;
+      const { workspaceId } = account;
+      await this.recordWebhookEvent(workspaceId, event);
+      const touched = contact && await this.touchContact(workspaceId, instagramAccountId, contact.igScopedUserId, contact.seenAt);
+      return {
+        workspaceId,
+        unsent: webhookEvents.get(`${workspaceId}:${event.providerEventId}`)?.payload.unsent === true,
+        ...(touched ? { contact: touched } : {}),
+      };
+    },
+
     async listRecentWebhookEvents(workspaceId, limit, eventType) {
       return [...webhookEvents.values()]
         .filter((event) => event.workspaceId === workspaceId && (!eventType || event.eventType === eventType))
