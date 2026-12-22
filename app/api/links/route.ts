@@ -81,6 +81,9 @@ export async function POST(request: Request) {
     if (Number.isNaN(parsed.getTime())) {
       return NextResponse.json({ error: "expiresAt must be an ISO datetime" }, { status: 400 });
     }
+    if (parsed.getTime() <= Date.now()) {
+      return NextResponse.json({ error: "Choose an expiry time in the future." }, { status: 400 });
+    }
     expiresAt = parsed.toISOString();
   }
   const notes = typeof payload.notes === "string" ? payload.notes.trim().slice(0, MAX_NOTES_LENGTH) || undefined : undefined;
