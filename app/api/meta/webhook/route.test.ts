@@ -3,6 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   enqueueWebhookEvents: vi.fn(),
   enqueueManualReplyEchoes: vi.fn(),
+  enqueueUnsentMessages: vi.fn(),
+  normalizeUnsentMessages: vi.fn(),
+  forgetMessage: vi.fn(),
   processNormalizedEvent: vi.fn(),
   findWorkspaceByInstagramAccount: vi.fn(),
   getWorkspaceStatus: vi.fn(),
@@ -20,12 +23,14 @@ vi.mock("@/src/lib/env", () => ({ getServerEnv: () => ({
   dispatchLeaseMs: 30_000,
 }) }));
 vi.mock("@/src/lib/security/signature", () => ({ verifyWebhookSignature: () => true }));
-vi.mock("@/src/lib/meta/webhooks", () => ({ normalizeWebhook: () => [{
-  id: "event_1", accountId: "ig_1", type: "message.received", text: "hi", recipientId: "person_1", timestamp: 1,
-}] }));
+vi.mock("@/src/lib/meta/webhooks", () => ({
+  normalizeWebhook: () => [{ id: "event_1", accountId: "ig_1", type: "message.received", text: "hi", recipientId: "person_1", timestamp: 1 }],
+  normalizeUnsentMessages: mocks.normalizeUnsentMessages,
+}));
 vi.mock("@/src/lib/queue", () => ({
   enqueueWebhookEvents: mocks.enqueueWebhookEvents,
   enqueueManualReplyEchoes: mocks.enqueueManualReplyEchoes,
+  enqueueUnsentMessages: mocks.enqueueUnsentMessages,
 }));
 vi.mock("@/src/lib/automation/runner", () => ({
   processNormalizedEvent: mocks.processNormalizedEvent,
@@ -34,6 +39,7 @@ vi.mock("@/src/lib/automation/runner", () => ({
 vi.mock("@/src/lib/repository-provider", () => ({ getRepository: () => ({
   findWorkspaceByInstagramAccount: mocks.findWorkspaceByInstagramAccount,
   getWorkspaceStatus: mocks.getWorkspaceStatus,
+  forgetMessage: mocks.forgetMessage,
 }) }));
 
 const { POST } = await import("./route");
@@ -42,6 +48,9 @@ describe("POST /api/meta/webhook", () => {
   beforeEach(() => {
     mocks.enqueueWebhookEvents.mockReset().mockResolvedValue(0);
     mocks.enqueueManualReplyEchoes.mockReset().mockResolvedValue(0);
+    mocks.enqueueUnsentMessages.mockReset().mockResolvedValue(0);
+    mocks.normalizeUnsentMessages.mockReset().mockReturnValue([]);
+    mocks.forgetMessage.mockReset().mockResolvedValue(undefined);
     mocks.processNormalizedEvent.mockReset().mockResolvedValue({ sent: 1 });
     mocks.findWorkspaceByInstagramAccount.mockReset().mockResolvedValue({ workspaceId: "workspace_1" });
     mocks.getWorkspaceStatus.mockReset().mockResolvedValue("ACTIVE");
@@ -110,5 +119,28 @@ describe("POST /api/meta/webhook", () => {
     expect(mocks.findWorkspaceByInstagramAccount).not.toHaveBeenCalled();
     expect(mocks.getWorkspaceStatus).not.toHaveBeenCalled();
     expect(mocks.processNormalizedEvent).not.toHaveBeenCalled();
+  });
+
+  describe("a message somebody took back", () => {
+    const unsent = { messageId: "mid_1", accountId: "ig_1", personId: "person_1", byAccount: false, timestamp: 1 };
+    beforeEach(() => mocks.normalizeUnsentMessages.mockReturnValue([unsent]));
+    const post = () => POST(new Request("http://localhost/api/meta/webhook", { method: "POST", body: "{}" }));
+
+    it("goes to the queue", async () => {
+      mocks.enqueueWebhookEvents.mockResolvedValue(1);
+      mocks.enqueueUnsentMessages.mockResolvedValue(1);
+
+      expect((await post()).status).toBe(200);
+      expect(mocks.enqueueUnsentMessages).toHaveBeenCalledWith([unsent]);
+      expect(mocks.forgetMessage).not.toHaveBeenCalled();
+    });
+
+    it("is dealt with at once where there is no queue, and Meta sends it again if that fails", async () => {
+      expect((await post()).status).toBe(200);
+      expect(mocks.forgetMessage).toHaveBeenCalledWith(unsent);
+
+      mocks.forgetMessage.mockRejectedValue(new Error("database unavailable"));
+      expect((await post()).status).toBe(503);
+    });
   });
 });

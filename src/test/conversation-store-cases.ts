@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { beforeEach, describe, expect, it } from "vitest";
-import type { AutomationRepository, RecordInboundEventInput } from "@/src/lib/repository";
+import type { AutomationRepository, RecordInboundEventInput, RecordSentMessageInput } from "@/src/lib/repository";
 
 /**
  * What both stores must do with the messages of an account. Run by
@@ -36,6 +36,13 @@ export function describeConversationStore(name: string, open: () => AutomationRe
     });
     const inbox = async () => (await repository.listInboxContacts(workspaceId, { limit: 10, sort: "newest", now: at(60) })).rows;
     const events = async () => (await repository.listRecentWebhookEvents(workspaceId, 20)).map((event) => event.providerEventId).sort();
+    const received = async () => (await repository.listInboundEventsForRecipient(workspaceId, account, "person", { limit: 10 })).records;
+    const outgoing = async () => (await repository.listOutboundDeliveriesForRecipientPage(workspaceId, account, "person", { limit: 10 })).records;
+    /** Delivery keys are unique across workspaces. */
+    const reply = (id: string, minute: number, extra: Partial<RecordSentMessageInput> = {}): RecordSentMessageInput => ({
+      deliveryKey: `${account}:${id}`, workspaceId, instagramAccountId: account, recipientId: "person",
+      kind: "MANUAL_INBOX", payload: { type: "text", text: "Yes, in blue" }, providerMessageId: id, sentAt: at(minute), ...extra,
+    });
 
     describe("a message that comes in", () => {
       it("is stored with the person who wrote it, who is in the inbox at once", async () => {
@@ -95,6 +102,147 @@ export function describeConversationStore(name: string, open: () => AutomationRe
         await repository.recordInboundEvent(message("mid_1", 1));
         expect(await repository.getContact(workspaceId, account, "person")).toMatchObject({ instagramUsername: "asha" });
       });
+    });
+
+    describe("a message that went out without the delivery queue", () => {
+      it("stands in the conversation at the time it was sent, once, and the person no longer waits", async () => {
+        await repository.recordInboundEvent(message("mid_1", 0, "Is this in stock?"));
+
+        expect(await repository.recordSentMessage(reply("mid_2", 5))).toBe(true);
+        expect(await repository.recordSentMessage(reply("mid_2", 9))).toBe(false);
+
+        expect(await outgoing()).toMatchObject([{
+          kind: "MANUAL_INBOX", state: "SENT", payload: { text: "Yes, in blue" }, providerMessageId: "mid_2", createdAt: at(5), sentAt: at(5),
+        }]);
+        expect(await inbox()).toMatchObject([{ unread: false, lastMessageDirection: "OUTBOUND", preview: "Is this in stock?" }]);
+      });
+
+      it("leaves what the person wrote after it unread", async () => {
+        await repository.recordInboundEvent(message("mid_1", 0));
+        await repository.recordInboundEvent(message("mid_3", 6, "And in red?"));
+
+        await repository.recordSentMessage(reply("mid_2", 5));
+
+        expect(await inbox()).toMatchObject([{ unread: true, lastMessageDirection: "INBOUND" }]);
+      });
+
+      it("marks nothing as read when it was Linkar's own", async () => {
+        await repository.recordInboundEvent(message("mid_1", 0));
+
+        await repository.recordSentMessage(reply("mid_2", 5, { kind: "CAMPAIGN_ACTION" }));
+
+        expect(await inbox()).toMatchObject([{ unread: true, lastMessageDirection: "OUTBOUND" }]);
+      });
+
+      it("confirms a reply Instagram had not answered for", async () => {
+        await repository.recordInboundEvent(message("mid_1", 0));
+        const { providerMessageId: _id, sentAt: _sentAt, ...unanswered } = reply("mid_2", 5);
+        const { createdAt } = await repository.ensureOutboundDelivery(unanswered);
+        await repository.claimOutboundDelivery(unanswered.deliveryKey, "worker", at(6));
+        await repository.markOutboundDeliveryUnknown(unanswered.deliveryKey, "worker", "Request timed out");
+
+        expect(await repository.recordSentMessage(reply("mid_2", 5))).toBe(true);
+
+        const [confirmed] = await outgoing();
+        expect(confirmed).toMatchObject({ state: "SENT", providerMessageId: "mid_2", createdAt, sentAt: at(5) });
+        expect(confirmed.lastError).toBeUndefined();
+        expect(await inbox()).toMatchObject([{ lastMessageDirection: "OUTBOUND" }]);
+      });
+
+      it("uses none of the plan's messages", async () => {
+        await repository.recordSentMessage(reply("mid_2", 5));
+
+        const { providerMessageId: _id, sentAt: _sentAt, ...next } = reply("mid_3", 6);
+        const prepared = await repository.prepareOutboundDelivery({ ...next, owner: "worker", leaseUntil: at(7), periodStart: "2026-12-01", monthlyLimit: 1 });
+        expect(prepared.status).toBe("CLAIMED");
+      });
+    });
+
+    it("puts a message that answered a comment into the conversation once Instagram says whose it is", async () => {
+      const { providerMessageId: _id, sentAt: _sentAt, recipientId: _person, ...opening } = reply("opening", 1, { kind: "CAMPAIGN_ACTION" });
+      const { providerMessageId: _other, sentAt: _at, ...addressed } = reply("addressed", 2, { recipientId: "somebody" });
+      for (const input of [opening, addressed]) {
+        await repository.ensureOutboundDelivery(input);
+        await repository.claimOutboundDelivery(input.deliveryKey, "worker", at(9));
+        await repository.completeOutboundDelivery(input.deliveryKey, "worker", `mid_${input.deliveryKey}`, at(3), "person");
+      }
+
+      expect((await outgoing()).map(({ deliveryKey }) => deliveryKey)).toEqual([opening.deliveryKey]);
+    });
+
+    describe("a message that is taken back", () => {
+      const takeBack = (messageId: string, minute: number, byAccount = false) =>
+        repository.forgetMessage({ accountId: account, messageId, personId: "person", byAccount, timestamp: Date.parse(at(minute)) });
+
+      it("loses its text everywhere, and nothing of it can be run again", async () => {
+        await repository.recordInboundEvent(message("mid_1", 0, "Hello"));
+        const card = message("mid_2", 1, "My card is 4111 1111 1111 1111");
+        await repository.recordInboundEvent({ ...card, payload: { ...card.payload, attachmentType: "image", attachmentUrl: "https://cdn.example.test/card.jpg" } });
+
+        await takeBack("mid_2", 3);
+        await takeBack("mid_2", 3);
+
+        const stored = await received();
+        expect(stored.map(({ payload }) => payload)).toMatchObject([
+          { accountId: account, recipientId: "person", text: "Message deleted", unsent: true },
+          { text: "Hello" },
+        ]);
+        expect(stored[0].payload).not.toHaveProperty("replayVersion");
+        expect(JSON.stringify(stored)).not.toMatch(/4111|card/);
+        expect(await inbox()).toMatchObject([{ preview: "Message deleted", latestInboundAt: at(1) }]);
+      });
+
+      it("leaves the list alone when they wrote again since", async () => {
+        await repository.recordInboundEvent(message("mid_1", 0, "Wrong chat"));
+        await repository.recordInboundEvent(message("mid_2", 1, "Is this in stock?"));
+
+        await takeBack("mid_1", 3);
+
+        expect(await inbox()).toMatchObject([{ preview: "Is this in stock?", latestInboundAt: at(1) }]);
+      });
+
+      it("stays away when word of it comes before the message itself", async () => {
+        await takeBack("mid_1", 3);
+        const late = await repository.recordInboundEvent(message("mid_1", 0, "Wrong chat"));
+
+        expect(late).toMatchObject({ unsent: true, contact: { created: true } });
+        expect(await received()).toMatchObject([{ payload: { text: "Message deleted" } }]);
+        expect(await inbox()).toMatchObject([{ preview: "Message deleted" }]);
+      });
+
+      it("loses its text when the team took it back, and does not look like the person wrote", async () => {
+        await repository.recordInboundEvent(message("mid_1", 0));
+        await repository.recordSentMessage(reply("mid_2", 5));
+
+        await takeBack("mid_2", 6, true);
+
+        expect(await outgoing()).toMatchObject([{ state: "SENT", payload: { text: "Message deleted" } }]);
+        expect(JSON.stringify(await outgoing())).not.toContain("in blue");
+        expect(await events()).toEqual(["mid_1"]);
+      });
+
+      it("loses its text while the account waits to be connected again, or the workspace is switched off", async () => {
+        await repository.recordInboundEvent(message("mid_1", 0, "Wrong chat"));
+        await connect("EXPIRED");
+        await repository.setWorkspaceLifecycle(workspaceId, { status: "SUSPENDED", reason: "test", actorUserId: "user", at: at(1) });
+
+        await takeBack("mid_1", 3);
+
+        expect(await received()).toMatchObject([{ payload: { text: "Message deleted" } }]);
+      });
+
+      it("is no trouble for an account nobody has", async () => {
+        await expect(repository.forgetMessage({ accountId: `ig_${randomUUID()}`, messageId: "mid_1", personId: "person", byAccount: false, timestamp: 0 })).resolves.toBeUndefined();
+      });
+    });
+
+    it("knows whose conversations an account's are, also while it waits to be connected again", async () => {
+      expect(await repository.findConversationWorkspace(account)).toBe(workspaceId);
+      await connect("EXPIRED");
+      expect(await repository.findConversationWorkspace(account)).toBe(workspaceId);
+      await repository.setWorkspaceLifecycle(workspaceId, { status: "SUSPENDED", reason: "test", actorUserId: "user", at: at(0) });
+      expect(await repository.findConversationWorkspace(account)).toBeNull();
+      expect(await repository.findConversationWorkspace(`ig_${randomUUID()}`)).toBeNull();
     });
   });
 }

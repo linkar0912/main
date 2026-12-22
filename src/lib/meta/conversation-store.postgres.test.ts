@@ -50,6 +50,26 @@ describe.skipIf(!url)("conversations on Postgres", async () => {
     }
   }, 30_000);
 
+  it("leaves no text behind when a message is taken back while it is being stored", async () => {
+    const { workspaceId, igUserId } = await account();
+    const people = Array.from({ length: 40 }, (_, index) => `person_${index}`);
+
+    await Promise.all(people.flatMap((person) => [
+      repository.recordInboundEvent(message(igUserId, person, `mid_${person}`, 0)),
+      repository.forgetMessage({ accountId: igUserId, messageId: `mid_${person}`, personId: person, byAccount: false, timestamp: Date.UTC(2026, 11, 20, 6, 1) }),
+    ]));
+
+    const stored = await prisma.webhookEvent.findMany({ where: { workspaceId } });
+    const contacts = await prisma.automationContact.findMany({ where: { workspaceId } });
+    expect(stored).toHaveLength(people.length);
+    expect(contacts).toHaveLength(people.length);
+    expect(JSON.stringify([stored, contacts])).not.toContain("Message 0");
+    // Somebody new whose two writes miss each other shows up with the worker's next sweep.
+    await repository.reconcileContactLastInbound(new Date(Date.UTC(2026, 11, 20, 6, 0)).toISOString());
+    const swept = await prisma.automationContact.findMany({ where: { workspaceId } });
+    expect(swept.map((contact) => contact.lastInboundPreview)).toEqual(people.map(() => "Message deleted"));
+  }, 30_000);
+
   it("keeps neither the message nor the person when one of them cannot be written", async () => {
     const { workspaceId, igUserId } = await account();
     const refused = message(igUserId, "person", "mid_1", 0);

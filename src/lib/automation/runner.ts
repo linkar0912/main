@@ -42,6 +42,7 @@ import {
 import { processLeadDelivery } from "./lead-delivery";
 import { contactAutomationsPaused } from "./manual-reply";
 import { inboundEvent } from "./incoming-event";
+import { recordNotice } from "./sent-notice";
 import { underlyingRepository, type DeliveryTimingObserver } from "./delivery-timing";
 
 export type AutomationRunnerClient = CampaignRunnerClient;
@@ -769,10 +770,19 @@ async function processOptOut(
   if (options.client && options.tokenEncryptionKey) {
     try {
       const connection = metaConnection(mapping.connection, options.tokenEncryptionKey);
-      await sendAction(options.client, connection, {
+      const providerMessageId = await sendAction(options.client, connection, {
         type: "send_text",
         recipientId: event.recipientId,
         text: OPT_OUT_CONFIRMATION,
+      });
+      await recordNotice(repository, {
+        deliveryKey: `opt-out:${mapping.workspaceId}:${event.id}`,
+        workspaceId: mapping.workspaceId,
+        instagramAccountId: event.accountId,
+        recipientId: event.recipientId,
+        kind: "CLASSIC_ACTION",
+        payload: { type: "text", text: OPT_OUT_CONFIRMATION },
+        providerMessageId,
       });
     } catch (error) {
       // Suppression itself already persisted - never undo an opt-out over a failed send.

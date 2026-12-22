@@ -269,7 +269,7 @@ export async function executeOutboundDelivery<
   TPayload extends Record<string, unknown>,
 >(
   request: DeliveryExecutionRequest<TPayload>,
-  send: (payload: TPayload) => Promise<{ id?: string; message_id?: string }>,
+  send: (payload: TPayload) => Promise<{ id?: string; message_id?: string; recipient_id?: string }>,
 ): Promise<DeliveryExecutionResult> {
   const {
     claimLeaseMs,
@@ -345,7 +345,7 @@ export async function executeOutboundDelivery<
     return { status: "FAILED", retryable: false, error: reason, reason: "ACCOUNT_PAUSED" };
   }
 
-  let providerResult: { id?: string; message_id?: string };
+  let providerResult: Awaited<ReturnType<typeof send>>;
   let providerAccepted = false;
   const providerStartedAt = performance.now();
   timingObserver?.providerStarted();
@@ -406,6 +406,7 @@ export async function executeOutboundDelivery<
       owner,
       providerMessageId,
       sentAt,
+      providerResult.recipient_id,
     );
     if (!completed) {
       const message = "Provider succeeded but the delivery claim could not be completed";

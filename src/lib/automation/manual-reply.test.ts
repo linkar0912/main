@@ -90,6 +90,16 @@ describe("manual reply echoes", () => {
     expect(echoes).toEqual([{ messageId: "m_out", accountId: ACCOUNT, recipientId: PERSON, timestamp: NOW, text: "hey" }]);
   });
 
+  it("keeps what was attached to a message without text", () => {
+    const outgoing = (message: Record<string, unknown>) => normalizeManualReplyEchoes({
+      entry: [{ id: ACCOUNT, messaging: [{ sender: { id: ACCOUNT }, recipient: { id: PERSON }, timestamp: NOW, message: { is_echo: true, ...message } }] }],
+    });
+
+    expect(outgoing({ mid: "m_photo", attachments: [{ type: "image", payload: { url: "https://lookaside.fbsbx.com/p" } }] })).toEqual([
+      { messageId: "m_photo", accountId: ACCOUNT, recipientId: PERSON, timestamp: NOW, attachmentType: "image", attachmentUrl: "https://lookaside.fbsbx.com/p" },
+    ]);
+  });
+
   it("pauses automations for the person when a teammate replied by hand", async () => {
     const repository = await harness();
 
@@ -169,6 +179,35 @@ describe("manual reply echoes", () => {
     await recordAutomatedSend(repository, "m_inbox", "MANUAL_INBOX");
 
     expect(await processManualReplyEcho(echo("m_inbox"), repository)).toBe("paused");
+  });
+
+  it("keeps a typed reply once, at the time it arrived, whatever it holds", async () => {
+    const repository = await harness();
+    const typed = { ...echo("m_typed"), receivedAt: NOW + 2_000, text: "See you\u0000 then" };
+    await processManualReplyEcho(typed, repository);
+    await processManualReplyEcho(typed, repository);
+    await processManualReplyEcho({ ...echo("m_other"), timestamp: NOW + 60_000 }, repository);
+
+    const kept = await repository.listOutboundDeliveriesForRecipient("workspace_a", ACCOUNT, PERSON, 10);
+    expect(kept.map(({ kind, state, createdAt, payload }) => ({ kind, state, createdAt, payload }))).toEqual([
+      { kind: "MANUAL_INBOX", state: "SENT", createdAt: new Date(NOW + 60_000).toISOString(), payload: { type: "text", source: "instagram_app", attachmentType: "unsupported" } },
+      { kind: "MANUAL_INBOX", state: "SENT", createdAt: new Date(NOW + 2_000).toISOString(), payload: { type: "text", source: "instagram_app", text: "See you then" } },
+    ]);
+  });
+
+  it("waits for a reply that Linkar's inbox is still sending, and never shows it twice", async () => {
+    const repository = await harness();
+    const deliveryKey = "manual:still_sending";
+    await repository.ensureOutboundDelivery({
+      deliveryKey, workspaceId: "workspace_a", instagramAccountId: ACCOUNT, recipientId: PERSON, kind: "MANUAL_INBOX", payload: { type: "text", text: "On its way" },
+    });
+    await repository.claimOutboundDelivery(deliveryKey, "web", new Date(NOW + 30_000).toISOString());
+    const sending = { ...echo("m_sending"), timestamp: NOW + 1_000, text: "On its way" };
+
+    expect(await processManualReplyEcho(sending, repository)).toBe("undecided");
+    expect(await processManualReplyEcho(sending, repository, { finalAttempt: true })).toBe("paused");
+
+    expect(await repository.listOutboundDeliveriesForRecipient("workspace_a", ACCOUNT, PERSON, 10)).toHaveLength(1);
   });
 
   it("does not guess while an automated send to the account is still settling", async () => {

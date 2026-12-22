@@ -1,9 +1,13 @@
 import { Prisma, type AutomationContact, type PrismaClient } from "@prisma/client";
 import { createId } from "../id";
 import type { AutomationContactRecord, AutomationRepository } from "../repository";
+import { unsentPayload } from "./unsent-messages";
 
 /** What an account's conversations are made of, part of the repository. */
-export type ConversationStore = Pick<AutomationRepository, "recordInboundEvent">;
+export type ConversationStore = Pick<
+  AutomationRepository,
+  "recordInboundEvent" | "findConversationWorkspace" | "recordSentMessage" | "forgetMessage"
+>;
 
 /** An ISO time for a column without a time zone, whatever the session's own zone is. */
 const utc = (iso: string) => Prisma.sql`(CAST(${new Date(iso).toISOString()} AS timestamptz) AT TIME ZONE 'UTC')`;
@@ -80,6 +84,76 @@ export function createConversationStore(
         unsent: row.unsent,
         ...(contact ? { contact: { created: row.created === true, record: mapContact(row) } } : {}),
       };
+    },
+
+    async findConversationWorkspace(instagramAccountId) {
+      const [row] = await client.$queryRaw<Array<{ workspaceId: string }>>(workspaceOf(instagramAccountId));
+      return row?.workspaceId ?? null;
+    },
+
+    async recordSentMessage({ providerMessageId, sentAt, ...delivery }) {
+      const at = new Date(sentAt);
+      const [, sent] = await client.$transaction([
+        client.outboundDelivery.createMany({
+          data: [{ id: createId("delivery"), ...delivery, payload: delivery.payload as Prisma.InputJsonValue, createdAt: at }],
+          skipDuplicates: true,
+        }),
+        // On its own, because the trigger that moves the conversation on waits
+        // for a delivery to become SENT.
+        client.outboundDelivery.updateMany({
+          where: { deliveryKey: delivery.deliveryKey, state: { in: ["PENDING", "UNKNOWN"] } },
+          data: { state: "SENT", resultCode: "DELIVERED", lastError: null, providerMessageId, sentAt: at, version: { increment: 1 } },
+        }),
+        ...(delivery.kind === "MANUAL_INBOX" ? [client.automationContact.updateMany({
+          where: {
+            workspaceId: delivery.workspaceId, instagramAccountId: delivery.instagramAccountId, igScopedUserId: delivery.recipientId,
+            OR: [{ inboxLastReadAt: null }, { inboxLastReadAt: { lt: at } }],
+          },
+          data: { inboxLastReadAt: at },
+        })] : []),
+      ]);
+      return sent.count === 1;
+    },
+
+    async forgetMessage(message) {
+      const payload = unsentPayload(message);
+      if (message.byAccount) {
+        await client.outboundDelivery.updateMany({
+          where: { providerMessageId: message.messageId, instagramAccountId: message.accountId }, data: { payload },
+        });
+        return;
+      }
+      await client.$transaction([
+        client.$executeRaw(Prisma.sql`
+          INSERT INTO "WebhookEvent" ("id", "workspaceId", "providerEventId", "eventType", "accountId", "recipientId", "receivedAt", "payload")
+          SELECT ${createId("wevent")}, connection."workspaceId", ${message.messageId}, 'message.received', ${message.accountId}, ${message.personId},
+                 ${utc(new Date(message.timestamp).toISOString())}, CAST(${JSON.stringify(payload)} AS jsonb)
+          FROM "InstagramConnection" connection
+          WHERE connection."igUserId" = ${message.accountId}
+          ON CONFLICT ("workspaceId", "providerEventId") DO UPDATE SET "payload" = EXCLUDED."payload"
+        `),
+        // The list shows the latest message, and its trigger only looks at new
+        // ones. A second statement, so it also sees a message that was being
+        // stored while the first one waited for it.
+        client.$executeRaw(Prisma.sql`
+          UPDATE "AutomationContact" person
+          SET "lastInboundPreview" = public.linkar_inbound_preview(latest."payload", latest."eventType")
+          FROM (
+            SELECT event."workspaceId", event."payload", event."eventType"
+            FROM "InstagramConnection" connection
+            JOIN "WebhookEvent" event ON event."workspaceId" = connection."workspaceId"
+            WHERE connection."igUserId" = ${message.accountId}
+              AND event."accountId" = ${message.accountId}
+              AND event."recipientId" = ${message.personId}
+              AND event."eventType" IN ('message.received', 'quick_reply.received', 'postback.received', 'story_mention.received')
+            ORDER BY event."receivedAt" DESC, event."id" DESC
+            LIMIT 1
+          ) latest
+          WHERE person."workspaceId" = latest."workspaceId"
+            AND person."instagramAccountId" = ${message.accountId}
+            AND person."igScopedUserId" = ${message.personId}
+        `),
+      ]);
     },
   };
 }

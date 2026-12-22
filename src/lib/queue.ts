@@ -7,6 +7,7 @@ import { bulkSendIntervalMs } from "./automation/send-rate-limiter";
 import type { ManualReplyEcho } from "./automation/manual-reply";
 import type { NormalizedEvent } from "./automation/types";
 import type { FacebookNormalizedEvent } from "./facebook/types";
+import type { UnsentMessage } from "./repository";
 
 export const WEBHOOK_QUEUE_NAME = "linkar-webhooks";
 export const BULK_QUEUE_NAME = "linkar-bulk";
@@ -55,7 +56,7 @@ export type AdminQueueSnapshot = {
   lastFailedCode: string | null;
 };
 
-export function createWebhookJobId(event: NormalizedEvent): string {
+export function createWebhookJobId(event: Pick<NormalizedEvent, "accountId" | "id">): string {
   // BullMQ deduplicates enqueues by jobId, so the id MUST be stable per
   // unique (accountId, event.id). Both come from Meta and are part of the
   // webhook signature: event.id is the Instagram comment/message id which
@@ -426,11 +427,14 @@ export async function enqueueWebhookEvents(
  */
 export const MANUAL_REPLY_ECHO_DELAY_MS = 8_000;
 
+const manualReplyEchoJobId = (accountId: string, messageId: string) =>
+  `echo_${createHash("sha256").update(`${accountId}\0${messageId}`).digest("base64url")}`;
+
 export function createManualReplyEchoJobOptions(echo: ManualReplyEcho) {
   return {
     data: echo,
     options: {
-      jobId: `echo_${createHash("sha256").update(`${echo.accountId}\0${echo.messageId}`).digest("base64url")}`,
+      jobId: manualReplyEchoJobId(echo.accountId, echo.messageId),
       priority: QUEUE_PRIORITY.INTERACTIVE,
       delay: MANUAL_REPLY_ECHO_DELAY_MS,
       attempts: 4,
@@ -450,6 +454,32 @@ export async function enqueueManualReplyEchoes(echoes: ManualReplyEcho[]): Promi
     return queue.add("instagram-echo", job.data, job.options);
   }));
   return echoes.length;
+}
+
+export async function enqueueUnsentMessages(messages: UnsentMessage[]): Promise<number> {
+  if (messages.length === 0) return 0;
+  const queue = await readyQueue("webhooks");
+  if (!queue) return 0;
+  await Promise.all(messages.map((message) => queue.add("instagram-unsent", message, {
+    jobId: `unsent_${createWebhookJobId({ accountId: message.accountId, id: message.messageId })}`,
+    // No priority: BullMQ takes these before any job that has one, so a message
+    // still waiting in line is gone before its turn comes.
+    attempts: REALTIME_EVENT_RETRY.attempts,
+    backoff: { ...REALTIME_EVENT_RETRY.backoff },
+    removeOnComplete: 1_000,
+    removeOnFail: 5_000,
+  })));
+  return messages.length;
+}
+
+/**
+ * Takes a message out of the queue: finished jobs keep their text for a while,
+ * and a waiting one would still be answered. Throws while a worker is on it.
+ */
+export async function removeQueuedMessage({ accountId, messageId, byAccount }: UnsentMessage): Promise<void> {
+  const queue = await readyQueue("webhooks");
+  const removed = await queue?.remove(byAccount ? manualReplyEchoJobId(accountId, messageId) : createWebhookJobId({ accountId, id: messageId }));
+  if (removed === 0) throw new Error("message_in_progress");
 }
 
 /**

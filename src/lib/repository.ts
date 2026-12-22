@@ -603,6 +603,25 @@ export type RecordInboundEventResult = {
   unsent: boolean;
 };
 
+/** A message the account sent that did not go through the delivery queue. */
+export type RecordSentMessageInput = EnsureOutboundDeliveryInput & {
+  instagramAccountId: string;
+  recipientId: string;
+  providerMessageId?: string;
+  sentAt: string;
+};
+
+/** A message somebody took back in Instagram ("Unsend"). */
+export type UnsentMessage = {
+  messageId: string;
+  accountId: string;
+  /** The person in the conversation, whoever of the two took it back. */
+  personId: string;
+  /** True for a message of the account's own. */
+  byAccount: boolean;
+  timestamp: number;
+};
+
 export type SequenceStep = {
   id: string;
   /** Hours to wait after the previous step (0 = immediately on enrollment). */
@@ -1145,6 +1164,8 @@ export interface AutomationRepository {
     owner: string,
     providerMessageId: string | undefined,
     sentAt: string,
+    /** Who got it, when only Instagram's answer says so: a message that answers a comment. */
+    recipientId?: string,
   ): Promise<boolean>;
   failOutboundDelivery(
     deliveryKey: string,
@@ -1499,6 +1520,17 @@ export interface AutomationRepository {
    * first. Null when no active workspace has the account.
    */
   recordInboundEvent(input: RecordInboundEventInput): Promise<RecordInboundEventResult | null>;
+  /** The active workspace that keeps an account's conversations, also while its connection has expired. */
+  findConversationWorkspace(instagramAccountId: string): Promise<string | null>;
+  /**
+   * Adds a message that is already sent to the conversation, or confirms one
+   * Instagram had not answered for. Uses none of the plan's messages. A reply
+   * typed by the team also marks what the person wrote before it as read.
+   * False when it was there already.
+   */
+  recordSentMessage(input: RecordSentMessageInput): Promise<boolean>;
+  /** Replaces the text of a message that was taken back, whether it is stored or still on its way. */
+  forgetMessage(message: UnsentMessage): Promise<void>;
   listRecentWebhookEvents(workspaceId: string, limit: number, eventType?: string): Promise<WebhookEventRecord[]>;
   listInboundEventsForRecipient(
     workspaceId: string,

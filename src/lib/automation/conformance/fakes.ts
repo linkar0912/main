@@ -109,6 +109,12 @@ export class Queue {
     return queueStore.jobs.get(jobKey(this.name, id));
   }
 
+  /** 1 also when there is no such job; 0 only for one a worker is running. */
+  async remove(id: string): Promise<number> {
+    queueStore.jobs.delete(jobKey(this.name, id));
+    return 1;
+  }
+
   async getJobs(states: string[] = [], start = 0, end = -1): Promise<FakeJob[]> {
     const wanted = new Set(states.map((state) => (state === "prioritized" ? "waiting" : state)));
     const jobs = [...queueStore.jobs.values()].filter((job) =>

@@ -1,5 +1,8 @@
-import type { AutomationRepository } from "../repository";
+import { createHash } from "node:crypto";
+import { messageAttachment } from "../meta/webhooks";
+import type { AutomationRepository, OutboundDeliveryRecord } from "../repository";
 import { withoutBroadcastOptOutLine } from "./broadcast-opt-out";
+import { storableText } from "./incoming-event";
 
 /**
  * How long automations stay silent for someone after a teammate replies to
@@ -11,6 +14,14 @@ export const MANUAL_REPLY_PAUSE_MS = 12 * 60 * 60 * 1_000;
 const MATCH_WINDOW_MS = 15 * 60 * 1_000;
 export const MANUAL_REPLY_REASON = "manual_reply";
 const RECENT_TEXT_WINDOW_MS = 5 * 60 * 1_000;
+/** How many of the latest messages to someone a reply is compared with. */
+const RECENT_SENDS = 20;
+/** Meta's clock may differ a little from Linkar's. */
+const CLOCK_SLACK_MS = 10_000;
+/** A send Instagram never answered for may still have gone out until its request gave up. */
+const UNANSWERED_MS = 30_000;
+/** Marks a reply typed in the Instagram app among those sent from Linkar's inbox. */
+const TYPED_IN_APP = "instagram_app";
 
 /** Every text string a delivery payload would put in a message, whatever its shape. */
 function payloadTexts(value: unknown, depth = 0): string[] {
@@ -30,8 +41,12 @@ export type ManualReplyEcho = {
   /** The person the account wrote to. */
   recipientId: string;
   timestamp: number;
+  /** When the webhook reached Linkar, the time a conversation is ordered by. */
+  receivedAt?: number;
   /** Message text, when the echo carries one. */
   text?: string;
+  attachmentType?: string;
+  attachmentUrl?: string;
 };
 
 export type ManualReplyOutcome =
@@ -41,6 +56,8 @@ export type ManualReplyOutcome =
   | "paused"
   /** An automated send to this account is still settling; decide again shortly. */
   | "undecided"
+  /** Still undecided on the last attempt: it is in the conversation, but nothing is paused on a guess. */
+  | "kept"
   | "ignored";
 
 type JsonRecord = Record<string, unknown>;
@@ -77,28 +94,72 @@ export function normalizeManualReplyEchoes(payload: unknown): ManualReplyEcho[] 
         recipientId,
         timestamp: typeof item.timestamp === "number" ? item.timestamp : Date.now(),
         ...(text ? { text } : {}),
+        ...messageAttachment(message),
       });
     }
   }
   return echoes;
 }
 
+/** Whether a reply sent from Linkar's inbox is the echoed one, for when their ids do not say so. */
+function isSameReply(delivery: OutboundDeliveryRecord, echo: ManualReplyEcho): boolean {
+  if (delivery.payload.source === TYPED_IN_APP || !["SENT", "CLAIMED", "UNKNOWN"].includes(delivery.state)) return false;
+  const text = typeof delivery.payload.text === "string" ? delivery.payload.text.trim() : "";
+  const createdAt = Date.parse(delivery.createdAt);
+  const sentBy = delivery.sentAt ? Date.parse(delivery.sentAt) : createdAt + UNANSWERED_MS;
+  return text !== "" && text === echo.text?.trim()
+    && echo.timestamp >= createdAt - CLOCK_SLACK_MS && echo.timestamp <= sentBy + CLOCK_SLACK_MS;
+}
+
+/**
+ * Adds a reply typed in the Instagram app to the conversation. One sent from
+ * Linkar's inbox is there already; if Instagram never answered for it, this is
+ * the proof that it went out. False while that one is still being sent.
+ */
+async function keepInConversation(workspaceId: string, echo: ManualReplyEcho, repository: AutomationRepository): Promise<boolean> {
+  const replies = (await repository.listOutboundDeliveriesForRecipient(workspaceId, echo.accountId, echo.recipientId, RECENT_SENDS))
+    .filter((delivery) => delivery.kind === "MANUAL_INBOX");
+  if (replies.some((delivery) => delivery.providerMessageId === echo.messageId)) return true;
+  const fromLinkar = replies.find((delivery) => isSameReply(delivery, echo));
+  if (fromLinkar && fromLinkar.state !== "UNKNOWN") return fromLinkar.state === "SENT";
+  await repository.recordSentMessage({
+    deliveryKey: fromLinkar?.deliveryKey
+      ?? `instagram-app:${createHash("sha256").update(`${workspaceId}\0${echo.accountId}\0${echo.messageId}`).digest("base64url")}`,
+    workspaceId,
+    kind: "MANUAL_INBOX",
+    instagramAccountId: echo.accountId,
+    recipientId: echo.recipientId,
+    payload: {
+      type: "text",
+      source: TYPED_IN_APP,
+      ...(echo.text ? { text: storableText(echo.text) } : { attachmentType: "unsupported" }),
+      ...(echo.attachmentType ? { attachmentType: echo.attachmentType } : {}),
+      ...(echo.attachmentUrl ? { attachmentUrl: echo.attachmentUrl } : {}),
+    },
+    providerMessageId: echo.messageId,
+    sentAt: new Date(echo.receivedAt ?? echo.timestamp).toISOString(),
+  });
+  return true;
+}
+
 /**
  * Tells a teammate's hand-written reply apart from Linkar's own automated
- * sends, and pauses automations for that person when a human took over - so
- * the bot never talks over a real conversation.
+ * sends. When a human took over, their reply joins the conversation and
+ * automations pause for that person - so the bot never talks over a real
+ * conversation.
  */
 export async function processManualReplyEcho(
   echo: ManualReplyEcho,
   repository: AutomationRepository,
+  { finalAttempt = false }: { finalAttempt?: boolean } = {},
 ): Promise<ManualReplyOutcome> {
-  const mapping = await repository.findWorkspaceByInstagramAccount(echo.accountId);
-  if (!mapping) return "ignored";
+  const workspaceId = await repository.findConversationWorkspace(echo.accountId);
+  if (!workspaceId) return "ignored";
   const since = new Date(echo.timestamp - MATCH_WINDOW_MS).toISOString();
 
   const [ledgerMatch, executionMatch] = await Promise.all([
-    repository.hasAutomatedOutboundMessage(mapping.workspaceId, echo.messageId),
-    repository.hasExecutionWithProviderMessage(mapping.workspaceId, echo.messageId, since),
+    repository.hasAutomatedOutboundMessage(workspaceId, echo.messageId),
+    repository.hasExecutionWithProviderMessage(workspaceId, echo.messageId, since),
   ]);
   if (ledgerMatch || executionMatch) return "automated";
 
@@ -107,7 +168,7 @@ export async function processManualReplyEcho(
   // API returned. Wrongly pausing the bot costs far more than missing a pause.
   if (echo.text) {
     const recentSince = new Date(echo.timestamp - RECENT_TEXT_WINDOW_MS).toISOString();
-    const payloads = await repository.listRecentAutomatedDeliveryPayloads(mapping.workspaceId, echo.accountId, recentSince, 100);
+    const payloads = await repository.listRecentAutomatedDeliveryPayloads(workspaceId, echo.accountId, recentSince, 100);
     const echoText = echo.text.trim();
     // Broadcasts go out with an opt-out line added at send time, which the
     // stored text does not carry, so the echo also counts with it taken off.
@@ -116,15 +177,21 @@ export async function processManualReplyEcho(
     if (payloads.some((payload) => payloadTexts(payload).some(matchesEcho))) return "automated";
   }
 
+  // Someone who never wrote to the account has no conversation in Linkar.
+  if (!await repository.getContact(workspaceId, echo.accountId, echo.recipientId)) return "ignored";
+
   // Meta can echo an automated send before its message id is recorded. While
   // any automated send from this account is still settling, don't guess.
   const inFlightSince = new Date(echo.timestamp - 2 * 60 * 1_000).toISOString();
-  if (await repository.hasInFlightAutomatedDelivery(mapping.workspaceId, echo.accountId, inFlightSince)) {
-    return "undecided";
-  }
+  const settling = await repository.hasInFlightAutomatedDelivery(workspaceId, echo.accountId, inFlightSince);
+  if (settling && !finalAttempt) return "undecided";
+
+  const kept = await keepInConversation(workspaceId, echo, repository);
+  if (!kept && !finalAttempt) return "undecided";
+  if (settling) return "kept";
 
   const paused = await repository.pauseContactAutomations(
-    mapping.workspaceId,
+    workspaceId,
     echo.accountId,
     echo.recipientId,
     new Date(echo.timestamp + MANUAL_REPLY_PAUSE_MS).toISOString(),

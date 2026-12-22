@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { normalizeWebhook } from "./webhooks";
+import { normalizeUnsentMessages, normalizeWebhook } from "./webhooks";
 
 describe("normalizeWebhook", () => {
   it("normalizes a comment webhook", () => {
@@ -381,5 +381,36 @@ describe("normalizeWebhook", () => {
     // A comment that arrived "just now" must be inside the 7-day private reply window.
     const age = 1760090460000 - events[0]!.timestamp;
     expect(age).toBe(60_000);
+  });
+});
+
+describe("normalizeUnsentMessages", () => {
+  const item = (sender: string, recipient: string, message: Record<string, unknown>) =>
+    ({ sender: { id: sender }, recipient: { id: recipient }, timestamp: 1760090400456, message });
+
+  it("reads messages taken back by the person and by the account, and nothing else", () => {
+    const payload = {
+      object: "instagram",
+      entry: [{
+        id: "ig_1", time: 1760090400123,
+        messaging: [
+          item("person", "ig_1", { mid: "m_theirs", is_deleted: true }),
+          item("ig_1", "person", { mid: "m_ours", is_deleted: true, is_echo: true }),
+          item("person", "ig_1", { mid: "m_plain", text: "hi" }),
+          item("ig_1", "ig_1", { mid: "m_self", is_deleted: true, is_self: true }),
+          item("person", "ig_1", { is_deleted: true }),
+        ],
+      }],
+    };
+
+    expect(normalizeUnsentMessages(payload)).toEqual([
+      { messageId: "m_theirs", accountId: "ig_1", personId: "person", byAccount: false, timestamp: 1760090400456 },
+      { messageId: "m_ours", accountId: "ig_1", personId: "person", byAccount: true, timestamp: 1760090400456 },
+    ]);
+    expect(normalizeWebhook(payload).map(({ id }) => id)).toEqual(["m_plain"]);
+  });
+
+  it.each([null, {}, { entry: "x" }, { entry: [null, { id: "ig_1" }, { messaging: [item("person", "ig_1", { mid: "m", is_deleted: true })] }] }])("ignores %j", (payload) => {
+    expect(normalizeUnsentMessages(payload)).toEqual([]);
   });
 });

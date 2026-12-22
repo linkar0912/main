@@ -27,7 +27,7 @@ export type InboxMessage = {
   at: string;
   status: "received" | "sending" | "sent" | "failed" | "unknown";
   error?: string;
-  /** Photo, reel, voice note... sent by the contact; `url` may expire on Meta's CDN. */
+  /** Photo, reel, voice note...; `url` may expire on Meta's CDN. */
   attachment?: { type: string; label: string; url?: string };
 };
 
@@ -85,13 +85,15 @@ function eventText(event: WebhookEventRecord): string {
     : describeInboundWithoutText(event.eventType, event.payload.attachmentType);
 }
 
-function eventAttachment(event: WebhookEventRecord): InboxMessage["attachment"] {
-  const type = event.payload.attachmentType;
+function attachmentOf(payload: Record<string, unknown>): InboxMessage["attachment"] {
+  // An automation's picture has no link here: it is on the customer's own
+  // site, and the app's security policy only loads pictures from Meta.
+  const type = payload.imageUrl ? "image" : payload.attachmentType;
   if (typeof type !== "string" || !type) return undefined;
-  const url = event.payload.attachmentUrl;
+  const url = payload.attachmentUrl;
   return {
     type,
-    label: describeInboundWithoutText(event.eventType, type),
+    label: describeInboundWithoutText("", type),
     ...(typeof url === "string" && url.startsWith("https://") ? { url } : {}),
   };
 }
@@ -155,7 +157,7 @@ export function buildConversation(
   const key = identityKey(contact.instagramAccountId, contact.igScopedUserId);
   const inbound: InboxMessage[] = events.flatMap((event) => {
     if (inboundIdentity(event) !== key) return [];
-    const attachment = eventAttachment(event);
+    const attachment = attachmentOf(event.payload);
     return [{
       id: event.id, direction: "inbound", text: eventText(event), at: event.receivedAt, status: "received",
       ...(attachment ? { attachment } : {}),
@@ -165,7 +167,8 @@ export function buildConversation(
     if (delivery.workspaceId !== contact.workspaceId
       || delivery.instagramAccountId !== contact.instagramAccountId
       || delivery.recipientId !== contact.igScopedUserId) return [];
-    const text = deliveryText(delivery);
+    const attachment = attachmentOf(delivery.payload);
+    const text = deliveryText(delivery) ?? attachment?.label;
     if (!text) return [];
     return [{
       id: delivery.id,
@@ -174,6 +177,7 @@ export function buildConversation(
       at: delivery.createdAt,
       status: deliveryStatus(delivery.state),
       ...(delivery.lastError ? { error: delivery.lastError } : {}),
+      ...(attachment ? { attachment } : {}),
     }];
   });
   return [...inbound, ...outbound].sort((left, right) => left.at.localeCompare(right.at) || left.id.localeCompare(right.id));

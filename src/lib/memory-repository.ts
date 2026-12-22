@@ -65,6 +65,7 @@ import { normalizeHelpQuery } from "./help-search";
 import { decodeInboxCursor, encodeInboxCursor } from "./inbox-cursor";
 import { createMemoryMetaAccountStore, metaAccountKey } from "./meta/account-store-memory";
 import type { MetaChannel } from "./meta/channel-link";
+import { unsentPayload } from "./meta/unsent-messages";
 
 function now(): string {
   return new Date().toISOString();
@@ -1265,7 +1266,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return { claimed: true, record: copy(claimed) };
     },
 
-    async completeOutboundDelivery(deliveryKey, owner, providerMessageId, sentAt) {
+    async completeOutboundDelivery(deliveryKey, owner, providerMessageId, sentAt, recipientId) {
       const record = outboundDeliveries.get(deliveryKey);
       if (record?.state !== "CLAIMED" || record.claimOwner !== owner) return false;
       outboundDeliveries.set(deliveryKey, {
@@ -1276,6 +1277,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
         claimOwner: undefined,
         claimExpiresAt: undefined,
         providerMessageId,
+        recipientId: record.recipientId ?? recipientId,
         lastError: undefined,
         sentAt,
         updatedAt: now(),
@@ -2093,9 +2095,8 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
     },
 
     async recordInboundEvent({ instagramAccountId, contact, ...event }) {
-      const account = [...connections.values()].find((candidate) => candidate.igUserId === instagramAccountId && candidate.status !== "DISCONNECTED");
-      if (!account || (workspaceLifecycle.get(account.workspaceId)?.status ?? "ACTIVE") !== "ACTIVE") return null;
-      const { workspaceId } = account;
+      const workspaceId = await this.findConversationWorkspace(instagramAccountId);
+      if (!workspaceId) return null;
       await this.recordWebhookEvent(workspaceId, event);
       const touched = contact && await this.touchContact(workspaceId, instagramAccountId, contact.igScopedUserId, contact.seenAt);
       return {
@@ -2103,6 +2104,45 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
         unsent: webhookEvents.get(`${workspaceId}:${event.providerEventId}`)?.payload.unsent === true,
         ...(touched ? { contact: touched } : {}),
       };
+    },
+
+    async findConversationWorkspace(instagramAccountId) {
+      const account = [...connections.values()].find((candidate) => candidate.igUserId === instagramAccountId && candidate.status !== "DISCONNECTED");
+      return account && (workspaceLifecycle.get(account.workspaceId)?.status ?? "ACTIVE") === "ACTIVE" ? account.workspaceId : null;
+    },
+
+    async recordSentMessage({ providerMessageId, sentAt, ...delivery }) {
+      const isNew = !outboundDeliveries.has(delivery.deliveryKey);
+      const record = ensureDeliveryRecord(delivery);
+      if (!isNew && record.state !== "UNKNOWN") return false;
+      outboundDeliveries.set(record.deliveryKey, {
+        ...record, state: "SENT", resultCode: "DELIVERED", lastError: undefined, providerMessageId, sentAt, updatedAt: now(),
+        ...(isNew ? { createdAt: sentAt } : {}),
+      });
+      const contact = contacts.get(contactIdsBySender.get(`${delivery.workspaceId}:${delivery.instagramAccountId}:${delivery.recipientId}`) ?? "");
+      if (delivery.kind === "MANUAL_INBOX" && contact && (!contact.inboxLastReadAt || contact.inboxLastReadAt < sentAt)) {
+        contacts.set(contact.id, { ...contact, inboxLastReadAt: sentAt, updatedAt: now() });
+      }
+      return true;
+    },
+
+    async forgetMessage(message) {
+      const payload = unsentPayload(message);
+      if (message.byAccount) {
+        for (const [key, delivery] of outboundDeliveries) {
+          if (delivery.providerMessageId === message.messageId && delivery.instagramAccountId === message.accountId) {
+            outboundDeliveries.set(key, { ...delivery, payload });
+          }
+        }
+        return;
+      }
+      const workspaceId = [...connections.values()].find((candidate) => candidate.igUserId === message.accountId)?.workspaceId;
+      if (!workspaceId) return;
+      const stored = webhookEvents.get(`${workspaceId}:${message.messageId}`);
+      if (stored) stored.payload = payload;
+      else await this.recordWebhookEvent(workspaceId, {
+        providerEventId: message.messageId, eventType: "message.received", receivedAt: new Date(message.timestamp).toISOString(), payload,
+      });
     },
 
     async listRecentWebhookEvents(workspaceId, limit, eventType) {

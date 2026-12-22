@@ -2084,7 +2084,7 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       return { claimed: updated.count === 1, record: mapOutboundDelivery(record) };
     },
 
-    async completeOutboundDelivery(deliveryKey, owner, providerMessageId, sentAt) {
+    async completeOutboundDelivery(deliveryKey, owner, providerMessageId, sentAt, recipientId) {
       // Raw on purpose: Prisma wraps updateMany in BEGIN/COMMIT, three round
       // trips for one statement, and a flow's next message waits on this one.
       const updated = await client.$executeRaw(Prisma.sql`
@@ -2096,6 +2096,7 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
             "claimOwner" = NULL,
             "claimExpiresAt" = NULL,
             "providerMessageId" = ${providerMessageId ?? null},
+            "recipientId" = COALESCE("recipientId", ${recipientId ?? null}),
             "lastError" = NULL,
             "sentAt" = (${new Date(sentAt).toISOString()}::timestamptz AT TIME ZONE 'UTC'),
             "updatedAt" = (${new Date().toISOString()}::timestamptz AT TIME ZONE 'UTC')

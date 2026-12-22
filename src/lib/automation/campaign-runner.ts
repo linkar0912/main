@@ -33,6 +33,7 @@ import {
 import { MESSAGING_WINDOW_MS } from "../messaging-window";
 import { ACCOUNT_RECOVERING_REASON } from "../meta/errors";
 import { findSendDeferral, SendDeferredError } from "./send-deferral";
+import { recordNotice } from "./sent-notice";
 import { logger } from "../logger";
 import type { DeliveryTimingObserver } from "./delivery-timing";
 
@@ -778,7 +779,8 @@ async function guardedDelivery(
         automationId: participant.automationId,
         participantId: participant.id,
         instagramAccountId: participant.instagramAccountId,
-        recipientId: participant.igScopedUserId,
+        // Everyone can read a public reply; it is no part of their conversation.
+        recipientId: spec.action === "public_reply" ? undefined : participant.igScopedUserId,
         kind: "CAMPAIGN_ACTION",
         payload: spec.payload,
         claimLeaseMs: ctx.dispatchLeaseMs,
@@ -786,7 +788,7 @@ async function guardedDelivery(
         timingObserver: ctx.timingObserver,
       }, async (payload) => {
         sentIds = await spec.send(payload);
-        return { id: sentIds.messageId };
+        return { id: sentIds.messageId, recipient_id: sentIds.recipientId };
       });
 
       if (
@@ -1228,6 +1230,17 @@ async function sendCooldownNotice(
       if (!response.message_id) throw new Error("Meta accepted the cooldown notice without a delivery identifier");
       slotsReleased = true;
       await completeOwnedAction(participant, ctx.repository, action, prepared.dispatchOwner, "SENT", response.message_id);
+      await recordNotice(ctx.repository, {
+        deliveryKey: deliveryKeys.campaignAction(participant.id, action),
+        workspaceId: participant.workspaceId,
+        automationId: participant.automationId,
+        participantId: participant.id,
+        instagramAccountId: participant.instagramAccountId,
+        recipientId: event.recipientId!,
+        kind: "CAMPAIGN_ACTION",
+        payload: { type: "text", text: COOLDOWN_NOTICE_TEXT },
+        providerMessageId: response.message_id,
+      });
     } catch (error) {
       await releaseSlots();
       const reason = await recordAccountSignal(ctx.repository, pauseTarget, error) ?? "Meta cooldown notice failed";

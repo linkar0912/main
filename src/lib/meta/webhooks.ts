@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { NormalizedEvent } from "../automation/types";
+import type { UnsentMessage } from "../repository";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -78,13 +79,33 @@ function storyMentionAttachment(message: JsonRecord): JsonRecord | null {
  * what was sent instead of an empty bubble. Automations keep matching on
  * `text` alone.
  */
-function messageAttachment(message: JsonRecord): { attachmentType: string; attachmentUrl?: string } | undefined {
+export function messageAttachment(message: JsonRecord): { attachmentType: string; attachmentUrl?: string } | undefined {
   const attachments = Array.isArray(message.attachments) ? message.attachments : [];
   const first = record(attachments[0]);
   const type = stringValue(first?.type) ?? (message.is_unsupported === true ? "unsupported" : undefined);
   if (!type) return undefined;
   const url = stringValue(record(first?.payload)?.url);
   return { attachmentType: type.slice(0, 40), ...(url && /^https:\/\//.test(url) ? { attachmentUrl: url.slice(0, 2000) } : {}) };
+}
+
+/** Messages taken back in Instagram, by the person or by the account itself. */
+export function normalizeUnsentMessages(payload: unknown): UnsentMessage[] {
+  const entries = record(payload)?.entry;
+  return (Array.isArray(entries) ? entries : []).flatMap((entryValue) => {
+    const entry = record(entryValue);
+    const accountId = stringValue(entry?.id);
+    const messaging = Array.isArray(entry?.messaging) ? entry.messaging : [];
+    return messaging.flatMap((itemValue) => {
+      const item = record(itemValue);
+      const message = record(item?.message);
+      const messageId = stringValue(message?.mid);
+      const senderId = stringValue(record(item?.sender)?.id);
+      const byAccount = senderId === accountId;
+      const personId = byAccount ? stringValue(record(item?.recipient)?.id) : senderId;
+      if (message?.is_deleted !== true || !accountId || !messageId || !personId || personId === accountId) return [];
+      return [{ messageId, accountId, personId, byAccount, timestamp: unixTimestampMs(item?.timestamp, Date.now()) }];
+    });
+  });
 }
 
 export function normalizeWebhook(payload: unknown): NormalizedEvent[] {

@@ -5,7 +5,7 @@ import { logger } from "./lib/logger";
 import { MetaClient } from "./lib/meta/client";
 import { FacebookClient } from "./lib/facebook/client";
 import { getRepository } from "./lib/repository-provider";
-import { BULK_QUEUE_NAME, WEBHOOK_QUEUE_NAME } from "./lib/queue";
+import { BULK_QUEUE_NAME, removeQueuedMessage, WEBHOOK_QUEUE_NAME } from "./lib/queue";
 import { processNormalizedEvent } from "./lib/automation/runner";
 import { processManualReplyEcho, type ManualReplyEcho } from "./lib/automation/manual-reply";
 import { processNormalizedFacebookEvent } from "./lib/facebook/runner";
@@ -22,6 +22,8 @@ import { processLeadDelivery } from "./lib/automation/lead-delivery";
 import { processFlowFollowUp, type FlowFollowUpRunnerOptions } from "./lib/automation/followup-runner";
 import { processDataDeletionJob, sweepDataDeletions } from "./lib/meta/deletion-requests";
 import { fillAppScopedIds } from "./lib/meta/app-scoped-ids";
+import { forgetUnsentMessage } from "./lib/meta/unsent-messages";
+import type { UnsentMessage } from "./lib/repository";
 import type { DataDeletionJob } from "./lib/queue";
 import type { FlowFollowUpJob } from "./lib/queue";
 import {
@@ -169,16 +171,19 @@ if (!env.redisUrl) {
       }
 
       if (job.name === "instagram-echo") {
-        const outcome = await processManualReplyEcho(job.data as ManualReplyEcho, getRepository());
-        // An automated send is still settling; look again shortly. On the last
-        // attempt leave automations running - never pause on a guess.
-        if (outcome === "undecided" && job.attemptsMade + 1 < Number(job.opts.attempts ?? 1)) {
-          throw new Error("manual_reply_undecided");
-        }
+        const outcome = await processManualReplyEcho(job.data as ManualReplyEcho, getRepository(), {
+          finalAttempt: job.attemptsMade + 1 >= Number(job.opts.attempts ?? 1),
+        });
+        // An automated send is still settling; look again shortly.
+        if (outcome === "undecided") throw new Error("manual_reply_undecided");
         if (outcome === "paused") {
           logger.info("Automations paused after a manual reply", { jobId: job.id ?? "unknown" });
         }
         return { outcome };
+      }
+
+      if (job.name === "instagram-unsent") {
+        return forgetUnsentMessage(job.data as UnsentMessage, getRepository(), removeQueuedMessage);
       }
 
       if (job.name === "instagram-event") {
