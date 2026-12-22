@@ -2909,6 +2909,9 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
             && participant.workspaceId === workspaceId
             && participant.instagramAccountId === contact.instagramAccountId
             && participant.igScopedUserId === contact.igScopedUserId)) return false;
+          if ([...connections.values()].some((account) => account.planLimitedAt
+            && account.workspaceId === workspaceId
+            && account.igUserId === contact.instagramAccountId)) return false;
           if (cutoff && contact.lastSeenAt >= cutoff.toISOString()) return false;
           if (segment === "captured_email" && !(CAPTURED_STATES.includes(contact.state) && contact.email)) return false;
           return true;

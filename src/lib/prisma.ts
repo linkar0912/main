@@ -3917,6 +3917,10 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
               AND p."igScopedUserId" = c."igScopedUserId"
               AND p."pausedAt" IS NOT NULL
           )
+          AND NOT EXISTS (
+            SELECT 1 FROM "InstagramConnection" account
+            WHERE account."workspaceId" = c."workspaceId" AND account."igUserId" = c."instagramAccountId" AND account."planLimitedAt" IS NOT NULL
+          )
           ${cutoff ? Prisma.sql`AND c."lastSeenAt" < ${utc(cutoff)}` : Prisma.empty}
           ${segment === "captured_email" ? Prisma.sql`AND c."state"::text IN (${Prisma.join(CAPTURED_STATES)}) AND c."email" IS NOT NULL` : Prisma.empty}
         ORDER BY c."lastInboundAt" DESC, c."id" ASC
