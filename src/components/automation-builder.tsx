@@ -1599,7 +1599,7 @@ function AutomationBuilderV1({
                 >
                   <StepGroup
                     title="Extra questions"
-                    description="Asked after their email, up to five. Answers are saved with the contact."
+                    description="Asked after their email, up to five. Answers are saved with the contact. Someone whose email you already have is asked only these."
                   >
                     {captureFields.map((field, index) => (
                       <fieldset className="message-editor" key={field.id}>
@@ -1671,7 +1671,7 @@ function AutomationBuilderV1({
                   <Field
                     label="Send new leads to another app"
                     optional
-                    hint="For tools like Zapier. Linkar sends each new email, the automation name and the time to this address."
+                    hint="For tools like Zapier. Linkar sends each new email, the automation name and the time to this address. Answers to your extra questions follow in a second message."
                   >
                     <input
                       value={notifyUrl}

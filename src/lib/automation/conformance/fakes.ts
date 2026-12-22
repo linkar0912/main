@@ -387,6 +387,7 @@ export class FakeMeta {
       return Response.json({ error: { type: "OAuthException", ...failure.error } }, { status: failure.status });
     }
 
+    if (url.hostname === "api.resend.com") return Response.json({ id: `email_${this.calls.length}` });
     if (kind === "external") return Response.json({ ok: true });
     if (kind === "public_reply" || kind === "facebook_comment_reply") {
       this.messageCounter += 1;

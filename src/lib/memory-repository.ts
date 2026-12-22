@@ -58,7 +58,8 @@ import type {
   InboxContactRow,
 } from "./repository";
 import { broadcastSegmentCutoff, InstagramAccountOwnershipError, FacebookPageOwnershipError, AUTOMATIC_CONTACT_TAGS, LEAD_STATUS_SCORE_DELTA, resolveSnapshotProvider } from "./repository";
-import { EXECUTION_CLAIM_LEASE_MS, isAbandonedExecutionClaim, isStaleExecutionClaim } from "./repository";
+import { CAPTURED_STATES, EXECUTION_CLAIM_LEASE_MS, isAbandonedExecutionClaim, isStaleExecutionClaim } from "./repository";
+import { LEAD_FORM_CLOSINGS } from "./automation/lead-form-keys";
 import { contactMatchesSearch } from "./repository";
 import type { EmailCaptureField } from "./automation/types";
 import { MESSAGING_WINDOW_MS } from "./messaging-window";
@@ -1852,11 +1853,16 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return copy(updated);
     },
 
-    async bumpContactEmailAttempt(workspaceId, instagramAccountId, igScopedUserId) {
+    async bumpContactEmailAttempt(workspaceId, instagramAccountId, igScopedUserId, atIso) {
       const id = contactIdsBySender.get(`${workspaceId}:${instagramAccountId}:${igScopedUserId}`);
       if (!id) throw new Error("Contact not found");
       const current = contacts.get(id)!;
-      const updated: AutomationContactRecord = { ...current, attempts: current.attempts + 1, updatedAt: now() };
+      const updated: AutomationContactRecord = {
+        ...current,
+        attempts: current.attempts + 1,
+        ...(atIso ? { awaitingSince: atIso } : {}),
+        updatedAt: now(),
+      };
       contacts.set(id, updated);
       return updated.attempts;
     },
@@ -1902,7 +1908,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
         fields: { ...(current.fields ?? {}), [fieldId]: answer.trim().slice(0, 200) },
         awaitingFields: copy(remainingAfter),
         state: remainingAfter.length > 0 ? "AWAITING_FIELD" : "CAPTURED",
-        ...(remainingAfter.length === 0 ? { awaitingAutomationId: undefined, awaitingSince: undefined } : {}),
+        ...(remainingAfter.length === 0 ? { awaitingAutomationId: undefined, awaitingSince: undefined } : { awaitingSince: atIso }),
         lastSeenAt: atIso > current.lastSeenAt ? atIso : current.lastSeenAt,
         updatedAt: now(),
       };
@@ -1944,9 +1950,21 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return copy(updated);
     },
 
+    async hasFinishedLeadForm({ workspaceId, automationId, instagramAccountId, igScopedUserId, leadKeys, beforeIso }) {
+      return [...outboundDeliveries.values()].some((delivery) => delivery.workspaceId === workspaceId
+        && delivery.createdAt < beforeIso
+        && (leadKeys.includes(delivery.deliveryKey)
+          || (delivery.instagramAccountId === instagramAccountId
+            && delivery.recipientId === igScopedUserId
+            && delivery.automationId === automationId
+            && delivery.kind === "EMAIL_CAPTURE"
+            && ["SENT", "CLAIMED", "UNKNOWN"].includes(delivery.state)
+            && LEAD_FORM_CLOSINGS.some((closing) => delivery.deliveryKey.endsWith(closing)))));
+    },
+
     async countCapturedContacts(workspaceId) {
       return [...contacts.values()].filter(
-        (contact) => contact.workspaceId === workspaceId && contact.state === "CAPTURED" && Boolean(contact.email),
+        (contact) => contact.workspaceId === workspaceId && CAPTURED_STATES.includes(contact.state) && Boolean(contact.email),
       ).length;
     },
 
@@ -1969,7 +1987,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
 
     async listCapturedContacts(workspaceId, limit): Promise<CapturedContactSummary[]> {
       return [...contacts.values()]
-        .filter((contact) => contact.workspaceId === workspaceId && contact.state === "CAPTURED" && Boolean(contact.email))
+        .filter((contact) => contact.workspaceId === workspaceId && CAPTURED_STATES.includes(contact.state) && Boolean(contact.email))
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id))
         .slice(0, limit)
         .map((contact) => ({
@@ -2781,7 +2799,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
         .filter((contact) => {
           if (contact.workspaceId !== workspaceId || contact.suppressedAt) return false;
           if (cutoff && contact.lastSeenAt >= cutoff.toISOString()) return false;
-          if (segment === "captured_email" && !(contact.state === "CAPTURED" && contact.email)) return false;
+          if (segment === "captured_email" && !(CAPTURED_STATES.includes(contact.state) && contact.email)) return false;
           return true;
         })
         .map((contact) => ({ contact, lastInboundAt: lastInboundAt(contact) }))

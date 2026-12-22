@@ -135,7 +135,8 @@ export type FlowEmailCapture = {
   delivery?: EmailDelivery;
   /**
    * Optional webhook (Zapier/Make/n8n) that receives {email, automationId,
-   * automationName, capturedAt, fields} as JSON the moment collection completes.
+   * automationName, capturedAt, event} as JSON the moment the address is known,
+   * and once more with `fields` when the other questions are answered.
    */
   notifyUrl?: string;
   /** Extra questions asked after the email (conversational form). Answers are stored on the contact. */

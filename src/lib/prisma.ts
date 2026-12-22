@@ -53,7 +53,8 @@ import type {
   InboxContactRow,
 } from "./repository";
 import { broadcastSegmentCutoff, InstagramAccountOwnershipError, FacebookPageOwnershipError, AUTOMATIC_CONTACT_TAGS, LEAD_STATUS_SCORE_DELTA, resolveSnapshotProvider } from "./repository";
-import { EXECUTION_CLAIM_LEASE_MS } from "./repository";
+import { CAPTURED_STATES, EXECUTION_CLAIM_LEASE_MS } from "./repository";
+import { LEAD_FORM_CLOSINGS } from "./automation/lead-form-keys";
 import { containsPattern, type ContactSearch } from "./repository";
 import type { EmailCaptureField } from "./automation/types";
 import { MESSAGING_WINDOW_MS, toMessagingWindow } from "./messaging-window";
@@ -2705,7 +2706,7 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       });
     },
 
-    async bumpContactEmailAttempt(workspaceId, instagramAccountId, igScopedUserId) {
+    async bumpContactEmailAttempt(workspaceId, instagramAccountId, igScopedUserId, atIso) {
       const current = await client.automationContact.findUniqueOrThrow({
         where: {
           workspaceId_instagramAccountId_igScopedUserId: { workspaceId, instagramAccountId, igScopedUserId },
@@ -2713,7 +2714,7 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       });
       const updated = await client.automationContact.update({
         where: { id: current.id },
-        data: { attempts: { increment: 1 } },
+        data: { attempts: { increment: 1 }, ...(atIso ? { awaitingSince: new Date(atIso) } : {}) },
       });
       return updated.attempts;
     },
@@ -2767,7 +2768,7 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
             fields: { ...existingFields, [fieldId]: answer.trim().slice(0, 200) },
             awaitingFields: remainingAfter,
             state: remainingAfter.length > 0 ? "AWAITING_FIELD" : "CAPTURED",
-            ...(remainingAfter.length === 0 ? { awaitingAutomationId: null, awaitingSince: null } : {}),
+            ...(remainingAfter.length === 0 ? { awaitingAutomationId: null, awaitingSince: null } : { awaitingSince: new Date(atIso) }),
             lastSeenAt: new Date(Math.max(new Date(atIso).getTime(), current.lastSeenAt.getTime())),
           },
         });
@@ -2822,9 +2823,32 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       return mapContact(updated);
     },
 
+    async hasFinishedLeadForm({ workspaceId, automationId, instagramAccountId, igScopedUserId, leadKeys, beforeIso }) {
+      const createdAt = { lt: new Date(beforeIso) };
+      const [lead, closing] = await Promise.all([
+        leadKeys.length > 0
+          ? client.outboundDelivery.findFirst({ where: { deliveryKey: { in: leadKeys }, workspaceId, createdAt }, select: { id: true } })
+          : null,
+        client.outboundDelivery.findFirst({
+          where: {
+            workspaceId,
+            instagramAccountId,
+            recipientId: igScopedUserId,
+            createdAt,
+            automationId,
+            kind: "EMAIL_CAPTURE",
+            state: { in: ["SENT", "CLAIMED", "UNKNOWN"] },
+            OR: LEAD_FORM_CLOSINGS.map((closing) => ({ deliveryKey: { endsWith: closing } })),
+          },
+          select: { id: true },
+        }),
+      ]);
+      return Boolean(lead ?? closing);
+    },
+
     async countCapturedContacts(workspaceId) {
       return client.automationContact.count({
-        where: { workspaceId, state: "CAPTURED", email: { not: null } },
+        where: { workspaceId, state: { in: CAPTURED_STATES }, email: { not: null } },
       });
     },
 
@@ -2851,7 +2875,7 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
 
     async listCapturedContacts(workspaceId, limit): Promise<CapturedContactSummary[]> {
       const records = await client.automationContact.findMany({
-        where: { workspaceId, state: "CAPTURED", email: { not: null } },
+        where: { workspaceId, state: { in: CAPTURED_STATES }, email: { not: null } },
         orderBy: [{ lastSeenAt: "desc" }, { id: "asc" }],
         take: limit,
       });
@@ -3843,7 +3867,7 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
         suppressedAt: null,
         lastInboundAt: { gte: new Date(now.getTime() - MESSAGING_WINDOW_MS) },
         ...(cutoff ? { lastSeenAt: { lt: cutoff } } : {}),
-        ...(segment === "captured_email" ? { state: "CAPTURED", email: { not: null } } : {}),
+        ...(segment === "captured_email" ? { state: { in: CAPTURED_STATES }, email: { not: null } } : {}),
       };
       const [recipients, totalEligible] = await Promise.all([
         client.automationContact.findMany({

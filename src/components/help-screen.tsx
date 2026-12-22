@@ -367,6 +367,10 @@ const TOPICS: Topic[] = [
             for the next message from that person, validates it as an email address, stores it on their
             contact record, and sends your confirmation. A non-email reply gets the retry message, up to
             a small retry budget. Email capture is DM-side only - comment triggers can&apos;t use it.
+            Someone whose address you already have is not asked for it again: they get your other
+            questions, or your confirmation straight away. A question stays open for 24 hours. After
+            that, or when a message is exactly another automation&apos;s keyword, the person gets the
+            normal reply to what they wrote.
           </>
         ),
       },
@@ -377,7 +381,8 @@ const TOPICS: Topic[] = [
             Yes - add questions after the email and Linkar asks them one at a time. Each answer is
             validated as text, email, phone, or number, and stored on the contact. Give a question stop
             words (&ldquo;no&rdquo;, &ldquo;skip&rdquo;) and a matching reply ends the queue politely
-            instead of failing the lead.
+            instead of failing the lead. Someone who stops halfway is still a lead: the email you
+            promised goes out as soon as you have their address.
           </>
         ),
       },
@@ -396,8 +401,10 @@ const TOPICS: Topic[] = [
         a: (
           <>
             Add the receiving app&apos;s URL under “Send new leads to another app.” Linkar sends the
-            person&apos;s answers there as soon as collection finishes. Your Zapier, Make, or n8n setup
-            can then continue the work.
+            email address there as soon as the person shares it, marked “lead.captured”. If you ask
+            more questions, the answers follow once the person finishes or stops, marked
+            “lead.updated”, with the same email address. Your Zapier, Make, or n8n setup can then
+            continue the work.
           </>
         ),
       },

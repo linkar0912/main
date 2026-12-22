@@ -342,6 +342,9 @@ export type MediaPerformance = { mediaId: string; matched: number; delivered: nu
  */
 export type ContactState = "NONE" | "AWAITING_EMAIL" | "AWAITING_FIELD" | "CAPTURED";
 
+/** States of a contact whose email address counts as captured: the form's other questions may still be open. */
+export const CAPTURED_STATES: ContactState[] = ["CAPTURED", "AWAITING_FIELD"];
+
 /** Mini-CRM pipeline stage for a contact. */
 export type LeadStatus = "NEW" | "ENGAGED" | "QUALIFIED" | "CUSTOMER";
 export type InboxStatus = "OPEN" | "CLOSED";
@@ -1212,8 +1215,8 @@ export interface AutomationRepository {
     atIso: string,
     automationId?: string,
   ): Promise<AutomationContactRecord>;
-  /** Records one invalid reply; returns the updated attempts count. */
-  bumpContactEmailAttempt(workspaceId: string, instagramAccountId: string, igScopedUserId: string): Promise<number>;
+  /** Records one invalid reply; returns the updated attempts count. `atIso` is when the question was asked again. */
+  bumpContactEmailAttempt(workspaceId: string, instagramAccountId: string, igScopedUserId: string, atIso?: string): Promise<number>;
   clearContactAwaitingEmail(workspaceId: string, instagramAccountId: string, igScopedUserId: string): Promise<void>;
   /** Marks the person as opted out; idempotent. All automated sends skip them afterwards. */
   /** Remembers an opt-out even if the contact is deleted later. Keeps the first date. */
@@ -1233,6 +1236,7 @@ export interface AutomationRepository {
   ): Promise<AutomationContactRecord>;
   /**
    * Stores one answer and advances the queue; completes collection on the last field.
+   * `atIso` is also when the next question was asked.
    * Compare-and-set: applies only while `fieldId` is still the outstanding question
    * and returns null otherwise, so two concurrent replies cannot both consume it.
    */
@@ -1245,6 +1249,20 @@ export interface AutomationRepository {
     remainingAfter: { id: string; question: string }[],
     atIso: string,
   ): Promise<AutomationContactRecord | null>;
+  /**
+   * Whether this person got the closing message of an automation's lead form
+   * before `beforeIso`, or one of the deliveries in `leadKeys` exists since
+   * before then.
+   */
+  hasFinishedLeadForm(input: {
+    workspaceId: string;
+    automationId: string;
+    instagramAccountId: string;
+    igScopedUserId: string;
+    leadKeys: string[];
+    beforeIso: string;
+  }): Promise<boolean>;
+  /** People whose email address is known, also while a form's other questions are still open. */
   countCapturedContacts(workspaceId: string): Promise<number>;
   /**
    * One email-capture automation since `sinceIso`, in people: who it messaged
