@@ -1,6 +1,7 @@
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { requireManager } from "@/src/lib/auth/require-role";
+import { restoreChannelAutomations } from "@/src/lib/automation/channel-return";
 import { getServerEnv } from "@/src/lib/env";
 import { listFacebookPages, subscribeFacebookPageToWebhooks, FacebookOAuthError } from "@/src/lib/facebook/oauth";
 import { FACEBOOK_PAGE_SELECTION_COOKIE, readFacebookPageSelection } from "@/src/lib/facebook/page-selection";
@@ -105,6 +106,7 @@ export async function POST(request: Request) {
     response.cookies.delete(FACEBOOK_PAGE_SELECTION_COOKIE);
     return response;
   }
+  await restoreChannelAutomations(session.workspaceId, { provider: "FACEBOOK", facebookPageId: page.id }, repository);
   const response = NextResponse.json({ connected: true });
   response.cookies.delete(FACEBOOK_PAGE_SELECTION_COOKIE);
   return response;

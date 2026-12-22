@@ -1,6 +1,7 @@
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { checkValidatedSession } from "@/src/lib/auth/session";
+import { restoreChannelAutomations } from "@/src/lib/automation/channel-return";
 import { getServerEnv } from "@/src/lib/env";
 import { logger } from "@/src/lib/logger";
 import { exchangeInstagramCode, InstagramPermissionError, MetaOAuthError } from "@/src/lib/meta/oauth";
@@ -144,6 +145,7 @@ export async function GET(request: Request) {
       tokenExpiresAt,
       status: "CONNECTED",
     });
+    await restoreChannelAutomations(responseState.workspaceId, { provider: "INSTAGRAM", instagramAccountId: profile.id }, repository);
     clearProfilePictureCache(profile.id);
     const response = redirectTo("connected");
     response.cookies.delete(META_OAUTH_STATE_COOKIE);
