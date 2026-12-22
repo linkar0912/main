@@ -1,4 +1,4 @@
-import type { AdminBillingSummary } from "../billing-summary";
+import type { AdminBillingSummary } from "../billing-words";
 import type { SyntheticAccountInventoryItem } from "./synthetic-accounts";
 
 export type DeletionTarget = { kind: "USER" | "WORKSPACE" | "SYNTHETIC_ACCOUNTS"; id: string };

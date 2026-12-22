@@ -13,10 +13,12 @@ import { RelativeTime } from "@/src/components/ui/relative-time";
 import type { WorkspaceAbout } from "@/src/lib/onboarding/about";
 import { StatusBadge } from "@/src/components/ui/status-badge";
 import type { AdminWorkspaceDetail } from "@/src/lib/admin/accounts-repository";
+import type { WorkspaceBilling } from "@/src/lib/admin/workspace-billing";
 import { adminCommand, adminCommandResponse, adminErrorMessage, downloadAdminFile, humanizeAdminCode } from "./shared/admin-request";
 import { describeAuditAction } from "./shared/audit-actions";
 import { ReasonDialog } from "./shared/reason-dialog";
 import { StatusPill } from "./shared/status-pill";
+import { goesOn, renewalStopped, SuspendedPayments, WorkspaceBillingCard, type RenewalChoice } from "./workspace-billing-card";
 import {
   FEATURES,
   featureKeys,
@@ -37,7 +39,13 @@ import {
 type WorkspaceEntitlement = {
   plan: { id: string; key: string; name: string };
   effectivePlan?: { id: string; key: string; name: string };
+  /** What the owner gave beside `plan`, what is paid for at Razorpay, and what an invite code gives. */
+  grantPlan?: { id: string; key: string; name: string } | null;
+  paidPlan?: { id: string; key: string; name: string } | null;
+  premiumPlan?: { id: string; key: string; name: string } | null;
   premiumExpiresAt?: string | null;
+  /** Custom limits that give less than the plan. */
+  restrictions?: readonly string[];
   defaults: Record<string, number | boolean | null>;
   overrides: Record<string, number | boolean | null | undefined>;
   effective: Record<string, number | boolean | null>;
@@ -209,7 +217,7 @@ function LimitsFields({ form, setForm, defaults, samePlan, invalid }: { form: Li
     <>
       <fieldset className="admin-limits-fields">
         <legend>Limits</legend>
-        <p className="admin-hint">Leave a limit blank to use the plan&apos;s value.</p>
+        <p className="admin-hint">Leave a limit blank to use the plan&apos;s value. A number above it is an extra, and a bigger plan can still give more. A number below it always holds the workspace back.</p>
         {limitKeys.map((key) => {
           const field = form.limits[key];
           const fallback = planValue(key);
@@ -291,6 +299,7 @@ export function WorkspaceDetailScreen({
   plans = [],
   activity,
   about,
+  billing,
   initialTab = "overview",
 }: {
   workspace: AdminWorkspaceDetail;
@@ -300,6 +309,8 @@ export function WorkspaceDetailScreen({
   activity?: WorkspaceActivityEvent[];
   /** Onboarding answers; omitted when they could not be read. */
   about?: WorkspaceAbout;
+  /** Null when it could not be read. */
+  billing?: WorkspaceBilling | null;
   initialTab?: string;
 }) {
   const router = useRouter();
@@ -311,7 +322,9 @@ export function WorkspaceDetailScreen({
   const [notice, setNotice] = useState<Notice | null>(null);
   const [confirmation, setConfirmation] = useState("");
   const [exportFormat, setExportFormat] = useState<"csv" | "json">("csv");
-  const [planId, setPlanId] = useState(entitlement?.plan.id ?? "");
+  const [renewal, setRenewal] = useState<RenewalChoice>(null);
+  const givenPlan = entitlement?.grantPlan ?? entitlement?.plan;
+  const [planId, setPlanId] = useState(givenPlan?.id ?? "");
   const [limitsForm, setLimitsForm] = useState<LimitsForm>(() => limitsFormFrom(entitlement?.overrides ?? {}));
   const [invalidLimit, setInvalidLimit] = useState<{ key: LimitKey; message: string } | null>(null);
   const actionsAnchor = useRef<HTMLDivElement>(null);
@@ -325,7 +338,9 @@ export function WorkspaceDetailScreen({
     ...(workspace.instagramConnections ?? []).map((item) => ({ id: item.id, name: `@${item.username}`, search: item.username, type: "Instagram", status: item.status, connectedAt: item.connectedAt, tokenExpiresAt: item.tokenExpiresAt })),
     ...(workspace.facebookConnections ?? []).map((item) => ({ id: item.id, name: item.pageName, search: item.pageName, type: "Facebook Page", status: item.status, connectedAt: item.connectedAt, tokenExpiresAt: item.tokenExpiresAt })),
   ];
-  const assignablePlans = plans.filter((plan) => plan.isActive || plan.id === entitlement?.plan.id);
+  const assignablePlans = plans.filter((plan) => plan.isActive || plan.id === entitlement?.plan.id || plan.id === givenPlan?.id);
+  const paidPlan = entitlement?.paidPlan;
+  const heldBack = (entitlement?.restrictions ?? []).map((key) => key in LIMITS ? LIMITS[key as LimitKey].label : FEATURES[key as keyof typeof FEATURES]);
   const owner = members.find((member) => member.role === "OWNER");
   const planName = entitlement?.effectivePlan?.name ?? workspace.planName;
   const usage = { ...workspace, deliveriesReserved: entitlement?.usage.deliveriesReserved, broadcastsCreated: entitlement?.usage.broadcastsCreated };
@@ -342,6 +357,7 @@ export function WorkspaceDetailScreen({
   for (const row of rows.filter((item) => item.tone !== "normal")) {
     problems.push({ tone: row.tone === "danger" ? "danger" : "warning", text: <>{(row.percent ?? 0) > 100 ? "Over the limit for" : row.tone === "danger" ? "At the limit for" : "Close to the limit for"} {row.label.toLowerCase()}: {formatCount(row.used ?? 0)} of {formatCount(row.limit ?? 0)}.</>, tab: "usage" });
   }
+  if (heldBack.length && paidPlan) problems.push({ tone: "warning", text: `Pays for ${paidPlan.name}, but gets less than that because of custom limits: ${heldBack.join(", ")}.`, tab: "usage" });
   const failedActions = (activity ?? []).filter((event) => event.phase === "FAILURE").slice(0, 3);
   for (const event of failedActions) {
     problems.push({ tone: "warning", text: <>Failed: {describeAuditAction(event.action)}{event.errorCode ? ` (${humanizeAdminCode(event.errorCode).toLowerCase()})` : ""}.</>, tab: "activity" });
@@ -352,8 +368,9 @@ export function WorkspaceDetailScreen({
     setNotice(null);
     setConfirmation("");
     setInvalidLimit(null);
+    setRenewal(null);
     if (next === "plan") {
-      setPlanId(entitlement?.plan.id ?? "");
+      setPlanId(givenPlan?.id ?? "");
       setLimitsForm(limitsFormFrom(entitlement?.overrides ?? {}));
     }
     setAction(next);
@@ -388,9 +405,15 @@ export function WorkspaceDetailScreen({
         setDialogError(`Type ${phrase} exactly to continue.`);
         return;
       }
+      const decide = lifecycle === "SUSPEND" && goesOn(billing?.subscription);
+      if (decide && !renewal) {
+        setDialogError("Choose what happens to this customer's subscription.");
+        return;
+      }
       void run(
-        () => adminCommand(`/api/admin/workspaces/${workspace.id}/lifecycle`, { body: { action: lifecycle, version: workspace.version }, reason }),
-        lifecycle === "SUSPEND" ? "Workspace suspended." : "Workspace reactivated.",
+        () => adminCommand<{ renewal?: "scheduled" | "ended" | "confirming" | "left_running" }>(`/api/admin/workspaces/${workspace.id}/lifecycle`, { body: { action: lifecycle, version: workspace.version, ...(decide ? { stopRenewal: renewal === "stop" } : {}) }, reason }),
+        (data) => lifecycle === "RESTORE" ? "Workspace reactivated."
+          : `Workspace suspended.${!data?.renewal ? "" : data.renewal === "left_running" ? " Its subscription goes on." : ` ${renewalStopped(data.renewal)}`}`,
       );
     } else if (action === "pause") {
       void run(
@@ -522,6 +545,7 @@ export function WorkspaceDetailScreen({
               )}
           </section>
         </div>
+        {billing === undefined ? null : <WorkspaceBillingCard workspaceId={workspace.id} billing={billing} />}
         {about ? <AboutWorkspace about={about} /> : null}
         <p className="admin-results workspace-ids">
           <IdChip id={workspace.id} prefix="Workspace ID" />
@@ -533,13 +557,16 @@ export function WorkspaceDetailScreen({
         {entitlement ? (
           <>
             {entitlement.premiumExpiresAt ? (
-              <p className="admin-callout"><Info size={16} aria-hidden /><span>Invite-code access to {entitlement.effectivePlan?.name ?? "a premium plan"} is active until <RelativeTime inline value={entitlement.premiumExpiresAt} />. Plan and limit changes take effect after that.</span></p>
+              <p className="admin-callout"><Info size={16} aria-hidden /><span>An invite code also gives {entitlement.premiumPlan?.name ?? "a paid plan"} until <RelativeTime inline value={entitlement.premiumExpiresAt} />. For each limit, the higher of the two counts.</span></p>
+            ) : null}
+            {heldBack.length ? (
+              <p className="admin-callout"><Info size={16} aria-hidden /><span>Custom limits below the plan hold this workspace back: {heldBack.join(", ")}.</span></p>
             ) : null}
             <section className="admin-card" aria-labelledby="usage-title">
               <div className="admin-card-head">
                 <div>
                   <h2 id="usage-title">Usage & limits</h2>
-                  <p>{entitlement.plan.name} plan. Monthly counts started <RelativeTime inline value={entitlement.usage.periodStart} />.</p>
+                  <p>{!paidPlan ? `${givenPlan?.name ?? entitlement.plan.name} plan.` : givenPlan && givenPlan.id !== paidPlan.id ? `Pays for ${paidPlan.name}, and you gave ${givenPlan.name}. For each limit, the higher one counts.` : `Pays for ${paidPlan.name}.`} Monthly counts started <RelativeTime inline value={entitlement.usage.periodStart} />.</p>
                 </div>
                 <button type="button" className="button button-secondary button-small" onClick={() => open("plan")}>Change plan & limits</button>
               </div>
@@ -648,21 +675,23 @@ export function WorkspaceDetailScreen({
         <ReasonDialog
           wide
           title="Change plan & limits"
-          intro="Pick the plan, then set any limits that should differ from it for this workspace only."
+          intro={paidPlan
+            ? `This customer pays for ${paidPlan.name}. Another plan you pick is kept beside it: for each limit the higher one counts, and it stays when the subscription renews or ends.`
+            : "Pick the plan, then set any limits that should differ from it for this workspace only."}
           busy={busy}
           error={dialogError}
           confirmLabel="Save plan and limits"
           onCancel={close}
           onConfirm={confirm}
         >
-          {entitlement.premiumExpiresAt ? <p className="admin-callout"><Info size={16} aria-hidden /><span>Invite-code access is active until <RelativeTime inline value={entitlement.premiumExpiresAt} />. These changes take effect after that.</span></p> : null}
+          {entitlement.premiumExpiresAt ? <p className="admin-callout"><Info size={16} aria-hidden /><span>An invite code also gives {entitlement.premiumPlan?.name ?? "a paid plan"} until <RelativeTime inline value={entitlement.premiumExpiresAt} />. For each limit, the higher of the two counts.</span></p> : null}
           <label className="field">
             <span>Plan</span>
             <select value={planId} onChange={(event) => setPlanId(event.target.value)}>
-              {assignablePlans.map((plan) => <option value={plan.id} key={plan.id}>{plan.name}{plan.isActive ? "" : " (retired)"}</option>)}
+              {assignablePlans.map((plan) => <option value={plan.id} key={plan.id}>{plan.name}{plan.id === paidPlan?.id ? " (paid for)" : ""}{plan.isActive ? "" : " (retired)"}</option>)}
             </select>
           </label>
-          <LimitsFields form={limitsForm} setForm={setLimitsForm} defaults={entitlement.defaults} samePlan={planId === entitlement.plan.id} invalid={invalidLimit} />
+          <LimitsFields form={limitsForm} setForm={setLimitsForm} defaults={entitlement.defaults} samePlan={planId === givenPlan?.id} invalid={invalidLimit} />
         </ReasonDialog>
       ) : null}</Presence>
 
@@ -701,6 +730,7 @@ export function WorkspaceDetailScreen({
           onCancel={close}
           onConfirm={confirm}
         >
+          {billing === undefined ? null : <SuspendedPayments billing={billing} choice={renewal} onChoose={(choice) => { setRenewal(choice); setDialogError(null); }} />}
           <label className="field">
             <span>Type <code className="admin-phrase">{phrase}</code> to confirm</span>
             <input required value={confirmation} onChange={(event) => setConfirmation(event.target.value)} autoComplete="off" spellCheck={false} />

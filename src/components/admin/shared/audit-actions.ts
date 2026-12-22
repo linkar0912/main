@@ -7,8 +7,10 @@ const SENTENCES: Record<string, string> = {
 
   "billing.checkout.create": "Started a checkout",
   "billing.plan.change": "Changed a billing plan",
+  "billing.plan.change.undo": "Took back a planned plan change",
   "billing.subscription.cancel": "Cancelled a subscription",
   "billing.subscription.lapse": "A subscription lapsed",
+  "billing.subscription.check": "Updated a subscription from Razorpay",
   "billing.webhook.apply": "Applied a billing update from Razorpay",
 
   "deletion.preview": "Previewed a permanent deletion",
@@ -66,6 +68,8 @@ const SENTENCES: Record<string, string> = {
   "workspace.suspend": "Suspended a workspace",
   "workspace.restore": "Restored a workspace",
   "workspace.entitlement.update": "Changed a workspace's plan or limits",
+  "workspace.billing.check": "Checked a workspace's payments with Razorpay",
+  "workspace.billing.stop_renewal": "Stopped a workspace's subscription from renewing",
   "workspace.automations.pause_all": "Paused a workspace's automations",
   "workspace.automations.resume_paused": "Resumed a workspace's paused automations",
   "workspace.member.add": "Added a workspace member",

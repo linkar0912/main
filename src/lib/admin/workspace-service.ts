@@ -172,6 +172,8 @@ export async function setAdminWorkspaceLifecycle(workspaceId: string, input: {
   version: number;
   reason: string;
   actorUserId: string;
+  /** Runs once the workspace is known to be one that may be suspended; when it throws, nothing changes. */
+  beforeSuspending?: () => Promise<void>;
 }) {
   if (input.action === "SUSPEND") {
     const protectedMember = await prisma.workspaceMember.findFirst({
@@ -179,6 +181,7 @@ export async function setAdminWorkspaceLifecycle(workspaceId: string, input: {
       select: { userId: true },
     });
     protectPlatformOwner(protectedMember?.userId);
+    if (input.beforeSuspending && await prisma.workspace.count({ where: { id: workspaceId, version: input.version, deletionScheduledAt: null, status: "ACTIVE" } })) await input.beforeSuspending();
   }
   const status = input.action === "SUSPEND" ? "SUSPENDED" : "ACTIVE";
   const changed = await prisma.workspace.updateMany({

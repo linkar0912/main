@@ -20,7 +20,7 @@ type CancelBillingFailure = (typeof CANCEL_BILLING_FAILURES)[number];
 
 /** Every subscription Razorpay could still charge: the one in use, and checkouts that were never settled. */
 async function chargeableSubscriptions(workspaceIds: readonly string[]): Promise<string[]> {
-  const ofWorkspaces = { workspaceId: { in: [...workspaceIds] }, providerSubscriptionId: { not: null } } as const;
+  const ofWorkspaces = { workspaceId: { in: [...workspaceIds] }, providerSubscriptionId: { not: null } };
   const [subscriptions, checkouts] = await Promise.all([
     prisma.billingSubscription.findMany({ where: { ...ofWorkspaces, status: { notIn: ["CANCELLED", "COMPLETED", "EXPIRED"] } }, select: { providerSubscriptionId: true } }),
     prisma.billingCheckoutAttempt.findMany({ where: { ...ofWorkspaces, settledAt: null }, select: { providerSubscriptionId: true } }),

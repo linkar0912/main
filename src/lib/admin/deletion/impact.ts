@@ -5,7 +5,8 @@ import { Prisma } from "@prisma/client";
 import { getServerEnv } from "@/src/lib/env";
 import { prisma } from "@/src/lib/prisma";
 import { createSupabaseAdminClient } from "@/src/lib/supabase/admin";
-import { describeBilling, loadBillingSummary } from "../billing-summary";
+import { loadBillingSummary } from "../billing-summary";
+import { describeBilling } from "../billing-words";
 import { AdminWorkspaceError } from "../workspace-service";
 import type { DeletionImpact, DeletionPreview, DeletionStructure, DeletionTarget } from "./types";
 
