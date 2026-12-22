@@ -1,3 +1,4 @@
+import { pauseColumnsFor } from "./automation/pause-reason";
 import { createId } from "./id";
 import { describeInboundWithoutText } from "./inbox";
 import { tallyVariantPerformance } from "./insights/variant-performance";
@@ -25,6 +26,7 @@ import type {
   InvitationRecord,
   CreateInvitationInput,
   AutomationContactRecord,
+  MessagingOptOutRecord,
   CapturedContactSummary,
   LeadStatus,
   TouchContactResult,
@@ -147,6 +149,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
   const participants = new Map<string, AutomationParticipantRecord>();
   const participantIdsBySource = new Map<string, string>();
   const contacts = new Map<string, AutomationContactRecord>();
+  const messagingOptOuts = new Map<string, MessagingOptOutRecord>();
   const contactIdsBySender = new Map<string, string>();
   const sequences = new Map<string, AutomationSequenceRecord>();
   const enrollments = new Map<string, SequenceEnrollmentRecord>();
@@ -717,7 +720,8 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       if (options?.snapshotBy) {
         await this.snapshotAutomation(workspaceId, id, options.snapshotBy);
       }
-      const { boundMediaId, instagramAccountId, facebookPageId, provider, ...rest } = patch;
+      const { boundMediaId, instagramAccountId, facebookPageId, provider, pausedReason, ...rest } = patch;
+      const pause = pauseColumnsFor(patch.status, pausedReason, new Date());
       // Mutual exclusion: clearing one channel implicitly unpins the other so
       // a single PATCH never leaves an automation pinned to two channels at
       // once. The route layer also rejects explicit dual-pins; this is the
@@ -727,6 +731,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       const updated: AutomationRecord = {
         ...current,
         ...rest,
+        ...("pausedAt" in pause ? { pausedAt: pause.pausedAt?.toISOString(), pausedReason: pause.pausedReason ?? undefined } : {}),
         provider: provider
           ?? (facebookPageId ? "FACEBOOK" : instagramAccountId ? "INSTAGRAM" : current.provider),
         ...(boundMediaId === undefined ? {} : { boundMediaId: boundMediaId ?? undefined }),
@@ -1903,6 +1908,20 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       };
       contacts.set(id, updated);
       return copy(updated);
+    },
+
+    async recordMessagingOptOut(record) {
+      const key = `${record.workspaceId}:${record.instagramAccountId}:${record.igScopedUserId}`;
+      if (!messagingOptOuts.has(key)) messagingOptOuts.set(key, copy(record));
+    },
+
+    async clearMessagingOptOut(workspaceId, instagramAccountId, igScopedUserId) {
+      return messagingOptOuts.delete(`${workspaceId}:${instagramAccountId}:${igScopedUserId}`);
+    },
+
+    async findMessagingOptOut(workspaceId, instagramAccountId, igScopedUserId) {
+      const record = messagingOptOuts.get(`${workspaceId}:${instagramAccountId}:${igScopedUserId}`);
+      return record ? copy(record) : null;
     },
 
     async suppressContact(workspaceId, instagramAccountId, igScopedUserId, atIso) {

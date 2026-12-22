@@ -1,3 +1,4 @@
+import { pauseColumnsFor, toPauseReason } from "./automation/pause-reason";
 import { Prisma, PrismaClient } from "@prisma/client";
 import { createId } from "./id";
 import { workerDatabaseUrl } from "./worker-database-url";
@@ -207,11 +208,15 @@ function mapAutomation(record: {
   activatedAt: Date | null;
   boundMediaId: string | null;
   priority: number;
+  pausedAt: Date | null;
+  pausedReason: string | null;
   createdAt: Date;
   updatedAt: Date;
 }): AutomationRecord {
   return {
     ...record,
+    pausedAt: record.pausedAt?.toISOString(),
+    pausedReason: toPauseReason(record.pausedReason),
     definition: record.definition as AutomationRecord["definition"],
     activatedAt: record.activatedAt?.toISOString(),
     boundMediaId: record.boundMediaId ?? undefined,
@@ -1413,9 +1418,10 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       // null-handling: the route layer rejects dual-pins, but a PATCH that clears
       // one channel must implicitly clear the other so a single request can never
       // leave the automation pinned to two channels.
-      const { boundMediaId, instagramAccountId, facebookPageId, provider, definition, ...rest } = patch;
+      const { boundMediaId, instagramAccountId, facebookPageId, provider, definition, pausedReason, ...rest } = patch;
       const data: Record<string, unknown> = {
         ...rest,
+        ...pauseColumnsFor(patch.status, pausedReason, new Date()),
         ...(provider ? { provider } : {}),
         ...(definition ? { definition: definition as Prisma.InputJsonValue } : {}),
         // Every write bumps the counter so a stale admin command (which
@@ -2767,6 +2773,28 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
         });
         return mapContact(updated);
       });
+    },
+
+    async recordMessagingOptOut({ workspaceId, instagramAccountId, igScopedUserId, source, optedOutAt }) {
+      await client.messagingOptOut.createMany({
+        data: [{ id: createId("optout"), workspaceId, instagramAccountId, igScopedUserId, source, optedOutAt: new Date(optedOutAt) }],
+        skipDuplicates: true,
+      });
+    },
+
+    async clearMessagingOptOut(workspaceId, instagramAccountId, igScopedUserId) {
+      const { count } = await client.messagingOptOut.deleteMany({ where: { workspaceId, instagramAccountId, igScopedUserId } });
+      return count > 0;
+    },
+
+    async findMessagingOptOut(workspaceId, instagramAccountId, igScopedUserId) {
+      const record = await client.messagingOptOut.findFirst({ where: { workspaceId, instagramAccountId, igScopedUserId } });
+      if (!record) return null;
+      return {
+        workspaceId, instagramAccountId, igScopedUserId,
+        source: record.source === "contact_deleted" ? "contact_deleted" : "stop",
+        optedOutAt: record.optedOutAt.toISOString(),
+      };
     },
 
     async suppressContact(workspaceId, instagramAccountId, igScopedUserId, atIso) {

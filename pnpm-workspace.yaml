@@ -7,3 +7,11 @@ allowBuilds:
   unrs-resolver: true
 minimumReleaseAgeExclude:
   - lucide-react@1.33.0
+# Fixed versions of packages that only build, test and migration tools use.
+# Prisma 6 and jsdom 26 ask for older ones; both work with these.
+overrides:
+  effect: ^3.22.1
+  deepmerge-ts: ^8.0.0
+  jsdom>parse5: ^8.1.1
+  vite: ^8.2.5
+  minimatch@11: ^11.0.10

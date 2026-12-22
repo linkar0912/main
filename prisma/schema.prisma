@@ -250,6 +250,7 @@ model Workspace {
   premiumInviteRedemptions PremiumInviteRedemption[]
   onboarding               WorkspaceOnboarding?
   memberOnboarding         MemberOnboarding[]
+  messagingOptOuts         MessagingOptOut[]
 
   @@index([status, createdAt])
   @@index([updatedAt, id])
@@ -541,6 +542,11 @@ model Automation {
   // Higher priority automations are evaluated first when multiple flows could
   // match the same event. 0 (default) is fine for the common single-flow setup.
   priority                Int                          @default(0)
+  // Why a PAUSED automation is paused (src/lib/automation/pause-reason.ts).
+  // Null on a paused row = paused before this column existed; treat it as the
+  // customer's own choice. Both columns are cleared when it is switched on.
+  pausedAt                DateTime?
+  pausedReason            String?
   createdAt               DateTime                     @default(now())
   updatedAt               DateTime                     @updatedAt
   archivedAt              DateTime?
@@ -758,6 +764,9 @@ model AutomationSequence {
   status             String               @default("DRAFT") // DRAFT | ACTIVE | PAUSED
   steps              Json // SequenceStep[]
   sourceAutomationId String?
+  // Same meaning as Automation.pausedAt / pausedReason.
+  pausedAt           DateTime?
+  pausedReason       String?
   version            Int                  @default(1)
   archivedAt         DateTime?
   createdAt          DateTime             @default(now())
@@ -770,6 +779,22 @@ model AutomationSequence {
 }
 
 // Per-contact progress through a sequence.
+// Someone who must not get automated messages. It outlives the contact row, so
+// deleting a contact cannot make Linkar forget that the person said STOP.
+model MessagingOptOut {
+  id                 String    @id
+  workspaceId        String
+  instagramAccountId String
+  igScopedUserId     String
+  source             String // stop | contact_deleted
+  optedOutAt         DateTime
+  createdAt          DateTime  @default(now())
+  workspace          Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, instagramAccountId, igScopedUserId], map: "MessagingOptOut_person_key")
+  @@index([instagramAccountId])
+}
+
 model SequenceEnrollment {
   id               String             @id
   workspaceId      String

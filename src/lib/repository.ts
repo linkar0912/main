@@ -1,3 +1,4 @@
+import type { PauseReason } from "./automation/pause-reason";
 import type { FlowDefinition, MediaSnapshot } from "./automation/types";
 
 export type AutomationStatus = "DRAFT" | "ACTIVE" | "PAUSED";
@@ -51,6 +52,9 @@ export type AutomationRecord = {
   boundMediaId?: string;
   /** Higher priority automations are evaluated first. Default 0. */
   priority: number;
+  /** Set while the automation is paused; see ./automation/pause-reason. */
+  pausedAt?: string;
+  pausedReason?: PauseReason;
   createdAt: string;
   updatedAt: string;
 };
@@ -305,6 +309,17 @@ export type UpdateAutomationInput = Partial<Pick<AutomationRecord, "name" | "sta
    * instagramAccountId; setting both on the same request is rejected by the
    * route. */
   facebookPageId?: string | null;
+  /** Why this change pauses it. Only read together with status "PAUSED"; "customer" when left out. */
+  pausedReason?: PauseReason;
+};
+
+/** A lasting "do not message" record for one person on one Instagram account. */
+export type MessagingOptOutRecord = {
+  workspaceId: string;
+  instagramAccountId: string;
+  igScopedUserId: string;
+  source: "stop" | "contact_deleted";
+  optedOutAt: string;
 };
 
 export type CreateParticipantInput = Pick<
@@ -1201,6 +1216,11 @@ export interface AutomationRepository {
   bumpContactEmailAttempt(workspaceId: string, instagramAccountId: string, igScopedUserId: string): Promise<number>;
   clearContactAwaitingEmail(workspaceId: string, instagramAccountId: string, igScopedUserId: string): Promise<void>;
   /** Marks the person as opted out; idempotent. All automated sends skip them afterwards. */
+  /** Remembers an opt-out even if the contact is deleted later. Keeps the first date. */
+  recordMessagingOptOut(record: MessagingOptOutRecord): Promise<void>;
+  /** Forgets an opt-out, when the person asks to hear from the account again. */
+  clearMessagingOptOut(workspaceId: string, instagramAccountId: string, igScopedUserId: string): Promise<boolean>;
+  findMessagingOptOut(workspaceId: string, instagramAccountId: string, igScopedUserId: string): Promise<MessagingOptOutRecord | null>;
   suppressContact(workspaceId: string, instagramAccountId: string, igScopedUserId: string, atIso: string): Promise<AutomationContactRecord>;
   /** Starts the conversational field queue after the email is stored. */
   beginContactFieldCollection(

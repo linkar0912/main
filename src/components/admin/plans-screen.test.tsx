@@ -217,7 +217,7 @@ describe("plan and invite safeguards", () => {
   it("revokes a code through its own reason dialog and handles a code that no longer exists", async () => {
     const fetchMock = vi.fn().mockResolvedValue(Response.json({ error: "invite_code_not_found" }, { status: 404 }));
     vi.stubGlobal("fetch", fetchMock);
-    render(<PlansScreen plans={[growthPlan]} inviteCodes={[{ id: "i1", label: "Launch cohort", durationDays: 30, expiresAt: "2026-12-01T00:00:00.000Z", revokedAt: null, createdAt: "2026-09-05T00:00:00.000Z", plan: { key: "growth", name: "Growth" }, redemption: null }]} />);
+    render(<PlansScreen plans={[growthPlan]} inviteCodes={[{ id: "i1", label: "Launch cohort", durationDays: 30, expiresAt: "2126-12-01T00:00:00.000Z", revokedAt: null, createdAt: "2026-09-05T00:00:00.000Z", plan: { key: "growth", name: "Growth" }, redemption: null }]} />);
     fireEvent.click(screen.getByRole("button", { name: "Revoke Launch cohort" }));
     const dialog = screen.getByRole("dialog");
     fireEvent.change(within(dialog).getByLabelText(/^Reason/), { target: { value: "Campaign cancelled" } });
