@@ -322,3 +322,50 @@ Linkar's server, so everybody shares one limit. With this it counts each visitor
 Check: sign out and in again. Then add to Supabase's paragraph in
 `app/service-providers/page.tsx`: "It receives your IP address when you sign in
 or sign up."
+
+## 15. Razorpay
+
+1. **The worker needs it too.** Copy every `RAZORPAY_…` line (**secret**) from
+   Linkar Web's environment to the Compose's, check in the Compose file that the
+   `worker` service gets them, then **Deploy**. The worker looks for payments
+   whose notice got lost and ends the payments of a deleted customer. Without
+   the lines, **Service health** says "Razorpay is not configured".
+2. **Notices.** Razorpay → **Accounts & Settings** → **Webhooks**:
+   `https://app.linkar.in/api/razorpay/webhook` is switched on, with every event
+   that starts with `subscription.`.
+3. **Prices.** In the Linkar Web container run `node scripts/verify-billing-config.mjs`.
+   It asks Razorpay what each plan costs and compares that with the pricing page.
+4. **Old subscriptions, once.** Razorpay → **Subscriptions**: search for the ID of
+   each active one in the admin console under **Workspaces**. One without a
+   workspace should not be charged any more: cancel it, and refund what came
+   after the customer left.
+5. **UPI and netbanking.** Razorpay → **Subscriptions** → **Settings** shows which
+   payment methods are on. Linkar's pages name only cards until you have seen a
+   subscription paid another way. Then add it to `paymentFacts` in
+   `src/components/marketing/pricing-page.tsx` and to `app/llms.txt/route.ts`.
+6. **GST.** The site says that prices include "applicable GST". If the business is
+   not registered for GST, take that out: search the code for `applicable GST` and
+   `valueAddedTaxIncluded`. If it is registered, ask your accountant who writes the
+   invoices; Linkar does not.
+
+Check: buy the smallest plan yourself (₹199), look at **Payments** on that
+workspace's page in the admin console, then cancel.
+
+**Questions only a test account can answer.** Razorpay's documentation leaves
+them open. Linkar is built for either answer, but the answers decide what the
+site can promise. Use Razorpay's test mode with its own keys and plans on a local
+copy of Linkar, never on the live site. Try the plan changes before any test
+charge: afterwards Razorpay refuses them in test mode.
+
+- Pay with an Indian test card, then choose a bigger plan. If Razorpay refuses,
+  Linkar offers to start it with a new payment.
+- Choose a smaller plan. Billing must still show the plan you have, and the day it
+  changes.
+- Close Razorpay's window without paying, then choose another plan. It must open
+  at once.
+- Let a renewal fail (**Charge this now** → failure). Billing must name the day
+  paid features end.
+- Cancel, then delete the workspace in the admin console. The deletion must finish.
+- Look through the log for `Razorpay refused a request` with `refusal: "other"`:
+  that is a wording Linkar does not know yet (`REFUSALS` in
+  `src/lib/billing/razorpay-client.ts`).
