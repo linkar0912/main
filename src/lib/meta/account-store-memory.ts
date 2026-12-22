@@ -190,6 +190,8 @@ export function createMemoryMetaAccountStore(stores: Stores): MetaAccountStore {
         || [...automations.values()].some((row) => row.workspaceId === workspaceId && row.provider === "INSTAGRAM" && row.instagramAccountId);
       if (othersRemain) continue;
       deleteAutomations((automation) => automation.workspaceId === workspaceId && automation.provider === "INSTAGRAM");
+      deleteVersions((version) => version.workspaceId === workspaceId && !automations.has(version.automationId)
+        && !version.facebookPageId && version.provider !== "FACEBOOK");
       removeWhere(webhookEvents, (event) => event.workspaceId === workspaceId && !event.eventType.startsWith("facebook."));
       removeWhere(sequences, (sequence) => sequence.workspaceId === workspaceId);
       removeWhere(broadcasts, (broadcast) => broadcast.workspaceId === workspaceId);

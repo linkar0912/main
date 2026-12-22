@@ -77,4 +77,22 @@ describe("resolveInvitation", () => {
     const result = await resolveInvitation({ inviteRaw: raw, email: "invited@example.com", repository });
     expect(result).toEqual({ status: "valid", invitation });
   });
+
+  it("returns invalid while the workspace is closed or suspended", async () => {
+    const repository = createMemoryRepository();
+    await repository.ensureWorkspace("ws_1", "founder@example.com", "u_1");
+    const raw = "raw-token";
+    const invited = { inviteRaw: raw, email: "invited@example.com", repository };
+    await repository.createInvitation({
+      workspaceId: "ws_1",
+      email: invited.email,
+      role: "MEMBER",
+      tokenHash: hashToken(raw),
+      invitedByUserId: "u_1",
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+    });
+    expect(await resolveInvitation(invited)).toMatchObject({ status: "valid" });
+    await repository.setWorkspaceLifecycle("ws_1", { status: "SUSPENDED", reason: "Spam", actorUserId: "admin", at: new Date().toISOString() });
+    expect(await resolveInvitation(invited)).toEqual({ status: "invalid" });
+  });
 });

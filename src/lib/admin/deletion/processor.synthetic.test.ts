@@ -19,6 +19,8 @@ const mocks = vi.hoisted(() => ({
   deleteUser: vi.fn(),
   cancelBilling: vi.fn(),
   disconnectProviders: vi.fn(),
+  deletePeople: vi.fn(),
+  deleteUnlinked: vi.fn(),
 }));
 
 vi.mock("@/src/lib/env", () => ({ getServerEnv: () => ({ platformOwnerUserIds: ["protected_admin"] }) }));
@@ -37,6 +39,7 @@ vi.mock("@/src/lib/supabase/admin", () => ({ createSupabaseAdminClient: () => ({
 } } }) }));
 vi.mock("./cancel-billing", () => ({ CANCEL_BILLING_FAILURES: ["billing_provider_unavailable"], cancelBillingBeforeDeletion: mocks.cancelBilling }));
 vi.mock("./disconnect-providers", () => ({ disconnectProvidersAtMeta: mocks.disconnectProviders }));
+vi.mock("./unlinked-data", () => ({ deleteAccountData: vi.fn(), deletePeopleData: mocks.deletePeople, deleteUnlinkedWorkspaceData: mocks.deleteUnlinked }));
 vi.mock("./synthetic-inventory", () => ({ loadSyntheticAccountInventory: mocks.loadInventory }));
 vi.mock("./impact", () => ({ previewDeletion: vi.fn() }));
 
@@ -117,6 +120,9 @@ describe("synthetic deletion processor", () => {
     expect(mocks.workspaceDeleteMany.mock.invocationCallOrder[0]).toBeLessThan(mocks.deleteUser.mock.invocationCallOrder[0]);
     // Memberships never linked to a user id are matched by the stored account email.
     expect(mocks.memberDeleteMany).toHaveBeenCalledWith({ where: { OR: [{ userId: { in: ["user_1"] } }, { userId: null, email: { in: ["owner-1@example.com"] } }] } });
+    // What no foreign key removes.
+    expect(mocks.deletePeople).toHaveBeenCalledExactlyOnceWith(impact.syntheticAccounts);
+    expect(mocks.deleteUnlinked).toHaveBeenCalledExactlyOnceWith(["workspace_1"]);
   });
 
   it("preserves an Auth identity whose email changed after tenant cleanup", async () => {
