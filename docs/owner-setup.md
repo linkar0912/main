@@ -219,7 +219,7 @@ release `/contact` shows everything.
 Check: `dig +short TXT _dmarc.linkar.in`. Finish section 3 before `p=quarantine`,
 or Linkar's own emails end up in spam as well.
 
-## 8. Cloudflare: pictures and email addresses
+## 8. Cloudflare: pictures, email addresses and AI assistants
 
 1. **Caching** → **Cache Rules** → **Create rule**. When **URI Path** *starts
    with* `/_next/image`, then **Eligible for cache**, Edge TTL **Use
@@ -229,6 +229,13 @@ or Linkar's own emails end up in spam as well.
    set `Accept` to `image/webp,*/*`, so that everyone shares one copy.
 3. **Security** → **Settings** → **Email Address Obfuscation** → **Off**. It
    breaks the support address for visitors without JavaScript.
+4. **AI Crawl Control** → **Security** → **Crawlers**: **Allow** the assistants
+   that may quote Linkar, such as GPTBot, OAI-SearchBot, ChatGPT-User, ClaudeBot,
+   Claude-User and PerplexityBot. `robots.txt` lets them in, but Cloudflare can
+   still turn them away.
+
+Leave the pages themselves uncached. After a release, a kept page would ask for
+files that no longer exist.
 
 Check: the second of two requests says `HIT`, and the last command prints 0.
 
@@ -237,6 +244,11 @@ picture="https://linkar.in$(curl -s https://linkar.in/ | grep -o '/_next/image?u
 curl -so /dev/null "$picture"; curl -sI "$picture" | grep -i cf-cache-status
 curl -s https://linkar.in/contact | grep -c email-protection
 ```
+
+`curl -s https://linkar.in/cdn-cgi/trace | grep colo` names the Cloudflare site
+that answered you. From India, `BOM`, `DEL`, `MAA`, `BLR`, `HYD` or `CCU` is near. If it
+is always a site abroad, ask Cloudflare: that depends on the plan and on your
+internet provider, and nothing in Linkar changes it.
 
 ## 9. Database limits
 
@@ -279,3 +291,34 @@ The server is in Germany and the database in Singapore. That distance is most of
 the waiting time, and only moving one of them removes it. The two ways, with
 their risk and downtime, are in the
 [performance runbook](performance-runbook.md#the-server-and-the-database-are-far-apart).
+
+## 13. See how many visitors reach the sign-up page
+
+Google Analytics → **Admin** → **Data display** → **Events** → **Create event**.
+Name it `signup_page_view`, turn on **Mark as key event**, choose **Create
+without code**, take the event `page_view`, enter the URL
+`https://app.linkar.in/signup`, then **Create**.
+
+Check: open the sign-up page in a private window and accept the cookies if you
+are asked. Within a few minutes the event is listed under **Reports** →
+**Realtime**.
+
+It counts visits, not accounts, and only visitors who allow analytics. The
+accounts themselves are in the admin console under **Users**, each with the day
+the person joined.
+
+## 14. Count sign-ins per visitor
+
+Optional. Supabase limits sign-ins by address, and the only address it sees is
+Linkar's server, so everybody shares one limit. With this it counts each visitor.
+
+1. Supabase → **Project Settings** → **API Keys** → **Secret keys** → create one
+   (**secret**, it starts with `sb_secret_`).
+2. Dokploy → Linkar Web → **Environment**: add
+   `SUPABASE_IP_FORWARDING_KEY=<the key>`, then **Deploy**.
+3. Supabase → **Authentication** → **Rate Limits** → turn on **Enable IP address
+   forwarding**. Steps 2 and 3 belong together: one alone changes nothing.
+
+Check: sign out and in again. Then add to Supabase's paragraph in
+`app/service-providers/page.tsx`: "It receives your IP address when you sign in
+or sign up."

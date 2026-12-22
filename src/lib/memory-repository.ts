@@ -68,6 +68,7 @@ import { isRetryComing, REPLY_KINDS, skipReason, type ReplyOutcome } from "./rep
 import { contactMatchesSearch, inboxSearchTerms } from "./repository";
 import { applyContactPatch, baseStillHolds } from "./contact-changes";
 import { answeredQuestion, answerShapes, rememberAnswer } from "./contact-answers";
+import { NO_MATCH_REASON } from "./automation/engine";
 import type { EmailCaptureField } from "./automation/types";
 import { MESSAGING_WINDOW_MS } from "./messaging-window";
 import { normalizeHelpQuery } from "./help-search";
@@ -219,6 +220,12 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
         && typeof event.payload.senderUsername === "string" && event.payload.senderUsername.trim())
       .sort((a, b) => b.receivedAt.localeCompare(a.receivedAt))[0];
     return latest ? { instagramUsername: latest.payload.senderUsername as string } : {};
+  }
+
+  /** Mirrors the AutomationContact_opt_out_on_create trigger. */
+  function rememberedOptOut(workspaceId: string, accountId: string, recipientId: string): Partial<AutomationContactRecord> {
+    const optOut = messagingOptOuts.get(`${workspaceId}:${accountId}:${recipientId}`);
+    return optOut ? { suppressedAt: optOut.optedOutAt, tags: ["opted_out"] } : {};
   }
 
   function rememberContactUsernames(workspaceId: string, entries: Array<{ instagramAccountId: string; igScopedUserId: string; username: string }>): void {
@@ -696,6 +703,13 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
           && Boolean(participant.pausedAt))
         .sort((a, b) => (b.pausedAt ?? "").localeCompare(a.pausedAt ?? "") || a.id.localeCompare(b.id));
       return newest ? copy(newest) : null;
+    },
+
+    async getPersonHolds(workspaceId, instagramAccountId, igScopedUserId) {
+      return {
+        paused: await this.hasPausedParticipant(workspaceId, instagramAccountId, igScopedUserId),
+        optedOut: messagingOptOuts.has(`${workspaceId}:${instagramAccountId}:${igScopedUserId}`),
+      };
     },
 
     async pauseContactAutomations(workspaceId, instagramAccountId, igScopedUserId, untilIso, reason, by) {
@@ -1208,6 +1222,15 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       if (entry) executions.delete(entry[0]);
     },
 
+    async deleteUnmatchedExecutions(beforeIso, limit) {
+      const old = [...executions.values()]
+        .filter((execution) => execution.status === "SKIPPED" && execution.reason === NO_MATCH_REASON && execution.createdAt < beforeIso)
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+        .slice(0, Math.max(0, limit));
+      for (const execution of old) executions.delete(execution.id);
+      return old.length;
+    },
+
     async releaseOwnedExecutionClaim(workspaceId, dedupeKey, dispatchOwner) {
       const entry = [...executions.entries()].find(([, record]) =>
         record.workspaceId === workspaceId
@@ -1700,6 +1723,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
         state: "NONE",
         attempts: 0,
         tags: [],
+        ...rememberedOptOut(workspaceId, instagramAccountId, igScopedUserId),
         score: 0,
         leadStatus: "NEW",
         inboxStatus: "OPEN",
@@ -1750,6 +1774,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
           state: "NONE",
           attempts: 0,
           tags: [],
+          ...rememberedOptOut(workspaceId, candidate.instagramAccountId, candidate.igScopedUserId),
           score: 0,
           leadStatus: "NEW",
           inboxStatus: "OPEN",
@@ -1907,6 +1932,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
     },
 
     async suppressContact(workspaceId, instagramAccountId, igScopedUserId, atIso) {
+      await this.recordMessagingOptOut({ workspaceId, instagramAccountId, igScopedUserId, source: "stop", optedOutAt: atIso });
       const id = contactIdsBySender.get(`${workspaceId}:${instagramAccountId}:${igScopedUserId}`);
       if (!id) throw new Error("Contact not found");
       const current = contacts.get(id)!;

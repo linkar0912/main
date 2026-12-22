@@ -1091,6 +1091,8 @@ export interface AutomationRepository extends WorkspaceMembershipStore, Broadcas
   hasPausedParticipant(workspaceId: string, instagramAccountId: string, igScopedUserId: string): Promise<boolean>;
   /** The newest handed-off participant of one sender: who paused it, when and why. */
   findPausedParticipant(workspaceId: string, instagramAccountId: string, igScopedUserId: string): Promise<AutomationParticipantRecord | null>;
+  /** The same check, together with whether they opted out: that holds also when their contact is gone. */
+  getPersonHolds(workspaceId: string, instagramAccountId: string, igScopedUserId: string): Promise<{ paused: boolean; optedOut: boolean }>;
   /**
    * Silences every automation for one person until `untilIso`. Never shortens
    * an existing pause. Returns false when there is no contact row to pause.
@@ -1217,6 +1219,8 @@ export interface AutomationRepository extends WorkspaceMembershipStore, Broadcas
   /** Fails one stale claim, only if it is still PROCESSING and still stale at `cutoffIso`. */
   failStaleExecutionClaim(id: string, cutoffIso: string, reason: string): Promise<boolean>;
   releaseExecutionClaim(workspaceId: string, dedupeKey: string): Promise<void>;
+  /** Removes up to `limit` rows from before `beforeIso` that say an event was not for an automation; they are no longer written. */
+  deleteUnmatchedExecutions(beforeIso: string, limit: number): Promise<number>;
   releaseOwnedExecutionClaim(workspaceId: string, dedupeKey: string, dispatchOwner: string): Promise<boolean>;
   hasExecution(workspaceId: string, dedupeKey: string): Promise<boolean>;
   /** Lists the most recent FAILED outbound deliveries (newest first) for the dashboard, without those left out on purpose. */

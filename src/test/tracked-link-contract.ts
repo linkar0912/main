@@ -3,8 +3,8 @@ import { expect, it } from "vitest";
 import type { AutomationRepository } from "@/src/lib/repository";
 
 /**
- * What both stores do when a short link is deleted. `newWorkspace` returns the
- * id of a fresh, active workspace.
+ * What both stores do with short links. `newWorkspace` returns the id of a
+ * fresh, active workspace.
  */
 export function describeDeletedLinks(store: { repository: () => AutomationRepository; newWorkspace: () => Promise<string> }) {
   it("keeps a deleted link's clicks and name, and never serves it", async () => {
@@ -31,6 +31,24 @@ export function describeDeletedLinks(store: { repository: () => AutomationReposi
     expect(again.deletedAt).toBeUndefined();
     expect((await repository.getTrackedLinkBySlugPublic(slug))?.destination).toBe("https://example.com/second");
     expect((await repository.getTrackedLinkStats(own, link.id))?.totalClicks).toBe(1);
+  });
+
+  it("counts every click, and every visitor once", async () => {
+    const repository = store.repository();
+    const own = await store.newWorkspace();
+    const [link, other] = await Promise.all(["bio", "story"].map((name) =>
+      repository.createTrackedLink(own, { slug: `${name}-${randomUUID().slice(0, 8)}`, destination: "https://example.com/" })));
+    expect(await repository.getTrackedLinkStats(own, link.id)).toMatchObject({ totalClicks: 0, uniqueClicks: 0, topCountries: [] });
+
+    for (const [ipHash, country] of [["asha", "IN"], ["asha", "IN"], ["ravi", "IN"], ["li", "SG"], ["zoya", undefined]] as const) {
+      await repository.recordTrackedLinkClick(link.id, { workspaceId: own, ipHash, country });
+    }
+    await repository.recordTrackedLinkClick(other.id, { workspaceId: own, ipHash: "meera" });
+
+    expect(await repository.getTrackedLinkStats(own, link.id)).toMatchObject({
+      totalClicks: 5, uniqueClicks: 4, lastClickedAt: expect.any(String), topCountries: [{ country: "IN", count: 3 }, { country: "SG", count: 1 }],
+    });
+    expect(await repository.getTrackedLinkStats(await store.newWorkspace(), link.id)).toBeNull();
   });
 
   it("does not bring back a link that was taken offline before it was deleted", async () => {

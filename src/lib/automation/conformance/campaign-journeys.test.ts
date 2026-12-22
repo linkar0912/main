@@ -745,6 +745,12 @@ describe("“Retry delivery”", () => {
     expect(await retry(automation, waiting.id)).toMatchObject({ outcome: "sent" });
   });
 
+  it("leaves somebody alone who said stop and whose contact was deleted since", async () => {
+    const { automation, from, id } = await refusedLink();
+    await repository.recordMessagingOptOut({ workspaceId: WORKSPACE_ID, instagramAccountId: IG_ACCOUNT, igScopedUserId: from, source: "contact_deleted", optedOutAt: new Date().toISOString() });
+    expect(await retry(automation, id)).toEqual({ outcome: "refused", message: "This person asked not to get automated messages." });
+  });
+
   it("leaves people alone who said stop, and campaigns that are off", async () => {
     const { automation, from, id } = await refusedLink();
     await repository.updateAutomation(WORKSPACE_ID, automation.id, { status: "PAUSED" });

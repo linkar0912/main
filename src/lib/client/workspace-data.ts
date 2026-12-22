@@ -1,15 +1,20 @@
 import type { ConnectionStatus, MemberRole } from "../repository";
 import type { BillingCatalogPlan } from "../billing/types";
 import type { EffectiveEntitlements } from "../entitlements/types";
+import type { WorkspaceLimits } from "../entitlements/refusal";
 import type { OnboardingSummary } from "../onboarding/status";
 import type { PlanIntent } from "../billing/plan-intent";
 import { DEFAULT_RANGE, parseRange, type AnalyticsRange } from "../analytics-range";
+import { forgetMedia } from "./media-pages";
+import { timeLimit } from "./time-limit";
 
 export type WorkspaceBootstrap = {
   email: string;
   role: MemberRole;
   plan: string;
   planName?: string;
+  /** What the plan allows, so a screen can say no before any work is done; absent from older payloads. */
+  limits?: WorkspaceLimits;
   igAvatarUrl?: string | null;
   platformOwner: boolean;
   /**
@@ -18,6 +23,8 @@ export type WorkspaceBootstrap = {
    * blocks every navigation on a fresh server round trip.
    */
   supportEmail?: string;
+  /** False while this server cannot send emails; absent from older payloads. */
+  emailReady?: boolean;
   /**
    * "demo" when the deployment has no database or Redis configured. Config-only
    * on the server, so reading it here costs nothing - unlike /api/health, which
@@ -194,7 +201,7 @@ function insightsOverviewCache(days: AnalyticsRange): ClientCache<InsightsOvervi
 }
 
 async function requestJson<T>(url: string, select: (payload: unknown) => T): Promise<T> {
-  const response = await fetch(url);
+  const response = await fetch(url, { signal: timeLimit() });
   if (!response.ok) {
     const error = new Error(`Could not load ${url}`) as Error & { status?: number };
     error.status = response.status;
@@ -471,6 +478,7 @@ export function notifyWorkspaceChanged(): void {
 export function clearWorkspaceDataCache(scope: "connections" | "all" = "all"): void {
   invalidateWorkspaceResource("instagram-connections");
   invalidateWorkspaceResource("facebook-pages");
+  forgetMedia();
   if (scope === "all") {
     invalidateWorkspaceResource("bootstrap");
     invalidateWorkspaceResource("account-profile");

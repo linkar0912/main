@@ -5,10 +5,11 @@ import Link from "next/link";
 import { Activity, ChevronDown, Copy, History, Pencil, Trash2, Workflow } from "lucide-react";
 import { FacebookGlyph } from "./facebook-glyph";
 import { InstagramGlyph } from "./instagram-glyph";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { CreateAutomationButton } from "./create-automation-button";
-import { AutomationOverflowMenu, type OverflowMenuItem } from "./automation-overflow-menu";
+import { AutomationOverflowMenu, deleteQuestion, type OverflowMenuItem } from "./automation-overflow-menu";
 import { AutomationVersionsModal } from "./automation-versions-modal";
+import { ErrorText } from "./error-text";
 import { AutomationListContentSkeleton } from "./skeleton";
 import { Collapse } from "./ui/collapse";
 import { RelativeTime } from "./ui/relative-time";
@@ -17,13 +18,14 @@ import type { AutomationRecord, AutomationStatus } from "@/src/lib/repository";
 import type { FacebookPageSummary, InstagramConnectionSummary } from "@/src/lib/client/workspace-data";
 import { isFacebookAutomation, type AutomationAttention } from "@/src/lib/automation-attention";
 import { groupAutomations, type AutomationGroupKey, type AutomationView } from "@/src/lib/automation-groups";
-import { toReadableApiError } from "@/src/lib/api-error-message";
+import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
+import { timeLimit } from "@/src/lib/client/time-limit";
 
 async function requestAutomations(signal?: AbortSignal): Promise<AutomationRecord[]> {
-  const response = await fetch("/api/automations", { signal });
+  const response = await fetch("/api/automations", { signal: timeLimit(signal) });
   const payload = (await response.json().catch(() => ({}))) as { data?: AutomationRecord[] };
-  if (!response.ok) throw new Error("Could not load automations");
-  return payload.data ?? [];
+  if (!response.ok || !payload.data) throw new Error("Could not load automations");
+  return payload.data;
 }
 
 // Module-level stale-while-revalidate cache, mirroring
@@ -70,6 +72,13 @@ export function removeAutomationFromCache(id: string): void {
   automationsCache.value = automationsCache.value.filter((item) => item.id !== id);
 }
 
+/**
+ * Rows from the server that were on screen before. Back opens a page with the
+ * rows it was first given, however long ago that was; the cache then knows
+ * better, because every change made since went through it.
+ */
+const shownBefore = new WeakSet<AutomationRecord[]>();
+
 export function useAutomations(initialData?: AutomationRecord[]) {
   // Server-provided rows win for the first render. The module cache lives for
   // the whole server process during SSR and is shared by every request, so it
@@ -78,13 +87,13 @@ export function useAutomations(initialData?: AutomationRecord[]) {
   // initialData.
   const [automations, setAutomations] = useState<AutomationRecord[]>(() => {
     const inBrowser = typeof window !== "undefined";
+    if (initialData && inBrowser && shownBefore.has(initialData)) return automationsCache.value ?? initialData;
     if (initialData) {
       if (inBrowser) seedAutomations(initialData);
       return initialData;
     }
     return inBrowser ? automationsCache.value ?? [] : [];
   });
-  const seededFromServer = useRef(initialData !== undefined);
   const [loading, setLoading] = useState(() =>
     initialData === undefined && (typeof window === "undefined" || readFreshAutomations() === undefined));
   const [error, setError] = useState("");
@@ -93,7 +102,9 @@ export function useAutomations(initialData?: AutomationRecord[]) {
     // A fresh cache (seeded by the server-rendered page or a recent visit)
     // needs no request at all; a stale one keeps its rows on screen while the
     // refresh happens in the background.
-    if (seededFromServer.current || readFreshAutomations() !== undefined) return;
+    const newFromServer = initialData !== undefined && !shownBefore.has(initialData);
+    if (newFromServer) shownBefore.add(initialData);
+    if (newFromServer || readFreshAutomations() !== undefined) return;
     // AbortController + signal both cancel the in-flight fetch and gate the
     // setters; the `mounted` flag covers the synchronous render path where
     // the fetch is still in flight.
@@ -109,7 +120,7 @@ export function useAutomations(initialData?: AutomationRecord[]) {
       })
       .catch((caught: unknown) => {
         if (controller.signal.aborted) return;
-        if (mounted) setError(caught instanceof Error ? caught.message : "Could not load automations");
+        if (mounted) setError(requestErrorMessage(caught, "Could not load automations"));
       })
       .finally(() => {
         if (mounted) setLoading(false);
@@ -118,7 +129,7 @@ export function useAutomations(initialData?: AutomationRecord[]) {
       mounted = false;
       controller.abort();
     };
-  }, []);
+  }, [initialData]);
 
   async function reload() {
     setLoading(true);
@@ -128,7 +139,7 @@ export function useAutomations(initialData?: AutomationRecord[]) {
       setAutomations(data);
       setError("");
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not load automations");
+      setError(requestErrorMessage(caught, "Could not load automations"));
     } finally {
       setLoading(false);
     }
@@ -150,7 +161,7 @@ export function useAutomations(initialData?: AutomationRecord[]) {
     });
     const payload = (await response.json().catch(() => ({}))) as { data?: AutomationRecord; error?: string };
     // A refused activation (409) explains what to fix - surface it as-is.
-    if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload.error, "Could not update automation"));
+    if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload, "Could not update automation"));
     setAutomations((current) => {
       const next = current.map((automation) => automation.id === id ? payload.data as AutomationRecord : automation);
       storeAutomations(next);
@@ -251,7 +262,7 @@ export function AutomationList({
     try {
       await action();
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : "That action failed.");
+      setActionError(requestErrorMessage(error, "That action failed."));
     } finally {
       setPendingId("");
     }
@@ -324,7 +335,7 @@ export function AutomationList({
           icon: <Trash2 size={16} aria-hidden />,
           danger: true,
           ariaLabel: `Delete ${name}`,
-          confirm: { label: "Confirm delete?", ariaLabel: `Confirm delete ${name}` },
+          confirm: deleteQuestion(name),
           onSelect: () => void runAction(automation.id, () => onDelete(automation.id)),
         }]
         : []),
@@ -405,7 +416,7 @@ export function AutomationList({
   const showHeads = groups.length > 1;
   return (
     <div className="auto-list">
-      {actionError && <p className="form-error auto-list-error" role="alert">{actionError}</p>}
+      {actionError && <p className="form-error auto-list-error" role="alert"><ErrorText>{actionError}</ErrorText></p>}
       {groups.map((group) => {
         const open = !collapsed.has(group.key);
         const bodyId = `${baseId}-group-${group.key}`;

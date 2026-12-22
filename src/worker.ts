@@ -19,6 +19,7 @@ import { startDueBroadcasts } from "./lib/automation/broadcast-start";
 import type { BroadcastSendJob, LeadDeliveryJob } from "./lib/queue";
 import { reconcileExpiredDeliveryClaims } from "./lib/automation/delivery-reconciliation";
 import { reconcileStaleExecutions } from "./lib/automation/execution-reconciliation";
+import { clearUnmatchedRuns } from "./lib/automation/run-history-cleanup";
 import { processLeadDelivery } from "./lib/automation/lead-delivery";
 import { processFlowFollowUp, type FlowFollowUpRunnerOptions } from "./lib/automation/followup-runner";
 import { processDataDeletionJob, sweepDataDeletions } from "./lib/meta/deletion-requests";
@@ -55,6 +56,7 @@ const BILLING_CHECK_INTERVAL_MS = 5 * 60 * 1_000;
 const INBOX_RECONCILE_INTERVAL_MS = 2 * 60 * 1_000;
 const INBOX_RECONCILE_WINDOW_MS = 10 * 60 * 1_000;
 const DATA_DELETION_SWEEP_INTERVAL_MS = 5 * 60 * 1_000;
+const RUN_HISTORY_CLEANUP_INTERVAL_MS = 15 * 60 * 1_000;
 const SEQUENCE_SWEEP_INTERVAL_MS = 60 * 1_000;
 const BROADCAST_START_INTERVAL_MS = 30 * 1_000;
 /** Caps one tick at 20 batches (500 steps) so a huge backlog can't pin the worker. */
@@ -393,6 +395,12 @@ if (!env.redisUrl) {
       logger.warn("Interrupted automation executions settled", result);
     }
   });
+
+  // Does nothing by day, and next to nothing once the old rows are gone.
+  background.every("Run history clean-up", RUN_HISTORY_CLEANUP_INTERVAL_MS, async () => {
+    const deleted = await clearUnmatchedRuns(getRepository(), () => shuttingDown);
+    if (deleted) logger.info("Run history clean-up", { deleted });
+  }, { firstRunDelayMs: SWEEP_FIRST_RUN_DELAY_MS });
 
   const systemMonitor = createSystemMonitor();
   background.every("Production system monitor", SYSTEM_MONITOR_INTERVAL_MS, async () => {

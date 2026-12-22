@@ -1,3 +1,4 @@
+import { cutText } from "./automation/cut-text";
 import { AUTOMATIC_CONTACT_TAGS, LEAD_STATUS_SCORE_DELTA, LEAD_STATUSES, type AutomationContactRecord, type LeadStatus } from "./repository";
 
 export const MAX_CONTACT_NOTES_LENGTH = 4_000;
@@ -32,7 +33,7 @@ export function manualTags(tags: readonly string[]): string[] {
 }
 
 export function trimmedNotes(notes: string | null | undefined): string | null {
-  return notes?.trim().slice(0, MAX_CONTACT_NOTES_LENGTH) || null;
+  return cutText((notes ?? "").trim(), MAX_CONTACT_NOTES_LENGTH) || null;
 }
 
 /** The labels a contact ends up with: its automatic ones, then the manual ones. */

@@ -111,7 +111,7 @@ describe("AutomationDetailFrame", () => {
     fireEvent.click(screen.getByRole("button", { name: "More actions for Price list" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Delete Price list" }));
     expect(fetchMock).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("menuitem", { name: "Confirm delete Price list" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete automation" }));
     await waitFor(() => expect(navigation.push).toHaveBeenCalledWith("/automations"));
     expect(fetchMock).toHaveBeenCalledWith("/api/automations/auto_1", { method: "DELETE" });
   });

@@ -306,6 +306,33 @@ describe("AutomationOverview", () => {
     expect(await screen.findByText("People reached")).toBeTruthy();
   });
 
+  it("never reads a request that failed as good news, and asks again", async () => {
+    stubApi({ failures: [{ kind: "CLASSIC_ACTION", state: "FAILED", attemptCount: 1, automationId: "auto_1", updatedAt: new Date().toISOString() }] });
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    let down = true;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (down && url.startsWith("/api/automations/deliveries")) return new Response(null, { status: 503 });
+      if (down && url.includes("/activity")) throw new TypeError("Failed to fetch");
+      return answer(input, init);
+    });
+    render(<AutomationOverview automation={campaign()} />);
+
+    const activity = await screen.findByRole("region", { name: "Recent activity" });
+    const issues = screen.getByRole("region", { name: "Delivery issues" });
+    expect((await within(activity).findByRole("alert")).textContent).toContain("The latest activity didn’t load.");
+    expect((await within(issues).findByRole("alert")).textContent).toContain("These didn’t load");
+    expect(screen.queryByText(/Nobody has triggered it yet/)).toBeNull();
+    expect(screen.queryByText(/No messages waiting on a retry/)).toBeNull();
+
+    down = false;
+    fireEvent.click(within(activity).getByRole("button", { name: "Try again" }));
+    fireEvent.click(within(issues).getByRole("button", { name: "Try again" }));
+    expect(await within(activity).findByText("@riya")).toBeTruthy();
+    expect(await within(issues).findByText("Not sent")).toBeTruthy();
+    expect(within(issues).queryByRole("alert")).toBeNull();
+  });
+
   it("offers a retry when the numbers fail to load", async () => {
     stubApi({ insightsStatus: 500 });
     render(<AutomationOverview automation={automation()} />);

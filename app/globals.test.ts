@@ -462,6 +462,31 @@ describe("selection style: ink, never a grey fill", () => {
   });
 });
 
+describe("layout between a phone and a wide screen", () => {
+  it("keeps an automation's name at the left and as tall as its text", () => {
+    // Page headers stack under 820px. This one is a row that wraps: stacked, its
+    // 360px of width became 360px of height, and the name sat in the middle.
+    expect(css).toMatch(/\.auto-detail-header \.page-header-row\s*{[^}]*flex-flow:\s*row wrap/);
+    // On a phone the "…" menu sits on the back link's line; both are 44px tall.
+    expect(css).toMatch(/\.auto-detail-actions > \.auto-menu\s*{\s*position:\s*absolute;\s*right:\s*-10px;\s*top:\s*0;/);
+  });
+
+  it("keeps all four sides of the console's open tab once the tabs are chips", () => {
+    const rules = [...css.matchAll(/\.admin-tabs\[style\*="--thumb-w"\] > \.is-active\s*{\s*border-bottom-color:\s*([^;}]+)/g)];
+    // Both rules weigh the same, so the last one wins, and that must be the phone's.
+    expect(rules.map((rule) => rule[1])).toEqual(["transparent", "var(--ink)"]);
+  });
+
+  it("keeps the three figures on Home and Insights on one line in a narrow card", () => {
+    expect(css).toMatch(/@media \(min-width: 721px\) {\s*\.perf-figures:not\(\.auto-figures\)\s*{[^}]*flex-wrap:\s*nowrap/);
+  });
+
+  it("leaves the calendar icon of a date field to the browser, which draws it light in dark mode", () => {
+    expect(css).toMatch(/\[data-theme="dark"\]\s*{\s*color-scheme:\s*dark/);
+    expect(css).not.toContain("calendar-picker-indicator");
+  });
+});
+
 describe("motion system", () => {
   // The motion block runs until the next area's block (later rounds append
   // their own blocks, with their own reduced-motion media queries).

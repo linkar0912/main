@@ -26,6 +26,7 @@ import {
   type PaletteKind,
   type PaletteSource,
 } from "./command-palette-items";
+import { mayOpen } from "./unsaved-changes";
 import { useFocusTrap } from "./use-focus-trap";
 import { presenceProps, usePresenceState } from "./ui/use-presence";
 
@@ -55,6 +56,8 @@ export type CommandPaletteProps = {
   sources: PaletteSource[];
   /** localStorage key for this palette's recent picks. */
   recentKey: string;
+  /** Email of the person they belong to; none are shown or kept without it. */
+  recentOwner: string;
   onAction?: (action: string) => void;
   onClose: () => void;
 };
@@ -65,7 +68,7 @@ export type CommandPaletteProps = {
  * opens, Escape closes; on phones it is a full-screen sheet. Render it inside
  * <Presence> so it fades out instead of vanishing.
  */
-export function CommandPalette({ label, placeholder, pages, actions, sources, recentKey, onAction, onClose }: CommandPaletteProps) {
+export function CommandPalette({ label, placeholder, pages, actions, sources, recentKey, recentOwner, onAction, onClose }: CommandPaletteProps) {
   const router = useRouter();
   const presence = usePresenceState();
   const baseId = useId();
@@ -74,7 +77,7 @@ export function CommandPalette({ label, placeholder, pages, actions, sources, re
   const listRef = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
-  const [recent] = useState(() => readRecent(recentKey));
+  const recent = useMemo(() => readRecent(recentKey, recentOwner), [recentKey, recentOwner]);
   const [remote, setRemote] = useState<Record<string, RemoteState>>({});
 
   // Released as soon as the exit starts, so focus is already back on the
@@ -147,8 +150,10 @@ export function CommandPalette({ label, placeholder, pages, actions, sources, re
   }, [activeIndex]);
 
   function choose(item: PaletteItem) {
-    rememberRecent(recentKey, item);
     onClose();
+    // Another host is a page load, which asks by itself.
+    if (item.href && !item.external && !mayOpen(item.href)) return;
+    rememberRecent(recentKey, recentOwner, item);
     if (item.action) {
       onAction?.(item.action);
     } else if (item.href && item.external) {

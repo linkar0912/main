@@ -3,6 +3,7 @@ import { ZodError } from "zod";
 
 import { appendAdminAuditEvent } from "./audit";
 import { recordAuditOutcome } from "./audit-outcome";
+import { assertKeyMayChange } from "./mcp/confirmation";
 import type { AdminWriteContext } from "./request-guard";
 
 export function adminJson(body: unknown, init: ResponseInit = {}): NextResponse {
@@ -22,7 +23,8 @@ export function adminRouteError(error: unknown, fallback = "admin_operation_fail
     const message = "publicMessage" in error && typeof error.publicMessage === "string" && error.publicMessage.trim()
       ? error.publicMessage.trim()
       : undefined;
-    return adminJson(message ? { error: error.code, message } : { error: error.code }, { status: error.status });
+    const repeat = "repeat" in error ? { repeat: error.repeat } : {};
+    return adminJson({ error: error.code, ...(message ? { message } : {}), ...repeat }, { status: error.status });
   }
   if (error instanceof SyntaxError || error instanceof ZodError) {
     return adminJson({ error: "invalid_request" }, { status: 422 });
@@ -74,6 +76,7 @@ export async function runAuditedAdminMutation<T>(
   else await appendAdminAuditEvent(auditInput(context, "ATTEMPT", { before: options.before }));
   let result: T;
   try {
+    await assertKeyMayChange(context);
     result = await operation();
   } catch (error) {
     await recordAuditOutcome(auditInput(context, "FAILURE", {

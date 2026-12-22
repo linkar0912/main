@@ -53,17 +53,22 @@ export async function GET(request: Request) {
         }
     }
 
+    const { planKey: plan, planName, ...limits } = entitlements;
     return NextResponse.json({
         data: {
             email: session.email,
             role: role ?? "MEMBER",
-            plan: entitlements.planKey,
-            planName: entitlements.planName,
+            plan,
+            planName,
+            // What the plan allows, so a screen can say no before any work is done.
+            limits,
             igAvatarUrl,
             platformOwner: env.platformOwnerUserIds.includes(session.userId.toLowerCase()),
             // Read at request time (never baked into the image build) so the
             // help centre can render statically and still show the deployment value.
             supportEmail: env.supportEmail,
+            // Without a mail key no email an automation promises can go out.
+            emailReady: Boolean(env.emailApiKey && env.emailFrom),
             // Config-only, no I/O. Home and Settings used to call /api/health
             // for this one field, paying a Redis connect plus a `SELECT 1` on
             // every mount and every window focus.

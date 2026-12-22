@@ -5,10 +5,14 @@ import { createPortal } from "react-dom";
 import { History, X } from "lucide-react";
 import { InlineConfirm } from "./inline-confirm";
 import { RelativeTime } from "./ui/relative-time";
+import { useHasUnsavedChanges } from "./unsaved-changes";
 import { useFocusTrap } from "./use-focus-trap";
 import { presenceProps, usePresenceState } from "./ui/use-presence";
 import { InlineContentSkeleton } from "./skeleton";
+import type { AutomationRecord } from "@/src/lib/repository";
 import type { FlowDefinition } from "@/src/lib/automation/types";
+import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
+import { timeLimit } from "@/src/lib/client/time-limit";
 
 type Version = {
   id: string;
@@ -40,7 +44,7 @@ function summarizeTrigger(definition: FlowDefinition): string {
 }
 
 /** Standalone panel for the automation history list. Reusable from the row or the editor. */
-export function AutomationVersionsPanel({ automationId, onRestored }: { automationId: string; onRestored?: () => void }) {
+export function AutomationVersionsPanel({ automationId, onRestored }: { automationId: string; onRestored?: (automation?: AutomationRecord) => void }) {
   const [versions, setVersions] = useState<Version[]>([]);
   const [hasMore, setHasMore] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -54,6 +58,7 @@ export function AutomationVersionsPanel({ automationId, onRestored }: { automati
   // Restoring replaces the live flow, so it asks first - in place, not in a
   // browser confirm box that looks like a different app.
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
+  const unsaved = useHasUnsavedChanges();
 
   useEffect(() => {
     let active = true;
@@ -61,15 +66,15 @@ export function AutomationVersionsPanel({ automationId, onRestored }: { automati
     void (async () => {
       if (!cancelled) setLoading(true);
       try {
-        const response = await fetch(`/api/automations/${automationId}/versions`);
+        const response = await fetch(`/api/automations/${automationId}/versions`, { signal: timeLimit() });
         const payload = (await response.json().catch(() => ({}))) as { data?: Version[]; hasMore?: boolean; error?: string };
         if (cancelled) return;
-        if (!response.ok || !payload.data) throw new Error(payload.error ?? "Could not load history");
+        if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload.error, "Could not load history"));
         if (!active) return;
         setVersions(payload.data);
         setHasMore(payload.hasMore === true);
       } catch (caught: unknown) {
-        if (!cancelled) setError(caught instanceof Error ? caught.message : "Could not load history");
+        if (!cancelled) setError(requestErrorMessage(caught, "Could not load history"));
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -102,10 +107,10 @@ export function AutomationVersionsPanel({ automationId, onRestored }: { automati
     setRestoreError("");
     try {
       const response = await fetch(`/api/automations/${automationId}/versions/${versionId}/restore`, { method: "POST" });
-      const payload = (await response.json().catch(() => ({}))) as { error?: string };
-      if (!response.ok) throw new Error(payload.error ?? "Could not restore this version");
+      const payload = (await response.json().catch(() => ({}))) as { data?: AutomationRecord; error?: string };
+      if (!response.ok) throw new Error(toReadableApiError(payload.error, "Could not restore this version"));
       setConfirmingId(null);
-      onRestored?.();
+      onRestored?.(payload.data);
       // Re-fetch the list so the new pre-restore snapshot is visible at the top.
       const refreshed = await fetch(`/api/automations/${automationId}/versions`);
       if (refreshed.ok) {
@@ -116,7 +121,7 @@ export function AutomationVersionsPanel({ automationId, onRestored }: { automati
         }
       }
     } catch (caught) {
-      setRestoreError(caught instanceof Error ? caught.message : "Could not restore this version");
+      setRestoreError(requestErrorMessage(caught, "Could not restore this version"));
     } finally {
       setRestoringId(null);
     }
@@ -155,7 +160,7 @@ export function AutomationVersionsPanel({ automationId, onRestored }: { automati
             {confirmingId === version.id ? (
               <InlineConfirm
                 label={`Restore v${version.version}`}
-                message={`This replaces the current flow, and the automation will be ${state}, as it was in v${version.version}.`}
+                message={`This replaces the current flow, and the automation will be ${state}, as it was in v${version.version}.${unsaved ? " Your unsaved changes will be lost." : ""}`}
                 confirmLabel="Restore"
                 busyLabel="Restoring…"
                 busy={restoringId === version.id}
@@ -187,7 +192,7 @@ export function AutomationVersionsPanel({ automationId, onRestored }: { automati
 }
 
 /** Modal wrapper for the history panel. */
-export function AutomationVersionsModal({ automationId, onClose, onRestored }: { automationId: string; onClose: () => void; onRestored?: () => void }) {
+export function AutomationVersionsModal({ automationId, onClose, onRestored }: { automationId: string; onClose: () => void; onRestored?: (automation?: AutomationRecord) => void }) {
   const panelRef = useRef<HTMLDivElement>(null);
   useFocusTrap(panelRef, { onEscape: onClose });
   const presence = usePresenceState();

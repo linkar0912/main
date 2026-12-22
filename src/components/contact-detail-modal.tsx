@@ -6,6 +6,7 @@ import { createPortal } from "react-dom";
 import { AlertCircle, X } from "lucide-react";
 import { InlineContentSkeleton } from "./skeleton";
 import { SocialAvatar } from "./social-avatar";
+import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
 import type { ContactPause } from "@/src/lib/automation/contact-pause";
 import { useBackToClose, useNarrowScreen } from "@/src/lib/client/back-to-close";
 import { contactEdits, parseTags, sameEntry, withEntry, type ContactField } from "@/src/lib/client/contact-edits";
@@ -216,7 +217,7 @@ function ContactDetailWindow({ contactId, initial, onClose, onUpdated }: Contact
           data?: { contact: ContactDetail; timeline: TimelineEntry[] };
           error?: string;
         };
-        if (!response.ok || !payload.data) throw new Error(payload.error ?? "Could not load this contact");
+        if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload.error, "Could not load this contact"));
         if (!active) return;
         showLoaded(payload.data.contact);
         setDetailLoaded(true);
@@ -224,7 +225,7 @@ function ContactDetailWindow({ contactId, initial, onClose, onUpdated }: Contact
         setLoadError("");
       })
       .catch((caught: unknown) => {
-        if (active) setLoadError(caught instanceof Error ? caught.message : "Could not load this contact");
+        if (active) setLoadError(requestErrorMessage(caught, "Could not load this contact"));
       });
     return () => {
       active = false;
@@ -282,7 +283,7 @@ function ContactDetailWindow({ contactId, initial, onClose, onUpdated }: Contact
         body: JSON.stringify({ tags: parseTags(mine.value), base: { tags: parseTags(mine.base) } }),
       });
       const payload = (await response.json().catch(() => ({}))) as { data?: ContactDetail; error?: string };
-      if (!response.ok || !payload.data) throw new Error(payload.error ?? "Could not save tags");
+      if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload.error, "Could not save tags"));
       const tags = payload.data.tags;
       setContact((current) => (current ? { ...current, tags } : current));
       contactEdits.change(contactId, (current) => withEntry(current, "tags", !current.tags || current.tags.value === mine.value
@@ -291,7 +292,7 @@ function ContactDetailWindow({ contactId, initial, onClose, onUpdated }: Contact
       onUpdated?.({ tags });
       setNotice("Tags saved");
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not save tags");
+      setError(requestErrorMessage(caught, "Could not save tags"));
     } finally {
       setSaving("");
     }
@@ -315,15 +316,15 @@ function ContactDetailWindow({ contactId, initial, onClose, onUpdated }: Contact
       // 409: a teammate changed the same field. Nothing was saved, and the
       // answer holds what the contact looks like now.
       const conflict = response.status === 409 && Boolean(payload.data);
-      if ((!response.ok && !conflict) || !payload.data) throw new Error(payload.error ?? "Could not save profile");
+      if ((!response.ok && !conflict) || !payload.data) throw new Error(toReadableApiError(payload.error, "Could not save profile"));
       const { leadStatus, assigneeUserId, notes, score } = payload.data;
       const next = { ...contact, leadStatus, assigneeUserId, notes, score };
       if (!conflict) changes.saved(next);
-      else if (!showRecord(next)) setError(payload.error ?? "Could not save profile");
+      else if (!showRecord(next)) setError(toReadableApiError(payload.error, "Could not save profile"));
       onUpdated?.({ leadStatus, assigneeUserId, score });
       if (!conflict) setNotice("Profile saved");
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not save profile");
+      setError(requestErrorMessage(caught, "Could not save profile"));
     } finally {
       setSaving("");
     }
@@ -349,7 +350,7 @@ function ContactDetailWindow({ contactId, initial, onClose, onUpdated }: Contact
         data?: { contact: ContactDetail; automationsPaused: boolean; pause?: ContactPause; noteAdded: boolean; told?: string; notSaved?: boolean };
         error?: string;
       };
-      if (!response.ok || !payload.data) throw new Error(payload.error ?? "Could not hand off this contact");
+      if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload.error, "Could not hand off this contact"));
       const { contact: record, automationsPaused, pause, noteAdded, told, notSaved } = payload.data;
       const next = { ...contact, assigneeUserId: record.assigneeUserId, notes: record.notes, automationsPaused, pause };
       if (notSaved) showRecord(next);
@@ -364,7 +365,7 @@ function ContactDetailWindow({ contactId, initial, onClose, onUpdated }: Contact
         noteAdded ? "" : "The notes are full, so your reason is not in them.",
       ].filter(Boolean).join(" "));
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not hand off this contact");
+      setError(requestErrorMessage(caught, "Could not hand off this contact"));
     } finally {
       setSaving("");
     }
@@ -377,12 +378,12 @@ function ContactDetailWindow({ contactId, initial, onClose, onUpdated }: Contact
     try {
       const response = await fetch(`/api/contacts/${contact.id}/handoff`, { method: "DELETE" });
       const payload = (await response.json().catch(() => ({}))) as { error?: string };
-      if (!response.ok) throw new Error(payload.error ?? "Could not resume automations");
+      if (!response.ok) throw new Error(toReadableApiError(payload.error, "Could not resume automations"));
       setContact((current) => (current ? { ...current, automationsPaused: false, pause: undefined } : current));
       onUpdated?.({ pause: undefined });
       setNotice("Automations resumed");
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not resume automations");
+      setError(requestErrorMessage(caught, "Could not resume automations"));
     } finally {
       setSaving("");
     }

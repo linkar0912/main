@@ -2,9 +2,14 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Megaphone } from "lucide-react";
+import { InlineConfirm } from "./inline-confirm";
+import { ErrorText } from "./error-text";
+import { PlanNotice, RoleNotice, useCanManage, usePlanRefusal } from "./plan-notice";
 import { InlineContentSkeleton } from "./skeleton";
+import { useHashSection } from "./use-hash-section";
 import { LocalStatusBadge, type StatusTone } from "./workspace-primitives";
-import { toReadableApiError } from "@/src/lib/api-error-message";
+import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
+import { timeLimit } from "@/src/lib/client/time-limit";
 import { BroadcastCheckText, broadcastBlocked, broadcastStartLabel, countPeople as people, type BroadcastCheck } from "./broadcast-check";
 
 type BroadcastRow = {
@@ -196,8 +201,11 @@ function newSendKey(): string {
 
 /** One-off DM blasts to a contact segment - its own tab, not a footnote on My Automations. */
 export function BroadcastsScreen() {
+  const canManage = useCanManage();
+  const refusal = usePlanRefusal("broadcasts");
   const [broadcasts, setBroadcasts] = useState<BroadcastRow[]>([]);
   const [loading, setLoading] = useState(true);
+  useHashSection(!loading);
   const [name, setName] = useState("");
   const [text, setText] = useState("");
   const [segment, setSegment] = useState<Segment>("captured_email");
@@ -279,13 +287,25 @@ export function BroadcastsScreen() {
     };
   }, []);
 
-  // Broadcasts go out ~1/second; poll while one is running so the sent/failed
-  // counts move instead of freezing until a reload.
+  // Poll while a broadcast is running so the sent/failed counts move instead
+  // of freezing until a reload. Not in a tab nobody looks at, which catches up
+  // when it is opened again, and one question at a time.
   const running = broadcasts.some((broadcast) => broadcast.status === "RUNNING" || broadcast.status === "PENDING");
   useEffect(() => {
     if (!running) return;
-    const timer = window.setInterval(() => void refresh(), 5000);
-    return () => window.clearInterval(timer);
+    let asking = false;
+    const ask = async () => {
+      if (asking || document.hidden) return;
+      asking = true;
+      await refresh();
+      asking = false;
+    };
+    const timer = window.setInterval(ask, 5000);
+    document.addEventListener("visibilitychange", ask);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", ask);
+    };
   }, [running]);
 
   useEffect(() => {
@@ -296,26 +316,22 @@ export function BroadcastsScreen() {
 
   async function refresh(signal?: AbortSignal) {
     try {
-      const response = await fetch("/api/broadcasts", { signal });
+      const response = await fetch("/api/broadcasts", { signal: timeLimit(signal) });
       const payload = (await response.json().catch(() => ({}))) as { data?: BroadcastRow[]; error?: string };
       if (signal?.aborted) return;
-      if (!response.ok) throw new Error(payload.error ?? "Could not load broadcasts.");
-      setBroadcasts(payload.data ?? []);
+      if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload.error, "Could not load broadcasts."));
+      setBroadcasts(payload.data);
       setLoadError("");
     } catch (caught) {
       if (signal?.aborted) return;
       // A rejected fetch (TypeError) carries the browser's own words, such as "Failed to fetch".
-      setLoadError(caught instanceof Error && !(caught instanceof TypeError) ? caught.message : "Could not load broadcasts.");
+      setLoadError(requestErrorMessage(caught, "Could not load broadcasts."));
     } finally {
       if (!signal?.aborted) setLoading(false);
     }
   }
 
   async function cancelBroadcast(id: string) {
-    if (confirmCancelId !== id) {
-      setConfirmCancelId(id);
-      return;
-    }
     setConfirmCancelId("");
     setCancellingId(id);
     setLoadError("");
@@ -332,7 +348,7 @@ export function BroadcastsScreen() {
         : "Broadcast cancelled. Messages already sent stay sent.");
       await refresh();
     } catch (caught) {
-      setLoadError(caught instanceof Error && !(caught instanceof TypeError) ? caught.message : "Could not cancel this broadcast.");
+      setLoadError(requestErrorMessage(caught, "Could not cancel this broadcast."));
     } finally {
       setCancellingId("");
     }
@@ -410,7 +426,7 @@ export function BroadcastsScreen() {
         } else if (payload.data || outcomeUnknownRef.current) {
           void refresh();
         }
-        throw new Error(readable ? toReadableApiError(payload.error, "Could not start this broadcast.") : UNCONFIRMED_SEND);
+        throw new Error(readable ? toReadableApiError(payload, "Could not start this broadcast.") : UNCONFIRMED_SEND);
       }
       const row = payload.data;
       if (!row) {
@@ -461,7 +477,7 @@ export function BroadcastsScreen() {
       setNotice(message);
       await refresh();
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not start this broadcast.");
+      setError(requestErrorMessage(caught, "Could not start this broadcast."));
     } finally {
       setSending(false);
     }
@@ -478,11 +494,11 @@ export function BroadcastsScreen() {
               </div>
               <div className="surface-body">
               {loadError ? <p className="form-error" role="alert">{loadError} <button className="text-link" type="button" onClick={() => void refresh()}>Try again</button></p> : null}
-              {loading && broadcasts.length === 0 ? <InlineContentSkeleton label="Loading broadcasts" rows={3} /> : !loading && broadcasts.length === 0 ? (
+              {loading && broadcasts.length === 0 ? <InlineContentSkeleton label="Loading broadcasts" rows={3} /> : !loading && broadcasts.length === 0 ? loadError ? null : (
                 <div className="empty-state is-inline">
                   <span className="empty-icon"><Megaphone size={20} /></span>
                   <h3>No broadcasts yet</h3>
-                  <p>Write one in the form. It shows up here with how many people got it.</p>
+                  <p>{canManage && !refusal ? "Write one in the form. It shows up here with how many people got it." : "Each one shows up here with how many people got it."}</p>
                 </div>
               ) : (
                 <div className="automation-list">
@@ -509,31 +525,43 @@ export function BroadcastsScreen() {
                           </span>
                         ) : null}
                       </div>
-                      {isCancellable(broadcast.status) && (
+                      {canManage && isCancellable(broadcast.status) && (
                         <div className="button-row">
-                          {confirmCancelId === broadcast.id && (
-                            <button className="button button-secondary button-small" type="button" onClick={() => setConfirmCancelId("")}>
-                              Keep sending
-                            </button>
-                          )}
                           <button
                             className="button button-secondary button-small"
                             type="button"
                             disabled={cancellingId === broadcast.id}
-                            aria-label={confirmCancelId === broadcast.id ? `Confirm cancelling ${broadcast.name}` : `Cancel ${broadcast.name}`}
-                            onClick={() => void cancelBroadcast(broadcast.id)}
+                            aria-label={`Cancel ${broadcast.name}`}
+                            aria-expanded={confirmCancelId === broadcast.id}
+                            onClick={() => setConfirmCancelId(broadcast.id)}
                           >
-                            {cancellingId === broadcast.id ? "Cancelling…" : confirmCancelId === broadcast.id ? "Confirm cancel" : "Cancel"}
+                            {cancellingId === broadcast.id ? "Cancelling…" : "Cancel"}
                           </button>
                         </div>
                       )}
+                      {isCancellable(broadcast.status) && confirmCancelId === broadcast.id ? (
+                        <InlineConfirm
+                          label={`Confirm cancelling ${broadcast.name}`}
+                          message={broadcast.status === "PENDING"
+                            ? <>Cancel <strong>{broadcast.name}</strong>? It hasn’t started, so nobody gets it.</>
+                            : <>Stop sending <strong>{broadcast.name}</strong>? Messages already sent stay sent.</>}
+                          confirmLabel="Cancel broadcast"
+                          cancelLabel="Keep it"
+                          onConfirm={() => void cancelBroadcast(broadcast.id)}
+                          onCancel={() => setConfirmCancelId("")}
+                        />
+                      ) : null}
                     </article>
                   ))}
                 </div>
               )}
               </div>
             </section>
-            <form className="surface composer-card" id="new-broadcast" onSubmit={send} aria-label="New broadcast">
+            {!canManage || refusal ? (
+              <section className="surface composer-card" id="new-broadcast" aria-label="New broadcast">
+                {!canManage ? <RoleNotice action="send broadcasts" /> : refusal ? <PlanNotice refusal={refusal} /> : null}
+              </section>
+            ) : <form className="surface composer-card" id="new-broadcast" onSubmit={send} aria-label="New broadcast">
               <div className="surface-head">
                 <div className="surface-head-copy"><h2>New broadcast</h2><p>Write one message and send it to a group of contacts.</p></div>
               </div>
@@ -575,7 +603,7 @@ export function BroadcastsScreen() {
               </label>
               <div className="composer-footer">
                 {/* Next to the button that raised it, so it can't be missed below the fold. */}
-                {error && <p className="form-error" role="alert">{error}</p>}
+                {error && <p className="form-error" role="alert"><ErrorText>{error}</ErrorText></p>}
                 {confirming ? (
                   <div className="broadcast-confirm" role="alert">
                     {repeatWarning ? <p>{repeatWarning}</p> : null}
@@ -601,7 +629,7 @@ export function BroadcastsScreen() {
                 )}
               </div>
               </div>
-            </form>
+            </form>}
         </div>
       </div>
     </>

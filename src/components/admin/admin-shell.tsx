@@ -261,6 +261,7 @@ export function AdminShell({
             actions={[]}
             sources={paletteSources}
             recentKey={ADMIN_RECENT_KEY}
+            recentOwner={owner.email}
             onClose={() => setPaletteOpen(false)}
           />
         ) : null}

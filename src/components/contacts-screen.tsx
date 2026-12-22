@@ -4,12 +4,14 @@ import { Presence } from "@/src/components/ui/use-presence";
 import { slidingThumbRef } from "@/src/components/ui/use-sliding-thumb";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
-import { AlertCircle, Download, Search, UsersRound } from "lucide-react";
+import { AlertCircle, Search, UsersRound } from "lucide-react";
 import { ContactDetailModal, type ContactUpdate } from "./contact-detail-modal";
+import { ExportCsvButton } from "./export-csv-button";
 import { ContextHelpLink } from "./context-help-link";
 import { ContactsContentSkeleton } from "./skeleton";
 import { SocialAvatar } from "./social-avatar";
 import { PageHeader } from "./page-header";
+import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
 import { replaceAddress } from "@/src/lib/client/back-to-close";
 import { onForget } from "@/src/lib/client/private-memory";
 import { useTeam } from "@/src/lib/client/team-members";
@@ -150,7 +152,7 @@ async function fetchContactsList(
   const response = await fetch(url, { signal });
   const payload = await response.json().catch(() => ({})) as { data?: ContactsListPayload; error?: string };
   if (!response.ok || !Array.isArray(payload.data?.contacts)) {
-    throw new Error(payload.error ?? "Could not load contacts");
+    throw new Error(toReadableApiError(payload.error, "Could not load contacts"));
   }
   return {
     contacts: payload.data.contacts,
@@ -279,7 +281,7 @@ export function ContactsScreen() {
       },
       (caught: unknown) => {
         if (controller.signal.aborted) return;
-        setSearch({ query: debouncedQuery, status, rows: [], counts: EMPTY_COUNTS, error: caught instanceof Error ? caught.message : "Could not search contacts" });
+        setSearch({ query: debouncedQuery, status, rows: [], counts: EMPTY_COUNTS, error: requestErrorMessage(caught, "Could not search contacts") });
       },
     );
     return () => controller.abort();
@@ -354,7 +356,7 @@ export function ContactsScreen() {
         if (!cancelled) {
           // Keep cached rows on screen if we have them; only surface the error
           // when there is nothing to show.
-          if (!cached) setError(caught instanceof Error ? caught.message : "Could not load contacts");
+          if (!cached) setError(requestErrorMessage(caught, "Could not load contacts"));
           setLoaded(true);
         }
         // The server is struggling; a backfill now would only add load.
@@ -427,7 +429,7 @@ export function ContactsScreen() {
         : latest);
       setError("");
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not load more contacts");
+      setError(requestErrorMessage(caught, "Could not load more contacts"));
     } finally {
       setSearchingMore(false);
     }
@@ -459,7 +461,7 @@ export function ContactsScreen() {
           .catch(() => undefined);
       }
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not load more contacts");
+      setError(requestErrorMessage(caught, "Could not load more contacts"));
     } finally {
       setLoadingMore(false);
     }
@@ -528,7 +530,7 @@ export function ContactsScreen() {
           title="Contacts"
           description="Everyone who has talked to your automations, with their stage, owner and notes."
           help={<ContextHelpLink topic="leads" />}
-          actions={<a className="button button-secondary" href="/api/contacts/export" download><Download size={16} aria-hidden /> Export CSV</a>}
+          actions={<ExportCsvButton href="/api/contacts/export" />}
         />
 
         {/* Stages are the page's views: underline tabs above the list. */}

@@ -13,6 +13,7 @@ import {
   type RefObject,
 } from "react";
 import { EXIT_MS, Presence, prefersReducedMotion, usePresence } from "@/src/components/ui/use-presence";
+import type { SaveChoices, SaveIntent } from "./saving";
 
 /**
  * Presentational pieces shared by both automation builders (classic and
@@ -156,13 +157,15 @@ export function Field({ label, hint, error, optional, className = "", children }
 }
 
 /** Optional extras folded away so the main question stays in front. Opens by
- * itself when it already holds a value, so nothing set is ever hidden. */
-export function Disclosure({ summary, initiallyOpen = false, children }: {
+ * itself when it already holds a value or a problem, so neither is ever hidden. */
+export function Disclosure({ summary, initiallyOpen = false, hasError = false, children }: {
   summary: string;
   initiallyOpen?: boolean;
+  hasError?: boolean;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(initiallyOpen);
+  if (hasError && !open) setOpen(true);
   return (
     <details className="builder-disclosure" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>{summary}</summary>
@@ -240,7 +243,9 @@ function dedupeKeywords(values: string[]): string[] {
 /**
  * Keyword chips over the same comma-separated value the builders always
  * stored: committed words render as removable chips and the word being typed
- * stays the last item, so a half-typed keyword still counts when saving.
+ * stays the last item, so a half-typed keyword still counts when saving. The
+ * two are kept apart here: "price" is a word of its own, and stays one while
+ * "price list" is being typed.
  */
 export function KeywordInput({ label, value, onChange, placeholder, hint, error, suggestions = [] }: {
   label: string;
@@ -252,15 +257,18 @@ export function KeywordInput({ label, value, onChange, placeholder, hint, error,
   suggestions?: string[];
 }) {
   const id = useId();
-  const [draft, setDraft] = useState("");
-  const all = splitKeywords(value);
+  const [typed, setTyped] = useState(() => ({ value, committed: splitKeywords(value), draft: "" }));
+  // Not the value given out last: it was changed from outside, so start from it.
+  if (typed.value !== value) setTyped({ value, committed: splitKeywords(value), draft: "" });
+  const { committed, draft } = typed;
   const draftKey = draft.trim();
-  const committed = draftKey && all[all.length - 1] === draftKey ? all.slice(0, -1) : all;
   const committedKeys = new Set(committed.map((keyword) => keyword.toLowerCase()));
 
   function emit(words: string[], nextDraft: string) {
-    setDraft(nextDraft);
-    onChange(dedupeKeywords([...words, ...(nextDraft.trim() ? [nextDraft.trim()] : [])]).join(", "));
+    const nextCommitted = dedupeKeywords(words);
+    const next = dedupeKeywords([...nextCommitted, ...(nextDraft.trim() ? [nextDraft.trim()] : [])]).join(", ");
+    setTyped({ value: next, committed: nextCommitted, draft: nextDraft });
+    onChange(next);
   }
 
   function handleInput(next: string) {
@@ -389,11 +397,11 @@ export function BuilderFooter({
   isFirst,
   isLast,
   pendingIntent,
-  activateType,
+  choices,
+  submitsForm = false,
   onBack,
   onNext,
-  onSaveDraft,
-  onActivate,
+  onSave,
   onPreview,
   previewOpen,
 }: {
@@ -401,16 +409,18 @@ export function BuilderFooter({
   status?: ReactNode;
   isFirst: boolean;
   isLast: boolean;
-  pendingIntent: "draft" | "activate" | null;
-  /** The classic builder is a <form> that activates on submit. */
-  activateType: "submit" | "button";
+  pendingIntent: SaveIntent | null;
+  /** The two save buttons, by what the automation is doing now. */
+  choices: SaveChoices;
+  /** The classic builder is a <form>: its main button submits it. */
+  submitsForm?: boolean;
   onBack: () => void;
   onNext: () => void;
-  onSaveDraft: () => void;
-  onActivate?: () => void;
+  onSave: (intent: SaveIntent) => void;
   onPreview: () => void;
   previewOpen: boolean;
 }) {
+  const { secondary, primary } = choices;
   return (
     <div className={`builder-footer${isLast ? " is-last" : ""}`}>
       <Presence>{notice ? <div className="builder-footer-notice">{notice}</div> : null}</Presence>
@@ -431,16 +441,16 @@ export function BuilderFooter({
             </button>
           ) : (
             <>
-              <button type="button" className="button button-secondary" disabled={pendingIntent !== null} onClick={onSaveDraft}>
-                {pendingIntent === "draft" ? "Saving…" : "Save draft"}
+              <button type="button" className="button button-secondary" disabled={pendingIntent !== null} onClick={() => onSave(secondary.intent)}>
+                {pendingIntent === secondary.intent ? secondary.busyLabel : secondary.label}
               </button>
               <button
-                type={activateType}
+                type={submitsForm ? "submit" : "button"}
                 className="button button-primary"
                 disabled={pendingIntent !== null}
-                onClick={activateType === "button" ? onActivate : undefined}
+                onClick={submitsForm ? undefined : () => onSave(primary.intent)}
               >
-                {pendingIntent === "activate" ? "Turning on…" : "Save and turn on"}
+                {pendingIntent === primary.intent ? primary.busyLabel : primary.label}
               </button>
             </>
           )}

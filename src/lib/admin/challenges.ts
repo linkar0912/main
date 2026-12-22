@@ -88,13 +88,21 @@ export type AdminChallengeErrorCode =
   | "challenge_mismatch"
   | "challenge_unavailable";
 
+const CHALLENGE_MESSAGES: Record<AdminChallengeErrorCode, string> = {
+  challenge_missing: "This confirmation was already used or has expired. Check whether the change was made before you start again.",
+  challenge_mismatch: "This confirmation belongs to another change. Nothing was done; start again.",
+  challenge_unavailable: "The confirmation could not be checked just now. Nothing was done; try again in a minute.",
+};
+
 export class AdminChallengeError extends Error {
+  readonly publicMessage: string;
   constructor(
     public readonly status: 403 | 409 | 503,
     public readonly code: AdminChallengeErrorCode,
   ) {
     super(code);
     this.name = "AdminChallengeError";
+    this.publicMessage = CHALLENGE_MESSAGES[code];
   }
 }
 

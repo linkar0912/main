@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { getDeletionJobByIdempotencyKey } from "@/src/lib/admin/deletion/repository";
 import {
   requestSyntheticAccountCleanup,
   SYNTHETIC_CLEANUP_TARGET,
@@ -21,6 +22,7 @@ export async function POST(request: Request) {
       targetType: SYNTHETIC_CLEANUP_TARGET.type,
       targetId: SYNTHETIC_CLEANUP_TARGET.id,
     });
+    const repeat = Boolean(await getDeletionJobByIdempotencyKey(context.idempotencyKey));
     const data = await runAuditedAdminMutation(
       context,
       () => requestSyntheticAccountCleanup({ ...input, context }),
@@ -30,7 +32,7 @@ export async function POST(request: Request) {
         summarize: (job) => ({ id: job.id, state: job.state, targetKind: job.targetKind }),
       },
     );
-    return adminJson({ data }, { status: 202 });
+    return adminJson({ data, ...(repeat ? { repeat } : {}) }, { status: 202 });
   } catch (error) {
     return adminRouteError(error, "synthetic_cleanup_request_failed");
   }

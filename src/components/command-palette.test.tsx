@@ -87,11 +87,11 @@ describe("CommandPalette live sections", () => {
     vi.unstubAllGlobals();
   });
 
-  function renderPalette() {
+  function renderPalette(recentOwner = "maya@acme.test") {
     const sources = workspaceSources().sources;
     const onClose = vi.fn();
     render(
-      <CommandPalette label="Search Linkar" placeholder="Search" pages={[]} actions={[]} sources={sources} recentKey="test.palette" onClose={onClose} />,
+      <CommandPalette label="Search Linkar" placeholder="Search" pages={[]} actions={[]} sources={sources} recentKey="test.palette" recentOwner={recentOwner} onClose={onClose} />,
     );
     return { input: screen.getByRole("combobox"), onClose };
   }
@@ -123,6 +123,27 @@ describe("CommandPalette live sections", () => {
     fireEvent.keyDown(input, { key: "Enter" });
     expect(onClose).toHaveBeenCalled();
     expect(navigation.push).toHaveBeenCalledWith("/contacts?contact=c_meera");
+  });
+
+  it("lists a found customer under Recent for the same person only", async () => {
+    const { fetchMock } = workspaceApi();
+    vi.stubGlobal("fetch", fetchMock);
+    const { input } = renderPalette();
+    fireEvent.change(input, { target: { value: "meera" } });
+    await flush();
+    await flush(0);
+    fireEvent.keyDown(input, { key: "Enter" });
+    cleanup();
+
+    renderPalette();
+    expect(screen.getByRole("option", { name: /@meera\.styles/ })).toBeTruthy();
+    cleanup();
+
+    // The next account on this computer.
+    renderPalette("ravi@else.test");
+    expect(screen.queryByText("Recent")).toBeNull();
+    expect(document.body.textContent).not.toContain("meera");
+    window.localStorage.clear();
   });
 
   it("finds an automation by one of its keywords", async () => {

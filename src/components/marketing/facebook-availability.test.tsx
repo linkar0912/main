@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, fireEvent, render, within } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("next/navigation", () => ({ usePathname: () => "/" }));
 
 const WAITING = "Facebook Pages are waiting for Meta’s approval, so a new Page cannot be connected yet.";
+
+/** These tests draw whole pages, which takes longer than the usual five seconds on a busy machine. */
+const WHOLE_PAGES_MS = 60_000;
 
 /** The public site built with the Facebook switch in one position. */
 async function site(open: boolean) {
@@ -43,7 +46,7 @@ describe("Facebook Pages on the public site", () => {
     open = await site(true);
     vi.doUnmock("@/src/lib/facebook/availability");
     vi.resetModules();
-  }, 60_000);
+  }, WHOLE_PAGES_MS);
 
   beforeEach(() => {
     vi.stubGlobal("matchMedia", vi.fn((query: string) => ({ matches: false, media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
@@ -56,8 +59,8 @@ describe("Facebook Pages on the public site", () => {
     vi.unstubAllGlobals();
   });
 
-  it("says on every page that offers them that Pages wait for Meta's approval", async () => {
-    const { seo, guide, marketing, pricing, footer, home, llms, structured } = closed;
+  it("says in every Facebook guide, before its button, that Pages wait for Meta's approval", () => {
+    const { seo, guide } = closed;
     const facebookGuides = seo.seoPages.filter((page) => page.topic === "facebook");
     expect(facebookGuides.length).toBeGreaterThan(0);
 
@@ -69,6 +72,10 @@ describe("Facebook Pages on the public site", () => {
       expect(hero.textContent!.indexOf(WAITING)).toBeLessThan(hero.textContent!.indexOf("Create your first reply"));
       unmount();
     }
+  }, WHOLE_PAGES_MS);
+
+  it("says so on every other page that offers them", () => {
+    const { guide, marketing, pricing, footer } = closed;
     for (const collection of ["features", "templates"] as const) {
       expect(mainText(<guide.SeoCollectionPage collection={collection} />), collection).toContain(WAITING);
     }
@@ -77,8 +84,11 @@ describe("Facebook Pages on the public site", () => {
     expect(homepage).toContain("Waiting for Meta’s approval");
     expect(homepage).toContain("Meta has not approved this yet, so a new Page cannot be connected.");
     expect(render(<footer.MarketingFooter />).container.textContent).toContain(WAITING);
+  }, WHOLE_PAGES_MS);
 
-    // What search engines and AI answers quote.
+  it("tells search engines and AI answers the same", async () => {
+    const { seo, home, llms, structured } = closed;
+    const facebookGuides = seo.seoPages.filter((page) => page.topic === "facebook");
     expect(String((await home.generateMetadata()).description)).not.toMatch(/facebook/i);
     const software = structured.homeStructuredData("Home", "Description").find((node) => node["@type"] === "SoftwareApplication") as { featureList: string[] };
     expect(software.featureList.join(" ")).not.toMatch(/facebook/i);
@@ -89,6 +99,38 @@ describe("Facebook Pages on the public site", () => {
       if (page.collection === "templates") expect(seo.seoRecipeMarkdown(page)).toContain(WAITING);
     }
   });
+
+  it("finds a plan for Instagram alone while Pages wait, and for both once the switch is on", () => {
+    const finderOf = ({ pricing }: Awaited<ReturnType<typeof site>>) =>
+      within(within(render(<pricing.PricingPage />).container).getByRole("region", { name: "Find your plan" }));
+
+    const waiting = finderOf(closed);
+    expect(waiting.queryByRole("button", { name: /Facebook/ })).toBeNull();
+    fireEvent.click(waiting.getByRole("button", { name: /Instagram comments/ }));
+    fireEvent.click(waiting.getByRole("button", { name: /Next step/ }));
+    expect(waiting.getByRole("heading", { name: "How many Instagram accounts do you run?" })).toBeTruthy();
+    for (const answer of [/^Two\b/, /Under 1,000/, /Just me/]) {
+      expect(waiting.queryByText(/Facebook/)).toBeNull();
+      fireEvent.click(waiting.getByRole("button", { name: answer }));
+      fireEvent.click(waiting.getByRole("button", { name: /Next step|See my plan/ }));
+    }
+    expect(waiting.getByText("20 automations across 2 Instagram accounts")).toBeTruthy();
+    cleanup();
+
+    const both = finderOf(open);
+    // Facebook support is public comment replies only: no Messenger, no inbox hand-off.
+    expect(both.queryByText(/Messenger/)).toBeNull();
+    fireEvent.click(both.getByRole("button", { name: /Facebook Page comments/ }));
+    expect(both.getByText("Commented on your Page post")).toBeTruthy();
+    expect(both.queryByText(/inbox/i)).toBeNull();
+    fireEvent.click(both.getByRole("button", { name: /Next step/ }));
+    expect(both.getByText(/as many Facebook Pages as Instagram accounts/)).toBeTruthy();
+    for (const answer of [/^Two\b/, /Under 1,000/, /Just me/]) {
+      fireEvent.click(both.getByRole("button", { name: answer }));
+      fireEvent.click(both.getByRole("button", { name: /Next step|See my plan/ }));
+    }
+    expect(both.getByText("20 automations across 2 Instagram accounts and 2 Facebook Pages")).toBeTruthy();
+  }, WHOLE_PAGES_MS);
 
   it("offers them again everywhere once the switch is on", async () => {
     const { seo, guide, marketing, pricing, footer, home, llms, structured } = open;
@@ -111,7 +153,7 @@ describe("Facebook Pages on the public site", () => {
     const software = structured.homeStructuredData("Home", "Description").find((node) => node["@type"] === "SoftwareApplication") as { featureList: string[] };
     expect(software.featureList.join(" ")).toMatch(/Facebook Page/);
     expect(await llms.GET().text()).not.toMatch(waiting);
-  });
+  }, WHOLE_PAGES_MS);
 
   it("keeps every guide at its address whichever way the switch points", () => {
     const addresses = closed.sitemap.default().map((entry) => entry.url);

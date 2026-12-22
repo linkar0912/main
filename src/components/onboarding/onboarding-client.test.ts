@@ -92,3 +92,25 @@ describe("onboarding client selectFacebookPage", () => {
     expect(technical.message).not.toMatch(/webhook|subscription/i);
   });
 });
+
+describe("onboarding client reads", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("give up on a connection that hangs", async () => {
+    answer(200, { data: [] });
+    const client = createOnboardingClient(vi.fn());
+    await client.listFacebookPages();
+    await client.loadPlan();
+    expect(vi.mocked(fetch).mock.calls.map(([url, init]) => [url, init?.signal instanceof AbortSignal])).toEqual([
+      ["/api/facebook/oauth/pages", true],
+      ["/api/onboarding/plan", true],
+    ]);
+  });
+
+  it("never pass a code on as the message", async () => {
+    answer(403, { error: "forbidden" });
+    await expect(createOnboardingClient(vi.fn()).listFacebookPages()).rejects.toThrow("Only workspace owners and admins can do this. Ask one of them to make the change.");
+    answer(401, { error: "Unauthorized" });
+    await expect(createOnboardingClient(vi.fn()).listFacebookPages()).rejects.toThrow("You’ve been signed out. Sign in again to carry on.");
+  });
+});

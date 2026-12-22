@@ -45,7 +45,7 @@ export function createMemoryAdminAccountsRepository(seed: Seed = {}, secret = DE
     },
     async listAdminUsers(query) {
       const search = query.search?.trim().toLowerCase();
-      const filtered = users.filter((item) => !search || item.email.toLowerCase().includes(search));
+      const filtered = users.filter((item) => !search || item.id === search || item.email.toLowerCase().includes(search));
       return page(afterCursor(filtered, query.cursor, secret), query.limit, secret);
     },
     async getAdminUser(id) {

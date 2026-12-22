@@ -1,7 +1,5 @@
 import "server-only";
 
-import type { User } from "@supabase/supabase-js";
-
 import { createSupabaseAdminClient } from "@/src/lib/supabase/admin";
 import { getServerEnv } from "@/src/lib/env";
 import { bestOfPlans, customRestrictions, parseCustomExtras } from "@/src/lib/entitlements/effective";
@@ -15,7 +13,9 @@ import {
   type AdminUserSummary,
   type AdminWorkspaceSummary,
 } from "./accounts-repository";
+import { searchStoredAccounts, type AuthAccount } from "./account-search";
 import { AdminCursorError, decodeAdminCursor, encodeAdminCursor } from "./cursor";
+import { isAdminUserId } from "./ids";
 
 const withPlans = { include: { plan: true, grantPlan: true } } as const;
 
@@ -62,12 +62,13 @@ function workspaceSummary(record: {
   };
 }
 
-function authCreatedAt(user: User): string {
+function authCreatedAt(user: AuthAccount): string {
   return new Date(user.created_at).toISOString();
 }
 
-// A search reads Auth one page at a time and stops after this many pages, so a
-// large identity table cannot turn one admin page view into a full scan.
+// Where the database cannot be searched (account-search.ts), a search reads Auth
+// one page at a time and stops after this many pages, so a large identity table
+// cannot turn one admin page view into a full scan.
 const SEARCH_PAGE_SIZE = 1_000;
 const MAX_SEARCH_PAGES = 5;
 const MEMBER_SEARCH_LIMIT = 50;
@@ -97,9 +98,17 @@ export function createPrismaAdminAccountsRepository(
     };
   }
 
+  async function authUserWithId(id: string) {
+    const result = await authAdmin.auth.admin.getUserById(id);
+    if (result.error && result.error.status !== 404) throw result.error;
+    return { users: result.data.user?.email ? [result.data.user] : [], nextCursor: null, searchLimited: false };
+  }
+
   async function searchAuthUsers(search: string, limit: number, cursorValue: string | null | undefined) {
     const cursor = cursorValue ? decodeAdminCursor(cursorValue, cursorSecret) : null;
-    const found = new Map<string, User>();
+    const stored = await searchStoredAccounts(client, { text: search, limit: limit + 1, after: cursor });
+    if (stored) return searchPage(stored, limit, false);
+    const found = new Map<string, AuthAccount>();
     let exhausted = false;
     for (let page = 1; page <= MAX_SEARCH_PAGES; page += 1) {
       const result = await authAdmin.auth.admin.listUsers({ page, perPage: SEARCH_PAGE_SIZE });
@@ -130,12 +139,16 @@ export function createPrismaAdminAccountsRepository(
     const filtered = [...found.values()]
       .filter((user) => !cursor || authCreatedAt(user) < cursor.createdAt || (authCreatedAt(user) === cursor.createdAt && user.id > cursor.id))
       .sort((a, b) => authCreatedAt(b).localeCompare(authCreatedAt(a)) || a.id.localeCompare(b.id));
-    const users = filtered.slice(0, limit);
+    return searchPage(filtered, limit, !exhausted);
+  }
+
+  function searchPage(found: AuthAccount[], limit: number, searchLimited: boolean) {
+    const users = found.slice(0, limit);
     const last = users.at(-1);
     return {
       users,
-      nextCursor: filtered.length > limit && last ? encodeAdminCursor({ id: last.id, createdAt: authCreatedAt(last) }, cursorSecret) : null,
-      searchLimited: !exhausted,
+      nextCursor: found.length > limit && last ? encodeAdminCursor({ id: last.id, createdAt: authCreatedAt(last) }, cursorSecret) : null,
+      searchLimited,
     };
   }
 
@@ -204,9 +217,9 @@ export function createPrismaAdminAccountsRepository(
     async listAdminUsers(query) {
       const limit = boundedAdminLimit(query.limit);
       const search = query.search?.trim().toLowerCase();
-      const { users: selected, nextCursor, searchLimited } = search
-        ? await searchAuthUsers(search, limit, query.cursor)
-        : await pageAuthUsers(limit, query.cursor);
+      const { users: selected, nextCursor, searchLimited } = !search
+        ? await pageAuthUsers(limit, query.cursor)
+        : isAdminUserId(search) ? await authUserWithId(search) : await searchAuthUsers(search, limit, query.cursor);
       const ids = selected.map((user) => user.id);
       const [controls, memberships] = await Promise.all([
         client.platformUserControl.findMany({ where: { userId: { in: ids } }, select: { userId: true, status: true } }),

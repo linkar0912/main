@@ -21,7 +21,7 @@ describe("InsightsPanel", () => {
     await screen.findByLabelText("Campaign export");
     expect(screen.getByText("3 of 100 messages used this month.")).toBeTruthy();
     expect(screen.getByRole("progressbar", { name: "Messages sent this month" }).getAttribute("aria-valuemax")).toBe("100");
-    expect(fetchMock).toHaveBeenCalledWith("/api/insights?automationId=automation_1&include=usage");
+    expect(fetchMock).toHaveBeenCalledWith("/api/insights?automationId=automation_1&include=usage", expect.anything());
     expect(screen.getByRole("link", { name: /export csv/i }).getAttribute("href"))
       .toBe("/api/insights/export?automationId=automation_1");
   });

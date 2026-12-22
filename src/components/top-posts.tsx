@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { LocalIdChip } from "./workspace-primitives";
+import { loadMedia } from "@/src/lib/client/media-pages";
 import type { AutomationRecord } from "@/src/lib/repository";
 import type { MediaPerformance } from "@/src/lib/automation-analytics";
 import { plural } from "@/src/lib/insights-summary";
@@ -30,18 +31,15 @@ export function usePostMedia(automations: readonly AutomationRecord[], enabled: 
   useEffect(() => {
     if (!enabled) return;
     let active = true;
-    fetch("/api/meta/media")
-      .then(async (response) => {
-        const payload = (await response.json().catch(() => ({}))) as { data?: Array<{ id: string; caption?: string; permalink?: string; thumbnailUrl?: string; mediaUrl?: string; mediaType?: string; mediaProductType?: string }> };
-        if (!active || !response.ok || !payload.data) return;
-        setMedia(new Map(payload.data.map((item) => [item.id, {
-          caption: item.caption,
-          permalink: item.permalink,
-          thumbnailUrl: item.thumbnailUrl ?? (item.mediaType === "IMAGE" ? item.mediaUrl : undefined),
-          productType: item.mediaProductType,
-        }])));
-      })
-      .catch(() => undefined);
+    loadMedia<{ data?: Array<{ id: string; caption?: string; permalink?: string; thumbnailUrl?: string; mediaUrl?: string; mediaType?: string; mediaProductType?: string }> }>("/api/meta/media", ({ ok, payload }) => {
+      if (!active || !ok || !payload.data) return;
+      setMedia(new Map(payload.data.map((item) => [item.id, {
+        caption: item.caption,
+        permalink: item.permalink,
+        thumbnailUrl: item.thumbnailUrl ?? (item.mediaType === "IMAGE" ? item.mediaUrl : undefined),
+        productType: item.mediaProductType,
+      }])));
+    }).catch(() => undefined);
     return () => { active = false; };
   }, [enabled]);
 

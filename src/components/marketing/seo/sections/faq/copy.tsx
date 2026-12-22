@@ -27,7 +27,7 @@ const facebookGuideIntro: Record<SeoCollection, string> = {
   templates: "This recipe uses",
 };
 
-/** The three questions any page can answer after its own. Answers and links are fixed copy. */
+/** The three questions any page can answer after its own ones. Answers and links are fixed copy. */
 export function genericQuestions(page: SeoPage): readonly FaqItem[] {
   const freeLimits = `${FREE_BILLING_PLAN.automationLimit} automations and ${FREE_BILLING_PLAN.monthlyDeliveryLimit.toLocaleString("en-IN")} messages per month`;
   return [
@@ -50,7 +50,7 @@ export function genericQuestion(page: SeoPage): FaqItem {
   return questions[Math.max(0, index) % questions.length];
 }
 
-/** The page's own question first, then one generic question. */
+/** The page's own questions first, then one generic question. */
 export function faqItems(page: SeoPage): readonly FaqItem[] {
-  return [page.faq, genericQuestion(page)];
+  return [page.faq, ...page.moreFaq, genericQuestion(page)];
 }

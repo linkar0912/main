@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { safariClick } from "@/src/test/safari-click";
 import { SequencesScreen } from "./sequences-screen";
 
 vi.mock("next/navigation", () => ({ usePathname: () => "/automations/sequences" }));
@@ -48,21 +49,33 @@ describe("SequencesScreen", () => {
     expect(fetchMock.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
   });
 
-  it("spells out the delete confirmation instead of re-arming the same icon", async () => {
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+  it("asks before deleting and deletes on one press, also in Safari where a pressed button takes no focus", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "DELETE" && String(input) === "/api/sequences/sequence_1") {
+        return new Response(JSON.stringify({ data: { deleted: true } }), { status: 200 });
+      }
       if (String(input) === "/api/sequences") {
         return new Response(JSON.stringify({ data: [{ id: "sequence_1", name: "Nurture", status: "ACTIVE", enrolledCount: 4, steps: [] }] }), { status: 200 });
       }
       if (String(input) === "/api/automations") return new Response(JSON.stringify({ data: [] }), { status: 200 });
       throw new Error(`Unhandled fetch: ${String(input)}`);
-    }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const deletes = () => fetchMock.mock.calls.filter(([, init]) => init?.method === "DELETE").length;
 
     render(<SequencesScreen />);
-    fireEvent.click(await screen.findByRole("button", { name: "Delete Nurture" }));
-    const confirm = screen.getByRole("button", { name: "Confirm delete Nurture" });
-    expect(confirm.textContent).toBe("Confirm delete?");
-    fireEvent.keyDown(confirm, { key: "Escape" });
-    expect(screen.queryByRole("button", { name: "Confirm delete Nurture" })).toBeNull();
+    safariClick(await screen.findByRole("button", { name: "Delete Nurture" }));
+    const question = screen.getByRole("group", { name: "Confirm deleting Nurture" });
+    expect(question.textContent).toContain("Anyone still in it stops getting its messages.");
+    fireEvent.keyDown(within(question).getByRole("button", { name: "Cancel" }), { key: "Escape" });
+    expect(screen.queryByRole("group", { name: "Confirm deleting Nurture" })).toBeNull();
+    expect(deletes()).toBe(0);
+
+    safariClick(screen.getByRole("button", { name: "Delete Nurture" }));
+    safariClick(screen.getByRole("button", { name: "Delete sequence" }));
+
+    await waitFor(() => expect(screen.queryByText("Nurture")).toBeNull());
+    expect(deletes()).toBe(1);
   });
 
   it("sends an explicit null when an existing source automation is cleared", async () => {

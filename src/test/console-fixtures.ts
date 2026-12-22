@@ -43,7 +43,9 @@ export async function callAsOwner(
     headers: { "content-type": "application/json", "x-admin-reason": "Test%20run", "idempotency-key": input.idempotencyKey ?? `test-${randomUUID()}` },
     ...(method === "GET" ? {} : { body: JSON.stringify(input.body ?? {}) }),
   });
-  const principal = { keyId: "test", label: "test", scope: "WRITE" as const, expiresAt: new Date(Date.now() + 60_000).toISOString(), owner: TEST_OWNER };
+  // The go-ahead some changes need of a key; those tests mock the challenge store.
+  const confirmation = { command: "test", phrase: "test", token: "test" };
+  const principal = { keyId: "test", label: "test", scope: "WRITE" as const, expiresAt: new Date(Date.now() + 60_000).toISOString(), owner: TEST_OWNER, confirmation };
   const response = await runWithAdminKeyPrincipal(principal, () => handler(request, { params: Promise.resolve(input.params ?? {}) as Promise<never> }));
   const text = await response.text();
   let body: { data?: unknown; error?: string; message?: string } = {};
