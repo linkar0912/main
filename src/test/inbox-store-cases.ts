@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { AutomationRunnerClient } from "@/src/lib/automation/runner";
 import type { AutomationRepository, InboxContactQuery } from "@/src/lib/repository";
+import { sealSecret } from "@/src/lib/security/secrets";
 
 /**
  * What both stores must do for the inbox. Run by inbox-store.test.ts on the
@@ -127,6 +129,29 @@ export function describeInboxStore(name: string, open: () => AutomationRepositor
       await repository.recordMessagingOptOut({ workspaceId, instagramAccountId: "ig_1", igScopedUserId: "gone", source: "contact_deleted", optedOutAt: stopped });
       expect(await repository.liftOptOut(workspaceId, "ig_1", "gone", "2026-12-22T10:00:01.000Z")).toBe(true);
       expect(await repository.findMessagingOptOut(workspaceId, "ig_1", "gone")).toBeNull();
+    });
+
+    it("answers a START, which lets the person back in and leaves nothing waiting for the team", async () => {
+      // Not at the top: it opens the database, whose address must be known first.
+      const { processNormalizedEvent } = await import("@/src/lib/automation/runner");
+      const account = `ig_${randomUUID()}`;
+      const tokenEncryptionKey = "a".repeat(64);
+      await repository.upsertConnection({ workspaceId, igUserId: account, username: "shop", accessTokenEncrypted: sealSecret("token", tokenEncryptionKey), status: "CONNECTED" });
+      const sendDirectMessage = vi.fn(async () => ({ recipient_id: "p1", message_id: randomUUID() }));
+      const says = (text: string, timestamp: number) => processNormalizedEvent(
+        { id: randomUUID(), accountId: account, type: "message.received", text, recipientId: "p1", timestamp },
+        repository,
+        { client: { sendDirectMessage } as unknown as AutomationRunnerClient, tokenEncryptionKey, receivedAt: timestamp },
+      );
+      const row = async () => (await repository.listInboxContacts(workspaceId, { limit: 1, sort: "newest", now: new Date().toISOString() })).rows[0];
+
+      await says("STOP", Date.now() - 5_000);
+      await vi.waitFor(async () => expect(await row()).toMatchObject({ preview: "STOP", record: { suppressedAt: expect.any(String) } }));
+      await says("START", Date.now() - 1_000);
+      await vi.waitFor(async () => expect((await row()).preview).toBe("START"));
+      expect(await row()).toMatchObject({ lastMessageDirection: "OUTBOUND" });
+      expect((await row()).record.suppressedAt).toBeUndefined();
+      expect(sendDirectMessage).toHaveBeenCalledTimes(2);
     });
   });
 }

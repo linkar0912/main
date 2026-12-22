@@ -438,6 +438,7 @@ function ContactDetailWindow({ contactId, initial, onClose, onUpdated }: Contact
                 <span className="tag-chip" key={tag}>{tag}</span>
               ))}
             </div>
+            {contact.suppressedAt ? <p className="muted">They opted out, so automations stay off. If they send START, automations answer them again.</p> : null}
 
             <section className="contact-detail-section" aria-labelledby="contact-profile-title">
               <h3 id="contact-profile-title">Profile</h3>

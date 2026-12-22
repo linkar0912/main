@@ -27,6 +27,7 @@ import {
   type SendLimitReservation,
 } from "./send-limits";
 import { checkSendRateLimit } from "./send-rate-limiter";
+import { processOptIn } from "./opt-in";
 import { findSendDeferral, SendDeferredError } from "./send-deferral";
 import {
   isForCampaign,
@@ -367,7 +368,7 @@ export function validateFieldAnswer(
  * Opt-out recognition. The WHOLE message must be an opt-out request: "Stop!",
  * " STOP. ", "please stop", "band karo" and "मैसेज मत भेजो" all count, while
  * "where is the bus stop" or "dukaan kab band hoti hai" stay normal messages.
- * Suppression is permanent (only an owner can lift it), so every phrase below
+ * Suppression lasts until the person writes START, so every phrase below
  * is a clear request to stop messaging; vague replies such as "no", "cancel",
  * "not interested" or "stop it" are deliberately left out.
  *
@@ -608,7 +609,7 @@ export function isOptOutCommand(text: string): boolean {
   );
 }
 
-const OPT_OUT_CONFIRMATION = "Got it - you won't receive any more automated messages from us. 🙏";
+const OPT_OUT_CONFIRMATION = "Got it - you won't receive any more automated messages from us. Reply START if you change your mind. 🙏";
 
 /**
  * Builds the fulfillment email for a freshly captured lead. The link (if any) is
@@ -1542,6 +1543,8 @@ async function processEvent(
   if (event.recipientId) {
     const optOut = await processOptOut(event, mapping, contact, repository, options);
     if (optOut) return optOut;
+    const optIn = await processOptIn(event, mapping, contact, repository, options);
+    if (optIn) return optIn;
   }
 
   // A contact's createdAt is the timestamp of the earliest event seen from them,

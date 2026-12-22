@@ -48,7 +48,7 @@ describe("HelpScreen search", () => {
     render(<HelpScreen supportEmail="support@example.com" />);
 
     fireEvent.change(screen.getByRole("searchbox", { name: "Search help articles" }), {
-      target: { value: "suppressed workspace-wide" },
+      target: { value: "no more automated messages" },
     });
 
     expect(screen.getByText("How does opting out work?")).toBeTruthy();

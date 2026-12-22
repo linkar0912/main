@@ -338,6 +338,13 @@ describe("ContactDetailModal when more than one thing happens at once", () => {
     expect(answers.getByText("+919876543210")).toBeTruthy();
   });
 
+  it("says how somebody who opted out can come back", async () => {
+    serve([person("contact_1", "maya", { suppressedAt: "2026-12-20T08:02:00.000Z" })]);
+    open();
+    await loaded();
+    expect(screen.getByText("They opted out, so automations stay off. If they send START, automations answer them again.")).toBeTruthy();
+  });
+
   it("hands over with the reason and the owner, says who is told, and shows who paused automations and why", async () => {
     const contact = person("contact_1", "maya", { notes: "VIP", suppressedAt: undefined });
     const pause = { kind: "handoff", since: new Date().toISOString(), byUserId: "user_priya", reason: "Asked for a refund" };
