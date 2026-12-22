@@ -57,7 +57,8 @@ import type { AutomationRecord, AutomationStatus } from "@/src/lib/repository";
 import { formatDateTime } from "@/src/lib/format-date";
 import { renderTemplate } from "@/src/lib/automation/send-limits";
 import { useFocusTrap } from "./use-focus-trap";
-import { useUnsavedChangesGuard } from "./automation-builder/unsaved-changes";
+import { adoptEditUrl, useStepHistory } from "./automation-builder/step-history";
+import { UNSAVED_AUTOMATION_MESSAGE, useUnsavedChangesGuard } from "./unsaved-changes";
 
 type AutomationBuilderProps = {
   automationId?: string;
@@ -143,18 +144,6 @@ function useFacebookPages(): { pages: FacebookPageSummary[]; loaded: boolean } {
     };
   }, []);
   return { pages, loaded };
-}
-
-/**
- * After the first save of a new automation, point the address bar at its edit
- * route so a reload (or Back/Forward) opens the saved automation instead of a
- * blank builder that would POST a duplicate. replaceState keeps the mounted
- * builder - and its success notice - in place; Next.js syncs its router to it.
- */
-function adoptEditUrl(id: string) {
-  if (typeof window === "undefined") return;
-  if (!window.location.pathname.startsWith("/automations/new")) return;
-  window.history.replaceState(window.history.state, "", `/automations/${encodeURIComponent(id)}/edit`);
 }
 
 function newCreateKey(): string {
@@ -981,7 +970,8 @@ function AutomationBuilderV1({
   }
   const [savedSnapshot, setSavedSnapshot] = useState(dirtySnapshot);
   const dirty = dirtySnapshot() !== savedSnapshot;
-  useUnsavedChangesGuard(dirty);
+  useUnsavedChangesGuard(dirty, UNSAVED_AUTOMATION_MESSAGE);
+  useStepHistory(clampedStep, goToStep, savedAutomationId);
 
   /** Switches a live automation off and leaves what is being edited alone. */
   async function turnOff() {
@@ -2075,7 +2065,8 @@ function AutomationBuilderV2({
   }
   const [savedSnapshot, setSavedSnapshot] = useState(dirtySnapshot);
   const dirty = dirtySnapshot() !== savedSnapshot;
-  useUnsavedChangesGuard(dirty);
+  useUnsavedChangesGuard(dirty, UNSAVED_AUTOMATION_MESSAGE);
+  useStepHistory(activeStep, goToStep, savedAutomationId);
 
   /** Switches a live automation off and leaves what is being edited alone. */
   async function turnOff() {

@@ -15,6 +15,7 @@ import { Presence } from "./ui/use-presence";
 import { RelativeTime } from "./ui/relative-time";
 import { StatusBadge, type StatusTone } from "./ui/status-badge";
 import { slidingThumbRef } from "./ui/use-sliding-thumb";
+import { mayLeave } from "./unsaved-changes";
 import type { AutomationRecord, AutomationStatus } from "@/src/lib/repository";
 import { isFacebookAutomation } from "@/src/lib/automation-attention";
 import { toReadableApiError } from "@/src/lib/api-error-message";
@@ -127,6 +128,8 @@ export function AutomationDetailFrame({ automationId, initialAutomation, basePat
   }
 
   async function duplicate() {
+    // The copy opens in the editor, in place of this one.
+    if (!mayLeave()) return;
     setActionError("");
     try {
       const response = await fetch(`/api/automations/${encodeURIComponent(automationId)}/duplicate`, { method: "POST" });

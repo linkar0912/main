@@ -9,6 +9,7 @@ import { SocialAvatar } from "./social-avatar";
 import { loadTeamMembers, type TeamMember } from "@/src/lib/client/team-members";
 import { RelativeTime } from "./ui/relative-time";
 import { presenceProps, usePresenceState } from "./ui/use-presence";
+import { mayLeave, useUnsavedChangesGuard } from "./unsaved-changes";
 
 type LeadStatus = "NEW" | "ENGAGED" | "QUALIFIED" | "CUSTOMER";
 
@@ -105,6 +106,10 @@ export function ContactDetailModal({ contactId, initial, onClose, onUpdated }: {
   const [showHandoffForm, setShowHandoffForm] = useState(false);
   const [handoffReason, setHandoffReason] = useState("");
   const [handoffPause, setHandoffPause] = useState(true);
+  const unsaved = profileDirty
+    || (contact !== null && tagDraft !== contact.tags.join(", "))
+    || (showHandoffForm && handoffReason.trim() !== "");
+  useUnsavedChangesGuard(unsaved && presence === "open", "Your changes to this contact aren’t saved. Discard them?");
   const contactLabel = contact?.instagramUsername
     ? `@${contact.instagramUsername.replace(/^@+/, "")}`
     : contact?.email ?? "Instagram contact";
@@ -175,7 +180,7 @@ export function ContactDetailModal({ contactId, initial, onClose, onUpdated }: {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape" && mayLeave()) onClose();
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
@@ -332,7 +337,7 @@ export function ContactDetailModal({ contactId, initial, onClose, onUpdated }: {
               </p>
             ) : null}
           </div>
-          <button ref={closeRef} className="icon-button" type="button" aria-label="Close contact details" onClick={onClose}><X size={18} /></button>
+          <button ref={closeRef} className="icon-button" type="button" aria-label="Close contact details" onClick={() => { if (mayLeave()) onClose(); }}><X size={18} /></button>
         </header>
         {loadError && (
           <div className="form-error contact-detail-load-error" role="alert">

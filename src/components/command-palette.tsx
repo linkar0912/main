@@ -26,6 +26,7 @@ import {
   type PaletteKind,
   type PaletteSource,
 } from "./command-palette-items";
+import { mayOpen } from "./unsaved-changes";
 import { useFocusTrap } from "./use-focus-trap";
 import { presenceProps, usePresenceState } from "./ui/use-presence";
 
@@ -147,8 +148,10 @@ export function CommandPalette({ label, placeholder, pages, actions, sources, re
   }, [activeIndex]);
 
   function choose(item: PaletteItem) {
-    rememberRecent(recentKey, item);
     onClose();
+    // Another host is a page load, which asks by itself.
+    if (item.href && !item.external && !mayOpen(item.href)) return;
+    rememberRecent(recentKey, item);
     if (item.action) {
       onAction?.(item.action);
     } else if (item.href && item.external) {

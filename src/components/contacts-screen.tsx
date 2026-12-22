@@ -10,6 +10,7 @@ import { ContextHelpLink } from "./context-help-link";
 import { ContactsContentSkeleton } from "./skeleton";
 import { SocialAvatar } from "./social-avatar";
 import { PageHeader } from "./page-header";
+import { mayLeave } from "./unsaved-changes";
 import { useTeamMembers } from "@/src/lib/client/team-members";
 import { LocalRelativeTime } from "./workspace-primitives";
 
@@ -503,7 +504,9 @@ export function ContactsScreen() {
     const rest = params.toString();
     router.replace(rest ? `${pathname}?${rest}` : pathname, { scroll: false });
   }
-  const toggleContact = (id: string) => setOpenContact(openContactId === id ? null : id);
+  const toggleContact = (id: string) => {
+    if (mayLeave()) setOpenContact(openContactId === id ? null : id);
+  };
 
   function applyContactUpdate(id: string, update: ContactUpdate) {
     setSearch((current) => current && { ...current, rows: current.rows.map((contact) => (contact.id === id ? { ...contact, ...update } : contact)) });

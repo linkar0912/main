@@ -7,6 +7,7 @@ import Link from "next/link";
 import { ContactDetailModal, type ContactUpdate } from "../contact-detail-modal";
 import { formatDateParts, formatDateTime, formatShortDate, formatTime } from "@/src/lib/format-date";
 import { RelativeTime } from "../ui/relative-time";
+import { mayLeave } from "../unsaved-changes";
 import { ActivityContentSkeleton } from "../skeleton";
 import { Collapse } from "../ui/collapse";
 import { SocialAvatar } from "../social-avatar";
@@ -862,7 +863,7 @@ export function InstagramInbox() {
       </div> : <>
         <header className={`ibx-thread-head ${optionsOpen ? "is-options-open" : ""}`}>
           <button className="ibx-back" type="button" aria-label="Back to contacts" onClick={closeConversation}><ArrowLeft size={19} /></button>
-          <button className="ibx-who" type="button" aria-label={`View details for ${displayName(selected)}`} onClick={() => setOpenContactId(selected.id)}>
+          <button className="ibx-who" type="button" aria-label={`View details for ${displayName(selected)}`} onClick={() => { if (openContactId === selected.id || mayLeave()) setOpenContactId(selected.id); }}>
             <SocialAvatar channel="instagram" name={displayName(selected)} src={selected.avatarUrl} />
             <span className="ibx-who-copy">
               <strong className="ibx-who-name">{displayName(selected)}</strong>

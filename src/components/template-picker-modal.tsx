@@ -23,6 +23,7 @@ import {
 import { FacebookGlyph } from "./facebook-glyph";
 import { useFocusTrap } from "./use-focus-trap";
 import { InstagramGlyph } from "./instagram-glyph";
+import { mayOpen } from "./unsaved-changes";
 import { basicAutomationTemplates, getCompatibleTemplates, triggerLabel, type PremadeTemplate, type TemplateTriggerType } from "@/src/lib/automation/templates";
 import type { Goal } from "@/src/lib/onboarding/answers";
 import { rankTemplates } from "@/src/lib/onboarding/recommendations";
@@ -177,7 +178,7 @@ export function TemplatePickerModal({ onClose, goals = [] }: {
 
   function go(href: string) {
     onClose();
-    router.push(href);
+    if (mayOpen(href)) router.push(href);
   }
 
   function chooseProvider(next: Provider) {

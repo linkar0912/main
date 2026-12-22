@@ -34,6 +34,8 @@ export default async function NewAutomationPage({ searchParams }: NewAutomationP
           <ArrowLeft size={16} /> Back to automations
         </Link>
         <NewAutomationBuilder
+          // Picking another template from here starts that one, not the open form.
+          key={JSON.stringify(params)}
           variant={classic ? "classic" : "campaign"}
           templateTitle={setup ? template?.title : undefined}
           initialName={setup?.name}

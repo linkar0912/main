@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { answerConfirm } from "@/src/test/answer-confirm";
 import { AutomationBuilder } from "./automation-builder";
 import { getTemplateById } from "@/src/lib/automation/templates";
 import type { FlowDefinitionV1, FlowDefinitionV2 } from "@/src/lib/automation/types";
@@ -1716,7 +1717,7 @@ describe("AutomationBuilder", () => {
 
     it("confirms before an in-app link discards edits and blocks the navigation when declined", () => {
       stubFetch();
-      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      const confirm = answerConfirm(false);
       render(<AutomationBuilder variant="classic" />);
       fireEvent.change(screen.getByLabelText(/automation name/i), { target: { value: "Edited" } });
       const link = addLink("/automations");
@@ -1732,7 +1733,7 @@ describe("AutomationBuilder", () => {
 
     it("stops guarding once the edits are saved", async () => {
       stubFetch();
-      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      const confirm = answerConfirm(false);
       render(<AutomationBuilder initialDefinition={{
         version: 1,
         trigger: { type: "message", match: "keyword", keywords: ["menu"] },

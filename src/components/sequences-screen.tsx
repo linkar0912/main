@@ -5,6 +5,7 @@ import { ArrowDown, ArrowUp, Check, ListOrdered, Pause, Pencil, Play, Plus, Rota
 import { InlineConfirm } from "./inline-confirm";
 import { InlineContentSkeleton } from "./skeleton";
 import { prefersReducedMotion } from "./ui/use-presence";
+import { mayLeave, useUnsavedChangesGuard } from "./unsaved-changes";
 import { LocalStatusBadge, lifecycleStatus } from "./workspace-primitives";
 
 type SequenceStepView = { id: string; delayHours: number | string; text: string };
@@ -37,6 +38,11 @@ let stepCounter = 0;
 function nextStepId(): string {
   stepCounter += 1;
   return `step-${Date.now()}-${stepCounter}`;
+}
+
+/** What the form holds, to tell whether anything was changed. */
+function formContent(name: string, sourceAutomationId: string, steps: SequenceStepView[]): string {
+  return JSON.stringify([name, sourceAutomationId, steps.map((step) => [String(step.delayHours), step.text])]);
 }
 
 /** Timed drip campaigns: ordered DM steps sent to enrolled email leads. */
@@ -103,6 +109,11 @@ export function SequencesScreen() {
     }
   }
 
+  const saved = sequences.find((row) => row.id === editingId);
+  const dirty = formContent(name, sourceAutomationId, steps)
+    !== formContent(saved?.name ?? "", saved?.sourceAutomationId ?? "", saved?.steps ?? EMPTY_STEPS);
+  useUnsavedChangesGuard(dirty, "You have unsaved changes to this sequence. Discard them?");
+
   function resetForm() {
     setEditingId("");
     setName("");
@@ -114,13 +125,16 @@ export function SequencesScreen() {
   }
 
   function loadForEdit(row: SequenceRow) {
-    setEditingId(row.id);
-    setName(row.name);
-    setSourceAutomationId(row.sourceAutomationId ?? "");
-    setSteps(row.steps.map((step) => ({ ...step })));
-    setFormError("");
-    setNameError("");
-    setStepErrors({});
+    if (row.id !== editingId) {
+      if (!mayLeave()) return;
+      setEditingId(row.id);
+      setName(row.name);
+      setSourceAutomationId(row.sourceAutomationId ?? "");
+      setSteps(row.steps.map((step) => ({ ...step })));
+      setFormError("");
+      setNameError("");
+      setStepErrors({});
+    }
     // The form sits beside the list on desktop but below it on phones, so
     // bring the form itself into view rather than the top of the page.
     formRef.current?.scrollIntoView?.({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
@@ -391,7 +405,7 @@ export function SequencesScreen() {
                   <Plus size={15} /> Add step
                 </button>
                 <div className="sequence-submit-actions">
-                  {editingId && <button type="button" className="text-link" onClick={resetForm}>Cancel editing</button>}
+                  {editingId && <button type="button" className="text-link" onClick={() => { if (mayLeave()) resetForm(); }}>Cancel editing</button>}
                   <button className="button button-primary" type="submit" disabled={saving}>
                     {saving ? "Saving…" : editingId ? "Save changes" : "Create sequence"}
                   </button>

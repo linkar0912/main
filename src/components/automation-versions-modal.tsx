@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { History, X } from "lucide-react";
 import { InlineConfirm } from "./inline-confirm";
 import { RelativeTime } from "./ui/relative-time";
+import { hasUnsavedChanges } from "./unsaved-changes";
 import { useFocusTrap } from "./use-focus-trap";
 import { presenceProps, usePresenceState } from "./ui/use-presence";
 import { InlineContentSkeleton } from "./skeleton";
@@ -130,7 +131,7 @@ export function AutomationVersionsPanel({ automationId, onRestored }: { automati
             {confirmingId === version.id ? (
               <InlineConfirm
                 label={`Restore v${version.version}`}
-                message={`This replaces the current flow, and the automation will be ${state}, as it was in v${version.version}.`}
+                message={`This replaces the current flow, and the automation will be ${state}, as it was in v${version.version}.${hasUnsavedChanges() ? " Your unsaved changes will be lost." : ""}`}
                 confirmLabel="Restore"
                 busyLabel="Restoring…"
                 busy={restoringId === version.id}
