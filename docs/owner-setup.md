@@ -306,3 +306,19 @@ are asked. Within a few minutes the event is listed under **Reports** →
 It counts visits, not accounts, and only visitors who allow analytics. The
 accounts themselves are in the admin console under **Users**, each with the day
 the person joined.
+
+## 14. Count sign-ins per visitor
+
+Optional. Supabase limits sign-ins by address, and the only address it sees is
+Linkar's server, so everybody shares one limit. With this it counts each visitor.
+
+1. Supabase → **Project Settings** → **API Keys** → **Secret keys** → create one
+   (**secret**, it starts with `sb_secret_`).
+2. Dokploy → Linkar Web → **Environment**: add
+   `SUPABASE_IP_FORWARDING_KEY=<the key>`, then **Deploy**.
+3. Supabase → **Authentication** → **Rate Limits** → turn on **Enable IP address
+   forwarding**. Steps 2 and 3 belong together: one alone changes nothing.
+
+Check: sign out and in again. Then add to Supabase's paragraph in
+`app/service-providers/page.tsx`: "It receives your IP address when you sign in
+or sign up."
