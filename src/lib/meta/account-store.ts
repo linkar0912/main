@@ -2,9 +2,9 @@ import { Prisma, type PrismaClient } from "@prisma/client";
 import { createId } from "../id";
 import type { AutomationRepository, DataDeletionRequestRecord } from "../repository";
 import { deleteFacebookPageData, deleteInstagramAccountData, findMetaAccounts } from "./account-data";
-import { applyChannelDisconnect, facebookChannel, instagramChannel, resumeChannelAutomations } from "./channel-link";
+import { applyChannelDisconnect, facebookChannel, instagramChannel } from "./channel-link";
 
-/** Disconnecting, reconnecting and deleting Instagram accounts and Facebook Pages, part of the repository. */
+/** Disconnecting and deleting Instagram accounts and Facebook Pages, part of the repository. */
 export type MetaAccountStore = Pick<
   AutomationRepository,
   | "deleteConnection"
@@ -12,7 +12,6 @@ export type MetaAccountStore = Pick<
   | "deleteFacebookPage"
   | "deleteFacebookPageByPageId"
   | "deleteFacebookPagesByUserId"
-  | "resumeChannelAutomations"
   | "findMetaAccounts"
   | "deleteMetaAccountData"
   | "openDataDeletion"
@@ -97,17 +96,13 @@ export function createMetaAccountStore(client: PrismaClient): MetaAccountStore {
       await disconnectFacebook({ facebookUserId });
     },
 
-    async resumeChannelAutomations(workspaceId, provider, accountId, automationLimit) {
-      return client.$transaction((transaction) =>
-        resumeChannelAutomations(transaction, { workspaceId, provider, accountId }, automationLimit));
-    },
-
     async findMetaAccounts(provider, metaId) {
       return findMetaAccounts(client, provider, metaId);
     },
 
-    async deleteMetaAccountData(provider, accountId) {
-      await (provider === "FACEBOOK" ? deleteFacebookPageData : deleteInstagramAccountData)(client, accountId);
+    async deleteMetaAccountData(provider, accountId, metaUserId) {
+      if (provider === "FACEBOOK") await deleteFacebookPageData(client, accountId, metaUserId);
+      else await deleteInstagramAccountData(client, accountId);
     },
 
     async openDataDeletion({ provider, metaUserId, confirmationCode, signedRequestHash }) {

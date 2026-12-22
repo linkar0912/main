@@ -63,7 +63,8 @@ import type { EmailCaptureField } from "./automation/types";
 import { MESSAGING_WINDOW_MS } from "./messaging-window";
 import { normalizeHelpQuery } from "./help-search";
 import { decodeInboxCursor, encodeInboxCursor } from "./inbox-cursor";
-import { createMemoryMetaAccountStore } from "./meta/account-store-memory";
+import { createMemoryMetaAccountStore, metaAccountKey } from "./meta/account-store-memory";
+import type { MetaChannel } from "./meta/channel-link";
 
 function now(): string {
   return new Date().toISOString();
@@ -149,6 +150,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
   const participantIdsBySource = new Map<string, string>();
   const contacts = new Map<string, AutomationContactRecord>();
   const messagingOptOuts = new Map<string, MessagingOptOutRecord>();
+  const disconnectedMetaAccounts = new Map<string, MetaChannel>();
   const contactIdsBySender = new Map<string, string>();
   const sequences = new Map<string, AutomationSequenceRecord>();
   const enrollments = new Map<string, SequenceEnrollmentRecord>();
@@ -797,6 +799,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       automations, automationVersions, connections, facebookPages, executions, outboundDeliveries,
       outboundUsageReservations, participants, participantIdsBySource, contacts, contactIdsBySender,
       messagingOptOuts, sequences, enrollments, enrollmentIdsByPair, broadcasts, webhookEvents,
+      disconnectedMetaAccounts,
     }),
 
     // Facebook Page support (parallel to the IG block above). Only a tiny
@@ -824,6 +827,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
         connectedAt: existing?.connectedAt ?? now(),
       };
       facebookPages.set(record.id, record);
+      disconnectedMetaAccounts.delete(metaAccountKey({ workspaceId: record.workspaceId, provider: "FACEBOOK", accountId: record.pageId }));
       return copy(record);
     },
     async updateFacebookPageToken(id, accessTokenEncrypted, tokenExpiresAt) {
@@ -880,6 +884,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
         connectedAt: existing?.connectedAt ?? now(),
       };
       connections.set(connection.id, connection);
+      disconnectedMetaAccounts.delete(metaAccountKey({ workspaceId: connection.workspaceId, provider: "INSTAGRAM", accountId: connection.igUserId }));
       return copy(connection);
     },
 

@@ -222,18 +222,19 @@ async function deleteSharedInstagramData(client: PrismaClient, workspaceId: stri
   await client.broadcast.deleteMany({ where: { workspaceId } });
 }
 
-export async function deleteFacebookPageData(client: PrismaClient, pageId: string): Promise<void> {
-  const [pages, remembered, automations] = await Promise.all([
-    client.facebookPageConnection.findMany({ where: { pageId }, select: { workspaceId: true } }),
-    client.disconnectedMetaAccount.findMany({ where: { provider: "FACEBOOK", accountId: pageId }, select: { workspaceId: true } }),
-    client.automation.findMany({ where: { facebookPageId: pageId }, select: { workspaceId: true } }),
+/**
+ * What came from the time this person had the Page connected; their connection
+ * itself is off by now, which left its record behind. Somebody else may have
+ * connected the same Page since: that connection and its workspace stay as
+ * they are.
+ */
+export async function deleteFacebookPageData(client: PrismaClient, pageId: string, facebookUserId: string): Promise<void> {
+  const theirs = { provider: "FACEBOOK", accountId: pageId, metaUserId: facebookUserId } as const;
+  const [remembered, connectedNow] = await Promise.all([
+    client.disconnectedMetaAccount.findMany({ where: theirs, select: { workspaceId: true } }),
+    client.facebookPageConnection.findUnique({ where: { pageId }, select: { workspaceId: true } }),
   ]);
-  const workspaceIds = [...new Set([...pages, ...remembered, ...automations].map((row) => row.workspaceId))];
-  if (workspaceIds.length === 0) return;
-  for (const workspaceId of workspaceIds) {
-    await rememberChannel(client, { workspaceId, provider: "FACEBOOK", accountId: pageId });
-  }
-  await client.facebookPageConnection.deleteMany({ where: { pageId } });
+  const workspaceIds = remembered.map((row) => row.workspaceId).filter((id) => id !== connectedNow?.workspaceId);
 
   for (const workspaceId of workspaceIds) {
     // A comment event keeps its Page in the payload only, and a reply names
@@ -251,7 +252,7 @@ export async function deleteFacebookPageData(client: PrismaClient, pageId: strin
     `));
   }
   // Takes the record of who was already answered with it.
-  await deleteAutomations(client, { facebookPageId: pageId });
+  await deleteAutomations(client, { workspaceId: { in: workspaceIds }, facebookPageId: pageId });
   await client.automationVersion.deleteMany({ where: { workspaceId: { in: workspaceIds }, facebookPageId: pageId } });
   for (const workspaceId of workspaceIds) {
     // Replies of automations that were removed long ago name no Page any more.
@@ -264,5 +265,5 @@ export async function deleteFacebookPageData(client: PrismaClient, pageId: strin
     if (others.some((count) => count > 0)) continue;
     await deleteDeliveries(client, Prisma.sql`d."workspaceId" = ${workspaceId} AND d."deliveryKey" LIKE 'facebook:%'`);
   }
-  await client.disconnectedMetaAccount.deleteMany({ where: { provider: "FACEBOOK", accountId: pageId } });
+  await client.disconnectedMetaAccount.deleteMany({ where: theirs });
 }

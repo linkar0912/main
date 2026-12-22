@@ -1028,17 +1028,11 @@ export interface AutomationRepository {
   /** What an id from one of Meta's callbacks stands for, still connected or not. */
   findMetaAccounts(provider: AutomationProvider, metaId: string): Promise<MetaAccountMatch[]>;
   /**
-   * An account or Page is connected again: switches back on what its disconnect
-   * paused, oldest first, up to the plan's limit (null = none).
+   * Deletes everything stored for one Instagram account, in every workspace, or
+   * for one Page, in the workspaces where `metaUserId` had connected it. Call it
+   * once the account is disconnected. Safe to repeat.
    */
-  resumeChannelAutomations(
-    workspaceId: string,
-    provider: AutomationProvider,
-    accountId: string,
-    automationLimit: number | null,
-  ): Promise<{ resumed: number; heldByPlan: number }>;
-  /** Deletes everything stored for one account or Page, in every workspace. Safe to repeat. */
-  deleteMetaAccountData(provider: AutomationProvider, accountId: string): Promise<void>;
+  deleteMetaAccountData(provider: AutomationProvider, accountId: string, metaUserId: string): Promise<void>;
   // Facebook Page connections (parallel to the IG block above; never the
   // two are bridged - an automation pins to either one or the other).
   listFacebookPages(workspaceId: string): Promise<FacebookPageConnectionRecord[]>;

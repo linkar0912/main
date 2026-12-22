@@ -69,13 +69,19 @@ export async function processDataDeletion(
     // First stop anything new from being stored, then let go of what is
     // queued (it holds messages and names), then delete, and look at the
     // queue once more for what came in meanwhile.
-    for (const accountId of accountIds) {
-      if (provider === "FACEBOOK") await repository.deleteFacebookPageByPageId(accountId);
-      else await repository.deleteConnectionByInstagramAccount(accountId);
+    let queued = accountIds;
+    if (provider === "FACEBOOK") {
+      await repository.deleteFacebookPagesByUserId(metaUserId);
+      // Somebody else may have connected the same Page since. What is queued
+      // for it now is theirs.
+      const connected = await Promise.all(accountIds.map((pageId) => repository.findWorkspaceByFacebookPage(pageId)));
+      queued = accountIds.filter((_, index) => !connected[index]);
+    } else {
+      for (const accountId of accountIds) await repository.deleteConnectionByInstagramAccount(accountId);
     }
-    if (accountIds.length > 0) await purge(accountIds);
-    for (const accountId of accountIds) await repository.deleteMetaAccountData(provider, accountId);
-    if (accountIds.length > 0) await purge(accountIds);
+    if (queued.length > 0) await purge(queued);
+    for (const accountId of accountIds) await repository.deleteMetaAccountData(provider, accountId, metaUserId);
+    if (queued.length > 0) await purge(queued);
     await repository.completeDataDeletion(confirmationCode);
     logger.info("Data deletion request completed", { confirmationCode, provider, matchedAccounts: accountIds.length, attempts: request.attempts });
     if (accountIds.length === 0) {

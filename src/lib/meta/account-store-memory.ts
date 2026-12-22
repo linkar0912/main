@@ -37,7 +37,13 @@ type Stores = {
   enrollmentIdsByPair: Map<string, string>;
   broadcasts: Map<string, BroadcastRecord>;
   webhookEvents: Map<string, WebhookEventRecord & { workspaceId: string }>;
+  /** By workspace, provider and account id (metaAccountKey). */
+  disconnectedMetaAccounts: Map<string, MetaChannel>;
 };
+
+export function metaAccountKey({ workspaceId, provider, accountId }: MetaChannel): string {
+  return `${workspaceId}:${provider}:${accountId}`;
+}
 
 /** In-memory mirror of createMetaAccountStore, channel-link.ts and account-data.ts. */
 export function createMemoryMetaAccountStore(stores: Stores): MetaAccountStore {
@@ -45,8 +51,8 @@ export function createMemoryMetaAccountStore(stores: Stores): MetaAccountStore {
     automations, automationVersions, connections, facebookPages, executions, outboundDeliveries,
     outboundUsageReservations, participants, participantIdsBySource, contacts, contactIdsBySender,
     messagingOptOuts, sequences, enrollments, enrollmentIdsByPair, broadcasts, webhookEvents,
+    disconnectedMetaAccounts: remembered,
   } = stores;
-  const remembered = new Map<string, MetaChannel>();
   const deletionRequests = new Map<string, DataDeletionRequestRecord>();
   const now = () => new Date().toISOString();
 
@@ -61,7 +67,7 @@ export function createMemoryMetaAccountStore(stores: Stores): MetaAccountStore {
   }
 
   function remember(channel: MetaChannel): void {
-    const key = `${channel.workspaceId}:${channel.provider}:${channel.accountId}`;
+    const key = metaAccountKey(channel);
     remembered.set(key, { ...channel, metaUserId: channel.metaUserId ?? remembered.get(key)?.metaUserId });
   }
 
@@ -191,26 +197,24 @@ export function createMemoryMetaAccountStore(stores: Stores): MetaAccountStore {
     removeWhere(remembered, (row) => row.provider === "INSTAGRAM" && row.accountId === igUserId);
   }
 
-  function deleteFacebookPageData(pageId: string): void {
-    const workspaceIds = new Set([
-      ...[...facebookPages.values()].filter((page) => page.pageId === pageId),
-      ...[...remembered.values()].filter((row) => row.provider === "FACEBOOK" && row.accountId === pageId),
-      ...[...automations.values()].filter((automation) => automation.facebookPageId === pageId),
-    ].map((row) => row.workspaceId));
-    removeWhere(facebookPages, (page) => page.pageId === pageId);
-    const events = removeWhere(webhookEvents, (event) => event.eventType.startsWith("facebook.") && event.payload.pageId === pageId);
+  function deleteFacebookPageData(pageId: string, facebookUserId: string): void {
+    const isTheirs = (row: MetaChannel) => row.provider === "FACEBOOK" && row.accountId === pageId && row.metaUserId === facebookUserId;
+    const connectedNow = [...facebookPages.values()].find((page) => page.pageId === pageId)?.workspaceId;
+    const workspaceIds = new Set([...remembered.values()].filter(isTheirs).map((row) => row.workspaceId).filter((id) => id !== connectedNow));
+    const events = removeWhere(webhookEvents, (event) => workspaceIds.has(event.workspaceId)
+      && event.eventType.startsWith("facebook.") && event.payload.pageId === pageId);
     const eventKeys = new Set(events.map((event) => `${event.workspaceId}:${event.providerEventId}`));
     deleteDeliveries((delivery) => delivery.deliveryKey.startsWith("facebook:")
       && eventKeys.has(`${delivery.workspaceId}:${delivery.deliveryKey.split(":")[3]}`));
-    deleteAutomations((automation) => automation.facebookPageId === pageId);
-    deleteVersions((version) => version.facebookPageId === pageId);
+    deleteAutomations((automation) => workspaceIds.has(automation.workspaceId) && automation.facebookPageId === pageId);
+    deleteVersions((version) => workspaceIds.has(version.workspaceId) && version.facebookPageId === pageId);
     for (const workspaceId of workspaceIds) {
       const othersRemain = [...facebookPages.values()].some((row) => row.workspaceId === workspaceId)
         || [...remembered.values()].some((row) => row.workspaceId === workspaceId && row.provider === "FACEBOOK" && row.accountId !== pageId)
         || [...automations.values()].some((row) => row.workspaceId === workspaceId && row.facebookPageId);
       if (!othersRemain) deleteDeliveries((delivery) => delivery.workspaceId === workspaceId && delivery.deliveryKey.startsWith("facebook:"));
     }
-    removeWhere(remembered, (row) => row.provider === "FACEBOOK" && row.accountId === pageId);
+    removeWhere(remembered, isTheirs);
   }
 
   function patchRequest(confirmationCode: string, patch: Partial<DataDeletionRequestRecord>): DataDeletionRequestRecord {
@@ -238,27 +242,6 @@ export function createMemoryMetaAccountStore(stores: Stores): MetaAccountStore {
       disconnectFacebook((page) => page.facebookUserId === facebookUserId);
     },
 
-    async resumeChannelAutomations(workspaceId, provider, accountId, automationLimit) {
-      remembered.delete(`${workspaceId}:${provider}:${accountId}`);
-      const waiting = [...automations.values()]
-        .filter((automation) => isPinnedTo(automation, { workspaceId, provider, accountId })
-          && automation.status === "PAUSED" && automation.pausedReason === "channel_disconnected")
-        .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
-      const running = [...automations.values()].filter((row) => row.workspaceId === workspaceId && row.status === "ACTIVE").length;
-      const room = automationLimit === null ? waiting.length : Math.max(0, automationLimit - running);
-      waiting.forEach((automation, index) => {
-        automations.set(automation.id, {
-          ...automation,
-          ...(index < room
-            ? { status: "ACTIVE" as const, pausedAt: undefined, pausedReason: undefined }
-            : { pausedReason: "plan_limit" as const }),
-          version: automation.version + 1,
-          updatedAt: now(),
-        });
-      });
-      return { resumed: Math.min(room, waiting.length), heldByPlan: Math.max(0, waiting.length - room) };
-    },
-
     async findMetaAccounts(provider: AutomationProvider, metaId: string) {
       const matches = new Map<string, boolean>();
       for (const row of remembered.values()) {
@@ -276,8 +259,8 @@ export function createMemoryMetaAccountStore(stores: Stores): MetaAccountStore {
       return [...matches].map(([accountId, connected]) => ({ accountId, connected }));
     },
 
-    async deleteMetaAccountData(provider, accountId) {
-      if (provider === "FACEBOOK") deleteFacebookPageData(accountId);
+    async deleteMetaAccountData(provider, accountId, metaUserId) {
+      if (provider === "FACEBOOK") deleteFacebookPageData(accountId, metaUserId);
       else deleteInstagramAccountData(accountId);
     },
 

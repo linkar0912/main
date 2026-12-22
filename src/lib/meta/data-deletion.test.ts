@@ -88,7 +88,7 @@ describe("Meta data deletion", () => {
       sourceMediaSnapshot: mediaSnapshot("media_2"),
     });
 
-    await repository.deleteMetaAccountData("INSTAGRAM", "ig_123");
+    await repository.deleteMetaAccountData("INSTAGRAM", "ig_123", "ig_123");
 
     expect(await repository.getParticipant("workspace_1", "ig_123", affectedFirst.id)).toBeNull();
     expect(await repository.getParticipant("workspace_1", "ig_123", affectedSecond.id)).toBeNull();
@@ -126,7 +126,7 @@ describe("Meta data deletion", () => {
     await repository.touchContact("workspace_1", "ig_target", "target-person", "2026-08-23T09:00:00.000Z");
     await repository.touchContact("workspace_1", "ig_sibling", "sibling-person", "2026-08-23T09:00:00.000Z");
 
-    await repository.deleteMetaAccountData("INSTAGRAM", "ig_target");
+    await repository.deleteMetaAccountData("INSTAGRAM", "ig_target", "ig_target");
 
     expect(await repository.getParticipant("workspace_1", "ig_target", targetParticipant.id)).toBeNull();
     expect(await repository.getParticipant("workspace_1", "ig_sibling", siblingParticipant.id)).toMatchObject({ id: siblingParticipant.id });

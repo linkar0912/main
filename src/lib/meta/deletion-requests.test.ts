@@ -169,6 +169,34 @@ describe("data deletion requests", () => {
     expect(await repository.getDataDeletionRequest("code_fb")).toMatchObject({ provider: "FACEBOOK", matchedAccounts: 1 });
   });
 
+  it.each(["ws_1", "ws_2"])("leaves a Page alone that somebody else has connected since (in %s)", async (theirs) => {
+    const repository = createMemoryRepository();
+    const connectPage = (workspaceId: string, facebookUserId: string) => repository.upsertFacebookPage({ workspaceId, pageId: "page_1", pageName: "Acme", facebookUserId, accessTokenEncrypted: "sealed", status: "CONNECTED" });
+    const comment = (workspaceId: string, providerEventId: string) => repository.recordWebhookEvent(workspaceId, { providerEventId, eventType: "facebook.comment.created", receivedAt: new Date().toISOString(), payload: { pageId: "page_1" } });
+    const first = await connectPage("ws_1", "fb_1");
+    const automation = await repository.createAutomation("ws_1", { name: "First", definition, provider: "FACEBOOK", facebookPageId: "page_1" });
+    await comment("ws_1", "evt_1");
+    await repository.deleteFacebookPage("ws_1", first.id);
+    await connectPage(theirs, "fb_2");
+    const theirAutomation = await repository.createAutomation(theirs, { name: "Second", definition, provider: "FACEBOOK", facebookPageId: "page_1" });
+    await comment(theirs, "evt_2");
+    await open(repository, "fb_1", "code_fb", "FACEBOOK");
+
+    expect(await processDataDeletion("code_fb", repository, { purge })).toBe("completed");
+
+    expect(await repository.listFacebookPages(theirs)).toHaveLength(1);
+    expect(await repository.getAutomation(theirs, theirAutomation.id)).not.toBeNull();
+    expect((await repository.listRecentWebhookEvents(theirs, 10)).map((event) => event.providerEventId)).toContain("evt_2");
+    // Comments still waiting in the queue belong to the Page as it is connected now.
+    expect(purge.mock.calls.flat(2)).not.toContain("page_1");
+    // In their own workspace, everything from the time they had it connected is gone.
+    if (theirs === "ws_2") {
+      expect(await repository.getAutomation("ws_1", automation.id)).toBeNull();
+      expect(await repository.listRecentWebhookEvents("ws_1", 10)).toEqual([]);
+    }
+    expect(await repository.findMetaAccounts("FACEBOOK", "fb_1")).toEqual([]);
+  });
+
   it("keeps a workspace's Facebook comments when its last Instagram account is deleted", async () => {
     const repository = createMemoryRepository();
     await seedAccount(repository);

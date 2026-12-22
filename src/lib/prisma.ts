@@ -1518,7 +1518,11 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       const existing = await updateOwned();
       if (existing) return existing;
       try {
-        return mapConnection(await client.instagramConnection.create({ data: { id: createId("connection"), ...input } }));
+        const [record] = await client.$transaction([
+          client.instagramConnection.create({ data: { id: createId("connection"), ...input } }),
+          client.disconnectedMetaAccount.deleteMany({ where: { workspaceId: input.workspaceId, provider: "INSTAGRAM", accountId: input.igUserId } }),
+        ]);
+        return mapConnection(record);
       } catch (error) {
         if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P2002") throw error;
         const winner = await updateOwned();
@@ -1557,7 +1561,11 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       const existing = await updateOwned();
       if (existing) return existing;
       try {
-        return mapFacebookPage(await client.facebookPageConnection.create({ data: { id: createId("facebook_page"), ...input } }));
+        const [record] = await client.$transaction([
+          client.facebookPageConnection.create({ data: { id: createId("facebook_page"), ...input } }),
+          client.disconnectedMetaAccount.deleteMany({ where: { workspaceId: input.workspaceId, provider: "FACEBOOK", accountId: input.pageId } }),
+        ]);
+        return mapFacebookPage(record);
       } catch (error) {
         if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P2002") throw error;
         const winner = await updateOwned();
