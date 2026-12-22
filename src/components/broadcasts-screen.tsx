@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Megaphone } from "lucide-react";
+import { InlineConfirm } from "./inline-confirm";
 import { InlineContentSkeleton } from "./skeleton";
 import { LocalStatusBadge, type StatusTone } from "./workspace-primitives";
 import { toReadableApiError } from "@/src/lib/api-error-message";
@@ -264,10 +265,6 @@ export function BroadcastsScreen() {
   }
 
   async function cancelBroadcast(id: string) {
-    if (confirmCancelId !== id) {
-      setConfirmCancelId(id);
-      return;
-    }
     setConfirmCancelId("");
     setCancellingId(id);
     setLoadError("");
@@ -464,22 +461,30 @@ export function BroadcastsScreen() {
                       </div>
                       {isCancellable(broadcast.status) && (
                         <div className="button-row">
-                          {confirmCancelId === broadcast.id && (
-                            <button className="button button-secondary button-small" type="button" onClick={() => setConfirmCancelId("")}>
-                              Keep sending
-                            </button>
-                          )}
                           <button
                             className="button button-secondary button-small"
                             type="button"
                             disabled={cancellingId === broadcast.id}
-                            aria-label={confirmCancelId === broadcast.id ? `Confirm cancelling ${broadcast.name}` : `Cancel ${broadcast.name}`}
-                            onClick={() => void cancelBroadcast(broadcast.id)}
+                            aria-label={`Cancel ${broadcast.name}`}
+                            aria-expanded={confirmCancelId === broadcast.id}
+                            onClick={() => setConfirmCancelId(broadcast.id)}
                           >
-                            {cancellingId === broadcast.id ? "Cancelling…" : confirmCancelId === broadcast.id ? "Confirm cancel" : "Cancel"}
+                            {cancellingId === broadcast.id ? "Cancelling…" : "Cancel"}
                           </button>
                         </div>
                       )}
+                      {isCancellable(broadcast.status) && confirmCancelId === broadcast.id ? (
+                        <InlineConfirm
+                          label={`Confirm cancelling ${broadcast.name}`}
+                          message={broadcast.status === "PENDING"
+                            ? <>Cancel <strong>{broadcast.name}</strong>? It hasn’t started, so nobody gets it.</>
+                            : <>Stop sending <strong>{broadcast.name}</strong>? Messages already sent stay sent.</>}
+                          confirmLabel="Cancel broadcast"
+                          cancelLabel="Keep it"
+                          onConfirm={() => void cancelBroadcast(broadcast.id)}
+                          onCancel={() => setConfirmCancelId("")}
+                        />
+                      ) : null}
                     </article>
                   ))}
                 </div>

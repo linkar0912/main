@@ -3307,8 +3307,7 @@ img.profile-avatar { border-radius: 50%; object-fit: cover; }
 .automations-surface .automation-actions { align-items: center; display: flex; gap: 2px; padding: 0; }
 .automations-surface .automation-actions .icon-button { border: 0; color: var(--muted); height: 32px; width: 32px; }
 .automations-surface .automation-actions .icon-button:hover { color: var(--ink); }
-.automations-surface .automation-actions .icon-danger:hover,
-.automations-surface .automation-actions .is-confirming { color: var(--danger); }
+.automations-surface .automation-actions .icon-danger:hover { color: var(--danger); }
 
 /* Inline on/off switch for an automation's status. */
 .status-switch {
@@ -6220,7 +6219,8 @@ select:where(:not([multiple]):not([size])):disabled { cursor: not-allowed; opaci
 .sequence-composer .sequence-step-head { margin-bottom: 0; }
 .sequence-composer .sequence-step-head strong { font-size: .9375rem; }
 .sequence-composer .field small { font-size: .8125rem; line-height: 1.45; }
-.automation-sections .automation-actions .button.is-confirming { white-space: nowrap; }
+.automation-sections .automation-row:has(> .inline-confirm) { flex-wrap: wrap; }
+.automation-sections .automation-row > .inline-confirm { margin-top: 0; }
 @media (max-width: 1100px) {
   /* Stacked: once there is something in the list, the list leads and the
      form follows (Edit scrolls the form into view). An empty list still
@@ -8720,15 +8720,18 @@ th[aria-sort="none"] .ins-sort svg { opacity: .5; }
   border-radius: var(--radius-card);
   box-shadow: var(--shadow-pop);
   display: grid;
+  left: 0;
   min-width: 220px;
   padding: 6px;
-  position: absolute;
-  right: 0;
-  top: calc(100% + 4px);
+  /* On <body>, placed by the component: a list group clips its own box. */
+  position: fixed;
+  top: 0;
   transform-origin: 100% 0;
-  z-index: 40;
+  z-index: 55;
 }
-.auto-menu-list.is-up { bottom: calc(100% + 4px); top: auto; transform-origin: 100% 100%; }
+.auto-menu-list.is-up { transform-origin: 100% 100%; }
+.auto-menu-list.is-asking { width: min(320px, calc(100vw - 16px)); }
+.auto-menu-list > .inline-confirm { animation: none; border: 0; margin: 0; }
 .auto-menu-list[data-state="closing"] { animation: motion-drop-out calc(var(--dur-2) * .7) var(--ease-in) both; pointer-events: none; }
 .auto-menu-item {
   align-items: center;
@@ -8755,7 +8758,6 @@ th[aria-sort="none"] .ins-sort svg { opacity: .5; }
 .auto-menu-item:focus-visible { box-shadow: inset 0 0 0 1px var(--ink); }
 .auto-menu-item.is-danger,
 .auto-menu-item.is-danger svg { color: var(--danger); }
-.auto-menu-item.is-confirming { box-shadow: inset 0 0 0 1px var(--danger); font-weight: 700; }
 .auto-menu-item[aria-disabled="true"] { cursor: not-allowed; opacity: .55; }
 
 /* ── Detail page: header ── */
@@ -8848,7 +8850,7 @@ th[aria-sort="none"] .ins-sort svg { opacity: .5; }
   .auto-row-actions .auto-row-cta { margin-right: auto; min-height: 44px; }
   .auto-row-switch { min-height: 44px; min-width: 44px; }
   .auto-menu-trigger { height: 44px; width: 44px; }
-  .auto-menu-item { min-height: 44px; }
+  .auto-menu-item, .auto-menu-list .button { min-height: 44px; }
   .auto-row-problem { flex-wrap: wrap; }
   .auto-row-problem-text { white-space: normal; }
   .auto-detail-identity { flex-basis: 100%; gap: 12px; }

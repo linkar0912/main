@@ -7,7 +7,7 @@ import { FacebookGlyph } from "./facebook-glyph";
 import { InstagramGlyph } from "./instagram-glyph";
 import { useEffect, useId, useRef, useState } from "react";
 import { CreateAutomationButton } from "./create-automation-button";
-import { AutomationOverflowMenu, type OverflowMenuItem } from "./automation-overflow-menu";
+import { AutomationOverflowMenu, deleteQuestion, type OverflowMenuItem } from "./automation-overflow-menu";
 import { AutomationVersionsModal } from "./automation-versions-modal";
 import { AutomationListContentSkeleton } from "./skeleton";
 import { Collapse } from "./ui/collapse";
@@ -323,7 +323,7 @@ export function AutomationList({
           icon: <Trash2 size={16} aria-hidden />,
           danger: true,
           ariaLabel: `Delete ${name}`,
-          confirm: { label: "Confirm delete?", ariaLabel: `Confirm delete ${name}` },
+          confirm: deleteQuestion(name),
           onSelect: () => void runAction(automation.id, () => onDelete(automation.id)),
         }]
         : []),

@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, Check, ListOrdered, Pause, Pencil, Play, Plus, RotateCw, Trash2 } from "lucide-react";
+import { InlineConfirm } from "./inline-confirm";
 import { InlineContentSkeleton } from "./skeleton";
 import { prefersReducedMotion } from "./ui/use-presence";
 import { LocalStatusBadge, lifecycleStatus } from "./workspace-primitives";
@@ -58,6 +59,7 @@ export function SequencesScreen() {
   // Deleting takes two clicks, like automations: a sequence can have people
   // enrolled mid-way, and one stray click used to remove it outright.
   const [confirmDeleteId, setConfirmDeleteId] = useState("");
+  const [deletingId, setDeletingId] = useState("");
 
   useEffect(() => {
     const controller = new AbortController();
@@ -218,6 +220,7 @@ export function SequencesScreen() {
 
   async function remove(row: SequenceRow) {
     setPageError("");
+    setDeletingId(row.id);
     try {
       const response = await fetch(`/api/sequences/${row.id}`, { method: "DELETE" });
       if (!response.ok) throw new Error("Could not delete this sequence.");
@@ -226,6 +229,8 @@ export function SequencesScreen() {
       if (editingId === row.id) resetForm();
     } catch (error) {
       setPageError(error instanceof Error ? error.message : "Could not delete this sequence.");
+    } finally {
+      setDeletingId("");
     }
   }
 
@@ -283,32 +288,21 @@ export function SequencesScreen() {
                   >
                     {row.status === "ACTIVE" ? <Pause size={16} /> : <Play size={16} />}
                   </button>
-                  {confirmDeleteId === row.id ? (
-                    // Spelled out, like automations: the old second click on the
-                    // same trash icon only changed a tooltip nobody saw.
-                    <button
-                      className="button button-danger button-small is-confirming"
-                      type="button"
-                      ref={(element) => element?.focus()}
-                      aria-label={`Confirm delete ${row.name}`}
-                      title={row.enrolledCount > 0 ? `${row.enrolledCount} enrolled will stop receiving it` : "Permanently delete this sequence"}
-                      onClick={() => void remove(row)}
-                      onBlur={() => setConfirmDeleteId("")}
-                      onKeyDown={(event) => {
-                        if (event.key === "Escape") {
-                          event.stopPropagation();
-                          setConfirmDeleteId("");
-                        }
-                      }}
-                    >
-                      Confirm delete?
-                    </button>
-                  ) : (
-                    <button className="icon-button icon-danger" type="button" aria-label={`Delete ${row.name}`} title="Delete" onClick={() => setConfirmDeleteId(row.id)}>
-                      <Trash2 size={16} />
-                    </button>
-                  )}
+                  <button className="icon-button icon-danger" type="button" aria-label={`Delete ${row.name}`} aria-expanded={confirmDeleteId === row.id} title="Delete" onClick={() => setConfirmDeleteId(row.id)}>
+                    <Trash2 size={16} />
+                  </button>
                   </div>
+                  {confirmDeleteId === row.id ? (
+                    <InlineConfirm
+                      label={`Confirm deleting ${row.name}`}
+                      message={<>Delete <strong>{row.name}</strong>? {row.enrolledCount > 0 ? "Anyone still in it stops getting its messages. " : ""}This can’t be undone.</>}
+                      confirmLabel="Delete sequence"
+                      busyLabel="Deleting…"
+                      busy={deletingId === row.id}
+                      onConfirm={() => void remove(row)}
+                      onCancel={() => setConfirmDeleteId("")}
+                    />
+                  ) : null}
                 </article>
               ))}
               </div>

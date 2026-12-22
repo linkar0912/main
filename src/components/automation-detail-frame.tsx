@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, Copy, Download, History, Pencil, Trash2 } from "lucide-react";
-import { AutomationOverflowMenu, type OverflowMenuItem } from "./automation-overflow-menu";
+import { AutomationOverflowMenu, deleteQuestion, type OverflowMenuItem } from "./automation-overflow-menu";
 import { AutomationVersionsModal } from "./automation-versions-modal";
 import { FacebookGlyph } from "./facebook-glyph";
 import { InstagramGlyph } from "./instagram-glyph";
@@ -151,7 +151,7 @@ export function AutomationDetailFrame({ automationId, initialAutomation, basePat
       icon: <Trash2 size={16} aria-hidden />,
       danger: true,
       ariaLabel: `Delete ${name}`,
-      confirm: { label: "Confirm delete?", ariaLabel: `Confirm delete ${name}` },
+      confirm: deleteQuestion(name),
       onSelect: () => void remove(),
     },
   ];
