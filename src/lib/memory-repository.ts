@@ -1351,6 +1351,12 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return record ? copy(record) : null;
     },
 
+    async setUnsentDeliveryPayload(deliveryKey, payload) {
+      const record = outboundDeliveries.get(deliveryKey);
+      if (!record || (record.state !== "PENDING" && !(record.state === "FAILED" && record.retryable))) return;
+      outboundDeliveries.set(deliveryKey, { ...record, payload: copy(payload), updatedAt: now() });
+    },
+
     async prepareOutboundDelivery(input) {
       const { owner, leaseUntil, periodStart, monthlyLimit, ...deliveryInput } = input;
       validateUtcDate(periodStart);

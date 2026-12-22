@@ -184,6 +184,17 @@ describe("processNormalizedFacebookEvent", () => {
     expect(postCommentReply.mock.calls[0][2]).toBe("Here is the pri[cz]e list");
   });
 
+  it("calls the post by a name, never by its number", async () => {
+    const repository = createMemoryRepository();
+    await seedConnection(repository, "page_1");
+    await seedActiveAutomation(repository, "Thanks", { match: "any", keywords: [] }, {
+      actions: [{ type: "private_reply", text: "Thanks for commenting on {media}, {username}!" }],
+    });
+    const { client, postCommentReply } = fakeClient();
+    await processNormalizedFacebookEvent(commentEvent({ senderName: "Asha" }), repository, { client, tokenEncryptionKey: TOKEN_KEY });
+    expect(postCommentReply.mock.calls[0][2]).toBe("Thanks for commenting on your post, Asha!");
+  });
+
   it("selects one reply variant deterministically from the comment id", () => {
     const flow = definition({ match: "any", keywords: [] });
     flow.actions = [{ type: "private_reply", text: "One", textVariants: ["Two", "Three", "Four"] }];

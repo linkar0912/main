@@ -85,15 +85,14 @@ function pageConnection(page: FacebookPageConnectionRecord, key: string): { page
   return { pageId: page.pageId, accessToken: unsealSecret(page.accessTokenEncrypted, key) };
 }
 
-/** Replace personalization tokens in a Facebook reply string. The set is
- * smaller than the Instagram version: Facebook only ships the comment author
- * name, not a dedicated handle, and the post id is a stable label, not a
- * caption. Unknown tokens are left untouched (same convention as IG). */
+/** Replace personalization tokens in a Facebook reply string, as on Instagram.
+ * Facebook only ships the comment author name, not a dedicated handle.
+ * Unknown tokens are left untouched (same convention as IG). */
 function buildTemplateVars(event: FacebookNormalizedEvent): Record<string, string> {
   return {
     username: event.senderName ?? "there",
     keyword: "",
-    media: event.postId,
+    media: "your post",
   };
 }
 

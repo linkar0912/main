@@ -9,6 +9,7 @@ import { isQuietNow, isWithinMessagingWindow, msUntilQuietEnd } from "../messagi
 import { checkSendRateLimit } from "./send-rate-limiter";
 import { SendDeferredError } from "./send-deferral";
 import { lastInboundDmAt } from "./last-inbound-dm";
+import { contactAutomationsPaused } from "./manual-reply";
 
 export type FlowFollowUpRunnerOptions = {
   client?: {
@@ -60,8 +61,9 @@ async function markKnownOutcome(
 
 /**
  * Delivers one scheduled flow follow-up through its ledger row. Skips - never
- * retries - when the automation was paused/deleted, the person opted out, or
- * the 24-hour messaging window closed while the nudge waited in the queue.
+ * retries - when the automation was paused/deleted, the person opted out, a
+ * teammate took over the chat, or the 24-hour messaging window closed while
+ * the nudge waited in the queue.
  */
 export async function processFlowFollowUp(
   job: FlowFollowUpJob,
@@ -104,6 +106,11 @@ export async function processFlowFollowUp(
   }
   if (!contact) {
     await skip("Recipient no longer exists", "WINDOW_CLOSED", false);
+    return;
+  }
+  if (contactAutomationsPaused(contact, Date.now())
+    || await repository.hasPausedParticipant(job.workspaceId, job.instagramAccountId, job.recipientId)) {
+    await skip("A teammate has taken over this chat", "SUPPRESSED");
     return;
   }
   // The window runs from the person's last inbound DM; with none on record it

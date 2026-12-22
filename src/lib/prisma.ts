@@ -2117,6 +2117,13 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       return record ? mapOutboundDelivery(record) : null;
     },
 
+    async setUnsentDeliveryPayload(deliveryKey, payload) {
+      await client.outboundDelivery.updateMany({
+        where: { deliveryKey, OR: [{ state: "PENDING" }, { state: "FAILED", retryable: true }] },
+        data: { payload: payload as Prisma.InputJsonValue, version: { increment: 1 } },
+      });
+    },
+
     async prepareOutboundDelivery(input) {
       const { owner, leaseUntil, periodStart, monthlyLimit, ...deliveryInput } = input;
       const periodStartDate = new Date(`${periodStart}T00:00:00.000Z`);

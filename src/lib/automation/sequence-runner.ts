@@ -6,6 +6,8 @@ import { isQuietNow, isWithinMessagingWindow, msUntilQuietEnd } from "../messagi
 import { deliveryKeys, executeOutboundDelivery } from "./outbound-delivery";
 import { checkSendRateLimit } from "./send-rate-limiter";
 import { lastInboundDmAt } from "./last-inbound-dm";
+import { contactAutomationsPaused } from "./manual-reply";
+import { personalize } from "./personalize";
 
 export type SequenceRunnerClient = {
   sendDirectMessage: (
@@ -25,6 +27,8 @@ export type SequenceRunnerOptions = {
 
 export const SEQUENCE_BATCH_SIZE = 25;
 const SEQUENCE_RETRY_BACKOFF_MS = 2 * 60 * 1_000;
+/** How soon a step looks again while a teammate has the chat: they may hand it back any time. */
+const TAKEOVER_HOLD_MS = 15 * 60 * 1_000;
 
 export type SequenceSweepResult = {
   /** Due rows this sweep read; equal to the batch size when more are waiting. */
@@ -118,6 +122,19 @@ export async function processDueSequences(
       continue;
     }
 
+    // A teammate has this chat: the step waits until it is Linkar's again, or
+    // until the window above closes.
+    if (contactAutomationsPaused(contact, Date.now())
+      || await repository.hasPausedParticipant(enrollment.workspaceId, contact.instagramAccountId, contact.igScopedUserId)) {
+      await repository.advanceSequenceEnrollment(
+        enrollment.id,
+        enrollment.currentStepIndex,
+        new Date(Date.now() + TAKEOVER_HOLD_MS).toISOString(),
+        expectedStep,
+      );
+      continue;
+    }
+
     const step = sequence.steps[enrollment.currentStepIndex];
     if (!step) {
       await repository.advanceSequenceEnrollment(enrollment.id, sequence.steps.length, null, expectedStep);
@@ -156,7 +173,7 @@ export async function processDueSequences(
       instagramAccountId: contact.instagramAccountId,
       recipientId: contact.igScopedUserId,
       kind: "SEQUENCE_STEP",
-      payload: { type: "text", text: step.text },
+      payload: { type: "text", text: personalize(step.text, { username: contact.instagramUsername ?? "there" }) },
       claimLeaseMs: options.claimLeaseMs ?? 30_000,
       repository,
     }, async (payload) => {

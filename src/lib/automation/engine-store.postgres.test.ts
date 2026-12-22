@@ -215,6 +215,26 @@ function describeEngineStore(name: string, store: () => AutomationRepository) {
       });
     });
 
+    it("changes the text of a message only while it has not gone out", async () => {
+      const workspaceId = await workspace();
+      const reworded = async (state: "waiting" | "refused" | "refused for good" | "sent") => {
+        const key = `broadcast:${randomUUID()}`;
+        await store().ensureOutboundDelivery({ deliveryKey: key, workspaceId, kind: "BROADCAST_RECIPIENT", payload: { type: "text", text: "Hi {username}" } });
+        if (state !== "waiting") {
+          const owner = randomUUID();
+          await store().claimOutboundDelivery(key, owner, new Date(Date.now() + 60_000).toISOString());
+          if (state === "sent") await store().completeOutboundDelivery(key, owner, "mid_1", ago(0));
+          else await store().failOutboundDelivery(key, owner, "refused", state === "refused", "PROVIDER_REJECTED");
+        }
+        await store().setUnsentDeliveryPayload(key, { type: "text", text: "Hi asha" });
+        return (await store().getOutboundDelivery(key))?.payload.text;
+      };
+      expect(await reworded("waiting")).toBe("Hi asha");
+      expect(await reworded("refused")).toBe("Hi asha");
+      expect(await reworded("refused for good")).toBe("Hi {username}");
+      expect(await reworded("sent")).toBe("Hi {username}");
+    });
+
     it("remembers when an automation last replied to a person", async () => {
       const workspaceId = await workspace();
       const last = (automationId: string, account: string | null, person: string) =>

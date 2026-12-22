@@ -1096,6 +1096,8 @@ export interface AutomationRepository {
    */
   ensureOutboundDeliveries(inputs: EnsureOutboundDeliveryInput[]): Promise<OutboundDeliveryRecord[]>;
   getOutboundDelivery(deliveryKey: string): Promise<OutboundDeliveryRecord | null>;
+  /** Replaces the message of a delivery that has not gone out and may still. */
+  setUnsentDeliveryPayload(deliveryKey: string, payload: Record<string, unknown>): Promise<void>;
   /** Atomically creates/claims the delivery and reserves its monthly usage slot. */
   prepareOutboundDelivery(input: PrepareOutboundDeliveryInput): Promise<PrepareOutboundDeliveryResult>;
   /** Releases an idempotent monthly reservation after a known provider rejection. */
