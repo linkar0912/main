@@ -337,6 +337,7 @@ model PlanDefinition {
   createdAt                DateTime                  @default(now())
   updatedAt                DateTime                  @updatedAt
   workspaceEntitlements    WorkspaceEntitlement[]
+  entitlementGrants        WorkspaceEntitlement[]    @relation("EntitlementGrant")
   billingSubscriptions     BillingSubscription[]
   billingCheckoutAttempts  BillingCheckoutAttempt[]
   premiumInviteCodes       PremiumInviteCode[]
@@ -363,6 +364,13 @@ model BillingSubscription {
   pendingInterval        BillingInterval?
   lastProviderEventAt    DateTime?
   lastProviderEventId    String?
+  // The end of the last period known to be paid. A failure or pause event never moves it.
+  paidThroughAt          DateTime?
+  paymentMethod          String?
+  lastCheckedAt          DateTime?
+  // "cancel", "change_now" or "change_later" while Razorpay's answer to it is still missing.
+  unconfirmedAction      String?
+  unconfirmedAt          DateTime?
   createdAt              DateTime                  @default(now())
   updatedAt              DateTime                  @updatedAt
   workspace              Workspace                 @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
@@ -381,6 +389,12 @@ model BillingCheckoutAttempt {
   providerSubscriptionId String?              @unique
   expiresAt              DateTime
   failureCode            String?
+  providerPlanId         String?
+  paymentId              String?
+  verifiedAt             DateTime?
+  lastCheckedAt          DateTime?
+  // Set once its Razorpay subscription is stored here or can no longer be paid.
+  settledAt              DateTime?
   createdAt              DateTime             @default(now())
   updatedAt              DateTime             @updatedAt
   workspace              Workspace            @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
@@ -411,15 +425,22 @@ model BillingWebhookEvent {
 }
 
 model WorkspaceEntitlement {
-  workspaceId String         @id
-  planId      String
-  overrides   Json           @default("{}")
-  version     Int            @default(1)
-  updatedAt   DateTime       @updatedAt
-  workspace   Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  plan        PlanDefinition @relation(fields: [planId], references: [id])
+  workspaceId    String          @id
+  // The plan that is paid for, or the owner's own choice while nothing is paid.
+  planId         String
+  overrides      Json            @default("{}")
+  // A plan the owner gave on top; each limit counts as the higher of the two.
+  grantPlanId    String?
+  // Keys of `overrides` that are extras ("at least"). Null: they replace the plan's value.
+  overrideFloors Json?
+  version        Int             @default(1)
+  updatedAt      DateTime        @updatedAt
+  workspace      Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  plan           PlanDefinition  @relation(fields: [planId], references: [id])
+  grantPlan      PlanDefinition? @relation("EntitlementGrant", fields: [grantPlanId], references: [id], onDelete: Restrict)
 
   @@index([planId])
+  @@index([grantPlanId])
 }
 
 model PremiumInviteCode {
@@ -516,6 +537,8 @@ model InstagramConnection {
   status               ConnectionStatus @default(CONNECTED)
   connectedAt          DateTime         @default(now())
   version              Int              @default(1)
+  // Beyond the plan's limit: still connected, but it does not answer.
+  planLimitedAt        DateTime?
   workspace            Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
   // One professional account has exactly one owning workspace.
@@ -947,6 +970,8 @@ model FacebookPageConnection {
   status               ConnectionStatus @default(CONNECTED)
   connectedAt          DateTime         @default(now())
   version              Int              @default(1)
+  // Beyond the plan's limit: still connected, but it does not answer.
+  planLimitedAt        DateTime?
   workspace            Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade, onUpdate: NoAction)
 
   // One Facebook Page has exactly one owning workspace.
