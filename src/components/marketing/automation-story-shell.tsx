@@ -113,7 +113,7 @@ export function AutomationStoryShell({ chapters, sceneSummaries, desktopScenes, 
     >
       <header className={styles.header}>
         <h2 id="story-title">From an Instagram comment to the right next step.</h2>
-        <p>Linkar replies, remembers useful answers, follows up, and brings in your team when needed.</p>
+        <p>Linkar replies, asks a useful question, follows up, and makes room when your team takes over.</p>
       </header>
 
       <div className={styles.storyGrid} data-story-body ref={storyBodyRef}>
