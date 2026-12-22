@@ -7,6 +7,15 @@ export type RazorpayEnv = {
     growth: { MONTHLY?: string; ANNUAL?: string };
     agency: { MONTHLY?: string; ANNUAL?: string };
   };
+  /** Razorpay plans from before a price change; customers may still be on them. */
+  retiredPlans?: RetiredRazorpayPlan[];
+};
+
+export type RetiredRazorpayPlan = {
+  id: string;
+  plan: keyof RazorpayEnv["planIds"];
+  interval: "MONTHLY" | "ANNUAL";
+  amountPaise: number;
 };
 
 export type ServerEnv = {
@@ -184,6 +193,14 @@ function assertProductionInfrastructure(values: Record<string, string | undefine
   }
 }
 
+function parseRetiredPlans(value: string): RetiredRazorpayPlan[] {
+  return value.split(",").map((entry) => entry.trim()).filter(Boolean).map((entry) => {
+    const [, id, plan, interval, amount] = /^(plan_[A-Za-z0-9_]+):(creator|growth|agency):(MONTHLY|ANNUAL):([1-9]\d{0,8})$/.exec(entry) ?? [];
+    if (!id) throw new Error("RAZORPAY_RETIRED_PLANS must list plan_id:creator|growth|agency:MONTHLY|ANNUAL:price in paise, separated by commas");
+    return { id, plan: plan as RetiredRazorpayPlan["plan"], interval: interval as RetiredRazorpayPlan["interval"], amountPaise: Number(amount) };
+  });
+}
+
 function optionalHexEncryptionKey(value: string | undefined, envName: string): string | undefined {
   if (!value) return undefined;
   // 64 hex chars = 32 bytes, the AES-256-GCM key size used by sealSecret.
@@ -288,6 +305,7 @@ export function getServerEnv(): ServerEnv {
       },
     },
   };
+  if (process.env.RAZORPAY_RETIRED_PLANS?.trim()) razorpay.retiredPlans = parseRetiredPlans(process.env.RAZORPAY_RETIRED_PLANS);
   const razorpayValues = [
     razorpay.keyId,
     razorpay.keySecret,
