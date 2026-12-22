@@ -57,7 +57,9 @@ import type {
 } from "./repository";
 import { assertRoom, EntitlementError } from "./entitlements/error";
 import { broadcastSegmentCutoff, InstagramAccountOwnershipError, FacebookPageOwnershipError, AUTOMATIC_CONTACT_TAGS, LEAD_STATUS_SCORE_DELTA, resolveSnapshotProvider } from "./repository";
-import { EXECUTION_CLAIM_LEASE_MS, isAbandonedExecutionClaim, isStaleExecutionClaim } from "./repository";
+import { CAPTURED_STATES, EXECUTION_CLAIM_LEASE_MS, isAbandonedExecutionClaim, isStaleExecutionClaim } from "./repository";
+import { LEAD_FORM_CLOSINGS } from "./automation/lead-form-keys";
+import { cutText } from "./automation/cut-text";
 import { contactMatchesSearch } from "./repository";
 import type { EmailCaptureField } from "./automation/types";
 import { MESSAGING_WINDOW_MS } from "./messaging-window";
@@ -502,6 +504,20 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
         && !delivery.deliveryKey.startsWith(excludedPrefix)).length;
     },
 
+    async lastClassicReplyAt(workspaceId, automationId, instagramAccountId, recipientId) {
+      return [...outboundDeliveries.values()]
+        .filter((delivery) =>
+          delivery.workspaceId === workspaceId
+          && delivery.automationId === automationId
+          && (delivery.instagramAccountId ?? null) === instagramAccountId
+          && delivery.recipientId === recipientId
+          && delivery.kind === "CLASSIC_ACTION"
+          && ["SENT", "CLAIMED", "UNKNOWN"].includes(delivery.state))
+        .map((delivery) => delivery.createdAt)
+        .sort()
+        .at(-1) ?? null;
+    },
+
     async countExecutionsSentSince(automationId, sinceIso) {
       return [...executions.values()].filter(
         (execution) => execution.automationId === automationId && execution.status === "SENT" && execution.createdAt >= sinceIso,
@@ -921,10 +937,11 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       const key = `${input.automationId}\0${input.pageId}\0${input.senderId}`;
       const existing = facebookReplyRecipients.get(key);
       if (
-        existing?.repliedAt
-        || (existing && existing.eventId !== input.eventId && existing.claimExpiresAt > input.claimedAt)
+        existing && existing.eventId !== input.eventId
+        && (existing.repliedAt || existing.claimExpiresAt > input.claimedAt)
       ) return false;
       facebookReplyRecipients.set(key, {
+        ...existing,
         eventId: input.eventId,
         claimExpiresAt: input.claimExpiresAt,
       });
@@ -937,7 +954,8 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
     },
     async releaseFacebookReplyRecipient(automationId, pageId, senderId, eventId) {
       const key = `${automationId}\0${pageId}\0${senderId}`;
-      if (facebookReplyRecipients.get(key)?.eventId === eventId) facebookReplyRecipients.delete(key);
+      const existing = facebookReplyRecipients.get(key);
+      if (existing?.eventId === eventId && !existing.repliedAt) facebookReplyRecipients.delete(key);
     },
     async listAutomationsForFacebookPage(workspaceId, pageId) {
       return copy(
@@ -1241,6 +1259,12 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return record ? copy(record) : null;
     },
 
+    async setUnsentDeliveryPayload(deliveryKey, payload) {
+      const record = outboundDeliveries.get(deliveryKey);
+      if (!record || (record.state !== "PENDING" && !(record.state === "FAILED" && record.retryable))) return;
+      outboundDeliveries.set(deliveryKey, { ...record, payload: copy(payload), updatedAt: now() });
+    },
+
     async prepareOutboundDelivery(input) {
       const { owner, leaseUntil, periodStart, monthlyLimit, ...deliveryInput } = input;
       validateUtcDate(periodStart);
@@ -1379,6 +1403,16 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return true;
     },
 
+    async clearUndeliveredStep(workspaceId, deliveryKey, executionKey) {
+      const delivery = outboundDeliveries.get(deliveryKey);
+      if (delivery && delivery.state !== "FAILED") return false;
+      outboundDeliveries.delete(deliveryKey);
+      for (const [id, execution] of executions) {
+        if (execution.workspaceId === workspaceId && execution.dedupeKey === executionKey && execution.status === "FAILED") executions.delete(id);
+      }
+      return true;
+    },
+
     async markOutboundDeliveryUnknown(deliveryKey, owner, error) {
       const record = outboundDeliveries.get(deliveryKey);
       if (record?.state !== "CLAIMED" || (owner !== undefined && record.claimOwner !== owner)) {
@@ -1439,6 +1473,10 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
         const existing = participants.get(existingId);
         if (existing) return { created: false, record: copy(existing) };
       }
+      const holder = input.oncePerPersonKey
+        ? [...participants.values()].find((participant) => participant.oncePerPersonKey === input.oncePerPersonKey)
+        : undefined;
+      if (holder) return { created: false, record: copy(holder) };
       const timestamp = now();
       const record: AutomationParticipantRecord = {
         ...input,
@@ -1481,6 +1519,17 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return record ? copy(record) : null;
     },
 
+    async listCommenterParticipants(workspaceId, instagramAccountId, sourceCommentId, igScopedUserId) {
+      return copy([...participants.values()]
+        .filter((participant) =>
+          participant.workspaceId === workspaceId
+          && participant.instagramAccountId === instagramAccountId
+          && (participant.sourceCommentId === sourceCommentId
+            || (igScopedUserId !== undefined && participant.igScopedUserId === igScopedUserId && participant.openingStatus === "SENT")))
+        .sort((a, b) => (b.openingSentAt ?? "9").localeCompare(a.openingSentAt ?? "9"))
+        .slice(0, 100));
+    },
+
     async transitionParticipant(id, expectedStates: ParticipantState[], patch: ParticipantPatch) {
       // Compare-and-set: re-read after the local copy is taken so a
       // concurrent writer that ran during an await boundary cannot sneak
@@ -1489,7 +1538,12 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       // a second writer could see a stale state and overwrite the first.
       const current = participants.get(id);
       if (!current || !expectedStates.includes(current.state)) return null;
-      const updated: AutomationParticipantRecord = { ...current, ...patch, updatedAt: now() };
+      const updated: AutomationParticipantRecord = {
+        ...current,
+        ...patch,
+        oncePerPersonKey: patch.oncePerPersonKey === null ? undefined : current.oncePerPersonKey,
+        updatedAt: now(),
+      };
       // Re-check immediately before the write: a concurrent transition
       // (and subsequent set) would have already left the map holding a
       // record whose state no longer matches expectedStates. Drop the
@@ -1758,11 +1812,16 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return copy(updated);
     },
 
-    async bumpContactEmailAttempt(workspaceId, instagramAccountId, igScopedUserId) {
+    async bumpContactEmailAttempt(workspaceId, instagramAccountId, igScopedUserId, atIso) {
       const id = contactIdsBySender.get(`${workspaceId}:${instagramAccountId}:${igScopedUserId}`);
       if (!id) throw new Error("Contact not found");
       const current = contacts.get(id)!;
-      const updated: AutomationContactRecord = { ...current, attempts: current.attempts + 1, updatedAt: now() };
+      const updated: AutomationContactRecord = {
+        ...current,
+        attempts: current.attempts + 1,
+        ...(atIso ? { awaitingSince: atIso } : {}),
+        updatedAt: now(),
+      };
       contacts.set(id, updated);
       return updated.attempts;
     },
@@ -1805,10 +1864,10 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       if (current.state !== "AWAITING_FIELD" || current.awaitingFields?.[0]?.id !== fieldId) return null;
       const updated: AutomationContactRecord = {
         ...current,
-        fields: { ...(current.fields ?? {}), [fieldId]: answer.trim().slice(0, 200) },
+        fields: { ...(current.fields ?? {}), [fieldId]: cutText(answer.trim(), 200) },
         awaitingFields: copy(remainingAfter),
         state: remainingAfter.length > 0 ? "AWAITING_FIELD" : "CAPTURED",
-        ...(remainingAfter.length === 0 ? { awaitingAutomationId: undefined, awaitingSince: undefined } : {}),
+        ...(remainingAfter.length === 0 ? { awaitingAutomationId: undefined, awaitingSince: undefined } : { awaitingSince: atIso }),
         lastSeenAt: atIso > current.lastSeenAt ? atIso : current.lastSeenAt,
         updatedAt: now(),
       };
@@ -1850,9 +1909,21 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return copy(updated);
     },
 
+    async hasFinishedLeadForm({ workspaceId, automationId, instagramAccountId, igScopedUserId, leadKeys, beforeIso }) {
+      return [...outboundDeliveries.values()].some((delivery) => delivery.workspaceId === workspaceId
+        && delivery.createdAt < beforeIso
+        && (leadKeys.includes(delivery.deliveryKey)
+          || (delivery.instagramAccountId === instagramAccountId
+            && delivery.recipientId === igScopedUserId
+            && delivery.automationId === automationId
+            && delivery.kind === "EMAIL_CAPTURE"
+            && ["SENT", "CLAIMED", "UNKNOWN"].includes(delivery.state)
+            && LEAD_FORM_CLOSINGS.some((closing) => delivery.deliveryKey.endsWith(closing)))));
+    },
+
     async countCapturedContacts(workspaceId) {
       return [...contacts.values()].filter(
-        (contact) => contact.workspaceId === workspaceId && contact.state === "CAPTURED" && Boolean(contact.email),
+        (contact) => contact.workspaceId === workspaceId && CAPTURED_STATES.includes(contact.state) && Boolean(contact.email),
       ).length;
     },
 
@@ -1875,7 +1946,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
 
     async listCapturedContacts(workspaceId, limit): Promise<CapturedContactSummary[]> {
       return [...contacts.values()]
-        .filter((contact) => contact.workspaceId === workspaceId && contact.state === "CAPTURED" && Boolean(contact.email))
+        .filter((contact) => contact.workspaceId === workspaceId && CAPTURED_STATES.includes(contact.state) && Boolean(contact.email))
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id))
         .slice(0, limit)
         .map((contact) => ({
@@ -2138,15 +2209,20 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return copy(updated);
     },
 
-    async countParticipantsByVariant(workspaceId, automationId) {
+    async countParticipantsByVariant(workspaceId, automationId, message) {
       // Shares the Prisma path's tally so the two implementations cannot drift:
       // this one already normalized before bucketing, which is why the suite
       // never caught the duplicate-"Variant A" bug in the SQL path.
       const mine = [...participants.values()].filter(
-        (participant) => participant.workspaceId === workspaceId && participant.automationId === automationId,
+        (participant) => participant.workspaceId === workspaceId && participant.automationId === automationId
+          && (message === "opening"
+            ? participant.openingStatus === "SENT"
+            : participant.finalDeliveryStatus === "SENT" && participant.deliveryVariantLabel !== undefined),
       );
-      const counts = (matches: typeof mine) =>
-        matches.map((participant) => ({ variantLabel: participant.variantLabel ?? null, count: 1 }));
+      const counts = (matches: typeof mine) => matches.map((participant) => ({
+        variantLabel: (message === "opening" ? participant.variantLabel : participant.deliveryVariantLabel) ?? null,
+        count: 1,
+      }));
       return tallyVariantPerformance({
         participants: counts(mine),
         delivered: counts(mine.filter((participant) => participant.finalDeliveryStatus === "SENT")),
@@ -2755,7 +2831,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
         .filter((contact) => {
           if (contact.workspaceId !== workspaceId || contact.suppressedAt) return false;
           if (cutoff && contact.lastSeenAt >= cutoff.toISOString()) return false;
-          if (segment === "captured_email" && !(contact.state === "CAPTURED" && contact.email)) return false;
+          if (segment === "captured_email" && !(CAPTURED_STATES.includes(contact.state) && contact.email)) return false;
           return true;
         })
         .map((contact) => ({ contact, lastInboundAt: lastInboundAt(contact) }))

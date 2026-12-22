@@ -218,9 +218,12 @@ const TOPICS: Topic[] = [
         q: "How do keywords work?",
         a: (
           <>
-            Keyword matching is case-insensitive and takes a comma-separated list. Match mode decides
-            how strictly: any keyword, all keywords, an exact whole-message match, a substring
-            contains, or a regex. Negative keywords drop an event even when the positive match passed.
+            Capital letters, accents and punctuation don&apos;t matter, and only whole words count:
+            &ldquo;price&rdquo; matches &ldquo;PRICE!!&rdquo; but not &ldquo;priceless&rdquo;. It works the
+            same way in Hindi, Tamil and every other script. For comments, <strong>More matching
+            options</strong> lets you ask for all of the words, the words as one phrase, the whole
+            comment, any of the words even inside longer words, or a pattern (regex). Words to ignore
+            stop the reply even when your words match, and they count as whole words too.
           </>
         ),
       },
@@ -251,7 +254,9 @@ const TOPICS: Topic[] = [
           <>
             Use <code>{"{username}"}</code> for the person&apos;s handle (or &ldquo;there&rdquo; when Meta
             doesn&apos;t supply one), <code>{"{keyword}"}</code> for the keyword that matched, and{" "}
-            <code>{"{media}"}</code> for a friendly label for the post. Unknown tokens are left
+            <code>{"{media}"}</code> for a friendly label for the post. They work in every message and
+            button an automation sends, public replies included. Sequences and broadcasts answer no
+            comment or keyword, so only <code>{"{username}"}</code> works there. Unknown tokens are left
             untouched, so a typo never corrupts a live reply.
           </>
         ),
@@ -270,9 +275,25 @@ const TOPICS: Topic[] = [
         q: "What guardrails can I set?",
         a: (
           <>
-            A daily send limit per automation, enforced by the runner, and an activation window
-            (&ldquo;active from&rdquo; / &ldquo;active until&rdquo;) so a launch flow switches itself off.
-            Events outside the window are skipped, not queued.
+            A daily limit: the most people an automation replies to in a day. Everyone counts once, and
+            whoever has started can still finish. <strong>Reply once per person</strong>: someone who
+            comments again gets no second reply; campaigns have it on unless you switch it off. And dates
+            (&ldquo;Run from&rdquo; / &ldquo;Run until&rdquo;) so a launch flow switches itself off.
+            Events outside the dates are skipped, not queued, and the next automation that matches
+            gets its turn.
+          </>
+        ),
+      },
+      {
+        q: "What happens when two automations match?",
+        a: (
+          <>
+            One of them replies, so nobody gets two answers to one comment or message. The higher
+            priority goes first; you set it in the Limits step, under &ldquo;If another automation also
+            matches&rdquo;. With the same number a campaign goes before an ordinary automation, and after
+            that they go by name. An automation outside its dates is passed over, so the next one
+            replies. Two things stay apart: a welcome message is sent as well as the answer to a first
+            question, and a <strong>Any DM</strong> automation only replies when nothing else did.
           </>
         ),
       },
@@ -354,6 +375,10 @@ const TOPICS: Topic[] = [
             for the next message from that person, validates it as an email address, stores it on their
             contact record, and sends your confirmation. A non-email reply gets the retry message, up to
             a small retry budget. Email capture is DM-side only - comment triggers can&apos;t use it.
+            Someone whose address you already have is not asked for it again: they get your other
+            questions, or your confirmation straight away. A question stays open for 24 hours. After
+            that, or when a message is exactly another automation&apos;s keyword, the person gets the
+            normal reply to what they wrote.
           </>
         ),
       },
@@ -364,7 +389,8 @@ const TOPICS: Topic[] = [
             Yes - add questions after the email and Linkar asks them one at a time. Each answer is
             validated as text, email, phone, or number, and stored on the contact. Give a question stop
             words (&ldquo;no&rdquo;, &ldquo;skip&rdquo;) and a matching reply ends the queue politely
-            instead of failing the lead.
+            instead of failing the lead. Someone who stops halfway is still a lead: the email you
+            promised goes out as soon as you have their address.
           </>
         ),
       },
@@ -383,8 +409,10 @@ const TOPICS: Topic[] = [
         a: (
           <>
             Add the receiving app&apos;s URL under “Send new leads to another app.” Linkar sends the
-            person&apos;s answers there as soon as collection finishes. Your Zapier, Make, or n8n setup
-            can then continue the work.
+            email address there as soon as the person shares it, marked “lead.captured”. If you ask
+            more questions, the answers follow once the person finishes or stops, marked
+            “lead.updated”, with the same email address. Your Zapier, Make, or n8n setup can then
+            continue the work.
           </>
         ),
       },
@@ -395,6 +423,7 @@ const TOPICS: Topic[] = [
             On <Link href="/contacts">Contacts</Link>, where you can search, filter, export, assign,
             and add notes. Open a contact from <Link href="/activity">Inbox</Link> to see its history
             or hand the conversation to a person, which pauses automation while your team takes over.
+            Reminders and broadcasts skip that person meanwhile, and the next step of a sequence waits.
           </>
         ),
       },
@@ -488,9 +517,10 @@ const TOPICS: Topic[] = [
         q: "A run failed. Can I retry it?",
         a: (
           <>
-            Yes - failed executions can be retried from the automation&apos;s activity view, and the
-            delivery diagnostics panel groups failures by cause so you fix the reason rather than
-            re-running blindly.
+            Yes, for a campaign: open its activity and choose <strong>Retry delivery</strong> next to the
+            person. Linkar tries the step again on the spot and tells you how it went. It never repeats a
+            message that arrived or may have, and Instagram&apos;s time limits still apply: 7 days after
+            the comment for the first DM, 24 hours after their last tap or message for the link.
           </>
         ),
       },
@@ -580,8 +610,8 @@ const TOPICS: Topic[] = [
         q: "The reply worked once and then stopped for the same person.",
         a: (
           <>
-            Check whether the automation is set to reply once per commenter, and whether the flow is a
-            first-contact or follow-gated one - both are deliberately once-per-person. Otherwise you
+            Check whether <strong>Reply once per person</strong> is on: campaigns have it on unless you
+            switch it off, in the Limits step. A welcome message greets everyone just once. Otherwise you
             may be outside Meta&apos;s 24-hour messaging window.
           </>
         ),

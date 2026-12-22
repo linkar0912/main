@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 
+/** Written into every button. Linkar no longer reads it: see readInteractionPayload. */
 const INTERACTION_PAYLOAD_TTL_MS = 24 * 60 * 60 * 1_000;
 
 type InteractionAction = "opt_in" | "recheck";
@@ -56,10 +57,14 @@ export function decodeInteractionPayloadShape(encoded: string): { participantId:
   }
 }
 
+/**
+ * What a tapped button stands for, or null when Linkar did not sign it. A
+ * button does not wear out: a tap opens a new 24-hour window with the person,
+ * so one from last week is as good as one from this morning.
+ */
 export function readInteractionPayload(
   value: string,
   secret: string,
-  now = Date.now(),
 ): { participantId: string; action: InteractionAction } | null {
   if (typeof value !== "string") return null;
 
@@ -74,17 +79,7 @@ export function readInteractionPayload(
     const actual = Buffer.from(encodedSignature, "base64url");
     if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return null;
 
-    const shape = decodeInteractionPayloadShape(encoded);
-    if (!shape) return null;
-
-    const body = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as Partial<InteractionPayloadBody>;
-    if (
-      typeof body.exp !== "number" ||
-      !Number.isFinite(body.exp) ||
-      body.exp <= now
-    ) return null;
-
-    return shape;
+    return decodeInteractionPayloadShape(encoded);
   } catch {
     return null;
   }

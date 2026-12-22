@@ -196,6 +196,7 @@ function statusTone(status?: string): Tone {
 }
 
 function followSummary(participant: ParticipantActivitySummary): string {
+  if (participant.followCheckFailed) return "Instagram didn't say whether they follow you";
   if (participant.followStatus === true) return `Following · checked ${formatTimestamp(participant.followCheckedAt)}`;
   if (participant.followStatus === false) return `Not following yet · checked ${formatTimestamp(participant.followCheckedAt)}`;
   return "Not checked yet";
@@ -331,14 +332,19 @@ function ParticipantIdentity({ participant }: { participant: ParticipantActivity
   );
 }
 
+/** What became of "Retry delivery", shown in the person's own row. */
+type RetryOutcome = { participantId: string; message: string; failed: boolean };
+
 function ActivityRow({
   participant,
   onRetry,
   retrying,
+  retryOutcome,
 }: {
   participant: ParticipantActivitySummary;
   onRetry?: () => void;
   retrying?: boolean;
+  retryOutcome?: RetryOutcome;
 }) {
   const media = participant.sourceMediaSnapshot;
   const publicReplyDetail = `${statusBadgeLabel(participant.publicReplyStatus)}${participant.publicReplyError ? ` - ${participant.publicReplyError}` : ""}`;
@@ -377,6 +383,9 @@ function ActivityRow({
           </a>
         </div>
       </div>
+      {retryOutcome && (
+        <p className={`row-outcome ${retryOutcome.failed ? "form-error" : "form-success"}`} role="status">{retryOutcome.message}</p>
+      )}
       {/* The summary docks into the row's action column (CSS); the panel
           opens full width underneath. */}
       <details className="row-detail">
@@ -389,7 +398,7 @@ function ActivityRow({
           <Diagnostic label="Opening DM" tone={statusTone(participant.openingStatus)} detail={openingDetail} />
           <Diagnostic
             label="Follow check"
-            tone={participant.followStatus === true ? "ok" : "wait"}
+            tone={participant.followCheckFailed ? "bad" : participant.followStatus === true ? "ok" : "wait"}
             detail={followSummary(participant)}
           />
           <Diagnostic label="Final delivery" tone={statusTone(participant.finalDeliveryStatus)} detail={deliveryDetail} />
@@ -477,12 +486,14 @@ export function AutomationActivity({ automationId, aside }: { automationId: stri
   const [refreshing, setRefreshing] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
   const [retryingId, setRetryingId] = useState("");
+  const [retryOutcome, setRetryOutcome] = useState<RetryOutcome | null>(null);
   const [feedFilter, setFeedFilter] = useState<FeedFilter>("all");
   const [query, setQuery] = useState("");
   const [visibleCount, setVisibleCount] = useState(25);
 
   async function retryParticipant(participantId: string) {
     setRetryingId(participantId);
+    setRetryOutcome(null);
     setError("");
     try {
       const response = await fetch(`/api/automations/${automationId}/activity/retry`, {
@@ -493,6 +504,8 @@ export function AutomationActivity({ automationId, aside }: { automationId: stri
       const payload = (await response.json().catch(() => ({}))) as { error?: string };
       if (!response.ok) throw new Error(payload.error ?? "Could not retry the delivery");
       setReloadKey((key) => key + 1);
+      const { data } = payload as { data?: { outcome: string; message: string } };
+      if (data) setRetryOutcome({ participantId, message: data.message, failed: data.outcome === "failed" || data.outcome === "refused" });
     } catch (caught: unknown) {
       setError(caught instanceof Error ? caught.message : "Could not retry the delivery");
     } finally {
@@ -720,6 +733,7 @@ export function AutomationActivity({ automationId, aside }: { automationId: stri
                       participant={participant}
                       onRetry={() => void retryParticipant(participant.id)}
                       retrying={retryingId === participant.id}
+                      retryOutcome={retryOutcome?.participantId === participant.id ? retryOutcome : undefined}
                     />
                   ))}
                 </div>

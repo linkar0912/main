@@ -57,9 +57,14 @@ export function CommentPostsField({
   );
 }
 
-export function ReplyOncePerPersonToggle({ checked, onChange }: { checked: boolean; onChange: (checked: boolean) => void }) {
+export function ReplyOncePerPersonToggle({ checked, onChange, role }: {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  role?: "switch";
+}) {
   return (
     <ToggleRow
+      role={role}
       label="Reply once per person"
       hint="Someone who comments again gets no second reply."
       checked={checked}

@@ -4084,6 +4084,7 @@ a.section-nav-link.is-active:hover { background: transparent; color: var(--ink);
   position: relative;
 }
 .campaign-participants .participant-row .activity-row-grid { min-height: 64px; padding: 10px var(--surface-pad); }
+.campaign-participants .row-outcome { padding: 0 var(--surface-pad) 12px; }
 
 .campaign-participants .row-identity { align-items: center; display: flex; flex-direction: row; gap: 12px; min-width: 0; }
 .participant-initial {

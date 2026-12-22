@@ -104,7 +104,7 @@ test("campaign activity filters by status chips and offers retries", async ({ ow
   const retries: unknown[] = [];
   await page.route(`**/api/automations/${automationId}/activity/retry`, (route) => {
     retries.push(route.request().postDataJSON());
-    return route.fulfill({ json: { data: { retried: true } } });
+    return route.fulfill({ json: { data: { outcome: "sent", message: "Sent. They have the first message now." } } });
   });
   await page.route(`**/api/automations/${automationId}/activity`, (route) =>
     route.fulfill({
@@ -171,6 +171,7 @@ test("campaign activity filters by status chips and offers retries", async ({ ow
   await expect(deliveredRow.getByRole("button", { name: /retry delivery/i })).toHaveCount(0);
   await failedRow.getByRole("button", { name: /retry delivery/i }).click();
   await expect.poll(() => retries).toContainEqual({ participantId: "participant_failed" });
+  await expect(failedRow.getByRole("status")).toHaveText("Sent. They have the first message now.");
 
   // Status chip narrows the feed.
   await page.getByRole("group", { name: "Filter by status" }).getByRole("button", { name: /needs attention/i }).click();

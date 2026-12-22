@@ -10,7 +10,7 @@ describe("pause reasons", () => {
   });
 
   it("clears the reason when something is switched on or becomes a draft", () => {
-    expect(pauseColumnsFor("ACTIVE", undefined, at)).toEqual({ pausedAt: null, pausedReason: null });
+    expect(pauseColumnsFor("ACTIVE", undefined, at)).toEqual({ pausedAt: null, pausedReason: null, archivedAt: null });
     expect(pauseColumnsFor("DRAFT", undefined, at)).toEqual({ pausedAt: null, pausedReason: null });
   });
 

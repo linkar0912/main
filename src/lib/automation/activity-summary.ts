@@ -29,6 +29,8 @@ export type ParticipantActivitySummary = Pick<
 > & {
   /** Public Instagram handle captured from the matching comment webhook. */
   instagramUsername?: string;
+  /** Instagram gave no answer to whether they follow, which is where it stopped. */
+  followCheckFailed?: boolean;
 };
 
 /**

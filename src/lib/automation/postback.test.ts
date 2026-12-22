@@ -44,7 +44,7 @@ describe("signed interaction payloads", () => {
       a: "opt_in",
       exp: NOW + TTL_MS,
     });
-    expect(readInteractionPayload(value, SECRET, NOW + 1)).toEqual({
+    expect(readInteractionPayload(value, SECRET)).toEqual({
       participantId: "participant_123",
       action: "opt_in",
     });
@@ -53,7 +53,7 @@ describe("signed interaction payloads", () => {
   it("round-trips the recheck action", () => {
     const value = createInteractionPayload({ participantId: "participant_123", action: "recheck" }, SECRET, NOW);
 
-    expect(readInteractionPayload(value, SECRET, NOW)).toEqual({
+    expect(readInteractionPayload(value, SECRET)).toEqual({
       participantId: "participant_123",
       action: "recheck",
     });
@@ -64,7 +64,7 @@ describe("signed interaction payloads", () => {
     const [body, signature] = value.split(".");
     const alteredSignature = `${signature[0] === "A" ? "B" : "A"}${signature.slice(1)}`;
 
-    expect(readInteractionPayload(`${body}.${alteredSignature}`, SECRET, NOW)).toBeNull();
+    expect(readInteractionPayload(`${body}.${alteredSignature}`, SECRET)).toBeNull();
   });
 
   it("rejects altered participant or action references", () => {
@@ -72,15 +72,15 @@ describe("signed interaction payloads", () => {
     const [, signature] = value.split(".");
     const body = decodeBody(value);
 
-    expect(readInteractionPayload(`${encodeBody({ ...body, p: "participant_456" })}.${signature}`, SECRET, NOW)).toBeNull();
-    expect(readInteractionPayload(`${encodeBody({ ...body, a: "recheck" })}.${signature}`, SECRET, NOW)).toBeNull();
+    expect(readInteractionPayload(`${encodeBody({ ...body, p: "participant_456" })}.${signature}`, SECRET)).toBeNull();
+    expect(readInteractionPayload(`${encodeBody({ ...body, a: "recheck" })}.${signature}`, SECRET)).toBeNull();
   });
 
   it("rejects a signed payload with an unsupported action purpose", () => {
     const value = createInteractionPayload({ participantId: "participant_123", action: "opt_in" }, SECRET, NOW);
     const body = decodeBody(value);
 
-    expect(readInteractionPayload(signBody({ ...body, a: "download_url" }), SECRET, NOW)).toBeNull();
+    expect(readInteractionPayload(signBody({ ...body, a: "download_url" }), SECRET)).toBeNull();
   });
 
   it("rejects a padded body segment", () => {
@@ -89,14 +89,14 @@ describe("signed interaction payloads", () => {
     const paddedBody = `${body}=`;
     const signature = createHmac("sha256", SECRET).update(paddedBody).digest("base64url");
 
-    expect(readInteractionPayload(`${paddedBody}.${signature}`, SECRET, NOW)).toBeNull();
+    expect(readInteractionPayload(`${paddedBody}.${signature}`, SECRET)).toBeNull();
   });
 
   it("rejects a padded signature segment", () => {
     const value = createInteractionPayload({ participantId: "participant_123", action: "opt_in" }, SECRET, NOW);
     const [body, signature] = value.split(".");
 
-    expect(readInteractionPayload(`${body}.${signature}=`, SECRET, NOW)).toBeNull();
+    expect(readInteractionPayload(`${body}.${signature}=`, SECRET)).toBeNull();
   });
 
   it("rejects an equivalent non-canonical body segment", () => {
@@ -105,33 +105,35 @@ describe("signed interaction payloads", () => {
     const nonCanonicalBody = equivalentNonCanonicalBase64Url(body);
     const signature = createHmac("sha256", SECRET).update(nonCanonicalBody).digest("base64url");
 
-    expect(readInteractionPayload(`${nonCanonicalBody}.${signature}`, SECRET, NOW)).toBeNull();
+    expect(readInteractionPayload(`${nonCanonicalBody}.${signature}`, SECRET)).toBeNull();
   });
 
   it("rejects an equivalent non-canonical signature segment", () => {
     const value = createInteractionPayload({ participantId: "participant_123", action: "opt_in" }, SECRET, NOW);
     const [body, signature] = value.split(".");
 
-    expect(readInteractionPayload(`${body}.${equivalentNonCanonicalBase64Url(signature)}`, SECRET, NOW)).toBeNull();
+    expect(readInteractionPayload(`${body}.${equivalentNonCanonicalBase64Url(signature)}`, SECRET)).toBeNull();
   });
 
   it("rejects malformed input", () => {
-    expect(readInteractionPayload("", SECRET, NOW)).toBeNull();
-    expect(readInteractionPayload("not-a-payload", SECRET, NOW)).toBeNull();
-    expect(readInteractionPayload("body.signature.extra", SECRET, NOW)).toBeNull();
-    expect(readInteractionPayload("%%%.$$$", SECRET, NOW)).toBeNull();
+    expect(readInteractionPayload("", SECRET)).toBeNull();
+    expect(readInteractionPayload("not-a-payload", SECRET)).toBeNull();
+    expect(readInteractionPayload("body.signature.extra", SECRET)).toBeNull();
+    expect(readInteractionPayload("%%%.$$$", SECRET)).toBeNull();
   });
 
   it("rejects a payload signed with a different secret", () => {
     const value = createInteractionPayload({ participantId: "participant_123", action: "opt_in" }, SECRET, NOW);
 
-    expect(readInteractionPayload(value, "different-secret", NOW)).toBeNull();
+    expect(readInteractionPayload(value, "different-secret")).toBeNull();
   });
 
-  it("rejects a payload at and after its 24-hour expiry", () => {
-    const value = createInteractionPayload({ participantId: "participant_123", action: "opt_in" }, SECRET, NOW);
+  it("reads a button however old it is, also one from before buttons stopped wearing out", () => {
+    const value = createInteractionPayload({ participantId: "participant_123", action: "opt_in" }, SECRET, NOW - 60 * TTL_MS);
+    const { exp, ...withoutExpiry } = decodeBody(value);
 
-    expect(readInteractionPayload(value, SECRET, NOW + TTL_MS)).toBeNull();
-    expect(readInteractionPayload(value, SECRET, NOW + TTL_MS + 1)).toBeNull();
+    expect(exp).toBeLessThan(NOW);
+    expect(readInteractionPayload(value, SECRET)).toEqual({ participantId: "participant_123", action: "opt_in" });
+    expect(readInteractionPayload(signBody(withoutExpiry), SECRET)).toEqual({ participantId: "participant_123", action: "opt_in" });
   });
 });

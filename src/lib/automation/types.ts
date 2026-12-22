@@ -10,7 +10,13 @@ export type CommentTrigger = {
    * pattern, and `contains` is a substring check.
    */
   mode?: "any" | "all" | "exact" | "regex" | "contains";
-  /** Keywords that drop the comment even if the positive match passed. */
+  /**
+   * With `mode: "contains"`: the words together are one phrase, matched as
+   * whole words. Automations saved without it keep looking for each word
+   * separately, also inside longer words.
+   */
+  phrase?: boolean;
+  /** Words that drop the comment even if the positive match passed; whole words and phrases. */
   negativeKeywords?: string[];
   /** Override the private reply per media id. */
   replyPerMedia?: Record<string, string>;
@@ -130,7 +136,8 @@ export type FlowEmailCapture = {
   delivery?: EmailDelivery;
   /**
    * Optional webhook (Zapier/Make/n8n) that receives {email, automationId,
-   * automationName, capturedAt, fields} as JSON the moment collection completes.
+   * automationName, capturedAt, event} as JSON the moment the address is known,
+   * and once more with `fields` when the other questions are answered.
    */
   notifyUrl?: string;
   /** Extra questions asked after the email (conversational form). Answers are stored on the contact. */
@@ -219,6 +226,8 @@ export type FlowDefinitionV2 = {
     mediaSnapshots: MediaSnapshot[];
     match: "keyword" | "any";
     keywords: string[];
+    /** One message per person, however often they comment. On unless it is false. */
+    replyOncePerUser?: boolean;
   };
   publicReplies: string[];
   openingMessage: {
@@ -233,7 +242,7 @@ export type FlowDefinitionV2 = {
     notFollowingMessage: string;
     recheckButtonLabel: string;
   };
-  /** Optional per-automation daily cap on Meta sends, enforced by the runner. */
+  /** The most people it starts with in a day; whoever has started may finish. */
   dailySendLimit?: number;
   delivery: {
     text: string;
@@ -286,6 +295,8 @@ export type NormalizedEvent = {
  */
 export type EvaluationContext = {
   isNewContact?: boolean;
+  /** Their contact, which a welcome is filed under. */
+  contactId?: string;
   /** An active story-reply flow matches this story reply, so plain DM flows step aside. */
   storyReplyClaimed?: boolean;
 };

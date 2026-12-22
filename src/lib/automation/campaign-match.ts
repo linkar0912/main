@@ -26,6 +26,11 @@ export function matchCampaign(definition: FlowDefinitionV2, event: NormalizedEve
     return { matched: false, reason: "media did not match" };
   }
 
+  return matchCampaignText(definition, event);
+}
+
+/** The keyword half of the match, for a campaign that does not know its post yet. */
+export function matchCampaignText(definition: FlowDefinitionV2, event: NormalizedEvent): CampaignMatchResult {
   if (definition.trigger.match === "any") {
     return { matched: true };
   }

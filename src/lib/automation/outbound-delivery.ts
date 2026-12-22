@@ -30,6 +30,7 @@ import {
   type SendPauseTarget,
 } from "./account-pause";
 import type { DeliveryTimingObserver } from "./delivery-timing";
+import { leadDeliveryKey } from "./lead-form-keys";
 import { SendDeferredError } from "./send-deferral";
 
 export type ProviderFailureClass =
@@ -72,12 +73,7 @@ export const deliveryKeys = {
     `sequence:${enrollmentId}:step:${stepId}`,
   broadcastRecipient: (broadcastId: string, accountId: string, recipientId: string) =>
     `broadcast:${broadcastId}:${accountId}:${recipientId}`,
-  lead: (
-    contactId: string,
-    automationId: string,
-    channel: "email" | "webhook",
-    stage: string,
-  ) => `lead:${contactId}:automation:${automationId}:${channel}:${stage}`,
+  lead: leadDeliveryKey,
   followUp: (automationId: string, eventId: string, index: number) =>
     `automation:${automationId}:event:${eventId}:followup:${index}`,
 };

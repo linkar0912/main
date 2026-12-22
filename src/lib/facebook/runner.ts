@@ -14,6 +14,8 @@ import {
   type SendLimitReservation,
 } from "../automation/send-limits";
 import { evaluateTrigger, resolveReplyForMedia, type TriggerMatch } from "../automation/match";
+import { OUTSIDE_SCHEDULE_REASON } from "../automation/engine";
+import { cutText } from "../automation/cut-text";
 import { validateDefinitionForTarget } from "../automation/channels/registry";
 import type { DeliveryTimingObserver } from "../automation/delivery-timing";
 import type { EventStoredListener } from "../automation/event-job";
@@ -88,15 +90,14 @@ function pageConnection(page: FacebookPageConnectionRecord, key: string): { page
   return { pageId: page.pageId, accessToken: unsealSecret(page.accessTokenEncrypted, key) };
 }
 
-/** Replace personalization tokens in a Facebook reply string. The set is
- * smaller than the Instagram version: Facebook only ships the comment author
- * name, not a dedicated handle, and the post id is a stable label, not a
- * caption. Unknown tokens are left untouched (same convention as IG). */
+/** Replace personalization tokens in a Facebook reply string, as on Instagram.
+ * Facebook only ships the comment author name, not a dedicated handle.
+ * Unknown tokens are left untouched (same convention as IG). */
 function buildTemplateVars(event: FacebookNormalizedEvent): Record<string, string> {
   return {
     username: event.senderName ?? "there",
     keyword: "",
-    media: event.postId,
+    media: "your post",
   };
 }
 
@@ -360,26 +361,27 @@ export async function processNormalizedFacebookEvent(
     const triggerMatch = matchesFacebookTrigger(definition, event, automation.id);
     if (!triggerMatch.matched) continue;
     if (winnerSelected) continue;
-    winnerSelected = true;
-
-    result.matched += 1;
     const dedupeKey = `${automation.id}:${event.id}`;
-    // Already handled - unless a worker died holding the claim, in which case
-    // claimExecution below takes it over (the reply ledger prevents a repost).
-    const existingExecution = await repository.getExecution(mapping.workspaceId, dedupeKey);
-    if (existingExecution && !isAbandonedExecutionClaim(existingExecution)) {
-      result.skipped += 1;
-      continue;
-    }
+    // Outside its dates an automation does not take the comment: the next one gets its turn.
     if (!withinSchedule(definition.schedule, new Date(event.timestamp))) {
-      await repository.recordExecution({
+      const { created } = await repository.recordExecution({
         workspaceId: mapping.workspaceId,
         automationId: automation.id,
         externalEventId: event.id,
         dedupeKey,
         status: "SKIPPED",
-        reason: "outside scheduled window",
+        reason: OUTSIDE_SCHEDULE_REASON,
       });
+      if (created) result.skipped += 1;
+      continue;
+    }
+    winnerSelected = true;
+
+    result.matched += 1;
+    // Already handled - unless a worker died holding the claim, in which case
+    // claimExecution below takes it over (the reply ledger prevents a repost).
+    const existingExecution = await repository.getExecution(mapping.workspaceId, dedupeKey);
+    if (existingExecution && !isAbandonedExecutionClaim(existingExecution)) {
       result.skipped += 1;
       continue;
     }
@@ -441,7 +443,7 @@ export async function processNormalizedFacebookEvent(
       }
     }
 
-    const reserved = await reserveSlots(repository, automation);
+    const reserved = await reserveSlots(repository, automation, event.senderId);
     if (!reserved.allowed) {
       if (replyOnce && replyRecipientClaimed) {
         await repository.releaseFacebookReplyRecipient(automation.id, replyOnce.pageId, replyOnce.senderId, event.id);
@@ -522,26 +524,13 @@ export async function processNormalizedFacebookEvent(
         claimLeaseMs: options.claimLeaseMs ?? DEFAULT_DELIVERY_CLAIM_LEASE_MS,
         pauseTarget: pageTarget,
       }, (payloadText) => options.client!.postCommentReply(connection, event.commentId, payloadText), options.timingObserver);
-
       if (delivery.status === "OVER_PLAN") {
         await repository.completeExecution(mapping.workspaceId, dedupeKey, { status: "FAILED", reason: "monthly_limit" });
         result.failed += 1;
         continue;
       }
-      if (delivery.status === "SENT") {
-        await repository.completeExecution(mapping.workspaceId, dedupeKey, {
-          status: "SENT",
-          reason: `reply:${text.slice(0, 160)}`,
-          ...(delivery.providerMessageId ? { providerMessageId: delivery.providerMessageId } : {}),
-        });
-      } else {
-        // The reply may already be public: record the outcome and never post
-        // it again. The slot and reply-once claim stay consumed as if sent.
-        await repository.completeExecution(mapping.workspaceId, dedupeKey, {
-          status: "FAILED",
-          reason: "facebook_delivery_ambiguous",
-        });
-      }
+      // The reply is public, or may be: the slot and reply-once claim stay consumed.
+      sent = true;
       if (replyOnce) {
         await repository.completeFacebookReplyRecipient(
           automation.id,
@@ -551,10 +540,30 @@ export async function processNormalizedFacebookEvent(
           new Date().toISOString(),
         );
       }
-      sent = true;
+
+      if (delivery.status === "SENT") {
+        await repository.completeExecution(mapping.workspaceId, dedupeKey, {
+          status: "SENT",
+          reason: `reply:${cutText(text, 160)}`,
+          ...(delivery.providerMessageId ? { providerMessageId: delivery.providerMessageId } : {}),
+        });
+      } else {
+        // The reply may already be public: record the outcome and never post
+        // it again.
+        await repository.completeExecution(mapping.workspaceId, dedupeKey, {
+          status: "FAILED",
+          reason: "facebook_delivery_ambiguous",
+        });
+      }
       if (delivery.status === "SENT") result.sent += 1;
       else result.failed += 1;
     } catch (error) {
+      // Only writing it down failed: a retry finds the reply in the ledger and
+      // does not post it again.
+      if (sent) {
+        await repository.releaseExecutionClaim(mapping.workspaceId, dedupeKey);
+        throw retryableFacebookError(error);
+      }
       // Retry only when nothing was posted: Meta rejected the call with a
       // retryable answer, or another worker holds the reply's ledger claim.
       // Never into a block, even one Meta marks as transient: the Page is
@@ -606,6 +615,7 @@ function matchesFacebookTrigger(definition: FlowDefinitionV1, event: FacebookNor
 async function reserveSlots(
   repository: AutomationRepository,
   automation: AutomationRecord,
+  senderId: string | undefined,
 ): Promise<SendLimitReservation> {
   return reserveDailySendSlots(
     {
@@ -613,6 +623,9 @@ async function reserveSlots(
       workspaceId: automation.workspaceId,
       repository,
       limit: automation.definition.dailySendLimit,
+      lastReplyAt: async () => senderId
+        ? repository.lastClassicReplyAt(automation.workspaceId, automation.id, null, senderId)
+        : null,
     },
     1,
   );

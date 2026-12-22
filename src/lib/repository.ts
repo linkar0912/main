@@ -106,6 +106,10 @@ export type AutomationParticipantRecord = {
   automationId: string;
   instagramAccountId: string;
   igScopedUserId?: string;
+  /** The commenter's Instagram name, as it came with the comment. */
+  username?: string;
+  /** Set while this row holds the person's one turn in a campaign that replies once per person. */
+  oncePerPersonKey?: string;
   sourceCommentId: string;
   sourceMediaId: string;
   sourceMediaSnapshot: MediaSnapshot;
@@ -131,6 +135,8 @@ export type AutomationParticipantRecord = {
   deliveryClickedAt?: string;
   /** A/B opening-message variant label recorded by campaign deliveries ("A", "B", ...). */
   variantLabel?: string;
+  /** The same for the link message. */
+  deliveryVariantLabel?: string;
   /** When a teammate took over the conversation; the runner skips while set. */
   pausedAt?: string;
   /** Free-form reason captured by the teammate who paused the participant. */
@@ -339,8 +345,11 @@ export type CreateParticipantInput = Pick<
 
 export type ParticipantPatch = Partial<Pick<
   AutomationParticipantRecord,
-  "igScopedUserId" | "matchedKeyword" | "state" | "publicReplyStatus" | "publicReplyProviderId" | "publicReplySentAt" | "publicReplyError" | "openingStatus" | "openingProviderId" | "openingSentAt" | "openingError" | "followStatus" | "followCheckedAt" | "followCheckError" | "finalDeliveryStatus" | "finalProviderId" | "finalDeliveredAt" | "finalDeliveryError" | "deliveryClickedAt" | "messagingWindowExpiresAt" | "recheckCount" | "variantLabel"
->>;
+  "igScopedUserId" | "matchedKeyword" | "state" | "publicReplyStatus" | "publicReplyProviderId" | "publicReplySentAt" | "publicReplyError" | "openingStatus" | "openingProviderId" | "openingSentAt" | "openingError" | "followStatus" | "followCheckedAt" | "followCheckError" | "finalDeliveryStatus" | "finalProviderId" | "finalDeliveredAt" | "finalDeliveryError" | "deliveryClickedAt" | "messagingWindowExpiresAt" | "recheckCount" | "variantLabel" | "deliveryVariantLabel"
+>> & {
+  /** Gives the person's one turn back. */
+  oncePerPersonKey?: null;
+};
 
 export type DailyCount = { day: string; count: number };
 export type MediaPerformance = { mediaId: string; matched: number; delivered: number; clicked: number };
@@ -351,6 +360,9 @@ export type MediaPerformance = { mediaId: string; matched: number; delivered: nu
  * the store for emails captured by DM email-capture flows.
  */
 export type ContactState = "NONE" | "AWAITING_EMAIL" | "AWAITING_FIELD" | "CAPTURED";
+
+/** States of a contact whose email address counts as captured: the form's other questions may still be open. */
+export const CAPTURED_STATES: ContactState[] = ["CAPTURED", "AWAITING_FIELD"];
 
 /** Mini-CRM pipeline stage for a contact. */
 export type LeadStatus = "NEW" | "ENGAGED" | "QUALIFIED" | "CUSTOMER";
@@ -984,6 +996,14 @@ export interface AutomationRepository extends WorkspaceMembershipStore {
     recipientId: string,
     excludeEventId: string,
   ): Promise<number>;
+  /** When such an automation last replied to this person. Campaigns: see listCommenterParticipants. */
+  lastClassicReplyAt(
+    workspaceId: string,
+    automationId: string,
+    /** Null for a Facebook Page: its replies carry no Instagram account. */
+    instagramAccountId: string | null,
+    recipientId: string,
+  ): Promise<string | null>;
   countExecutionsSentSince(automationId: string, sinceIso: string): Promise<number>;
   countParticipantsCreatedSince(workspaceId: string, sinceIso: string): Promise<number>;
   // Analytics helpers (UTC day buckets over the trailing window).
@@ -1113,6 +1133,7 @@ export interface AutomationRepository extends WorkspaceMembershipStore {
   deleteFacebookPageByPageId(pageId: string): Promise<void>;
   deleteFacebookPagesByUserId(facebookUserId: string): Promise<void>;
   deleteFacebookPage(workspaceId: string, id: string): Promise<boolean>;
+  /** The comment that has the claim may always go on with it, also once its reply is out. */
   claimFacebookReplyRecipient(input: ClaimFacebookReplyRecipientInput): Promise<boolean>;
   completeFacebookReplyRecipient(
     automationId: string,
@@ -1183,6 +1204,8 @@ export interface AutomationRepository extends WorkspaceMembershipStore {
    */
   ensureOutboundDeliveries(inputs: EnsureOutboundDeliveryInput[]): Promise<OutboundDeliveryRecord[]>;
   getOutboundDelivery(deliveryKey: string): Promise<OutboundDeliveryRecord | null>;
+  /** Replaces the message of a delivery that has not gone out and may still. */
+  setUnsentDeliveryPayload(deliveryKey: string, payload: Record<string, unknown>): Promise<void>;
   /** Atomically creates/claims the delivery and reserves its monthly usage slot. */
   prepareOutboundDelivery(input: PrepareOutboundDeliveryInput): Promise<PrepareOutboundDeliveryResult>;
   /** Releases an idempotent monthly reservation after a known provider rejection. */
@@ -1211,6 +1234,13 @@ export interface AutomationRepository extends WorkspaceMembershipStore {
       | "SUPPRESSED"
       | "WINDOW_CLOSED",
   ): Promise<boolean>;
+  /**
+   * Forgets a step that certainly never reached the person - its ledger row
+   * and its execution - so that it can be tried again under the same keys.
+   * False, with nothing changed, when it was delivered, may have been, or is
+   * on its way.
+   */
+  clearUndeliveredStep(workspaceId: string, deliveryKey: string, executionKey: string): Promise<boolean>;
   markOutboundDeliveryUnknown(
     deliveryKey: string,
     owner: string | undefined,
@@ -1235,16 +1265,39 @@ export interface AutomationRepository extends WorkspaceMembershipStore {
     utcDate: string,
     amount: number,
   ): Promise<void>;
+  /**
+   * `created: false` returns the row that is there already: the one of this
+   * comment, or with `oncePerPersonKey` the one holding the person's turn.
+   */
   createParticipant(input: CreateParticipantInput): Promise<{ created: boolean; record: AutomationParticipantRecord }>;
   getParticipant(workspaceId: string, instagramAccountId: string, id: string): Promise<AutomationParticipantRecord | null>;
   findParticipantBySource(workspaceId: string, instagramAccountId: string, sourceCommentId: string): Promise<AutomationParticipantRecord | null>;
   findPendingParticipant(igAccountId: string, igScopedUserId: string): Promise<AutomationParticipantRecord | null>;
+  /**
+   * What campaigns know when a comment comes in: the row of the comment
+   * itself, and those of the person whose first message went out, newest
+   * first. At most 100.
+   */
+  listCommenterParticipants(
+    workspaceId: string,
+    instagramAccountId: string,
+    sourceCommentId: string,
+    igScopedUserId: string | undefined,
+  ): Promise<AutomationParticipantRecord[]>;
   transitionParticipant(id: string, expectedStates: ParticipantState[], patch: ParticipantPatch): Promise<AutomationParticipantRecord | null>;
   bindNextMedia(workspaceId: string, automationId: string, mediaId: string, publishedAt: string): Promise<boolean>;
   listParticipants(workspaceId: string, automationId: string, limit: number): Promise<AutomationParticipantRecord[]>;
   listRecentParticipants(workspaceId: string, limit: number, automationId?: string): Promise<AutomationParticipantRecord[]>;
-  /** A/B opening-variant performance for one campaign ("A" = base text). */
-  countParticipantsByVariant(workspaceId: string, automationId: string): Promise<VariantPerformance[]>;
+  /**
+   * How the versions of one campaign message do ("A" = base text), among the
+   * people who got that message. People whose link message went out before its
+   * version was stored are left out of "delivery".
+   */
+  countParticipantsByVariant(
+    workspaceId: string,
+    automationId: string,
+    message: "opening" | "delivery",
+  ): Promise<VariantPerformance[]>;
   expireParticipantsByInstagramAccount(igAccountId: string, reason: string): Promise<number>;
   deleteParticipantsByWorkspaceIds(workspaceIds: string[]): Promise<number>;
   expireStaleParticipants(now: string, reason: string): Promise<number>;
@@ -1322,8 +1375,8 @@ export interface AutomationRepository extends WorkspaceMembershipStore {
     atIso: string,
     automationId?: string,
   ): Promise<AutomationContactRecord>;
-  /** Records one invalid reply; returns the updated attempts count. */
-  bumpContactEmailAttempt(workspaceId: string, instagramAccountId: string, igScopedUserId: string): Promise<number>;
+  /** Records one invalid reply; returns the updated attempts count. `atIso` is when the question was asked again. */
+  bumpContactEmailAttempt(workspaceId: string, instagramAccountId: string, igScopedUserId: string, atIso?: string): Promise<number>;
   clearContactAwaitingEmail(workspaceId: string, instagramAccountId: string, igScopedUserId: string): Promise<void>;
   /** Marks the person as opted out; idempotent. All automated sends skip them afterwards. */
   /** Remembers an opt-out even if the contact is deleted later. Keeps the first date. */
@@ -1343,6 +1396,7 @@ export interface AutomationRepository extends WorkspaceMembershipStore {
   ): Promise<AutomationContactRecord>;
   /**
    * Stores one answer and advances the queue; completes collection on the last field.
+   * `atIso` is also when the next question was asked.
    * Compare-and-set: applies only while `fieldId` is still the outstanding question
    * and returns null otherwise, so two concurrent replies cannot both consume it.
    */
@@ -1355,6 +1409,20 @@ export interface AutomationRepository extends WorkspaceMembershipStore {
     remainingAfter: { id: string; question: string }[],
     atIso: string,
   ): Promise<AutomationContactRecord | null>;
+  /**
+   * Whether this person got the closing message of an automation's lead form
+   * before `beforeIso`, or one of the deliveries in `leadKeys` exists since
+   * before then.
+   */
+  hasFinishedLeadForm(input: {
+    workspaceId: string;
+    automationId: string;
+    instagramAccountId: string;
+    igScopedUserId: string;
+    leadKeys: string[];
+    beforeIso: string;
+  }): Promise<boolean>;
+  /** People whose email address is known, also while a form's other questions are still open. */
   countCapturedContacts(workspaceId: string): Promise<number>;
   /**
    * One email-capture automation since `sinceIso`, in people: who it messaged

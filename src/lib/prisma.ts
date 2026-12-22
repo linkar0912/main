@@ -53,7 +53,9 @@ import type {
   InboxContactRow,
 } from "./repository";
 import { broadcastSegmentCutoff, InstagramAccountOwnershipError, FacebookPageOwnershipError, AUTOMATIC_CONTACT_TAGS, LEAD_STATUS_SCORE_DELTA, resolveSnapshotProvider } from "./repository";
-import { EXECUTION_CLAIM_LEASE_MS } from "./repository";
+import { CAPTURED_STATES, EXECUTION_CLAIM_LEASE_MS } from "./repository";
+import { LEAD_FORM_CLOSINGS } from "./automation/lead-form-keys";
+import { cutText } from "./automation/cut-text";
 import { containsPattern, type ContactSearch } from "./repository";
 import type { EmailCaptureField } from "./automation/types";
 import { MESSAGING_WINDOW_MS, toMessagingWindow } from "./messaging-window";
@@ -344,6 +346,8 @@ function mapParticipant(record: {
   automationId: string;
   instagramAccountId: string;
   igScopedUserId: string | null;
+  username: string | null;
+  oncePerPersonKey: string | null;
   sourceCommentId: string;
   sourceMediaId: string;
   sourceMediaSnapshot: unknown;
@@ -368,6 +372,7 @@ function mapParticipant(record: {
   messagingWindowExpiresAt: Date | null;
   recheckCount: number;
   variantLabel: string | null;
+  deliveryVariantLabel: string | null;
   pausedAt: Date | null;
   pausedReason: string | null;
   pausedByUserId: string | null;
@@ -377,6 +382,8 @@ function mapParticipant(record: {
   return {
     ...record,
     igScopedUserId: record.igScopedUserId ?? undefined,
+    username: record.username ?? undefined,
+    oncePerPersonKey: record.oncePerPersonKey ?? undefined,
     sourceMediaSnapshot: record.sourceMediaSnapshot as AutomationParticipantRecord["sourceMediaSnapshot"],
     matchedKeyword: record.matchedKeyword ?? undefined,
     publicReplyProviderId: record.publicReplyProviderId ?? undefined,
@@ -394,6 +401,7 @@ function mapParticipant(record: {
     deliveryClickedAt: record.deliveryClickedAt?.toISOString(),
     messagingWindowExpiresAt: record.messagingWindowExpiresAt?.toISOString(),
     variantLabel: record.variantLabel ?? undefined,
+    deliveryVariantLabel: record.deliveryVariantLabel ?? undefined,
     pausedAt: record.pausedAt?.toISOString(),
     pausedReason: record.pausedReason ?? undefined,
     pausedByUserId: record.pausedByUserId ?? undefined,
@@ -603,7 +611,7 @@ const CLEARABLE_PARTICIPANT_ERROR_FIELDS = [
   "finalDeliveryError",
 ] as const;
 
-function mapParticipantPatch(patch: ParticipantPatch) {
+function mapParticipantPatch(patch: ParticipantPatch | CreateParticipantInput) {
   const clearedErrors: Partial<Record<typeof CLEARABLE_PARTICIPANT_ERROR_FIELDS[number], null>> = {};
   for (const field of CLEARABLE_PARTICIPANT_ERROR_FIELDS) {
     if (field in patch && patch[field] === undefined) clearedErrors[field] = null;
@@ -1066,6 +1074,22 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
           NOT: { deliveryKey: { startsWith: `automation:${automationId}:event:${excludeEventId}:` } },
         },
       });
+    },
+
+    async lastClassicReplyAt(workspaceId, automationId, instagramAccountId, recipientId) {
+      const last = await client.outboundDelivery.findFirst({
+        where: {
+          workspaceId,
+          instagramAccountId,
+          recipientId,
+          automationId,
+          kind: "CLASSIC_ACTION",
+          state: { in: ["SENT", "CLAIMED", "UNKNOWN"] },
+        },
+        orderBy: { createdAt: "desc" },
+        select: { createdAt: true },
+      });
+      return last?.createdAt.toISOString() ?? null;
     },
 
     async countExecutionsSentSince(automationId, sinceIso) {
@@ -1604,10 +1628,10 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
         ON CONFLICT ("automationId", "pageId", "senderId") DO UPDATE SET
           "claimEventId" = EXCLUDED."claimEventId",
           "claimExpiresAt" = EXCLUDED."claimExpiresAt"
-        WHERE "FacebookReplyRecipient"."repliedAt" IS NULL
-          AND (
-            "FacebookReplyRecipient"."claimEventId" = EXCLUDED."claimEventId"
-            OR "FacebookReplyRecipient"."claimExpiresAt" <= ${new Date(input.claimedAt)}
+        WHERE "FacebookReplyRecipient"."claimEventId" = EXCLUDED."claimEventId"
+          OR (
+            "FacebookReplyRecipient"."repliedAt" IS NULL
+            AND "FacebookReplyRecipient"."claimExpiresAt" <= ${new Date(input.claimedAt)}
           )
       `);
       return claimed === 1;
@@ -1945,6 +1969,13 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       return record ? mapOutboundDelivery(record) : null;
     },
 
+    async setUnsentDeliveryPayload(deliveryKey, payload) {
+      await client.outboundDelivery.updateMany({
+        where: { deliveryKey, OR: [{ state: "PENDING" }, { state: "FAILED", retryable: true }] },
+        data: { payload: payload as Prisma.InputJsonValue, version: { increment: 1 } },
+      });
+    },
+
     async prepareOutboundDelivery(input) {
       const { owner, leaseUntil, periodStart, monthlyLimit, ...deliveryInput } = input;
       const periodStartDate = new Date(`${periodStart}T00:00:00.000Z`);
@@ -2135,6 +2166,16 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       return updated.count === 1;
     },
 
+    async clearUndeliveredStep(workspaceId, deliveryKey, executionKey) {
+      const delivery = await client.outboundDelivery.findUnique({ where: { deliveryKey }, select: { state: true } });
+      if (delivery && delivery.state !== "FAILED") return false;
+      // The execution goes last: it is what keeps the step closed, so a crash
+      // in between leaves nothing half open.
+      await client.outboundDelivery.deleteMany({ where: { deliveryKey, workspaceId, state: "FAILED" } });
+      await client.automationExecution.deleteMany({ where: { workspaceId, dedupeKey: executionKey, status: "FAILED" } });
+      return true;
+    },
+
     async markOutboundDeliveryUnknown(deliveryKey, owner, error) {
       const updated = await client.outboundDelivery.updateMany({
         where: {
@@ -2212,13 +2253,14 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
         return { created: true, record: mapParticipant(record) };
       } catch (error) {
         if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P2002") throw error;
-        const record = await client.automationParticipant.findFirstOrThrow({
+        const { workspaceId, instagramAccountId, sourceCommentId, oncePerPersonKey } = input;
+        const records = await client.automationParticipant.findMany({
           where: {
-            workspaceId: input.workspaceId,
-            instagramAccountId: input.instagramAccountId,
-            sourceCommentId: input.sourceCommentId,
+            OR: [{ workspaceId, instagramAccountId, sourceCommentId }, ...(oncePerPersonKey ? [{ oncePerPersonKey }] : [])],
           },
         });
+        const record = records.find((row) => row.sourceCommentId === sourceCommentId) ?? records[0];
+        if (!record) throw error;
         return { created: false, record: mapParticipant(record) };
       }
     },
@@ -2247,6 +2289,19 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
         orderBy: { updatedAt: "desc" },
       });
       return record ? mapParticipant(record) : null;
+    },
+
+    async listCommenterParticipants(workspaceId, instagramAccountId, sourceCommentId, igScopedUserId) {
+      const records = await client.automationParticipant.findMany({
+        where: {
+          workspaceId,
+          instagramAccountId,
+          OR: [{ sourceCommentId }, ...(igScopedUserId ? [{ igScopedUserId, openingStatus: "SENT" }] : [])],
+        },
+        orderBy: { openingSentAt: { sort: "desc", nulls: "first" } },
+        take: 100,
+      });
+      return records.map(mapParticipant);
     },
 
     async transitionParticipant(id, expectedStates, patch) {
@@ -2557,7 +2612,7 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       });
     },
 
-    async bumpContactEmailAttempt(workspaceId, instagramAccountId, igScopedUserId) {
+    async bumpContactEmailAttempt(workspaceId, instagramAccountId, igScopedUserId, atIso) {
       const current = await client.automationContact.findUniqueOrThrow({
         where: {
           workspaceId_instagramAccountId_igScopedUserId: { workspaceId, instagramAccountId, igScopedUserId },
@@ -2565,7 +2620,7 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       });
       const updated = await client.automationContact.update({
         where: { id: current.id },
-        data: { attempts: { increment: 1 } },
+        data: { attempts: { increment: 1 }, ...(atIso ? { awaitingSince: new Date(atIso) } : {}) },
       });
       return updated.attempts;
     },
@@ -2616,10 +2671,10 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
         const updated = await transaction.automationContact.update({
           where: { id: current.id },
           data: {
-            fields: { ...existingFields, [fieldId]: answer.trim().slice(0, 200) },
+            fields: { ...existingFields, [fieldId]: cutText(answer.trim(), 200) },
             awaitingFields: remainingAfter,
             state: remainingAfter.length > 0 ? "AWAITING_FIELD" : "CAPTURED",
-            ...(remainingAfter.length === 0 ? { awaitingAutomationId: null, awaitingSince: null } : {}),
+            ...(remainingAfter.length === 0 ? { awaitingAutomationId: null, awaitingSince: null } : { awaitingSince: new Date(atIso) }),
             lastSeenAt: new Date(Math.max(new Date(atIso).getTime(), current.lastSeenAt.getTime())),
           },
         });
@@ -2674,9 +2729,32 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       return mapContact(updated);
     },
 
+    async hasFinishedLeadForm({ workspaceId, automationId, instagramAccountId, igScopedUserId, leadKeys, beforeIso }) {
+      const createdAt = { lt: new Date(beforeIso) };
+      const [lead, closing] = await Promise.all([
+        leadKeys.length > 0
+          ? client.outboundDelivery.findFirst({ where: { deliveryKey: { in: leadKeys }, workspaceId, createdAt }, select: { id: true } })
+          : null,
+        client.outboundDelivery.findFirst({
+          where: {
+            workspaceId,
+            instagramAccountId,
+            recipientId: igScopedUserId,
+            createdAt,
+            automationId,
+            kind: "EMAIL_CAPTURE",
+            state: { in: ["SENT", "CLAIMED", "UNKNOWN"] },
+            OR: LEAD_FORM_CLOSINGS.map((closing) => ({ deliveryKey: { endsWith: closing } })),
+          },
+          select: { id: true },
+        }),
+      ]);
+      return Boolean(lead ?? closing);
+    },
+
     async countCapturedContacts(workspaceId) {
       return client.automationContact.count({
-        where: { workspaceId, state: "CAPTURED", email: { not: null } },
+        where: { workspaceId, state: { in: CAPTURED_STATES }, email: { not: null } },
       });
     },
 
@@ -2703,7 +2781,7 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
 
     async listCapturedContacts(workspaceId, limit): Promise<CapturedContactSummary[]> {
       const records = await client.automationContact.findMany({
-        where: { workspaceId, state: "CAPTURED", email: { not: null } },
+        where: { workspaceId, state: { in: CAPTURED_STATES }, email: { not: null } },
         orderBy: [{ lastSeenAt: "desc" }, { id: "asc" }],
         take: limit,
       });
@@ -3011,11 +3089,24 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       return mapContact(updated);
     },
 
-    async countParticipantsByVariant(workspaceId, automationId) {
+    async countParticipantsByVariant(workspaceId, automationId, message) {
+      if (message === "delivery") {
+        const rows = await client.automationParticipant.groupBy({
+          by: ["deliveryVariantLabel"],
+          where: { workspaceId, automationId, finalDeliveryStatus: "SENT", deliveryVariantLabel: { not: null } },
+          _count: { _all: true, deliveryClickedAt: true },
+        });
+        const got = rows.map((row) => ({ variantLabel: row.deliveryVariantLabel, count: row._count._all }));
+        return tallyVariantPerformance({
+          participants: got,
+          delivered: got,
+          clicked: rows.map((row) => ({ variantLabel: row.deliveryVariantLabel, count: row._count.deliveryClickedAt })),
+        });
+      }
       const groupByVariant = (where: Record<string, unknown>) =>
         client.automationParticipant.groupBy({
           by: ["variantLabel"],
-          where: { workspaceId, automationId, ...where },
+          where: { workspaceId, automationId, openingStatus: "SENT", ...where },
           _count: { _all: true },
         });
       const [rows, deliveredRows, clickedRows] = await Promise.all([
@@ -3725,7 +3816,7 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
         suppressedAt: null,
         lastInboundAt: { gte: new Date(now.getTime() - MESSAGING_WINDOW_MS) },
         ...(cutoff ? { lastSeenAt: { lt: cutoff } } : {}),
-        ...(segment === "captured_email" ? { state: "CAPTURED", email: { not: null } } : {}),
+        ...(segment === "captured_email" ? { state: { in: CAPTURED_STATES }, email: { not: null } } : {}),
       };
       const [recipients, totalEligible] = await Promise.all([
         client.automationContact.findMany({

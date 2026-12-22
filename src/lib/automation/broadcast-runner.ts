@@ -9,7 +9,9 @@ import { isQuietNow, isWithinMessagingWindow, msUntilQuietEnd } from "../messagi
 import { checkSendRateLimit } from "./send-rate-limiter";
 import { findSendDeferral, SendDeferredError } from "./send-deferral";
 import { lastInboundDmAt } from "./last-inbound-dm";
-import { withBroadcastOptOutLine } from "./broadcast-opt-out";
+import { contactAutomationsPaused } from "./manual-reply";
+import { MAX_BROADCAST_TEXT_WITH_OPT_OUT, withBroadcastOptOutLine } from "./broadcast-opt-out";
+import { personalize } from "./personalize";
 import { ACCOUNT_OVER_LIMIT } from "../entitlements/error";
 
 export type BroadcastRunnerOptions = {
@@ -143,6 +145,12 @@ async function deliverBroadcastRecipient(
     await skipRecipient(repository, job, "Recipient is suppressed", "SUPPRESSED");
     return;
   }
+  // Checked again here: a teammate may have taken over since the people were chosen.
+  if (contactAutomationsPaused(contact, Date.now())
+    || await repository.hasPausedParticipant(job.workspaceId, job.igAccountId, job.igScopedUserId)) {
+    await skipRecipient(repository, job, "A teammate has taken over this chat", "SUPPRESSED");
+    return;
+  }
 
   // Meta's 24-hour messaging window. This runner previously declared
   // WINDOW_CLOSED in its result-code union but never actually checked the
@@ -205,6 +213,17 @@ async function deliverBroadcastRecipient(
     igUserId: mapping.connection.igUserId,
     accessToken: unsealSecret(mapping.connection.accessTokenEncrypted, options.tokenEncryptionKey),
   };
+  // The row was stored with the text as written, before anyone's name was
+  // known. It takes the text this person gets: the inbox shows it, and the
+  // echo check has to recognise it as Linkar's own.
+  let { payload } = persisted;
+  if (typeof payload.text === "string") {
+    const text = personalize(payload.text, { username: contact.instagramUsername ?? "there" }, MAX_BROADCAST_TEXT_WITH_OPT_OUT);
+    if (text !== payload.text) {
+      payload = { ...payload, text };
+      await repository.setUnsentDeliveryPayload(persisted.deliveryKey, payload);
+    }
+  }
   const delivery = await executeOutboundDelivery({
     deliveryKey: persisted.deliveryKey,
     workspaceId: persisted.workspaceId,
@@ -212,7 +231,7 @@ async function deliverBroadcastRecipient(
     instagramAccountId: persisted.instagramAccountId,
     recipientId: persisted.recipientId,
     kind: "BROADCAST_RECIPIENT",
-    payload: persisted.payload,
+    payload,
     claimLeaseMs: options.claimLeaseMs ?? 30_000,
     repository,
   }, async (payload) => {
