@@ -5,13 +5,19 @@ const mocks = vi.hoisted(() => ({
   getAutomation: vi.fn(),
   listRecentParticipants: vi.fn(),
   getMemberRole: vi.fn(),
+  assertEntitled: vi.fn(),
 }));
 
 vi.mock("@/src/lib/auth/session", () => ({ getValidatedSession: mocks.getValidatedSession }));
 vi.mock("@/src/lib/repository-provider", () => ({
   getRepository: () => ({ getMemberRole: mocks.getMemberRole, getAutomation: mocks.getAutomation, listRecentParticipants: mocks.listRecentParticipants, listRecentWebhookEvents: async () => [] }),
 }));
+vi.mock("@/src/lib/entitlements/service", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/src/lib/entitlements/service")>()),
+  getEntitlementService: () => ({ assertEntitled: mocks.assertEntitled }),
+}));
 
+const { EntitlementError } = await import("@/src/lib/entitlements/error");
 const { GET } = await import("./route");
 
 describe("GET /api/insights/export", () => {
@@ -20,6 +26,16 @@ describe("GET /api/insights/export", () => {
     mocks.getAutomation.mockReset().mockResolvedValue({ id: "automation_1" });
     mocks.listRecentParticipants.mockReset().mockResolvedValue([]);
     mocks.getMemberRole.mockReset().mockResolvedValue("ADMIN");
+    mocks.assertEntitled.mockReset().mockResolvedValue(undefined);
+  });
+
+  it("needs a plan with exports, like the contacts export, and names it", async () => {
+    mocks.assertEntitled.mockRejectedValue(new EntitlementError("entitlement_required", "exports"));
+    const response = await GET(new Request("http://localhost/api/insights/export"));
+    expect(mocks.assertEntitled).toHaveBeenCalledWith("workspace_1", "exports", 0);
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: "entitlement_required", capability: "exports", plan: { key: "growth", name: "Growth" } });
+    expect(mocks.listRecentParticipants).not.toHaveBeenCalled();
   });
 
   it("refuses plain members", async () => {
