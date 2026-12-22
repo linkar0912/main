@@ -3229,11 +3229,24 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       return mapContact(updated);
     },
 
-    async countParticipantsByVariant(workspaceId, automationId) {
+    async countParticipantsByVariant(workspaceId, automationId, message) {
+      if (message === "delivery") {
+        const rows = await client.automationParticipant.groupBy({
+          by: ["deliveryVariantLabel"],
+          where: { workspaceId, automationId, finalDeliveryStatus: "SENT", deliveryVariantLabel: { not: null } },
+          _count: { _all: true, deliveryClickedAt: true },
+        });
+        const got = rows.map((row) => ({ variantLabel: row.deliveryVariantLabel, count: row._count._all }));
+        return tallyVariantPerformance({
+          participants: got,
+          delivered: got,
+          clicked: rows.map((row) => ({ variantLabel: row.deliveryVariantLabel, count: row._count.deliveryClickedAt })),
+        });
+      }
       const groupByVariant = (where: Record<string, unknown>) =>
         client.automationParticipant.groupBy({
           by: ["variantLabel"],
-          where: { workspaceId, automationId, ...where },
+          where: { workspaceId, automationId, openingStatus: "SENT", ...where },
           _count: { _all: true },
         });
       const [rows, deliveredRows, clickedRows] = await Promise.all([

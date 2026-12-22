@@ -1176,8 +1176,16 @@ export interface AutomationRepository {
   bindNextMedia(workspaceId: string, automationId: string, mediaId: string, publishedAt: string): Promise<boolean>;
   listParticipants(workspaceId: string, automationId: string, limit: number): Promise<AutomationParticipantRecord[]>;
   listRecentParticipants(workspaceId: string, limit: number, automationId?: string): Promise<AutomationParticipantRecord[]>;
-  /** A/B opening-variant performance for one campaign ("A" = base text). */
-  countParticipantsByVariant(workspaceId: string, automationId: string): Promise<VariantPerformance[]>;
+  /**
+   * How the versions of one campaign message do ("A" = base text), among the
+   * people who got that message. People whose link message went out before its
+   * version was stored are left out of "delivery".
+   */
+  countParticipantsByVariant(
+    workspaceId: string,
+    automationId: string,
+    message: "opening" | "delivery",
+  ): Promise<VariantPerformance[]>;
   expireParticipantsByInstagramAccount(igAccountId: string, reason: string): Promise<number>;
   deleteParticipantsByWorkspaceIds(workspaceIds: string[]): Promise<number>;
   expireStaleParticipants(now: string, reason: string): Promise<number>;

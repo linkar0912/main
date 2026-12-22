@@ -163,6 +163,29 @@ function describeEngineStore(name: string, store: () => AutomationRepository) {
         expect(await store().listCommenterParticipants(await workspace(), ACCOUNT, old.sourceCommentId, "asha")).toEqual([]);
       });
 
+      it("counts each message's versions among the people who got it", async () => {
+        const { workspaceId, automationId, input } = await campaign();
+        const add = (extra: Partial<CreateParticipantInput>) =>
+          store().createParticipant(input("asha", { oncePerPersonKey: undefined, ...extra }));
+        const got = { openingStatus: "SENT", finalDeliveryStatus: "SENT" };
+        await add({ ...got, variantLabel: "A", deliveryVariantLabel: "B", deliveryClickedAt: ago(HOUR) });
+        await add({ ...got, variantLabel: "B", deliveryVariantLabel: "B" });
+        await add({ ...got, variantLabel: "B", deliveryVariantLabel: "A" });
+        // From before versions were stored, still waiting, and never reached.
+        await add({ ...got, deliveryClickedAt: ago(HOUR) });
+        await add({ openingStatus: "SENT", variantLabel: "B" });
+        await add({ state: "FAILED", openingStatus: "FAILED" });
+
+        expect(await store().countParticipantsByVariant(workspaceId, automationId, "opening")).toEqual([
+          { variant: "A", participants: 2, delivered: 2, clicked: 2 },
+          { variant: "B", participants: 3, delivered: 2, clicked: 0 },
+        ]);
+        expect(await store().countParticipantsByVariant(workspaceId, automationId, "delivery")).toEqual([
+          { variant: "A", participants: 1, delivered: 1, clicked: 0 },
+          { variant: "B", participants: 2, delivered: 2, clicked: 1 },
+        ]);
+      });
+
       it("forgets a step only when it certainly never arrived", async () => {
         const { workspaceId, automationId } = await campaign();
         const step = async (state: "none" | "failed" | "sent" | "unknown" | "claimed") => {

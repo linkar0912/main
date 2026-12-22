@@ -581,11 +581,15 @@ function failures(scenario: PreviewScenario) {
 }
 
 function abTests(scenario: PreviewScenario) {
-  if (scenario === "empty") return { data: [] };
+  if (scenario === "empty") return { data: [], delivery: [] };
   return {
     data: [
       { variant: "A", participants: 214, delivered: 188, clicked: 71 },
       { variant: "B", participants: 198, delivered: 183, clicked: 78 },
+    ],
+    delivery: [
+      { variant: "A", participants: 186, delivered: 186, clicked: 83 },
+      { variant: "B", participants: 185, delivered: 185, clicked: 66 },
     ],
   };
 }

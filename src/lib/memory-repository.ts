@@ -2294,15 +2294,20 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return copy(updated);
     },
 
-    async countParticipantsByVariant(workspaceId, automationId) {
+    async countParticipantsByVariant(workspaceId, automationId, message) {
       // Shares the Prisma path's tally so the two implementations cannot drift:
       // this one already normalized before bucketing, which is why the suite
       // never caught the duplicate-"Variant A" bug in the SQL path.
       const mine = [...participants.values()].filter(
-        (participant) => participant.workspaceId === workspaceId && participant.automationId === automationId,
+        (participant) => participant.workspaceId === workspaceId && participant.automationId === automationId
+          && (message === "opening"
+            ? participant.openingStatus === "SENT"
+            : participant.finalDeliveryStatus === "SENT" && participant.deliveryVariantLabel !== undefined),
       );
-      const counts = (matches: typeof mine) =>
-        matches.map((participant) => ({ variantLabel: participant.variantLabel ?? null, count: 1 }));
+      const counts = (matches: typeof mine) => matches.map((participant) => ({
+        variantLabel: (message === "opening" ? participant.variantLabel : participant.deliveryVariantLabel) ?? null,
+        count: 1,
+      }));
       return tallyVariantPerformance({
         participants: counts(mine),
         delivered: counts(mine.filter((participant) => participant.finalDeliveryStatus === "SENT")),
