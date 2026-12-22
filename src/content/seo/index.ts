@@ -105,7 +105,7 @@ export const topicGuides: Record<SeoTopic, { title: string; paragraphs: readonly
     title: "Make follower requirements transparent",
     paragraphs: [
       "A supported follow-gated campaign begins with a requested comment journey, an opening message, and an opt-in tap. The follow check happens within that journey. Following an account alone is not a trigger for unsolicited delivery. State the follower requirement in the offer before asking the person to comment.",
-      "Check the capability available to the connected account and test both follower states. A not-following message should explain the next step and offer the supported recheck. Verify final resource access as well as the opening reply. If the check is unavailable, revise the campaign rather than promising a journey you have not tested.",
+      "Meta’s spam rules do not allow requiring a follow before someone gets what they were promised, and the connected account carries the risk. That is why the check is off in a new campaign. If you switch it on, test both follower states, explain the next step in the not-following message, and verify final resource access as well as the opening reply.",
     ],
   },
   team: {

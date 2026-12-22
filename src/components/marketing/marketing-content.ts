@@ -98,7 +98,7 @@ export const surfaceCards: SurfaceCard[] = [
   {
     id: "follow-gated-campaigns",
     title: "Send links to followers",
-    body: "Ask permission, check that the person follows you, and then send the promised link.",
+    body: "Check that the person follows you before the link goes out. Meta’s rules limit this, so read the guide first.",
     preview: ["Link requested", "Follower checked", "Link sent"],
     href: "/features/instagram-follow-gate",
     linkLabel: "Instagram follow-gated campaigns",
@@ -199,13 +199,19 @@ export const faqItems: FaqItem[] = [
     id: "followers-only",
     question: "Can I send a link only to people who follow me?",
     answer:
-      "Yes. A follow-gated campaign asks permission, checks that the person follows you, and then sends the promised link.",
+      "Yes. A follow-gated campaign asks permission, checks that the person follows you, and then sends the promised link. Use it with care: Meta’s spam rules do not allow making people follow you before they get what you promised, and it is your account that can be limited. New campaigns start with this check off.",
   },
   {
     id: "account-safety",
     question: "How does Linkar protect my account?",
     answer:
       "Linkar uses the connection you authorise, encrypts stored access tokens, verifies incoming requests, and keeps each workspace’s data scoped to that workspace.",
+  },
+  {
+    id: "account-ban",
+    question: "Can using Linkar get my Instagram account banned?",
+    answer:
+      "No tool can promise that it won’t: Meta decides, and it sometimes limits accounts by mistake. Linkar avoids the usual causes. You connect through Meta’s own login and never give us your Instagram password. Linkar messages only people who contacted you first, stops when someone replies STOP, and pauses sending for a day if Instagram blocks your account. To lower the risk further, write several versions of a public reply, send what you promised, and leave the follow check off.",
   },
   {
     id: "no-code",

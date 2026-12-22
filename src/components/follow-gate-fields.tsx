@@ -1,5 +1,6 @@
 "use client";
 
+import { AlertTriangle } from "lucide-react";
 import { Field } from "./automation-builder/wizard";
 
 export type FollowGateFieldsProps = {
@@ -23,6 +24,14 @@ export function FollowGateFields({
 }: FollowGateFieldsProps) {
   return (
     <>
+      <p className="builder-callout is-warning" role="note">
+        <AlertTriangle size={16} aria-hidden />
+        <span>
+          Meta’s spam rules don’t allow making people follow you before they get what you promised.
+          Instagram can limit or ban your account for it. It’s safer to leave this off and ask for a
+          follow in the message with your link.
+        </span>
+      </p>
       <Field
         label="Message for people who don’t follow you yet"
         hint="They follow you, then tap the button below to get the link."

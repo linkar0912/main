@@ -20,7 +20,7 @@ Linkar is an India-first Instagram and Facebook Page automation MVP. It provides
 - Seven new India-first recipes: lead magnet, price-list responder, course FAQ, event registration, collab intake, giveaway entries, and offer follow-up.
 - Current Instagram Business Login callback handling, webhook verification, inbound-only event normalization, BullMQ worker retries, and atomic execution claims.
 - Facebook Page OAuth (new connections open once Meta has approved the permissions: `src/lib/facebook/availability.ts`) with an explicit Page picker, permission validation, read-only webhook health, loop prevention, reply-once enforcement, daily quotas, and public comment replies.
-- A visual follow-gated Reel/post campaign builder: a matched comment triggers a public reply and a private opening message with an opt-in prompt, then Meta's own follower relationship gates a single private link delivery - with a participant activity view for diagnostics.
+- A visual Reel/post campaign builder: a matched comment triggers a public reply and a private opening message with an opt-in prompt, then a single private link delivery. An optional check, off in new campaigns because Meta's spam rules speak against it, waits until the person follows the account. A participant activity view helps with diagnostics.
 - Workspace-owner billing with Razorpay Subscriptions, webhook-authoritative paid entitlements, monthly/annual Creator, Growth, and Agency plans, and paid-through cancellation handling.
 - AES-256-GCM encryption for stored Instagram and Facebook Page access tokens.
 - Public privacy, terms, data deletion, and support pages for Meta App Review.

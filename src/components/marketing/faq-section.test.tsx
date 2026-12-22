@@ -25,13 +25,14 @@ describe("FaqSection", () => {
       "Does Linkar work with Facebook Pages?",
       "Can I send a link only to people who follow me?",
       "How does Linkar protect my account?",
+      "Can using Linkar get my Instagram account banned?",
       "Do I need to write code?",
       "What happens when a person should take over?",
     ]);
     expect(triggers.every((trigger) => trigger.getAttribute("aria-expanded") === "false")).toBe(true);
 
     const panels = within(section).getAllByRole("region", { hidden: true }).filter((panel) => panel !== section);
-    expect(panels).toHaveLength(10);
+    expect(panels).toHaveLength(11);
     triggers.forEach((trigger, index) => {
       const panel = document.getElementById(trigger.getAttribute("aria-controls") ?? "");
       expect(trigger.id).toBe(`faq-trigger-${index + 1}`);

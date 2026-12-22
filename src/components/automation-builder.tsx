@@ -1818,7 +1818,8 @@ const defaultDefinitionV2: FlowDefinitionV2 = {
   trigger: { type: "comment", source: "specific_media", mediaIds: [], mediaSnapshots: [], match: "keyword", keywords: [] },
   publicReplies: [""],
   openingMessage: { text: "", optInButtonLabel: "Get it" },
-  followGate: { required: true, notFollowingMessage: "", recheckButtonLabel: "I followed" },
+  // Off unless someone switches it on: Meta's spam rules speak against it.
+  followGate: { required: false, notFollowingMessage: "", recheckButtonLabel: "I followed" },
   delivery: { text: "", url: "", buttonLabel: "" },
 };
 

@@ -10,7 +10,7 @@ const channels = [
     id: "instagram",
     name: "Instagram",
     eyebrow: "Private conversations",
-    body: "Start private replies, direct messages, and follow-gated campaigns from real audience signals.",
+    body: "Answer comments, messages, and Story replies privately, in words you wrote yourself.",
     icon: <InstagramGlyph size={38} brand />,
     href: "/features",
     linkLabel: "Explore Instagram automation features",

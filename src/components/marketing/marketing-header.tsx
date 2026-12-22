@@ -36,7 +36,7 @@ const mobileNavigationItems = [
 const useCaseItems = [
   { label: "Comment automation", detail: "Instagram private replies from comments", href: "/features/instagram-comment-to-dm" },
   { label: "Keyword replies", detail: "Instagram answers matched to the words people send", href: "/features/instagram-keyword-replies" },
-  { label: "Follow-gated campaigns", detail: "Instagram delivery after an official follow check", href: "/features/instagram-follow-gate" },
+  { label: "Follow-gated campaigns", detail: "Check for a follow before you send a link, and the risk", href: "/features/instagram-follow-gate" },
   { label: "Human handoff", detail: "Pause the flow when a person should take over", href: "/features/instagram-human-handoff" },
   { label: "All features", detail: "A guide for each feature", href: "/features" },
 ] as const;
