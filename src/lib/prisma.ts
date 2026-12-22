@@ -4056,7 +4056,7 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
     async getTrackedLinkStats(workspaceId, id) {
       const link = await client.trackedLink.findFirst({ where: { id, workspaceId } });
       if (!link) return null;
-      const [total, last, countryRows] = await Promise.all([
+      const [total, last, countryRows, [{ visitors }]] = await Promise.all([
         client.trackedLinkClick.count({ where: { linkId: id } }),
         client.trackedLinkClick.findFirst({ where: { linkId: id }, orderBy: { clickedAt: "desc" } }),
         client.trackedLinkClick.groupBy({
@@ -4064,17 +4064,17 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
           where: { linkId: id, country: { not: null } },
           _count: { _all: true },
         }),
+        // Unique clicks are deduplicated via the salted IP hash, and counted in
+        // the database: a popular link has hundreds of thousands of visitors.
+        client.$queryRaw<[{ visitors: number }]>(Prisma.sql`
+          SELECT COUNT(*)::int AS "visitors"
+          FROM (SELECT DISTINCT "ipHash" FROM "TrackedLinkClick" WHERE "linkId" = ${id}) AS "visitor"
+        `),
       ]);
-      // Unique clicks are deduplicated via the salted IP hash.
-      const uniqueRows = await client.trackedLinkClick.groupBy({
-        by: ["ipHash"],
-        where: { linkId: id },
-        _count: { _all: true },
-      });
       const stats: TrackedLinkStats = {
         link: mapTrackedLink(link),
         totalClicks: total,
-        uniqueClicks: uniqueRows.length,
+        uniqueClicks: visitors,
         ...(last ? { lastClickedAt: last.clickedAt.toISOString() } : {}),
         topCountries: countryRows
           .map((row) => ({ country: row.country as string, count: row._count._all }))
