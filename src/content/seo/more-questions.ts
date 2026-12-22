@@ -63,7 +63,7 @@ export const moreQuestions: Readonly<Record<string, readonly ContentBlock[]>> = 
     ["When do automatic replies start again?", "Twelve hours after a message you wrote by hand. After Hand off to team, only when somebody resumes them. Resume automations ends either pause at once, for example when the complaint is settled and the customer would like the price list after all."],
   ],
   "/features/instagram-link-tracking": [
-    ["Which plans count clicks?", `All of them, for the link a campaign delivers. Short links of your own are part of the paid plans, from ${creator.name} at ${creatorPrice}, GST included. You choose their name and an end date, add campaign tags for your website’s statistics, and can use them in any automation or in your bio.`],
+    ["Which plans count clicks?", `All of them, for the link a campaign delivers. Short links of your own are part of the paid plans, from ${creator.name} at ${creatorPrice}, including applicable GST. You choose their name and an end date, add campaign tags for your website’s statistics, and can use them in any automation or in your bio.`],
     ["How exact is the number of people behind a short link?", "It is a good estimate. Linkar counts every click, and separately how many different internet connections they came from. Someone who opens the link twice at home counts once. The same person on mobile data later counts again, and a family sharing one Wi‑Fi counts as one. Compare links with each other rather than single figures."],
   ],
   "/features/instagram-automation-analytics": [
@@ -113,7 +113,7 @@ export const moreQuestions: Readonly<Record<string, readonly ContentBlock[]>> = 
     ["How do I get ready for a Diwali sale?", "A week ahead, write down the posts and Stories of the sale and give each its word. Put the sale’s dates in Run from and Run until. Check that your plan’s monthly messages will last, and open every link on a phone. Afterwards, look for older automations that still point at sale prices."],
   ],
   "/solutions/small-businesses": [
-    ["What does it cost a small shop?", `Nothing to begin with. The ${FREE_BILLING_PLAN.name} plan has ${FREE_BILLING_PLAN.automationLimit} automations and ${freeMessages}, and needs no card. ${creator.name} costs ${creatorPrice} and ${growth.name} ${formatRupees(growth.monthlyPaise)}, GST included, and you can pay by UPI. One automation for prices and one for timings is a good start for a salon, a bakery or a tailor.`],
+    ["What does it cost a small shop?", `Nothing to begin with. The ${FREE_BILLING_PLAN.name} plan has ${FREE_BILLING_PLAN.automationLimit} automations and ${freeMessages}, and needs no card. ${creator.name} costs ${creatorPrice} and ${growth.name} ${formatRupees(growth.monthlyPaise)}, including applicable GST. One automation for prices and one for timings is a good start for a salon, a bakery or a tailor.`],
     ["Can I run it from my phone?", "Yes. Linkar opens in your phone’s browser, so there is nothing to install. You can read the inbox, answer a customer and switch an automation on or off between two customers. For writing your first automation a larger screen is more comfortable, but not necessary."],
   ],
   "/solutions/social-media-agencies": [
@@ -219,6 +219,7 @@ export const moreQuestions: Readonly<Record<string, readonly ContentBlock[]>> = 
     ["How do I answer ‘Do you ship to Dubai?’", "If you ship abroad, say to which countries, roughly what it costs, and who pays the customs duty. If you do not, say so in one friendly line. Put ABROAD, DUBAI, USA and ‘outside India’ into an automation of their own with a higher priority, so that a customer in Nagpur never has to read about customs."],
   ],
   "/templates/email-resource-delivery": [
+    ["Does Linkar send the email itself?", "Only when the builder shows no warning beside the email step. With the warning, Linkar saves the address but sends no email. Either way, put the link in the thank-you message, so that the person has it at once. You can also let your newsletter tool send the email, because Linkar passes every new address on through Zapier, Make or n8n."],
     ["Can this start from a comment?", "Not in one step. A comment gets a single private reply, and asking for an address takes a conversation. Let that reply invite the person to write a word back, for example ‘Send me CHECKLIST and I will set it up’, and run this recipe on their message."],
     ["What happens when someone mistypes the address?", "They get your retry message. Linkar asks again up to two times and then stops, and the chat stays open for your team. It checks the form of the address, not whether the mailbox exists, so ‘gmial’ instead of ‘gmail’ passes. For something important, have a person read the address back in the chat."],
     ["When is it better not to ask for an address?", "When the address has no job to do. A course in several parts or a file that is awkward on a phone is a good reason to ask. For a one-page checklist, send the link in the chat and be done. If people cannot see what you need their address for, expect a few made-up ones."],

@@ -93,7 +93,9 @@ leads, the warnings to customers and the alerts to you.
    mailbox is not touched. Leave receiving off in Resend: it would take over
    your incoming mail.
 2. When Resend says **Verified**: **API keys** → create one with **Sending
-   access** for `linkar.in` only (**secret**).
+   access** for `linkar.in` only (**secret**). The free plan stops at 100 emails a
+   day, and Resend does not send the rest later. Take the paid plan before
+   customers count on emails to their leads.
 3. In Zoho, make `alerts@linkar.in` an alias of your mailbox, so answers reach you.
 4. Dokploy, in **both** places, because the website and the worker each send:
    Linkar Web → **Environment**, and Linkar Production → **Environment**. Add,
@@ -109,9 +111,11 @@ leads, the warnings to customers and the alerts to you.
    **Authentication** → **Emails** → **SMTP Settings** must have custom SMTP on:
    its own sender is for tests, writes only to your team and stops at two emails
    an hour. If it is off: host `smtp.resend.com`, port `465`, username `resend`,
-   password a second Resend key, sender `no-reply@linkar.in`. Then add "the
-   sign-up and password reset emails" to Resend's paragraph in
-   `app/service-providers/page.tsx`, and take them out of Supabase's.
+   password a second Resend key, sender `no-reply@linkar.in`. That starts at 30
+   emails an hour for all customers together: raise it under **Authentication** →
+   **Rate Limits**, for example to 200. Then add "the sign-up and password reset
+   emails" to Resend's paragraph in `app/service-providers/page.tsx`, and take
+   them out of Supabase's.
 
 Check the worker has them: `docker exec linkar-production-dkirew-worker-1 printenv EMAIL_FROM PLATFORM_ALERT_EMAILS`
 prints both. If not, add the three names under `worker:` → `environment:` in the
