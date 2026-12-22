@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
+vi.mock("./event-replay", async (importOriginal) => ({
+  ...await importOriginal<typeof import("./event-replay")>(),
+  planEventReplay: async () => ({ plan: { refused: { code: "already_answered", message: "Answered already." } }, steps: [{ automation: "Guide", step: "Reply", outcome: "SENT", reason: null }] }),
+}));
 const { createAdminOperationsRepository } = await import("./repository");
 const SECRET = "operations-cursor-secret-at-least-32-characters";
 const at = new Date("2026-08-31T10:00:00.000Z");
@@ -19,6 +23,7 @@ describe("admin operations repository", () => {
     const repository = createAdminOperationsRepository({ webhookEvent: { findUnique: vi.fn().mockResolvedValue({ id: "h1", providerEventId: "event-1", eventType: "comment.created", receivedAt: at, processedAt: null, version: 1, adminReprocessCount: 0, workspace: { id: "w1", name: "Acme" }, payload: { accessToken: "secret", text: "private" } }) } } as never, SECRET);
     const detail = await repository.get("webhook", "h1");
     expect(JSON.stringify(detail)).not.toMatch(/accessToken|payload|messageBody|private/);
+    expect(detail).toMatchObject({ steps: [{ automation: "Guide", outcome: "SENT" }], effects: { reprocess: { lines: ["Answered already."], refused: true } } });
   });
 });
 

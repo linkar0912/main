@@ -3207,6 +3207,15 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       }
     },
 
+    async markWebhookEventProcessed(workspaceId, providerEventId, atIso) {
+      // Raw for the same reason as completeOutboundDelivery: one round trip.
+      await client.$executeRaw(Prisma.sql`
+        UPDATE "WebhookEvent"
+        SET "processedAt" = (${new Date(atIso).toISOString()}::timestamptz AT TIME ZONE 'UTC')
+        WHERE "workspaceId" = ${workspaceId} AND "providerEventId" = ${providerEventId}
+      `);
+    },
+
     async listRecentWebhookEvents(workspaceId, limit, eventType) {
       const records = await client.webhookEvent.findMany({
         where: { workspaceId, ...(eventType ? { eventType } : {}) },

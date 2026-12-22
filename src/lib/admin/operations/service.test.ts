@@ -1,12 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
-const mocks = vi.hoisted(() => ({ workspace: vi.fn(), broadcast: vi.fn(), broadcastUpdate: vi.fn(), delivery: vi.fn(), deliveries: vi.fn(), deliveryUpdate: vi.fn(), webhook: vi.fn(), webhookUpdate: vi.fn(), broadcastQueue: vi.fn(), leadQueue: vi.fn(), webhookQueue: vi.fn(), automation: vi.fn(), automationFindFirst: vi.fn(), automationUpdate: vi.fn(), versionAggregate: vi.fn(), versionCreate: vi.fn(), versionFind: vi.fn(), deliveryReserve: vi.fn(), transaction: vi.fn() }));
+const mocks = vi.hoisted(() => ({ workspace: vi.fn(), broadcast: vi.fn(), broadcastUpdate: vi.fn(), delivery: vi.fn(), deliveries: vi.fn(), deliveryUpdate: vi.fn(), webhook: vi.fn(), webhookUpdate: vi.fn(), broadcastQueue: vi.fn(), leadQueue: vi.fn(), webhookQueue: vi.fn(), automation: vi.fn(), automationFindFirst: vi.fn(), automationUpdate: vi.fn(), versionAggregate: vi.fn(), versionCreate: vi.fn(), versionFind: vi.fn(), deliveryReserve: vi.fn(), transaction: vi.fn(), plan: vi.fn() }));
 const client = { automation: { findUnique: mocks.automation, findFirst: mocks.automationFindFirst, updateMany: mocks.automationUpdate }, automationVersion: { aggregate: mocks.versionAggregate, create: mocks.versionCreate, findUnique: mocks.versionFind }, workspace: { findUnique: mocks.workspace }, broadcast: { findUnique: mocks.broadcast, updateMany: mocks.broadcastUpdate }, outboundDelivery: { findUnique: mocks.delivery, findMany: mocks.deliveries, updateMany: mocks.deliveryUpdate, updateManyAndReturn: mocks.deliveryReserve }, webhookEvent: { findUnique: mocks.webhook, updateMany: mocks.webhookUpdate } };
 vi.mock("@/src/lib/env", () => ({ getServerEnv: () => ({ platformOwnerUserIds: [] }) }));
 vi.mock("@/src/lib/prisma", () => ({ prisma: { ...client, $transaction: mocks.transaction } }));
 vi.mock("@/src/lib/queue", () => ({ enqueueBroadcastSends: mocks.broadcastQueue, enqueueLeadDelivery: mocks.leadQueue, enqueueWebhookEvents: mocks.webhookQueue, enqueueFacebookEvents: vi.fn() }));
 vi.mock("@/src/lib/repository-provider", () => ({ getRepository: () => ({ listConnections: async () => [{ igUserId: "ig", status: "CONNECTED" }] }) }));
 vi.mock("@/src/lib/entitlements/service", () => ({ getEntitlementService: () => ({ getEffectiveEntitlements: async () => ({ automationLimit: null }) }) }));
+// What a replay may repeat is tested on Postgres (event-replay.postgres.test.ts).
+vi.mock("./event-replay", async (importOriginal) => ({ ...await importOriginal<typeof import("./event-replay")>(), planEventReplay: mocks.plan }));
 const { executeAdminOperation } = await import("./service");
 const delivery = { id: "d1", version: 4, workspaceId: "w1", deliveryKey: "delivery-1", kind: "LEAD_EMAIL", state: "FAILED", retryable: true, providerMessageId: null };
 // Stands in for one UPDATE ... RETURNING: every matching row, one version up.
@@ -76,17 +78,20 @@ it("reserves 50 failed broadcast sends in one statement inside an explicitly bou
   expect(mocks.broadcastQueue.mock.calls[0][0]).toHaveLength(50);
   expect(mocks.broadcastQueue.mock.calls[0][0][0]).toEqual({ deliveryKey: "key-0", broadcastId: "b1", workspaceId: "w1", igAccountId: "ig", igScopedUserId: "person-0" });
 });
-it("rejects truncated historical webhook summaries before changing their replay count", async () => {
+it("refuses a replay that would do nothing, before changing the event's replay count", async () => {
   mocks.webhook.mockResolvedValue({ id: "h1", version: 1, workspaceId: "w1", adminReprocessCount: 0, payload: { accountId: "ig", text: "summary" } });
-  await expect(executeAdminOperation("webhook", "h1", { action: "reprocess", version: 1, input: {} }, "owner")).rejects.toMatchObject({ code: "webhook_payload_incomplete" });
+  mocks.plan.mockResolvedValue({ plan: { refused: { code: "already_answered", message: "“Guide” answered this event already, so nothing is sent again." } }, steps: [] });
+  await expect(executeAdminOperation("webhook", "h1", { action: "reprocess", version: 1, input: {} }, "owner")).rejects.toMatchObject({ status: 409, code: "already_answered", publicMessage: expect.stringContaining("“Guide”") });
   expect(mocks.webhookUpdate).not.toHaveBeenCalled();
   expect(mocks.webhookQueue).not.toHaveBeenCalled();
 });
 it("preserves an interaction payload and original inbound timestamp on replay", async () => {
   mocks.webhook.mockResolvedValue({ id: "h1", version: 1, workspaceId: "w1", providerEventId: "original", eventType: "postback.received", adminReprocessCount: 0, payload: { accountId: "ig", recipientId: "person", text: "", replayVersion: 1, timestamp: 1234, interactionPayload: "flow:next", storyId: "story" } });
+  const rows = { runIds: ["run-1"], deliveryIds: ["send-1"], participants: [] };
+  mocks.plan.mockResolvedValue({ plan: { repeat: [], leave: [], rows }, steps: [] });
   await executeAdminOperation("webhook", "h1", { action: "reprocess", version: 1, input: {} }, "owner");
   expect(mocks.webhookUpdate).toHaveBeenCalledBefore(mocks.webhookQueue);
-  expect(mocks.webhookQueue).toHaveBeenCalledWith([expect.objectContaining({ id: "original", timestamp: 1234, interactionPayload: "flow:next", storyId: "story" })], "webhook-h1-1");
+  expect(mocks.webhookQueue).toHaveBeenCalledWith([expect.objectContaining({ id: "original", timestamp: 1234, interactionPayload: "flow:next", storyId: "story", linkarReplay: rows })], "webhook-h1-1");
 });
 it("numbers admin edit snapshots after the highest existing snapshot, not the automation's lock counter", async () => {
   const automation = { id: "a1", workspaceId: "w1", version: 3, provider: "INSTAGRAM", name: "Old", status: "PAUSED", priority: 0, activatedAt: null, boundMediaId: null, instagramAccountId: "ig", facebookPageId: null, archivedAt: null, definition: { version: 1, trigger: { type: "comment", match: "keyword", keywords: ["hi"], mediaIds: [] }, conditions: [], actions: [{ type: "private_reply", text: "hello" }] } };

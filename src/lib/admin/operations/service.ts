@@ -4,6 +4,7 @@ import { Prisma } from "@prisma/client";
 import { z } from "zod";
 
 import { validateFlowDefinition } from "@/src/lib/automation/definition";
+import type { ReplayedEvent } from "@/src/lib/automation/event-job";
 import { nextPostPatch, postKeptByRestore } from "@/src/lib/automation/next-post";
 import { pauseColumnsFor } from "@/src/lib/automation/pause-reason";
 import type { FlowDefinition } from "@/src/lib/automation/types";
@@ -11,11 +12,10 @@ import { getServerEnv } from "@/src/lib/env";
 import { createId } from "@/src/lib/id";
 import { prisma } from "@/src/lib/prisma";
 import { enqueueBroadcastSends, enqueueFacebookEvents, enqueueLeadDelivery, enqueueWebhookEvents } from "@/src/lib/queue";
-import type { FacebookNormalizedEvent } from "@/src/lib/facebook/types";
-import type { NormalizedEvent } from "@/src/lib/automation/types";
 import { isValidationError, toReadableValidationError } from "@/src/lib/validation-error";
 import { AdminWorkspaceError } from "../workspace-service";
 import { assertAutomationCanRun, assertVersionCanBeRestored } from "./automation-checks";
+import { MAX_EVENT_REPLAYS, planEventReplay, replaySentences, storedEvent } from "./event-replay";
 import { adminOperationActions, type AdminOperationKind } from "./types";
 
 export const AdminOperationCommandSchema = z.object({
@@ -203,30 +203,28 @@ async function executeDeliveryCommand(id: string, command: AdminOperationCommand
 
 async function executeWebhookCommand(id: string, command: AdminOperationCommand) {
   const record = await prisma.webhookEvent.findUnique({ where: { id } }); if (!record) throw new AdminWorkspaceError(404, "operation_not_found"); await protectWorkspace(record.workspaceId);
-    if (record.version !== command.version) throw new AdminWorkspaceError(409, "stale_version"); if (record.adminReprocessCount >= 3) throw new AdminWorkspaceError(409, "reprocess_limit_reached");
-  const payload = record.payload && typeof record.payload === "object" && !Array.isArray(record.payload) ? record.payload as Record<string, unknown> : {};
-  // Historical inbox summaries omitted fields and truncated text. Replaying
-  // those summaries could change matching or reopen an expired messaging window.
-  if (payload.replayVersion !== 1 || typeof payload.timestamp !== "number" || !Number.isFinite(payload.timestamp)) throw new AdminWorkspaceError(409, "webhook_payload_incomplete");
-  const text = typeof payload.text === "string" ? payload.text : "";
-  const optional = (key: string) => typeof payload[key] === "string" ? payload[key] as string : undefined;
-  let event: NormalizedEvent | FacebookNormalizedEvent;
-  let facebook = false;
-  if (record.eventType === "facebook.comment.created" && typeof payload.pageId === "string" && typeof payload.commentId === "string" && typeof payload.postId === "string") {
-    facebook = true;
-    event = { id: record.providerEventId, pageId: payload.pageId, commentId: payload.commentId, postId: payload.postId, text, senderId: optional("senderId"), senderName: optional("senderName"), timestamp: payload.timestamp };
-  } else if (typeof payload.accountId === "string" && ["comment.created", "message.received", "quick_reply.received", "postback.received", "optin.received", "referral.received", "story_mention.received"].includes(record.eventType)) {
-    event = { id: record.providerEventId, type: record.eventType as NormalizedEvent["type"], accountId: payload.accountId, text, recipientId: optional("recipientId"), senderUsername: optional("senderUsername"), mediaId: optional("mediaId"), commentId: optional("commentId"), storyId: optional("storyId"), interactionPayload: optional("interactionPayload"), attachmentType: optional("attachmentType"), attachmentUrl: optional("attachmentUrl"), timestamp: payload.timestamp };
-  } else throw new AdminWorkspaceError(409, "unsupported_webhook_event");
-  changed((await prisma.webhookEvent.updateMany({ where: { id, version: command.version, adminReprocessCount: { lt: 3 } }, data: { adminReprocessCount: { increment: 1 }, processedAt: null, version: { increment: 1 } } })).count);
+  if (record.version !== command.version) throw new AdminWorkspaceError(409, "stale_version");
+  const { plan } = await planEventReplay(record);
+  if (plan.refused) throw new AdminWorkspaceError(409, plan.refused.code, plan.refused.message);
+  const stored = storedEvent(record);
+  if ("refused" in stored) throw new AdminWorkspaceError(409, stored.refused.code, stored.refused.message);
+  changed((await prisma.webhookEvent.updateMany({ where: { id, version: command.version, adminReprocessCount: { lt: MAX_EVENT_REPLAYS } }, data: { adminReprocessCount: { increment: 1 }, processedAt: null, version: { increment: 1 } } })).count);
   let enqueued = 0;
   try {
     const retryId = `webhook-${id}-${command.version}`;
-    enqueued = facebook ? await enqueueFacebookEvents([event as FacebookNormalizedEvent], retryId) : await enqueueWebhookEvents([event as NormalizedEvent], retryId);
+    // The worker takes these rows away right before it handles the event.
+    const replay = { linkarReplay: plan.rows } satisfies ReplayedEvent;
+    enqueued = stored.channel === "facebook"
+      ? await enqueueFacebookEvents([{ ...stored.event, ...replay }], retryId)
+      : await enqueueWebhookEvents([{ ...stored.event, ...replay }], retryId);
   } catch { enqueued = 0; }
   if (!enqueued) {
     await prisma.webhookEvent.updateMany({ where: { id, version: command.version + 1 }, data: { adminReprocessCount: { decrement: 1 }, processedAt: record.processedAt, version: { increment: 1 } } });
-    throw new AdminWorkspaceError(503, "retry_queue_unavailable");
+    throw new AdminWorkspaceError(503, "retry_queue_unavailable", "The queue can't be reached, so nothing was changed. Try again in a few minutes.");
   }
-  return { id, kind: "webhook", action: command.action, version: command.version + 1 };
+  return {
+    id, kind: "webhook", action: command.action, version: command.version + 1,
+    triedAgain: plan.repeat.length, leftAlone: plan.leave.length,
+    message: ["The event is back in the queue.", ...replaySentences(plan), "Open it again in a minute to see what happened."].join(" "),
+  };
 }

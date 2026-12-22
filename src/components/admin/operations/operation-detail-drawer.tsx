@@ -28,6 +28,11 @@ function attributeValue(value: string | number | boolean | null): string {
   return value;
 }
 
+/** Some reasons are stored as a code (daily_send_limit_reached), most as a sentence. */
+function reasonText(reason: string): string {
+  return /^[a-z0-9_]+$/.test(reason) ? humanizeAdminCode(reason) : reason;
+}
+
 const providerNames = { instagram: "Instagram", facebook: "Facebook" } as const;
 
 export function OperationDetailDrawer({
@@ -79,6 +84,24 @@ export function OperationDetailDrawer({
               <div key={key}><dt>{attributeLabel(key)}</dt><dd>{attributeValue(value)}</dd></div>
             ))}
           </dl>
+          {detail.steps ? (
+            <div>
+              <h3>What happened</h3>
+              {detail.steps.length === 0 ? <p className="admin-hint">No automation has answered this event.</p> : (
+                <ul className="admin-list">
+                  {detail.steps.map((step, index) => (
+                    <li key={index}>
+                      <div className="admin-list-main">
+                        <strong>{step.automation}</strong>
+                        <span className="admin-hint">{step.reason ? `${step.step}: ${reasonText(step.reason)}` : step.step}</span>
+                      </div>
+                      <StatusPill status={step.outcome} />
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          ) : null}
           <OperationActions detail={detail} onComplete={onComplete} onPendingChange={setActionOpen} />
         </>
       ) : null}

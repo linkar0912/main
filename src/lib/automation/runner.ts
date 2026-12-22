@@ -1,5 +1,6 @@
 import { evaluateFlow } from "./engine";
 import type { EvaluationContext, ExecutionAction, NormalizedEvent } from "./types";
+import type { EventStoredListener } from "./event-job";
 import { unsealSecret } from "../security/secrets";
 import type {
   AutomationContactRecord,
@@ -49,6 +50,7 @@ export type RunnerOptions = CampaignRunnerOptions & {
   campaignsEnabled?: boolean;
   /** When the webhook reached Linkar (epoch ms); recorded on the activity row. */
   receivedAt?: number;
+  onEventStored?: EventStoredListener;
 };
 
 export type RunnerResult = {
@@ -1351,7 +1353,7 @@ async function processEvent(
 
   // Persist a compact summary for the workspace activity inbox. Idempotent per
   // event id, and never allowed to break event processing.
-  void repository.recordWebhookEvent(mapping.workspaceId, {
+  const stored = repository.recordWebhookEvent(mapping.workspaceId, {
       providerEventId: event.id,
       eventType: event.type,
       receivedAt: new Date(options.receivedAt ?? Date.now()).toISOString(),
@@ -1375,6 +1377,7 @@ async function processEvent(
       error: error instanceof Error ? error.message : String(error),
     });
   });
+  options.onEventStored?.(mapping.workspaceId, stored);
 
   // Opt-outs win over everything: a STOP-style reply permanently suppresses the
   // sender and is answered once. Suppressed senders are invisible to every engine

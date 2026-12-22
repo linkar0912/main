@@ -1437,6 +1437,8 @@ export interface AutomationRepository {
   // Webhook activity inbox (persisted summaries of every inbound event).
   /** Idempotent per (workspaceId, providerEventId); never throws on duplicates. */
   recordWebhookEvent(workspaceId: string, input: RecordWebhookEventInput): Promise<void>;
+  /** Writes down when Linkar finished handling a stored event. */
+  markWebhookEventProcessed(workspaceId: string, providerEventId: string, atIso: string): Promise<void>;
   listRecentWebhookEvents(workspaceId: string, limit: number, eventType?: string): Promise<WebhookEventRecord[]>;
   listInboundEventsForRecipient(
     workspaceId: string,

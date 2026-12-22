@@ -16,6 +16,7 @@ import {
 import { evaluateTrigger, resolveReplyForMedia, type TriggerMatch } from "../automation/match";
 import { validateDefinitionForTarget } from "../automation/channels/registry";
 import type { DeliveryTimingObserver } from "../automation/delivery-timing";
+import type { EventStoredListener } from "../automation/event-job";
 import { admitPublicReply } from "../automation/send-rate-limiter";
 import {
   checkAccountSendGate,
@@ -44,6 +45,7 @@ export type FacebookRunnerOptions = {
   timingObserver?: DeliveryTimingObserver;
   /** Outbound-ledger claim lease for one public reply. */
   claimLeaseMs?: number;
+  onEventStored?: EventStoredListener;
 };
 
 const REPLY_CLAIM_LEASE_MS = 5 * 60 * 1_000;
@@ -296,7 +298,7 @@ export async function processNormalizedFacebookEvent(
   // Persist a compact activity-inbox summary. Same idempotency contract as
   // the IG path: never throw, never block event processing - the reply does
   // not wait on this write.
-  void repository.recordWebhookEvent(mapping.workspaceId, {
+  const stored = repository.recordWebhookEvent(mapping.workspaceId, {
     providerEventId: event.id,
     eventType: "facebook.comment.created",
     receivedAt: new Date().toISOString(),
@@ -316,6 +318,7 @@ export async function processNormalizedFacebookEvent(
       error: error instanceof Error ? error.message : String(error),
     });
   });
+  options.onEventStored?.(mapping.workspaceId, stored);
 
   const automations = pageAutomations
     .filter(

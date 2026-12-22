@@ -34,6 +34,7 @@ import { reconcileUsageReservations } from "./lib/admin/system/usage-reconciliat
 import { sweepLapsedBillingEntitlements } from "./lib/billing/expiry-sweep";
 import { processAdminDeletion } from "./lib/admin/deletion/processor";
 import { createDeliveryTiming, instrumentRepository } from "./lib/automation/delivery-timing";
+import { runEventJob, type ReplayedEvent } from "./lib/automation/event-job";
 import { createSystemMonitor } from "./lib/admin/system/monitor";
 import { reportDatabaseLatency } from "./lib/database-latency";
 import { runWithSendDeferral } from "./lib/automation/job-deferral";
@@ -147,20 +148,21 @@ if (!env.redisUrl) {
       }
 
       if (job.name === "facebook-event") {
-        const { linkarIngestedAt, linkarReceivedAt, ...event } = job.data as QueuedFacebookEvent;
+        const { linkarIngestedAt, linkarReceivedAt, linkarReplay, ...event } = job.data as QueuedFacebookEvent & ReplayedEvent;
         const client = env.facebookAppId ? new FacebookClient({
           apiVersion: env.facebookApiVersion,
           requestTimeoutMs: env.providerRequestTimeoutMs,
           appSecret: env.facebookAppSecret,
         }) : undefined;
         const timed = { id: job.id, eventType: "comment.created", ingestedAt: linkarIngestedAt, receivedAt: linkarReceivedAt };
-        return processTimedRealtimeJob(timed, "facebook", (timing, repository) =>
+        return runEventJob({ id: event.id, linkarReplay }, getRepository(), (onEventStored) => processTimedRealtimeJob(timed, "facebook", (timing, repository) =>
           processNormalizedFacebookEvent(event, repository, {
             client,
             tokenEncryptionKey: env.facebookTokenEncryptionKey ?? env.metaTokenEncryptionKey,
             timingObserver: timing,
             claimLeaseMs: env.dispatchLeaseMs,
-          }));
+            onEventStored,
+          })));
       }
 
       if (job.name === "instagram-echo") {
@@ -177,13 +179,13 @@ if (!env.redisUrl) {
       }
 
       if (job.name === "instagram-event") {
-        const { linkarIngestedAt, linkarReceivedAt, ...event } = job.data as QueuedInstagramEvent;
+        const { linkarIngestedAt, linkarReceivedAt, linkarReplay, ...event } = job.data as QueuedInstagramEvent & ReplayedEvent;
         const client = env.metaAppId ? new MetaClient({
           apiVersion: env.metaApiVersion,
           requestTimeoutMs: env.providerRequestTimeoutMs,
         }) : undefined;
         const timed = { id: job.id, eventType: event.type, ingestedAt: linkarIngestedAt, receivedAt: linkarReceivedAt };
-        return processTimedRealtimeJob(timed, "instagram", (timing, repository) =>
+        return runEventJob({ id: event.id, linkarReplay }, getRepository(), (onEventStored) => processTimedRealtimeJob(timed, "instagram", (timing, repository) =>
           processNormalizedEvent(event, repository, {
             client,
             tokenEncryptionKey: env.metaTokenEncryptionKey,
@@ -193,7 +195,8 @@ if (!env.redisUrl) {
             dispatchLeaseMs: env.dispatchLeaseMs,
             timingObserver: timing,
             receivedAt: linkarReceivedAt ?? linkarIngestedAt,
-          }));
+            onEventStored,
+          })));
       }
 
       throw new Error("unknown_job");

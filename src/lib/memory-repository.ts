@@ -2266,6 +2266,11 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       }
     },
 
+    async markWebhookEventProcessed(workspaceId, providerEventId, atIso) {
+      const event = webhookEvents.get(`${workspaceId}:${providerEventId}`);
+      if (event) event.processedAt = atIso;
+    },
+
     async listRecentWebhookEvents(workspaceId, limit, eventType) {
       return [...webhookEvents.values()]
         .filter((event) => event.workspaceId === workspaceId && (!eventType || event.eventType === eventType))

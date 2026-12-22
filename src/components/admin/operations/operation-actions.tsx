@@ -4,6 +4,7 @@ import { Presence } from "@/src/components/ui/use-presence";
 import { useLayoutEffect, useState } from "react";
 
 import type { AdminOperationDetail } from "@/src/lib/admin/operations/types";
+import { AdminDialog } from "../shared/admin-dialog";
 import { adminCommand, adminCommandResponse, adminErrorMessage, downloadAdminFile } from "../shared/admin-request";
 import { ReasonDialog } from "../shared/reason-dialog";
 import { actionLabel } from "./labels";
@@ -13,7 +14,7 @@ const warning: Record<string, string> = {
   restore_version: "This brings back everything as it was then, also whether it was on. What is there now is saved as a new version first.",
   delete: "This only works when nothing else depends on it.",
   retry: "Retry is blocked if Meta already confirmed this message.",
-  reprocess: "The original event and its time are kept. Only complete stored events can be replayed, and replays are capped.",
+  reprocess: "Only what certainly never reached the person is sent again. An event can be replayed 3 times.",
   release_stale_claim: "This send stopped without a result from Meta. Releasing it marks the outcome unknown so it is never sent twice.",
   cancel_pending: "Only messages that have not been sent yet are cancelled.",
 };
@@ -26,7 +27,7 @@ function savedAtLabel(value: string): string {
 
 const destructiveActions = new Set(["delete", "archive", "cancel_pending", "suppress", "disable"]);
 
-type CommandResult = { retried?: number; rejected?: number };
+type CommandResult = { retried?: number; rejected?: number; message?: string };
 
 export function OperationActions({
   detail,
@@ -49,38 +50,45 @@ export function OperationActions({
     return () => onPendingChange?.(false);
   }, [action, onPendingChange]);
 
+  // What the action would do to this very record. A refused one may name another to use instead.
+  const effect = action ? detail.effects?.[action] : undefined;
+  const command = effect?.refused ? effect.instead ?? null : action;
+  const close = () => { setAction(null); setError(null); };
+
   // "update" has no operator form here; editing happens in the workspace itself.
   const actions = detail.allowedActions.filter((item) => item !== "update");
 
   async function execute(reason: string) {
-    if (!action || busy) return;
+    if (!command || busy) return;
     setBusy(true);
     setError(null);
     try {
-      const input = action === "update_destination"
+      const input = command === "update_destination"
         ? { destination }
-        : action === "restore_version" ? { versionNumber } : {};
+        : command === "restore_version" ? { versionNumber } : {};
       const url = `/api/admin/operations/${detail.kind}/${detail.id}`;
-      const command = { method: "PATCH" as const, body: { action, version: detail.version, input }, reason, fallback: "operation_failed" };
+      const request = { method: "PATCH" as const, body: { action: command, version: detail.version, input }, reason, fallback: "operation_failed" };
       let data: CommandResult | undefined;
-      if (action === "export_one") {
+      if (command === "export_one") {
         // The export answers with the CSV file itself, not JSON, like the
         // workspace and audit exports.
-        const response = await adminCommandResponse(url, command);
+        const response = await adminCommandResponse(url, request);
         downloadAdminFile(await response.blob(), `linkar-contact-${detail.id}.csv`);
       } else {
-        data = await adminCommand<CommandResult>(url, command);
+        data = await adminCommand<CommandResult>(url, request);
       }
       setAction(null);
-      onComplete(action === "retry_failed"
+      onComplete(data?.message ?? (command === "retry_failed"
         ? `${data?.retried ?? 0} sends queued again; ${data?.rejected ?? 0} could not be retried yet.`
-        : `Done: ${actionLabel(action)}.`);
+        : `Done: ${actionLabel(command)}.`));
     } catch (cause) {
-      setError(adminErrorMessage(cause, action === "export_one" ? "Export unavailable" : "Operation failed"));
+      setError(adminErrorMessage(cause, command === "export_one" ? "Export unavailable" : "Operation failed"));
     } finally {
       setBusy(false);
     }
   }
+
+  const effectLines = effect?.lines.map((line) => <p className="admin-dialog-intro" key={line}>{line}</p>);
 
   return (
     <div>
@@ -93,16 +101,22 @@ export function OperationActions({
           </button>
         ))}
       </div>
-      <Presence>{action ? (
+      <Presence>{action && !command ? (
+        <AdminDialog title={`${actionLabel(action)}: ${detail.title}`} onClose={close} footer={<button className="button button-primary" type="button" onClick={close}>Close</button>}>
+          {effectLines}
+        </AdminDialog>
+      ) : action && command ? (
         <ReasonDialog
           title={`${actionLabel(action)}: ${detail.title}`}
-          warning={warning[action]}
+          warning={effect?.refused ? undefined : warning[action]}
           error={error}
           busy={busy}
-          danger={destructiveActions.has(action)}
-          onCancel={() => { setAction(null); setError(null); }}
+          danger={destructiveActions.has(command)}
+          confirmLabel={effect?.refused ? actionLabel(command) : undefined}
+          onCancel={close}
           onConfirm={execute}
         >
+          {effectLines}
           {action === "update_destination" ? (
             <label className="field">
               <span>New link address</span>
