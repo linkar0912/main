@@ -6,6 +6,8 @@ import { logger } from "@/src/lib/logger";
 import { getEntitlementService } from "@/src/lib/entitlements/service";
 import { entitlementErrorResponse } from "@/src/lib/entitlements/http";
 import { rejectCrossSiteRequest } from "@/src/lib/security/same-origin";
+import { LoginRateLimitStore } from "@/src/lib/auth/rate-limit";
+import { getServerEnv } from "@/src/lib/env";
 
 export const runtime = "nodejs";
 
@@ -14,6 +16,12 @@ const MAX_DESTINATION_LENGTH = 2_000;
 const MAX_UTM_LENGTH = 200;
 const MAX_NOTES_LENGTH = 240;
 const MAX_CONVERSION_LENGTH = 2_000;
+
+// Both far above what a shop makes by hand. Deleted links count, because they
+// stay in the database for their clicks.
+const LINKS_PER_HOUR = 60;
+const LINKS_PER_WORKSPACE = 10_000;
+let linkLimiter: LoginRateLimitStore | undefined;
 
 type UtmField = "utmSource" | "utmMedium" | "utmCampaign" | "utmTerm" | "utmContent";
 
@@ -104,6 +112,14 @@ export async function POST(request: Request) {
   const repository = getRepository();
   try {
     await getEntitlementService().assertEntitled(session.workspaceId, "tracked_links", 0);
+    const { inUse, deleted } = await repository.countTrackedLinks(session.workspaceId);
+    if (inUse + deleted >= LINKS_PER_WORKSPACE) {
+      return NextResponse.json({ error: "This workspace has made 10,000 links, which is the most it can hold. Write to support if you need more." }, { status: 403 });
+    }
+    linkLimiter ??= new LoginRateLimitStore(getServerEnv().redisUrl, LINKS_PER_HOUR, 60 * 60 * 1_000, "links");
+    if (!await linkLimiter.consume(session.workspaceId)) {
+      return NextResponse.json({ error: "That is a lot of new links in one hour. Wait a while, then try again." }, { status: 429 });
+    }
     const link = await repository.createTrackedLink(session.workspaceId, {
       slug,
       destination,
