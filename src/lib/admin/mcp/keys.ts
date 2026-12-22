@@ -2,7 +2,7 @@ import "server-only";
 
 import { createHash, randomBytes } from "node:crypto";
 
-import type { AdminMcpKey } from "@prisma/client";
+import type { AdminMcpKey, Prisma } from "@prisma/client";
 
 import type { PlatformOwnerIdentity } from "@/src/lib/admin/authorization";
 import { getServerEnv } from "@/src/lib/env";
@@ -32,7 +32,8 @@ export type AdminMcpKeySummary = {
   expiresAt: string;
   lastUsedAt: string | null;
   revokedAt: string | null;
-  status: "ACTIVE" | "EXPIRED" | "REVOKED";
+  /** SIGNED_OUT: the owner's sessions were ended after the key was made, and the key with them. */
+  status: "ACTIVE" | "EXPIRED" | "REVOKED" | "SIGNED_OUT";
 };
 
 export type AdminMcpKeyErrorCode = "invalid_mcp_key" | "mcp_key_not_found" | "mcp_key_limit";
@@ -51,7 +52,24 @@ function sha256(value: string): string {
   return createHash("sha256").update(value).digest("hex");
 }
 
-function summarize(row: AdminMcpKey, now: Date): AdminMcpKeySummary {
+// One rule for signing in, the limit and the Security page: a key works until
+// it is revoked, expires, or its owner's sessions end.
+function keyStatus(row: Pick<AdminMcpKey, "revokedAt" | "expiresAt" | "createdAt">, now: Date, sessionsEndedAt: Date | null): AdminMcpKeySummary["status"] {
+  if (row.revokedAt) return "REVOKED";
+  if (row.expiresAt.getTime() <= now.getTime()) return "EXPIRED";
+  return sessionsEndedAt && row.createdAt.getTime() < sessionsEndedAt.getTime() ? "SIGNED_OUT" : "ACTIVE";
+}
+
+function working(ownerUserId: string, now: Date, sessionsEndedAt: Date | null): Prisma.AdminMcpKeyWhereInput {
+  return { ownerUserId, revokedAt: null, expiresAt: { gt: now }, ...(sessionsEndedAt ? { createdAt: { gte: sessionsEndedAt } } : {}) };
+}
+
+async function sessionsEndedAt(ownerUserId: string): Promise<Date | null> {
+  const { sessionInvalidBefore } = await getRepository().getPlatformUserControlState(ownerUserId.toLowerCase());
+  return sessionInvalidBefore ? new Date(sessionInvalidBefore) : null;
+}
+
+function summarize(row: AdminMcpKey, now: Date, endedAt: Date | null): AdminMcpKeySummary {
   return {
     id: row.id,
     label: row.label,
@@ -61,7 +79,7 @@ function summarize(row: AdminMcpKey, now: Date): AdminMcpKeySummary {
     expiresAt: row.expiresAt.toISOString(),
     lastUsedAt: row.lastUsedAt?.toISOString() ?? null,
     revokedAt: row.revokedAt?.toISOString() ?? null,
-    status: row.revokedAt ? "REVOKED" : row.expiresAt.getTime() <= now.getTime() ? "EXPIRED" : "ACTIVE",
+    status: keyStatus(row, now, endedAt),
   };
 }
 
@@ -71,9 +89,8 @@ export async function mintAdminMcpKey(
 ): Promise<{ key: AdminMcpKeySummary; token: string }> {
   // A soft cap: two simultaneous mints can both pass it, which only lets an
   // owner hold one extra key.
-  const active = await prisma.adminMcpKey.count({
-    where: { ownerUserId: input.owner.userId, revokedAt: null, expiresAt: { gt: now } },
-  });
+  const endedAt = await sessionsEndedAt(input.owner.userId);
+  const active = await prisma.adminMcpKey.count({ where: working(input.owner.userId, now, endedAt) });
   if (active >= MAX_ACTIVE_MCP_KEYS) throw new AdminMcpKeyError(409, "mcp_key_limit");
 
   const token = `${TOKEN_PREFIX}${randomBytes(32).toString("base64url")}`;
@@ -89,12 +106,19 @@ export async function mintAdminMcpKey(
       expiresAt: new Date(now.getTime() + input.ttlDays * 86_400_000),
     },
   });
-  return { key: summarize(row, now), token };
+  return { key: summarize(row, now, endedAt), token };
 }
 
 export async function listAdminMcpKeys(ownerUserId: string, now = new Date()): Promise<AdminMcpKeySummary[]> {
-  const rows = await prisma.adminMcpKey.findMany({ where: { ownerUserId }, orderBy: { createdAt: "desc" }, take: LIST_LIMIT });
-  return rows.map((row) => summarize(row, now));
+  const endedAt = await sessionsEndedAt(ownerUserId);
+  // A key that still works is always listed, however many came after it:
+  // this page is the only place to revoke it.
+  const [recent, alive] = await Promise.all([
+    prisma.adminMcpKey.findMany({ where: { ownerUserId }, orderBy: { createdAt: "desc" }, take: LIST_LIMIT }),
+    prisma.adminMcpKey.findMany({ where: working(ownerUserId, now, endedAt), orderBy: { createdAt: "desc" } }),
+  ]);
+  const rows = [...recent, ...alive.filter((key) => !recent.some((other) => other.id === key.id))];
+  return rows.map((row) => summarize(row, now, endedAt));
 }
 
 export async function revokeAdminMcpKey(
@@ -103,8 +127,8 @@ export async function revokeAdminMcpKey(
 ): Promise<AdminMcpKeySummary> {
   const row = await prisma.adminMcpKey.findUnique({ where: { id: input.id } });
   if (!row || row.ownerUserId !== input.ownerUserId) throw new AdminMcpKeyError(404, "mcp_key_not_found");
-  if (row.revokedAt) return summarize(row, now);
-  return summarize(await prisma.adminMcpKey.update({ where: { id: row.id }, data: { revokedAt: now } }), now);
+  if (row.revokedAt) return summarize(row, now, null);
+  return summarize(await prisma.adminMcpKey.update({ where: { id: row.id }, data: { revokedAt: now } }), now, null);
 }
 
 /**
@@ -118,13 +142,13 @@ export async function authenticateAdminMcpKey(token: string, now = new Date()): 
   if (!TOKEN_PATTERN.test(token)) throw invalid();
 
   const row = await prisma.adminMcpKey.findUnique({ where: { tokenHash: sha256(token) } });
-  if (!row || row.revokedAt || row.expiresAt.getTime() <= now.getTime()) throw invalid();
+  if (!row || keyStatus(row, now, null) !== "ACTIVE") throw invalid();
 
   const ownerUserId = row.ownerUserId.toLowerCase();
   if (!getServerEnv().platformOwnerUserIds.includes(ownerUserId)) throw invalid();
   const control = await getRepository().getPlatformUserControlState(ownerUserId);
   if (control.status !== "ACTIVE") throw invalid();
-  if (control.sessionInvalidBefore && row.createdAt.getTime() < Date.parse(control.sessionInvalidBefore)) throw invalid();
+  if (keyStatus(row, now, control.sessionInvalidBefore ? new Date(control.sessionInvalidBefore) : null) !== "ACTIVE") throw invalid();
 
   if (!row.lastUsedAt || now.getTime() - row.lastUsedAt.getTime() >= LAST_USED_RESOLUTION_MS) {
     try {

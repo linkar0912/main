@@ -1,8 +1,10 @@
 import { z } from "zod";
 
 import { adminJson, adminRouteError, runAuditedAdminMutation } from "@/src/lib/admin/http";
+import { emailOwnerAboutKey } from "@/src/lib/admin/mcp/key-created-email";
 import { listAdminMcpKeys, MCP_KEY_TTL_DAYS, mintAdminMcpKey } from "@/src/lib/admin/mcp/keys";
 import { requireAdminSessionRead, requireAdminSessionWrite } from "@/src/lib/admin/request-guard";
+import { afterResponse } from "@/src/lib/after-response";
 
 const CreateKey = z.object({
   label: z.string().trim().min(2).max(80),
@@ -27,6 +29,7 @@ export async function POST(request: Request) {
     const data = await runAuditedAdminMutation(guard, () => mintAdminMcpKey({ owner: guard.owner, ...input }), {
       summarize: ({ key }) => ({ id: key.id, label: key.label, scope: key.scope, expiresAt: key.expiresAt }),
     });
+    afterResponse("Email about a new MCP key", () => emailOwnerAboutKey(guard.owner, data.key));
     return adminJson({ data }, { status: 201 });
   } catch (error) { return adminRouteError(error, "mcp_key_create_failed"); }
 }

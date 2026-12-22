@@ -127,7 +127,7 @@ export function UsersScreen({ page, search = "", cursor = null, history = [] }: 
             <span>Search users</span>
             <span className="admin-search">
               <Search size={17} aria-hidden />
-              <input inputMode="email" autoCapitalize="none" spellCheck={false} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Email address" />
+              <input inputMode="email" autoCapitalize="none" spellCheck={false} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Email address or user ID" />
             </span>
           </label>
           <button className="button button-secondary" type="submit">Search</button>
@@ -141,7 +141,7 @@ export function UsersScreen({ page, search = "", cursor = null, history = [] }: 
         <div className="admin-card is-flush">
           {page.items.length === 0 ? (
             <div className="admin-empty">
-              <p>{search ? "No one matches that email. Check the spelling or search part of the address." : "Invited and created users appear here."}</p>
+              <p>{search ? "No one matches that search. Check the spelling, or try part of the email address." : "Invited and created users appear here."}</p>
             </div>
           ) : (
             <div className="table-scroll">
