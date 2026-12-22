@@ -47,7 +47,7 @@ vi.mock("@/src/lib/auth/session", async () => ({
 }));
 // ---------------------------------------------------------------------------
 
-import { fakeMeta } from "./fakes";
+import { fakeMeta, queueStore } from "./fakes";
 import {
   addAutomation,
   commentPayload,
@@ -59,6 +59,7 @@ import {
   messagePayload,
   PAGE_ID,
   person,
+  postInstagramWebhook,
   queuedJobs,
   resetWorld,
   seedFacebookPage,
@@ -328,6 +329,91 @@ describe("a welcome message", () => {
     await addAutomation(repository, "New welcome", welcome("Welcome!"), { priority: 1 });
     await deliverInstagram(messagePayload({ from: person(), text: "hi" }));
     expect(texts()).toEqual(["Welcome!"]);
+  });
+
+  it("is sent once when somebody's first two messages come in the wrong order", async () => {
+    await addAutomation(repository, "Welcome", welcome("Welcome!", { followUps: [{ delayMinutes: 60, text: "Any questions?" }] }));
+    await addAutomation(repository, "Price list", onMessage("price", "Rs 499"));
+    const sender = person();
+    const now = Date.now();
+    await deliverInstagram(messagePayload({ from: sender, text: "are you there?", at: now }));
+    await deliverInstagram(messagePayload({ from: sender, text: "price", at: now - 5_000 }));
+    expect(texts()).toEqual(["Welcome!", "Rs 499"]);
+    expect(queuedJobs("flow-followup")).toHaveLength(1);
+    // Everyone else is still greeted.
+    await deliverInstagram(messagePayload({ from: person(), text: "hello" }));
+    expect(texts()).toEqual(["Welcome!", "Rs 499", "Welcome!"]);
+  });
+
+  it("is sent once when somebody's first two messages are handled at the same moment", async () => {
+    await addAutomation(repository, "Welcome", welcome("Welcome!"));
+    const sender = person();
+    const now = Date.now();
+    await postInstagramWebhook(messagePayload({ from: sender, text: "are you there?", at: now }));
+    await postInstagramWebhook(messagePayload({ from: sender, text: "hello", at: now - 5_000 }));
+    const jobs = queuedJobs();
+    expect(jobs).toHaveLength(2);
+    await Promise.all(jobs.map((job) => queueStore.processors.get(job.queueName)!(job, "conformance-token")));
+    expect(texts()).toEqual(["Welcome!"]);
+  });
+
+  it("does not take the place of the answer to the older message", async () => {
+    await addAutomation(repository, "Welcome", welcome("Welcome!"));
+    await addAutomation(repository, "Anything else", { ...onMessage("", "We'll get back to you."), trigger: { type: "message", match: "any", keywords: [] } });
+    const sender = person();
+    const now = Date.now();
+    await deliverInstagram(messagePayload({ from: sender, text: "are you there?", at: now }));
+    await deliverInstagram(messagePayload({ from: sender, text: "hello", at: now - 5_000 }));
+    expect(texts()).toEqual(["Welcome!", "We'll get back to you."]);
+  });
+
+  it("goes out again to somebody whose contact was deleted since", async () => {
+    await addAutomation(repository, "Welcome", welcome("Welcome!"));
+    const sender = person();
+    await deliverInstagram(messagePayload({ from: sender, text: "hello" }));
+    await repository.deleteContactsByWorkspaceIds([WORKSPACE_ID]);
+    await deliverInstagram(messagePayload({ from: sender, text: "hello again" }));
+    expect(texts()).toEqual(["Welcome!", "Welcome!"]);
+  });
+
+  it("asks for the email once when the first two messages come in the wrong order", async () => {
+    await addAutomation(repository, "Welcome", welcome("Welcome!", form("Leave your email?")));
+    const sender = person();
+    const now = Date.now();
+    await deliverInstagram(messagePayload({ from: sender, text: "are you there?", at: now }));
+    await deliverInstagram(messagePayload({ from: sender, text: "hello", at: now - 5_000 }));
+    // The older message was written before the question: it is no wrong answer to it.
+    expect(texts()).toEqual(["Welcome!", "Leave your email?"]);
+    await deliverInstagram(messagePayload({ from: sender, text: "asha@example.com", at: now + 5_000 }));
+    expect(await repository.getContact(WORKSPACE_ID, IG_ACCOUNT, sender)).toMatchObject({ email: "asha@example.com", attempts: 0 });
+  });
+
+  it("is finished, not started again, when it is tried a second time", async () => {
+    await addAutomation(repository, "Welcome", welcome("Welcome!", {
+      actions: [{ type: "send_text", text: "Welcome!" }, { type: "send_text", text: "Here is what we do." }],
+    }));
+    fakeMeta.fail((call) => call.text === "Here is what we do.", { status: 500, error: { message: "Try again", code: 2 } });
+    await deliverInstagram(messagePayload({ from: person(), text: "hello" }));
+    expect(texts().filter((text) => text === "Welcome!")).toHaveLength(1);
+    expect(texts().at(-1)).toBe("Here is what we do.");
+    expect(fakeMeta.sends()).toHaveLength(3);
+  });
+
+  it("is not repeated for somebody greeted just before an update of Linkar", async () => {
+    const automation = await addAutomation(repository, "Welcome", welcome("Welcome!"));
+    const sender = person();
+    const at = Date.now();
+    // How the version before filed it: under the message.
+    await repository.touchContact(WORKSPACE_ID, IG_ACCOUNT, sender, new Date(at).toISOString());
+    const key = `automation:${automation.id}:event:mid_first:action:0`;
+    await repository.ensureOutboundDelivery({
+      deliveryKey: key, workspaceId: WORKSPACE_ID, automationId: automation.id, instagramAccountId: IG_ACCOUNT,
+      recipientId: sender, kind: "CLASSIC_ACTION", payload: { type: "send_text", text: "Welcome!" },
+    });
+    await repository.claimOutboundDelivery(key, "worker", new Date(Date.now() + 60_000).toISOString());
+    await repository.completeOutboundDelivery(key, "worker", "mid_welcome", new Date().toISOString());
+    await deliverInstagram(messagePayload({ from: sender, text: "hello", mid: "mid_first", at }));
+    expect(texts()).toEqual([]);
   });
 
   it("does not ask for the email when the answer to the question asks for it", async () => {

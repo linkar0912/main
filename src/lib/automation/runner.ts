@@ -11,7 +11,7 @@ import type {
   RecordExecutionInput,
   WorkspaceStatus,
 } from "../repository";
-import { inTurnOrder, isDefaultReplyFlow, isWelcomeFlow } from "./turn-order";
+import { inTurnOrder, isDefaultReplyFlow, isWelcomeFlow, replyId } from "./turn-order";
 import { MetaApiError } from "../meta/client";
 import type { MetaConnection, MetaMessage } from "../meta/types";
 import { notifyManagersTogether } from "../notifications";
@@ -885,11 +885,12 @@ async function askedOpenQuestion(
       ...(capture.fields ?? []).map((field) => `field:${field.id}:question:${question}`),
     ]
     : [`retry:${contact.attempts}`];
-  const [opening, ...replies] = await Promise.all([
-    deliveryKeys.classicAction(automation.id, event.id, 0),
-    ...stages.map((stage) => deliveryKeys.emailCapture(automation.id, event.id, stage)),
-  ].map((key) => repository.getOutboundDelivery(key)));
-  return opening ? "trigger" : replies.some(Boolean) ? "reply" : null;
+  const read = (keys: string[]) => Promise.all(keys.map((key) => repository.getOutboundDelivery(key)));
+  const [openings, replies] = await Promise.all([
+    read([...new Set([event.id, replyId(automation, event, contact.id)])].map((id) => deliveryKeys.classicAction(automation.id, id, 0))),
+    read(stages.map((stage) => deliveryKeys.emailCapture(automation.id, event.id, stage))),
+  ]);
+  return openings.some(Boolean) ? "trigger" : replies.some(Boolean) ? "reply" : null;
 }
 
 /**
@@ -1593,6 +1594,7 @@ async function processEvent(
       // after the first attempt already created the row.
       evaluationContext = {
         isNewContact: touch.created || Date.parse(touch.record.createdAt) >= event.timestamp,
+        contactId: touch.record.id,
       };
     }
   }
@@ -1692,6 +1694,8 @@ async function processEvent(
     // A welcome greets the person, it does not answer the message: it goes out
     // next to the answer, once, whichever of them comes first.
     let welcomed = false;
+    // They were welcomed for another message: this one gets its answer alone.
+    let welcomedBefore = false;
     const ordered = inTurnOrder(automations);
     const matching = (automation: AutomationRecord) => automation.definition.version === 1
       && evaluateFlow(automation.definition, event, { ...evaluationContext, automationId: automation.id }).status === "matched";
@@ -1735,21 +1739,21 @@ async function processEvent(
         continue;
       }
 
-      const dedupeKey = `${automation.id}:${event.id}`;
+      const skippedKey = `${automation.id}:${event.id}`;
       const isWelcome = isWelcomeFlow(automation);
       // The id lets the once-per-automation warning for a regex keyword that no
       // longer compiles name the automation, as the Facebook runner's does.
       const evaluation = evaluateFlow(automation.definition, event, { ...evaluationContext, automationId: automation.id });
       if (evaluation.status === "skipped" && evaluation.reason === NO_MATCH_REASON) continue;
       const someoneElseAnswered = isWelcome
-        ? welcomed
+        ? welcomed || welcomedBefore
         : messageAnswered || (welcomed && isDefaultReplyFlow(automation));
       if (evaluation.status === "matched" && someoneElseAnswered) {
         skippedExecutions.push({
           workspaceId: mapping.workspaceId,
           automationId: automation.id,
           externalEventId: event.id,
-          dedupeKey,
+          dedupeKey: skippedKey,
           status: "SKIPPED",
           reason: "another automation answered this message",
         });
@@ -1760,7 +1764,7 @@ async function processEvent(
           workspaceId: mapping.workspaceId,
           automationId: automation.id,
           externalEventId: event.id,
-          dedupeKey,
+          dedupeKey: skippedKey,
           status: "SKIPPED",
           reason: evaluation.reason,
         });
@@ -1772,19 +1776,25 @@ async function processEvent(
           workspaceId: mapping.workspaceId,
           automationId: automation.id,
           externalEventId: event.id,
-          dedupeKey,
+          dedupeKey: skippedKey,
           status: "SKIPPED",
           reason: COMMENT_ANSWERED_REASON,
         });
         continue;
       }
 
+      // The version before this one filed a welcome under the message as well; a
+      // retry goes on with what that one began.
+      const turn = isWelcome && !(contact && await repository.getOutboundDelivery(deliveryKeys.classicAction(automation.id, event.id, 0)))
+        ? replyId(automation, event, evaluationContext.contactId)
+        : event.id;
+      const dedupeKey = `${automation.id}:${turn}`;
       // The first action's ledger row is read alongside the claim instead of
       // after it. A ledger row only ever moves forward, so reading it early can
       // at worst reserve a daily slot that executeOutboundDelivery - which
       // stays authoritative - hands back.
       const firstDelivery = options.client && options.tokenEncryptionKey
-        ? settle(repository.getOutboundDelivery(deliveryKeys.classicAction(automation.id, event.id, 0)))
+        ? settle(repository.getOutboundDelivery(deliveryKeys.classicAction(automation.id, turn, 0)))
         : undefined;
       const claimed = await repository.claimExecution({
         workspaceId: mapping.workspaceId,
@@ -1808,8 +1818,9 @@ async function processEvent(
           || (first?.ok && mayHaveReachedThem(first.value))
         ) {
           if (event.type === "comment.created") commentWinnerSelected = true;
-          else if (isWelcome) welcomed = true;
-          else messageAnswered = true;
+          else if (!isWelcome) messageAnswered = true;
+          else if (existing?.externalEventId === event.id) welcomed = true;
+          else welcomedBefore = true;
         }
         continue;
       }
@@ -1913,7 +1924,7 @@ async function processEvent(
       let providerMessageId: string | undefined;
       const send = async (index: number, action: ExecutionAction) => {
         const delivery = await executeActionDelivery(repository, {
-          deliveryKey: deliveryKeys.classicAction(automation.id, event.id, index),
+          deliveryKey: deliveryKeys.classicAction(automation.id, turn, index),
           workspaceId: mapping.workspaceId,
           automationId: automation.id,
           instagramAccountId: event.accountId,
@@ -1966,7 +1977,7 @@ async function processEvent(
       const followUps = automation.definition.version === 1 ? automation.definition.followUps ?? [] : [];
       if (followUps.length > 0 && senderId && automation.definition.trigger.type !== "comment") {
         const followUpJobs: FlowFollowUpJob[] = followUps.map((followUp, index) => ({
-          deliveryKey: deliveryKeys.followUp(automation.id, event.id, index),
+          deliveryKey: deliveryKeys.followUp(automation.id, turn, index),
           workspaceId: mapping.workspaceId,
           automationId: automation.id,
           instagramAccountId: event.accountId,

@@ -289,6 +289,8 @@ export type NormalizedEvent = {
  */
 export type EvaluationContext = {
   isNewContact?: boolean;
+  /** Their contact, which a welcome is filed under. */
+  contactId?: string;
   /** An active story-reply flow matches this story reply, so plain DM flows step aside. */
   storyReplyClaimed?: boolean;
 };

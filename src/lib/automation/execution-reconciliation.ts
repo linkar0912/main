@@ -1,6 +1,7 @@
 import type { AutomationRepository, ExecutionRecord } from "../repository";
 import { facebookReplyDeliveryKey } from "../facebook/runner";
 import { deliveryKeys } from "./outbound-delivery";
+import { replyIdOf } from "./turn-order";
 
 /**
  * How long past its claim lease a PROCESSING execution must sit before the
@@ -27,10 +28,8 @@ function ledgerKeysFor(execution: ExecutionRecord): ((index: number) => string |
     const [, participantId, action] = campaign;
     return (index) => (index === 0 ? deliveryKeys.campaignAction(participantId, action) : null);
   }
-  if (execution.dedupeKey === `${execution.automationId}:${execution.externalEventId}`) {
-    return (index) => deliveryKeys.classicAction(execution.automationId, execution.externalEventId, index);
-  }
-  return null;
+  const id = replyIdOf(execution);
+  return id ? (index) => deliveryKeys.classicAction(execution.automationId, id, index) : null;
 }
 
 function reachedMeta(state: string | undefined): boolean {

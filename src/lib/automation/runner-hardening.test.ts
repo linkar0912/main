@@ -168,7 +168,9 @@ describe("runner claims and first contact", () => {
     await processNormalizedEvent(event, repository, { client, tokenEncryptionKey: TOKEN_KEY });
 
     expect(client.sendDirectMessage).toHaveBeenCalledTimes(2);
-    expect(await repository.getExecution("workspace_a", `automation_0:${event.id}`)).toMatchObject({ status: "SENT" });
+    expect(await repository.listAutomationExecutions("workspace_a", "automation_0", 5)).toEqual([
+      expect.objectContaining({ externalEventId: event.id, status: "SENT" }),
+    ]);
 
     // A later message from the same person is not first contact.
     await processNormalizedEvent(messageEvent({ text: "again", timestamp: event.timestamp + 60_000 }), repository, {

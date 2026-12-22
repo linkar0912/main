@@ -437,6 +437,19 @@ describe("interrupted executions (worker restart)", () => {
     });
   });
 
+  it("says so for a welcome too, which is filed under the person", async () => {
+    const automation = await addAutomation(repository, "Welcome", { ...keywordReply, trigger: { type: "first_contact" } });
+    await repository.claimExecution({ workspaceId: WORKSPACE_ID, automationId: automation.id, externalEventId: "mid_hello", dedupeKey: `${automation.id}:first-contact:contact_1` });
+    const key = `automation:${automation.id}:event:first-contact:contact_1:action:0`;
+    await repository.ensureOutboundDelivery({
+      deliveryKey: key, workspaceId: WORKSPACE_ID, automationId: automation.id, instagramAccountId: IG_ACCOUNT,
+      kind: "CLASSIC_ACTION", payload: { type: "send_text", text: "Welcome!" },
+    });
+    await repository.claimOutboundDelivery(key, "dead_worker", new Date(Date.now() + 30_000).toISOString());
+    await withClock(Date.now() + 40 * 60_000, () => runSweep("Execution reconciliation"));
+    expect((await repository.listAutomationExecutions(WORKSPACE_ID, automation.id, 5))[0]).toMatchObject({ status: "FAILED", reason: INTERRUPTED_WHILE_SENDING });
+  });
+
   it("leaves a claim that is still within its lease alone", async () => {
     const automation = await addAutomation(repository, "Price", keywordReply);
     await repository.claimExecution({ workspaceId: WORKSPACE_ID, automationId: automation.id, externalEventId: "mid_live", dedupeKey: `${automation.id}:mid_live` });
