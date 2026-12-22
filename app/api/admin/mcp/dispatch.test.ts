@@ -71,6 +71,17 @@ describe("callAdminRoute", () => {
       .toEqual({ ok: true, status: 200, body: "a,b\n1,2\n" });
   });
 
+  it("stops reading a long file once it has more than a tool can show", async () => {
+    let batches = 0;
+    const cancelled = vi.fn();
+    const endless = new ReadableStream<Uint8Array>({ pull(controller) { batches += 1; controller.enqueue(new TextEncoder().encode("x".repeat(30_000))); }, cancel: cancelled });
+    const handler = vi.fn(async () => new Response(endless, { headers: { "content-type": "text/csv; charset=utf-8" } }));
+    const result = await callAdminRoute(handler, { method: "POST", route: "/api/admin/audit/export", body: {}, write: { reason: "Quarterly review", idempotencyKey: "mcp-call-key-000004" } }, incoming);
+    expect(result).toMatchObject({ ok: true, cut: true });
+    expect(batches).toBeLessThan(10);
+    expect(cancelled).toHaveBeenCalled();
+  });
+
   it("returns the console's error body with the status", async () => {
     const handler = vi.fn(async () => Response.json({ error: "version_conflict", message: "Reload and try again." }, { status: 409 }));
     expect(await callAdminRoute(handler, { method: "GET", route: "/api/admin/plans" }, incoming))

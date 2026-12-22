@@ -6,6 +6,7 @@ import { adminJson, adminRouteError, runAuditedAdminMutation } from "@/src/lib/a
 import { isAdminUserId } from "@/src/lib/admin/ids";
 import { requireAdminRead, requireAdminWrite } from "@/src/lib/admin/request-guard";
 import { updateAdminUser } from "@/src/lib/admin/user-service";
+import { AdminWorkspaceError } from "@/src/lib/admin/workspace-service";
 
 const UpdateUser = z.object({ email: z.string().email(), confirmEmail: z.boolean().optional() }).strict();
 
@@ -25,6 +26,9 @@ export async function PATCH(request: Request, context: RouteContext<"/api/admin/
     const guard = await requireAdminWrite(request, { action: "user.update", targetType: "user", targetId: userId });
     const input = UpdateUser.parse(await request.json());
     const before = await userAuditSnapshot(userId);
-    return adminJson({ data: await runAuditedAdminMutation(guard, () => updateAdminUser(userId, input), { before: before && { email: before.email } }) });
+    return adminJson({ data: await runAuditedAdminMutation(guard, async () => {
+      if (!before) throw new AdminWorkspaceError(404, "user_not_found");
+      return updateAdminUser(userId, input);
+    }, { before: before && { email: before.email } }) });
   } catch (error) { return adminRouteError(error, "user_update_failed"); }
 }

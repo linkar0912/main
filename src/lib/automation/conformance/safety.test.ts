@@ -136,6 +136,27 @@ describe("send limits", () => {
     expect(executions.filter((execution) => execution.status === "SKIPPED").map((execution) => execution.reason)).toEqual(["daily_send_limit_reached"]);
   });
 
+  it("counts people in that cap, once a day, and never cuts a reply in half", async () => {
+    const twoParts: FlowDefinitionV1 = {
+      ...keywordReply,
+      actions: [{ type: "send_text", text: "Prices start at 499" }, { type: "send_text", text: "Which size?" }],
+      dailySendLimit: 1,
+    };
+    await addAutomation(repository, "Price", twoParts);
+    const noon = Date.parse("2026-12-22T06:30:00.000Z");
+    const [asha, ravi] = [person(), person()];
+    const ask = (from: string, at: number) => withClock(at, () => deliverInstagram(messagePayload({ from, text: "price", at })));
+    await ask(asha, noon);
+    await ask(asha, noon + 60_000);
+    expect(dms()).toHaveLength(4);
+    await ask(ravi, noon + 120_000);
+    expect(dms()).toHaveLength(4);
+    // The next day has room again, for one person.
+    await ask(ravi, noon + 24 * 60 * 60_000);
+    await ask(asha, noon + 24 * 60 * 60_000 + 60_000);
+    expect(dms()).toHaveLength(6);
+  });
+
   it("stops at the plan's monthly limit, records that reason, and Home says replies are paused", async () => {
     const automation = await addAutomation(repository, "Price", keywordReply);
     await setMonthlyDeliveryLimit(1);
@@ -416,10 +437,43 @@ describe("interrupted executions (worker restart)", () => {
     });
   });
 
+  it("says so for a welcome too, which is filed under the person", async () => {
+    const automation = await addAutomation(repository, "Welcome", { ...keywordReply, trigger: { type: "first_contact" } });
+    await repository.claimExecution({ workspaceId: WORKSPACE_ID, automationId: automation.id, externalEventId: "mid_hello", dedupeKey: `${automation.id}:first-contact:contact_1` });
+    const key = `automation:${automation.id}:event:first-contact:contact_1:action:0`;
+    await repository.ensureOutboundDelivery({
+      deliveryKey: key, workspaceId: WORKSPACE_ID, automationId: automation.id, instagramAccountId: IG_ACCOUNT,
+      kind: "CLASSIC_ACTION", payload: { type: "send_text", text: "Welcome!" },
+    });
+    await repository.claimOutboundDelivery(key, "dead_worker", new Date(Date.now() + 30_000).toISOString());
+    await withClock(Date.now() + 40 * 60_000, () => runSweep("Execution reconciliation"));
+    expect((await repository.listAutomationExecutions(WORKSPACE_ID, automation.id, 5))[0]).toMatchObject({ status: "FAILED", reason: INTERRUPTED_WHILE_SENDING });
+  });
+
   it("leaves a claim that is still within its lease alone", async () => {
     const automation = await addAutomation(repository, "Price", keywordReply);
     await repository.claimExecution({ workspaceId: WORKSPACE_ID, automationId: automation.id, externalEventId: "mid_live", dedupeKey: `${automation.id}:mid_live` });
     await withClock(Date.now() + 10 * 60_000, () => runSweep("Execution reconciliation"));
     expect((await repository.listAutomationExecutions(WORKSPACE_ID, automation.id, 5))[0].status).toBe("PROCESSING");
+  });
+});
+
+describe("the run history", () => {
+  it("loses its old rows about events that were for no automation, at night", async () => {
+    const { id: automationId } = await addAutomation(repository, "Price", keywordReply);
+    const night = Date.parse("2026-12-27T21:00:00.000Z"); // 2:30 in India
+    const row = (event: string, reason: string) => ({
+      workspaceId: WORKSPACE_ID, automationId, externalEventId: event, dedupeKey: `${automationId}:${event}`, status: "SKIPPED" as const, reason,
+    });
+    await withClock(night - 8 * 24 * 60 * 60_000, () => repository.recordExecutions([
+      row("mid_not_for_us", "trigger did not match"),
+      row("mid_limit", "daily_send_limit_reached"),
+    ]));
+    const left = async () => (await repository.listAutomationExecutions(WORKSPACE_ID, automationId, 5)).map((run) => run.externalEventId).sort();
+
+    await withClock(night - 12 * 60 * 60_000, () => runSweep("Run history clean-up"));
+    expect(await left()).toEqual(["mid_limit", "mid_not_for_us"]);
+    await withClock(night, () => runSweep("Run history clean-up"));
+    expect(await left()).toEqual(["mid_limit"]);
   });
 });

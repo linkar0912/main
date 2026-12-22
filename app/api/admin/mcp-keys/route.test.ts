@@ -5,7 +5,9 @@ const context = { owner, action: "mcp_key.create", targetType: "mcp_key", target
 const summary = { id: "mcpkey_1", label: "Laptop", scope: "WRITE", tokenPrefix: "lkadm_AAAAAA", createdAt: "2026-10-25T12:00:00.000Z", expiresAt: "2026-11-24T12:00:00.000Z", lastUsedAt: null, revokedAt: null, status: "ACTIVE" };
 const TOKEN = `lkadm_${"A".repeat(43)}`;
 
-const mocks = vi.hoisted(() => ({ read: vi.fn(), write: vi.fn(), mint: vi.fn(), list: vi.fn(), revoke: vi.fn(), audit: vi.fn() }));
+const mocks = vi.hoisted(() => ({ read: vi.fn(), write: vi.fn(), mint: vi.fn(), list: vi.fn(), revoke: vi.fn(), audit: vi.fn(), email: vi.fn(), env: { adminUrl: "https://admin.linkar.in", emailApiKey: undefined as string | undefined, emailFrom: "alerts@linkar.in" } }));
+vi.mock("@/src/lib/env", () => ({ getServerEnv: () => mocks.env }));
+vi.mock("@/src/lib/mailer", () => ({ sendEmail: mocks.email }));
 vi.mock("server-only", () => ({}));
 vi.mock("@/src/lib/admin/request-guard", () => ({ requireAdminSessionRead: mocks.read, requireAdminSessionWrite: mocks.write }));
 vi.mock("@/src/lib/admin/mcp/keys", () => ({ MCP_KEY_TTL_DAYS: [1, 7, 30, 90], mintAdminMcpKey: mocks.mint, listAdminMcpKeys: mocks.list, revokeAdminMcpKey: mocks.revoke }));
@@ -26,6 +28,8 @@ describe("/api/admin/mcp-keys", () => {
     mocks.list.mockReset().mockResolvedValue([summary]);
     mocks.revoke.mockReset().mockResolvedValue({ ...summary, status: "REVOKED", revokedAt: "2026-10-25T13:00:00.000Z" });
     mocks.audit.mockReset().mockResolvedValue(undefined);
+    mocks.email.mockReset();
+    mocks.env.emailApiKey = undefined;
   });
 
   it("lists only the signed-in owner's keys", async () => {
@@ -45,6 +49,17 @@ describe("/api/admin/mcp-keys", () => {
     expect(mocks.audit.mock.calls.map(([event]) => event.phase)).toEqual(["ATTEMPT", "SUCCESS"]);
     expect(JSON.stringify(mocks.audit.mock.calls)).not.toContain(TOKEN);
     expect(mocks.audit.mock.calls[1][0].after).toEqual({ id: "mcpkey_1", label: "Laptop", scope: "WRITE", expiresAt: summary.expiresAt });
+  });
+
+  it("tells the owner by email that a key was made, where email is set up, and never puts the key in it", async () => {
+    await POST(post({ label: "Laptop", scope: "WRITE", ttlDays: 30 }));
+    expect(mocks.email).not.toHaveBeenCalled();
+
+    mocks.env.emailApiKey = "configured";
+    mocks.email.mockRejectedValue(new Error("mail server down"));
+    expect((await POST(post({ label: "Laptop", scope: "WRITE", ttlDays: 30 }))).status).toBe(201);
+    expect(mocks.email).toHaveBeenCalledWith(expect.objectContaining({ to: owner.email, body: expect.stringMatching(/Name: Laptop\nAccess: read and write\n[^]*https:\/\/admin\.linkar\.in\/admin\/security/) }));
+    expect(JSON.stringify(mocks.email.mock.calls)).not.toContain(TOKEN);
   });
 
   it.each([

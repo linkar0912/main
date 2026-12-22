@@ -32,7 +32,7 @@ export function WorkspacesScreen({ page, search = "", cursor = null, history = [
       <form className="admin-toolbar" role="search" onSubmit={submitSearch}>
         <label className="field is-grow">
           <span>Search workspaces</span>
-          <span className="admin-search"><Search size={17} aria-hidden /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Name, web address or ID" /></span>
+          <span className="admin-search"><Search size={17} aria-hidden /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Name, web address, ID or Razorpay subscription" /></span>
         </label>
         <button className="button button-secondary" type="submit">Search</button>
       </form>
@@ -44,7 +44,7 @@ export function WorkspacesScreen({ page, search = "", cursor = null, history = [
         <div className="admin-card is-flush">
           {page.items.length === 0 ? (
             <div className="admin-empty">
-              <p>{search ? "No workspace matches that search. Try a name, web address or ID." : "Workspaces appear here as soon as someone signs up."}</p>
+              <p>{search ? "No workspace matches that search. Try a name, web address, ID or Razorpay subscription." : "Workspaces appear here as soon as someone signs up."}</p>
             </div>
           ) : (
             <div className="table-scroll">
@@ -59,7 +59,7 @@ export function WorkspacesScreen({ page, search = "", cursor = null, history = [
                       </span>
                     </td>
                     <td data-label="Status"><StatusPill status={workspace.status} /></td>
-                    <td data-label="Plan">{workspace.planName}</td>
+                    <td data-label="Plan"><span className="cell-stack">{workspace.planName}{workspace.paymentFailed ? <span className="cell-meta">Last payment failed</span> : workspace.heldBack ? <span className="cell-meta">Custom limits below the plan</span> : null}</span></td>
                     <td data-label="Members" className="is-numeric">{workspace.memberCount.toLocaleString("en-IN")}</td>
                     <td className="is-action"><Link className="button button-ghost button-small" href={`/admin/workspaces/${workspace.id}`} aria-label={`Open ${workspace.name}`}>Open</Link></td>
                   </tr>

@@ -7,6 +7,7 @@ import { BILLING_PLANS, FREE_BILLING_PLAN } from "@/src/lib/billing/catalog";
 import { FacebookGlyph } from "../facebook-glyph";
 import { InstagramGlyph } from "../instagram-glyph";
 import { ButtonRoll } from "./button-roll";
+import { facebookPagesWaiting } from "./facebook-availability";
 import { MarketingFooter } from "./marketing-footer";
 import { MarketingHeader } from "./marketing-header";
 import { formatLimit, formatRupees } from "./pricing-format";
@@ -119,9 +120,8 @@ const cheapestPaidPlan = Object.values(BILLING_PLANS).reduce((cheapest, plan) =>
 const freePlanAnswer = [
   `Yes. Linkar's ${FREE_BILLING_PLAN.name} plan costs ${formatRupees(FREE_BILLING_PLAN.monthlyPaise)} and includes`,
   `${countOf(FREE_BILLING_PLAN.monthlyDeliveryLimit, "delivery", "deliveries")} (messages Linkar sends) a month,`,
-  `${countOf(FREE_BILLING_PLAN.automationLimit, "automation", "automations")},`,
-  `${countOf(FREE_BILLING_PLAN.instagramConnectionLimit, "Instagram account", "Instagram accounts")} and`,
-  `${countOf(FREE_BILLING_PLAN.facebookConnectionLimit, "Facebook Page", "Facebook Pages")}.`,
+  `${countOf(FREE_BILLING_PLAN.automationLimit, "automation", "automations")}${facebookPagesWaiting ? " and" : ","}`,
+  `${countOf(FREE_BILLING_PLAN.instagramConnectionLimit, "Instagram account", "Instagram accounts")}${facebookPagesWaiting ? "" : ` and ${countOf(FREE_BILLING_PLAN.facebookConnectionLimit, "Facebook Page", "Facebook Pages")}`}.`,
   "It needs no card and no billing details.",
   `Paid plans start at ${formatRupees(cheapestPaidPlan.monthlyPaise)} a month, including applicable GST, when you need more.`,
 ].join(" ");
@@ -375,6 +375,7 @@ export function PricingPage() {
                   );
                 })}
               </div>
+              {facebookPagesWaiting ? <p className={styles.facebookNote}>{facebookPagesWaiting}</p> : null}
 
               <PlanFinder />
 

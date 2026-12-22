@@ -60,6 +60,12 @@ export type Health = {
     heartbeat: WorkerHeartbeatState;
     release: string | null;
   };
+  /**
+   * Probes that gave no answer in time. They read "error" above, because this
+   * container cannot use them right now, but no answer is not proof that they
+   * are down: the owner console shows these as unknown.
+   */
+  timedOut?: Array<keyof Health["dependencies"]>;
 };
 
 /**
@@ -205,10 +211,16 @@ async function getWorkerState(
   }
 }
 
+/** Our own deadline, or ioredis's commandTimeout, which is shorter and fires first. */
+function isTimeout(error: unknown): boolean {
+  return error instanceof HealthProbeTimeoutError || (error instanceof Error && error.message === "Command timed out");
+}
+
 async function getDependencyState(
   configured: boolean,
   checker: HealthChecker,
   timeoutMs: number,
+  onTimeout: () => void,
 ): Promise<DependencyState> {
   if (!configured) return "not_configured";
 
@@ -216,7 +228,8 @@ async function getDependencyState(
     // A probe that does not answer in time is reported like one that failed.
     await withDeadline(checker, timeoutMs);
     return "ok";
-  } catch {
+  } catch (error) {
+    if (isTimeout(error)) onTimeout();
     return "error";
   }
 }
@@ -239,9 +252,10 @@ function integrationState(appId?: string, appSecret?: string): IntegrationState 
 
 export async function getHealth(checkers: HealthCheckers = {}): Promise<Health> {
   const { databaseUrl, redisUrl, metaAppId, metaAppSecret, facebookAppId, facebookAppSecret, followGatedCampaignsEnabled } = getServerEnv();
+  const timedOut: NonNullable<Health["timedOut"]> = [];
   const [database, redis, worker] = await Promise.all([
-    getDependencyState(Boolean(databaseUrl), checkers.database ?? checkDatabase, HEALTH_DATABASE_PROBE_TIMEOUT_MS),
-    getDependencyState(Boolean(redisUrl), checkers.redis ?? (() => checkRedis(redisUrl!)), HEALTH_REDIS_PROBE_TIMEOUT_MS),
+    getDependencyState(Boolean(databaseUrl), checkers.database ?? checkDatabase, HEALTH_DATABASE_PROBE_TIMEOUT_MS, () => timedOut.push("database")),
+    getDependencyState(Boolean(redisUrl), checkers.redis ?? (() => checkRedis(redisUrl!)), HEALTH_REDIS_PROBE_TIMEOUT_MS, () => timedOut.push("redis")),
     checkers.workerHeartbeat
       ? getWorkerState(Boolean(redisUrl), checkers.workerHeartbeat, Date.now())
       : Promise.resolve(undefined),
@@ -264,6 +278,7 @@ export async function getHealth(checkers: HealthCheckers = {}): Promise<Health> 
       followGatedCampaigns: followGatedCampaignsEnabled ? "enabled" : "disabled",
     },
     ...(worker ? { worker } : {}),
+    ...(timedOut.length ? { timedOut } : {}),
   };
 }
 

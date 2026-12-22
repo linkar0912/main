@@ -6,6 +6,7 @@ import {
   collectsEmail,
   funnelDropSentence,
   funnelSteps,
+  leftOutSentence,
   normalizeAutomationAnalytics,
 } from "./automation-analytics";
 import { chartLabelCount, parseRange } from "./analytics-range";
@@ -44,12 +45,19 @@ describe("automation figures", () => {
   it("sums the window and keeps link clicks for campaigns only", () => {
     const data = normalizeAutomationAnalytics({
       timeseries: { days: 7, sentPerDay: [{ day: "a", count: 4 }, { day: "b", count: 6 }], participantsPerDay: [{ day: "a", count: 3 }] },
-      outcome: { sent: 10, failed: 2, skipped: 0 },
+      reached: 2,
+      outcome: { sent: 10, failed: 2, tooLate: 0, notNeeded: 0 },
       clicks: 5,
       previous: { sent: 20, reached: 1, failed: 0, clicks: 2, journey: zero },
     }, 7);
-    expect(automationFigures(data, true)).toMatchObject({ days: 7, sent: 10, reached: 3, failed: 2, clicks: 5, empty: false, previous: { sent: 20, clicks: 2 } });
+    expect(automationFigures(data, true)).toMatchObject({ days: 7, sent: 10, reached: 2, failed: 2, clicks: 5, empty: false, previous: { sent: 20, clicks: 2 } });
     expect(automationFigures(data, false).clicks).toBeNull();
+  });
+
+  it("says why messages were left out, and nothing when none were", () => {
+    expect(leftOutSentence({ tooLate: 0, notNeeded: 0 }, 14)).toBeNull();
+    expect(leftOutSentence({ tooLate: 3, notNeeded: 0 }, 14)).toBe("Left out on purpose in the last 14 days: 3 because Instagram’s 24 hours for a reply were over.");
+    expect(leftOutSentence({ tooLate: 3, notNeeded: 1 }, 7)).toBe("Left out on purpose in the last 7 days: 3 because Instagram’s 24 hours for a reply were over, and 1 no longer needed (the person had replied or opted out, or the automation was changed).");
   });
 
   it("calls a window with nothing in it or the one before empty", () => {

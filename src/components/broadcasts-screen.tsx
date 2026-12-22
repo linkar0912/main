@@ -10,6 +10,7 @@ import { useHashSection } from "./use-hash-section";
 import { LocalStatusBadge, type StatusTone } from "./workspace-primitives";
 import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
 import { timeLimit } from "@/src/lib/client/time-limit";
+import { BroadcastCheckText, broadcastBlocked, broadcastStartLabel, countPeople as people, type BroadcastCheck } from "./broadcast-check";
 
 type BroadcastRow = {
   id: string;
@@ -22,11 +23,15 @@ type BroadcastRow = {
   sent: number;
   failed: number;
   skipped: number;
+  startsAt?: string;
+  /** Set when the month's broadcast was given back, or never taken. */
+  usageReleasedAt?: string;
+  closedReason?: string;
 };
 
 type Segment = "all_contacts" | "captured_email";
 
-type Audience = { eligible: number; queued: number; truncated: boolean };
+type Audience = { eligible: number; queued: number; truncated: boolean; outOfMessages?: boolean };
 
 /** The stored status values are machine words; people see these. */
 const STATUS_LABELS: Record<string, string> = {
@@ -51,18 +56,40 @@ function isCancellable(status: string): boolean {
   return status === "PENDING" || status === "RUNNING";
 }
 
-function audienceNotice(audience: Audience | undefined, scheduled: boolean): string {
-  const lead = scheduled ? "Broadcast scheduled" : "Broadcast started";
-  if (!audience) return scheduled ? "Broadcast scheduled." : "Broadcast started - messages are going out now.";
-  if (audience.queued === 0) return `${lead}, but nobody messaged you in the last 24 hours, so there is no one to send it to.`;
+const NO_BROADCAST_USED = "No broadcast was used.";
+
+function startedNotice(row: BroadcastRow, audience: Audience | undefined): string {
+  if (row.status === "PENDING") {
+    return row.startsAt
+      ? `Broadcast scheduled for ${broadcastStartLabel(row.startsAt)}. Its people are chosen then.`
+      : "Broadcast scheduled.";
+  }
+  const lead = "Broadcast started";
+  if (!audience) return "Broadcast started - messages are going out now.";
+  if (audience.queued === 0) return `Nobody in this group messaged you in the last 24 hours, so there was no one to send it to. ${NO_BROADCAST_USED}`;
+  if (audience.outOfMessages) {
+    return `${lead} for ${audience.queued.toLocaleString()} of ${people(audience.eligible)}, as many as your messages this month allow.`;
+  }
   if (audience.truncated) {
     return `${lead} for the ${audience.queued.toLocaleString()} most recently active of ${audience.eligible.toLocaleString()} people in the 24-hour window. Send another broadcast to reach the rest.`;
   }
   return `${lead} for ${audience.queued.toLocaleString()} ${audience.queued === 1 ? "person" : "people"} in the 24-hour window.`;
 }
 
-function people(count: number): string {
-  return `${count.toLocaleString()} ${count === 1 ? "person" : "people"}`;
+/** The line under a broadcast's name: how far it got, or why it did not go out. */
+function progressLine(row: BroadcastRow): string {
+  const unused = row.usageReleasedAt ? ` ${NO_BROADCAST_USED}` : "";
+  if (row.status === "PENDING" && row.startsAt) return `Starts ${broadcastStartLabel(row.startsAt)}. Its people are chosen then.`;
+  if (row.closedReason === "no_messages_left") return `You had no messages left that month when it was due, so it did not go out.${unused}`;
+  if (row.closedReason === "missed_start" && row.sent === 0) return `Linkar could not send it in time, so it did not go out.${unused}`;
+  if (row.status === "COMPLETED" && row.total === 0) return `Nobody had messaged you in the 24 hours before, so there was no one to send it to.${unused}`;
+  const counts = [
+    `${row.sent.toLocaleString()} of ${row.total.toLocaleString()} sent`,
+    ...(row.failed > 0 ? [`${row.failed.toLocaleString()} failed`] : []),
+    ...(row.skipped > 0 ? [`${row.skipped.toLocaleString()} skipped`] : []),
+  ].join(" · ");
+  if (row.closedReason === "missed_start") return `${counts}. Linkar could not send the rest in time.`;
+  return unused ? `${counts}.${unused}` : counts;
 }
 
 /**
@@ -219,6 +246,9 @@ export function BroadcastsScreen() {
   // Shown in the confirm step when the list holds this same message from the
   // last 24 hours, so a second send is a warned choice.
   const [repeatWarning, setRepeatWarning] = useState("");
+  // How many people it reaches and what it uses up, asked for on the first press.
+  const [check, setCheck] = useState<BroadcastCheck>(null);
+  const checkRequest = useRef<AbortController | null>(null);
 
   function dropKey() {
     sendKeyRef.current = null;
@@ -229,14 +259,32 @@ export function BroadcastsScreen() {
   }
 
   function edited() {
+    checkRequest.current?.abort();
     setConfirming(false);
     setRepeatWarning("");
+  }
+
+  async function checkAudience(startAt: Date | null) {
+    checkRequest.current?.abort();
+    const controller = new AbortController();
+    checkRequest.current = controller;
+    setCheck("checking");
+    const query = new URLSearchParams({ segment, ...(startAt ? { startAt: startAt.toISOString() } : {}) });
+    const answer = await fetch(`/api/broadcasts/audience?${query}`, { signal: controller.signal })
+      .then(async (response) => (response.ok ? (await response.json() as { data?: BroadcastCheck }).data : null))
+      .catch(() => null);
+    if (controller.signal.aborted) return;
+    // Anything unreadable counts as "could not check"; the send itself still decides.
+    setCheck(answer && answer !== "checking" && typeof answer.people === "number" ? answer : null);
   }
 
   useEffect(() => {
     const controller = new AbortController();
     void refresh(controller.signal);
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      checkRequest.current?.abort();
+    };
   }, []);
 
   // Poll while a broadcast is running so the sent/failed counts move instead
@@ -293,9 +341,11 @@ export function BroadcastsScreen() {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ status: "CANCELLED" }),
       });
-      const payload = (await response.json().catch(() => ({}))) as { error?: string };
+      const payload = (await response.json().catch(() => ({}))) as { error?: string; data?: BroadcastRow };
       if (!response.ok) throw new Error(toReadableApiError(payload.error, "Could not cancel this broadcast."));
-      setNotice("Broadcast cancelled. Messages already sent stay sent.");
+      setNotice(payload.data?.usageReleasedAt
+        ? `Broadcast cancelled before anyone got it. ${NO_BROADCAST_USED}`
+        : "Broadcast cancelled. Messages already sent stay sent.");
       await refresh();
     } catch (caught) {
       setLoadError(requestErrorMessage(caught, "Could not cancel this broadcast."));
@@ -324,6 +374,7 @@ export function BroadcastsScreen() {
         ? `You already sent this same message in the last 24 hours, as “${earlier.name}”. Sending it again would message anyone in both audiences twice.`
         : "");
       setConfirming(true);
+      void checkAudience(scheduledFor);
       return;
     }
     setConfirming(false);
@@ -386,7 +437,7 @@ export function BroadcastsScreen() {
       }
       // The server said what happened to this key.
       outcomeUnknownRef.current = false;
-      let message = audienceNotice(payload.audience, Boolean(schedule));
+      let message = startedNotice(row, payload.audience);
       if (payload.replayed) {
         heldTextRef.current = row.text ?? null;
         const outcome = replayOutcome(row);
@@ -459,11 +510,7 @@ export function BroadcastsScreen() {
                           <strong>{broadcast.name}</strong>
                           <LocalStatusBadge tone={statusTone(broadcast.status)} label={statusLabel(broadcast.status)} />
                         </div>
-                        <p>
-                          {broadcast.sent.toLocaleString()} of {broadcast.total.toLocaleString()} sent
-                          {broadcast.failed > 0 ? ` · ${broadcast.failed.toLocaleString()} failed` : ""}
-                          {broadcast.skipped > 0 ? ` · ${broadcast.skipped.toLocaleString()} skipped` : ""}
-                        </p>
+                        <p>{progressLine(broadcast)}</p>
                         {broadcast.status === "RUNNING" && broadcast.total > 0 ? (
                           // A live broadcast shows how far along it is, not just two numbers.
                           <span
@@ -549,7 +596,10 @@ export function BroadcastsScreen() {
               <label className="field field-spaced">
                 <span>Start at (optional)</span>
                 <input disabled={sending} type="datetime-local" value={scheduleStart} onChange={(e) => { setScheduleStart(e.target.value); edited(); }} />
-                <small className="muted">Leave empty to start now. Sending also waits out your quiet hours.</small>
+                <small className="muted">
+                  Leave empty to start now. The people are chosen when it starts, so everyone who messaged you in
+                  the 24 hours before gets it. Sending also waits out your quiet hours.
+                </small>
               </label>
               <div className="composer-footer">
                 {/* Next to the button that raised it, so it can't be missed below the fold. */}
@@ -560,13 +610,16 @@ export function BroadcastsScreen() {
                     <p>
                       {scheduleStart ? "Schedule" : "Send"} this DM to{" "}
                       <strong>{segment === "captured_email" ? "every lead with a captured email" : "all known contacts"}</strong>?
-                      {" "}This can’t be undone.
+                      {" "}{scheduleStart ? "You can cancel it until it starts." : "This can’t be undone."}
                     </p>
+                    <BroadcastCheckText check={check} askedFor={scheduleStart ? new Date(scheduleStart) : null} />
                     <div className="button-row">
                       <button className="button button-secondary" type="button" onClick={edited}>Cancel</button>
-                      <button className="button button-primary" type="submit" disabled={sending}>
-                        {scheduleStart ? "Confirm schedule" : "Confirm send"}
-                      </button>
+                      {broadcastBlocked(check) ? null : (
+                        <button className="button button-primary" type="submit" disabled={sending || check === "checking"}>
+                          {scheduleStart ? "Confirm schedule" : "Confirm send"}
+                        </button>
+                      )}
                     </div>
                   </div>
                 ) : (

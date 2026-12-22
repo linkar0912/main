@@ -7,12 +7,12 @@ import { AutomationSummary } from "./automation-summary";
 import { AutomationFunnel } from "./automation-funnel";
 import { useDeliveryProblems, useWorkspaceConnections } from "./automation-signals";
 import { DeliveryProblemsFailed } from "./delivery-diagnostics";
-import { attemptsLabel, DeliveryIssueRow, deliveryKindLabel } from "./delivery-issue-row";
+import { attemptsLabel, DeliveryIssueRow, deliveryKindLabel, deliveryStateLabel } from "./delivery-issue-row";
 import { hasActivityLog } from "./automation-detail-frame";
 import { LoadFailed } from "./load-failed";
 import { useSharedAutomation } from "./automation-record";
 import { NextPostBeat } from "./next-post-beat";
-import { PerformanceFigure, PeriodChangeNote } from "./performance-figures";
+import { FiguresNote, PerformanceFigure, PeriodChangeNote } from "./performance-figures";
 import { RangeSwitch } from "./range-switch";
 import { SectionCard } from "./page-header";
 import { Skeleton } from "./skeleton";
@@ -30,6 +30,7 @@ import {
   captureFunnel,
   collectsEmail,
   isCampaign,
+  leftOutSentence,
   normalizeAutomationAnalytics,
   type AutomationAnalytics,
   type AutomationAnalyticsPayload,
@@ -209,12 +210,12 @@ function emptyExplanation(automation: AutomationRecord, campaign: boolean, days:
   return { title: `Nothing in the last ${days} days yet`, text: `This shows ${what}, starting a minute or so after the first matching comment or message.` };
 }
 
-function FiguresRow({ figures, facebook }: { figures: AutomationFigures; facebook: boolean }) {
+function FiguresRow({ figures }: { figures: AutomationFigures }) {
   const { days, previous } = figures;
   return (
     <div className="perf-figures auto-figures" role="list" aria-label="Key numbers">
       <PerformanceFigure value={figures.sent} label="Replies sent" tone="primary" change={<PeriodChangeNote current={figures.sent} previous={previous.sent} days={days} />} />
-      <PerformanceFigure value={figures.reached} label={facebook ? "Comments answered" : "People reached"} tone="secondary" change={<PeriodChangeNote current={figures.reached} previous={previous.reached} days={days} />} />
+      <PerformanceFigure value={figures.reached} label="People reached" tone="secondary" change={<PeriodChangeNote current={figures.reached} previous={previous.reached} days={days} />} />
       {figures.clicks !== null ? (
         <PerformanceFigure value={figures.clicks} label="Link clicks" tone="plain" change={<PeriodChangeNote current={figures.clicks} previous={previous.clicks} days={days} />} />
       ) : null}
@@ -288,6 +289,7 @@ export function AutomationOverview({ automation, basePath = "/automations", init
   const attachedPost = isNextPostCampaign(automation.definition) ? automation.boundMediaId : undefined;
   const media = usePostMedia(ownAutomation, posts.length > 0 || Boolean(attachedPost));
   const empty = figures?.empty ? emptyExplanation(automation, campaign, shownDays) : null;
+  const leftOut = shown ? leftOutSentence(shown.data.outcome, shownDays) : null;
 
   return (
     <div className="auto-overview">
@@ -323,7 +325,7 @@ export function AutomationOverview({ automation, basePath = "/automations", init
           <>
             <div className="perf-figures auto-figures" role="list" aria-label="Loading key numbers">
               <div className="perf-figure" role="listitem"><Skeleton className="perf-figure-skeleton" /><span className="perf-figure-label">Replies sent</span></div>
-              <div className="perf-figure" role="listitem"><Skeleton className="perf-figure-skeleton" /><span className="perf-figure-label">{facebook ? "Comments answered" : "People reached"}</span></div>
+              <div className="perf-figure" role="listitem"><Skeleton className="perf-figure-skeleton" /><span className="perf-figure-label">People reached</span></div>
               {collectsEmail(automation) ? <div className="perf-figure" role="listitem"><Skeleton className="perf-figure-skeleton" /><span className="perf-figure-label">Emails collected</span></div> : null}
             </div>
             <Skeleton className="home-chart-skeleton" />
@@ -336,19 +338,19 @@ export function AutomationOverview({ automation, basePath = "/automations", init
           </div>
         ) : (
           <>
-            <FiguresRow figures={figures} facebook={facebook} />
+            <FiguresRow figures={figures} />
             {figures.sent > 0 || figures.reached > 0 ? (
               <WindowTrendChart
                 days={shownDays}
                 sentPerDay={shown.data.timeseries.sentPerDay}
                 reachedPerDay={shown.data.timeseries.participantsPerDay}
-                reachedLabel={facebook ? "comments answered" : "people reached"}
               />
             ) : (
               <div className="chart-state auto-analytics-state">
                 <p>No replies in the last {shownDays} days. The daily line starts again with the next one.</p>
               </div>
             )}
+            <FiguresNote timeZone={shown.data.timeseries.timeZone} clicks={figures.clicks !== null} />
           </>
         )}
       </section>
@@ -450,12 +452,13 @@ export function AutomationOverview({ automation, basePath = "/automations", init
                         timeLabel={relativeTimeLabel(problem.updatedAt)}
                         timeTitle={formatDateTime(problem.updatedAt)}
                         state={problem.state}
-                        stateLabel={problem.state === "UNKNOWN" ? "Needs review" : "Retry pending"}
+                        stateLabel={deliveryStateLabel(problem)}
                       />
                     ))}
                   </ul>
                 </>
               )}
+              {leftOut ? <p className="auto-quiet auto-left-out">{leftOut}</p> : null}
             </div>
           </section>
         </div>

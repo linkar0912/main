@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, Check, ListOrdered, Pause, Pencil, Play, Plus, RotateCw, Trash2 } from "lucide-react";
+import { firstLateStep, hoursAfterJoining, nextStepDelay } from "@/src/lib/automation/sequence-timing";
 import { InlineConfirm } from "./inline-confirm";
 import { ErrorText } from "./error-text";
 import { PlanNotice, useCanManage, usePlanRefusal } from "./plan-notice";
@@ -19,9 +20,13 @@ type SequenceRow = {
   status: "DRAFT" | "ACTIVE" | "PAUSED";
   steps: SequenceStepView[];
   sourceAutomationId?: string;
+  /** Still in it or finished. */
   enrolledCount: number;
+  finishedCount?: number;
+  /** Left before the end: STOP, 24 hours without a message, or a refused message. */
+  stoppedCount?: number;
 };
-type AutomationOption = { id: string; name: string };
+type AutomationOption = { id: string; name: string; asksForEmail: boolean };
 
 const EMPTY_STEPS: SequenceStepView[] = [{ id: "step-initial", delayHours: 0, text: "" }];
 
@@ -94,18 +99,21 @@ export function SequencesScreen() {
       ]);
       const [sequencePayload, automationPayload] = await Promise.all([
         sequenceResponse.json().catch(() => ({})) as Promise<{ data?: SequenceRow[]; error?: string }>,
-        automationResponse.json().catch(() => ({})) as Promise<{ data?: { id: string; name: string; definition?: { version?: number } }[]; error?: string }>,
+        automationResponse.json().catch(() => ({})) as Promise<{ data?: { id: string; name: string; definition?: { version?: number; emailCapture?: unknown } }[]; error?: string }>,
       ]);
       if (signal?.aborted) return;
       if (!sequenceResponse.ok || !sequencePayload.data) throw new Error(toReadableApiError(sequencePayload.error, "Could not load sequences."));
       if (!automationResponse.ok) throw new Error(toReadableApiError(automationPayload.error, "Could not load automations."));
       setSequences(sequencePayload.data);
       setAutomations(
-        (automationPayload.data ?? [])
-          // Classic (definition v1) flows are the only ones that can enroll into a
-          // sequence. `Automation.version` is an edit counter, not the flow shape.
-          .filter((automation) => automation.definition?.version === 1)
-          .map(({ id, name }) => ({ id, name })),
+        // People join a sequence when an automation gets their email, which only
+        // classic (definition v1) flows can ask for. `Automation.version` is an
+        // edit counter, not the flow shape.
+        (automationPayload.data ?? []).map(({ id, name, definition }) => ({
+          id,
+          name,
+          asksForEmail: definition?.version === 1 && Boolean(definition.emailCapture),
+        })),
       );
     } catch (error) {
       if (signal?.aborted) return;
@@ -163,7 +171,7 @@ export function SequencesScreen() {
   function addStep() {
     setSteps((current) => [
       ...current,
-      { id: nextStepId(), delayHours: MAX_STEP_DELAY_HOURS, text: "" },
+      { id: nextStepId(), delayHours: nextStepDelay(current), text: "" },
     ]);
   }
 
@@ -254,6 +262,17 @@ export function SequencesScreen() {
     }
   }
 
+  /** What the owner should know about a saved sequence, or null. */
+  function rowNote(row: SequenceRow): string | null {
+    const source = automations.find((automation) => automation.id === row.sourceAutomationId);
+    if (source && !source.asksForEmail) return `Nobody joins, because “${source.name}” doesn’t ask for an email.`;
+    const late = firstLateStep(row.steps);
+    return late ? `From step ${late} on, only people who write to you again get the messages.` : null;
+  }
+
+  const sources = automations.filter((automation) => automation.asksForEmail || automation.id === sourceAutomationId);
+  const dueHours = hoursAfterJoining(steps);
+
   return (
     <>
       <div className="automation-section">
@@ -288,7 +307,9 @@ export function SequencesScreen() {
                     </div>
                     <p>
                       {row.steps.length} {row.steps.length === 1 ? "step" : "steps"}
-                      <span className="row-divider">·</span> {row.enrolledCount} enrolled
+                      <span className="row-divider">·</span> {row.enrolledCount + (row.stoppedCount ?? 0)} enrolled
+                      {row.finishedCount ? <><span className="row-divider">·</span> {row.finishedCount} finished</> : null}
+                      {row.stoppedCount ? <><span className="row-divider">·</span> {row.stoppedCount} stopped early</> : null}
                       {row.sourceAutomationId && (
                         <>
                           <span className="row-divider">·</span>
@@ -296,6 +317,7 @@ export function SequencesScreen() {
                         </>
                       )}
                     </p>
+                    {rowNote(row) ? <small className="muted">{rowNote(row)}</small> : null}
                   </div>
                   <div className="automation-actions">
                   <button className="icon-button" type="button" title="Edit sequence" aria-label={`Edit ${row.name}`} onClick={() => loadForEdit(row)}><Pencil size={16} /></button>
@@ -325,6 +347,11 @@ export function SequencesScreen() {
                   ) : null}
                 </article>
               ))}
+              {sequences.some((row) => row.stoppedCount) ? (
+                <p className="muted field-spaced">
+                  <small>Finished means they got every message. Stopped early means they replied STOP, or 24 hours passed since they last wrote.</small>
+                </p>
+              ) : null}
               </div>
             </section>
             {refusal && !editingId && !dirty && !justSaved ? (
@@ -351,11 +378,15 @@ export function SequencesScreen() {
                 <span>Enroll leads captured by</span>
                 <select value={sourceAutomationId} onChange={(e) => setSourceAutomationId(e.target.value)}>
                   <option value="">No automatic enrollment</option>
-                  {automations.map((automation) => (
-                    <option key={automation.id} value={automation.id}>{automation.name}</option>
+                  {sources.map((automation) => (
+                    <option key={automation.id} value={automation.id}>{automation.name}{automation.asksForEmail ? "" : " (doesn’t ask for an email)"}</option>
                   ))}
                 </select>
-                <small>New leads from this flow enroll automatically; STOP replies are skipped.</small>
+                <small>
+                  {loading || pageError || automations.some((automation) => automation.asksForEmail)
+                    ? "People join when this automation gets their email, so only automations that ask for one are listed. Anyone who replied STOP is skipped."
+                    : "None of your automations asks for an email yet. Turn on “Ask for their email?” in one, and it appears here."}
+                </small>
               </label>
 
               <h3 className="composer-subhead field-spaced">Steps</h3>
@@ -389,6 +420,11 @@ export function SequencesScreen() {
                       </small>
                     )}
                   </label>
+                  {dueHours[index] >= 24 ? (
+                    <p className="builder-callout is-warning" role="status">
+                      This is {dueHours[index]} hours after they join, so only people who write to you again get it. To reach everyone, keep the waits under 24 hours in total.
+                    </p>
+                  ) : null}
                   <label className="field">
                     <span>Message</span>
                     <textarea

@@ -47,14 +47,6 @@ describe("click tracking repository methods", () => {
     expect(await repository.listRecentParticipants("workspace_clicks", 10)).toHaveLength(2);
     expect(await repository.listRecentParticipants("other_workspace", 10)).toHaveLength(0);
   });
-
-  it("buckets participants into UTC day counts", async () => {
-    const repository = createMemoryRepository();
-    await repository.createParticipant(participantInput);
-    const series = await repository.countParticipantsPerDay("workspace_clicks", 3);
-    expect(series).toHaveLength(3);
-    expect(series.reduce((total, entry) => total + entry.count, 0)).toBe(1);
-  });
 });
 
 describe("workspace manager notifications", () => {

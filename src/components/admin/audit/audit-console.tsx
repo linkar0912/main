@@ -115,7 +115,13 @@ export function AuditConsole({ events, nextCursor, filters, cursor = null, histo
     setError(null);
     try {
       const response = await adminCommandResponse("/api/admin/audit/export", { body: filters, reason, fallback: "audit_export_failed", idempotencyKey: adminIdempotencyKey("audit-export") });
-      downloadAdminFile(await response.blob(), `linkar-audit-${new Date().toISOString().slice(0, 10)}.csv`);
+      // The file arrives as it is read, so a lost connection shows up here.
+      const file = await response.blob().catch(() => null);
+      if (!file) {
+        setError("The download broke off before the end, so nothing was saved. Try again, or choose fewer days.");
+        return;
+      }
+      downloadAdminFile(file, `linkar-audit-${new Date().toISOString().slice(0, 10)}.csv`);
       setExporting(false);
       setNotice("Audit log CSV downloaded.");
     } catch (cause) {
@@ -129,7 +135,7 @@ export function AuditConsole({ events, nextCursor, filters, cursor = null, histo
     <main className="page-wrap admin-page">
       <PageHeader
         title="Audit log"
-        description="Every admin action, newest first."
+        description="Every admin action, newest first. Days are in India time."
         actions={<button className="button button-secondary" type="button" onClick={() => { setError(null); setNotice(null); setExporting(true); }}><Download size={16} aria-hidden /> Export CSV</button>}
       />
 
@@ -148,8 +154,11 @@ export function AuditConsole({ events, nextCursor, filters, cursor = null, histo
             <option value="ATTEMPT">Started</option>
             <option value="SUCCESS">Succeeded</option>
             <option value="FAILURE">Failed</option>
+            <option value="UNFINISHED">Started, no result</option>
           </select>
         </label>
+        <label className="field"><span>From</span><input type="date" name="from" defaultValue={filters.from ?? ""} max={filters.to || undefined} /></label>
+        <label className="field"><span>To</span><input type="date" name="to" defaultValue={filters.to ?? ""} min={filters.from || undefined} /></label>
         <label className="field">
           <span>Made with</span>
           <select name="origin" defaultValue={filters.origin ?? ""}>
@@ -227,7 +236,7 @@ export function AuditConsole({ events, nextCursor, filters, cursor = null, histo
           title="Export the audit log"
           intro={filtered
             ? "Downloads every event that matches the current filters as a CSV file. Secrets are removed, and the export itself is logged."
-            : "Downloads every event as a CSV file. Secrets are removed, and the export itself is logged. Apply filters first to export fewer."}
+            : "Downloads every event as a CSV file. Secrets are removed, and the export itself is logged. Pick From and To first to export only some days."}
           busy={busy}
           error={error}
           confirmLabel="Download CSV"

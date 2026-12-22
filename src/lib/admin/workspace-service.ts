@@ -2,7 +2,10 @@ import "server-only";
 
 import { createSupabaseAdminClient } from "@/src/lib/supabase/admin";
 import { getServerEnv } from "@/src/lib/env";
+import type { PauseReason } from "@/src/lib/automation/pause-reason";
+import { getEntitlementService } from "@/src/lib/entitlements/service";
 import { createId } from "@/src/lib/id";
+import { releaseContactsOfRemovedMembers } from "@/src/lib/contact-owners";
 import { prisma } from "@/src/lib/prisma";
 import { Prisma } from "@prisma/client";
 import type { MemberRole } from "@/src/lib/repository";
@@ -163,8 +166,17 @@ export async function removeAdminWorkspaceMember(workspaceId: string, userId: st
     if (member.role === "OWNER") throw new AdminWorkspaceError(409, "owner_transfer_required");
     const removed = await transaction.workspaceMember.deleteMany({ where: { id: member.id, role: { not: "OWNER" } } });
     if (removed.count !== 1) throw new AdminWorkspaceError(409, "owner_transfer_required");
+    await releaseContactsOfRemovedMembers(transaction, workspaceId);
     return { removed: true, userId };
   });
+}
+
+/** Why a command matched no workspace: it is gone, somebody changed it, or its state does not allow the command. */
+async function refuseUnchanged(client: Pick<Prisma.TransactionClient, "workspace">, workspaceId: string, version: number): Promise<never> {
+  const workspace = await client.workspace.findUnique({ where: { id: workspaceId }, select: { version: true, deletionScheduledAt: true } });
+  if (!workspace) throw new AdminWorkspaceError(404, "workspace_not_found");
+  if (workspace.version !== version) throw new AdminWorkspaceError(409, "stale_version");
+  throw new AdminWorkspaceError(409, workspace.deletionScheduledAt ? "deletion_in_progress" : "workspace_inactive");
 }
 
 export async function setAdminWorkspaceLifecycle(workspaceId: string, input: {
@@ -172,6 +184,8 @@ export async function setAdminWorkspaceLifecycle(workspaceId: string, input: {
   version: number;
   reason: string;
   actorUserId: string;
+  /** Runs once the workspace is known to be one that may be suspended; when it throws, nothing changes. */
+  beforeSuspending?: () => Promise<void>;
 }) {
   if (input.action === "SUSPEND") {
     const protectedMember = await prisma.workspaceMember.findFirst({
@@ -179,6 +193,7 @@ export async function setAdminWorkspaceLifecycle(workspaceId: string, input: {
       select: { userId: true },
     });
     protectPlatformOwner(protectedMember?.userId);
+    if (input.beforeSuspending && await prisma.workspace.count({ where: { id: workspaceId, version: input.version, deletionScheduledAt: null, status: "ACTIVE" } })) await input.beforeSuspending();
   }
   const status = input.action === "SUSPEND" ? "SUSPENDED" : "ACTIVE";
   const changed = await prisma.workspace.updateMany({
@@ -191,17 +206,15 @@ export async function setAdminWorkspaceLifecycle(workspaceId: string, input: {
       suspendedByUserId: status === "SUSPENDED" ? input.actorUserId : null,
     },
   });
-  if (changed.count !== 1) {
-    const exists = await prisma.workspace.count({ where: { id: workspaceId } });
-    throw new AdminWorkspaceError(exists ? 409 : 404, exists ? "stale_version" : "workspace_not_found");
-  }
+  if (changed.count !== 1) return refuseUnchanged(prisma, workspaceId, input.version);
   return prisma.workspace.findUniqueOrThrow({ where: { id: workspaceId }, select: { id: true, status: true, version: true, updatedAt: true } });
 }
 
 // Audit JSON arrays are capped at 100 entries, so paused automations are
-// recorded as nested chunks the resume command can read back in full.
+// recorded in nested chunks.
 const AUDIT_CHUNK = 100;
 export const PAUSE_ALL_AUDIT_ACTION = "workspace.automations.pause_all";
+export const RESUME_AUDIT_ACTION = "workspace.automations.resume_paused";
 
 function chunked<T>(values: T[]): T[][] {
   const chunks: T[][] = [];
@@ -213,6 +226,8 @@ function chunked<T>(values: T[]): T[][] {
 // every automation in one statement, so its cost does not grow with the
 // number of automations, and it gets more than Prisma's 5 s default.
 const BULK_AUTOMATION_TRANSACTION = { maxWait: 5_000, timeout: 15_000 } as const;
+
+const PAUSED_FROM_CONSOLE: PauseReason = "workspace_paused";
 
 function byId(left: { id: string }, right: { id: string }): number {
   return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
@@ -226,17 +241,15 @@ export async function pauseAdminWorkspaceAutomations(workspaceId: string, versio
       where: { id: workspaceId, version },
       data: { version: { increment: 1 } },
     });
-    if (workspace.count !== 1) throw new AdminWorkspaceError(409, "stale_version");
+    if (workspace.count !== 1) return refuseUnchanged(transaction, workspaceId, version);
     // RETURNING gives each automation's version after the pause. The order of
     // returned rows is not defined, so sort for a stable audit record.
     const paused = (await transaction.$queryRaw<Array<{ id: string; version: number }>>`
       UPDATE "Automation"
-      SET "status" = 'PAUSED', "version" = "version" + 1, "updatedAt" = NOW()
+      SET "status" = 'PAUSED', "pausedAt" = (NOW() AT TIME ZONE 'UTC'), "pausedReason" = ${PAUSED_FROM_CONSOLE}, "version" = "version" + 1, "updatedAt" = (NOW() AT TIME ZONE 'UTC')
       WHERE "workspaceId" = ${workspaceId} AND "status" = 'ACTIVE'
       RETURNING "id", "version"
     `).sort(byId);
-    // Each entry is "<id>@<version after pause>" so a later resume only touches
-    // automations nobody has changed since this pause.
     return { paused: paused.length, automationIds: chunked(paused.map((item) => `${item.id}@${item.version}`)), version: version + 1 };
   }, BULK_AUTOMATION_TRANSACTION);
 }
@@ -251,45 +264,78 @@ function pausedEntries(after: unknown): Array<{ id: string; version: number }> {
 }
 
 /**
- * Re-activates the automations recorded by the most recent "pause all" audit
- * event. Automations edited, archived, or re-activated since then are skipped.
+ * Automations paused before the reason was stored with them. Only the audit
+ * log can tell those from what the customer switched off: every pause since
+ * the last resume, each entry being "<id>@<version after the pause>".
+ */
+async function pausedWithoutReason(workspaceId: string) {
+  const event = { targetType: "workspace", targetId: workspaceId, phase: "SUCCESS" } as const;
+  const lastResume = await prisma.adminAuditEvent.findFirst({ where: { ...event, action: RESUME_AUDIT_ACTION }, orderBy: { createdAt: "desc" }, select: { createdAt: true } });
+  const pauses = await prisma.adminAuditEvent.findMany({
+    where: { ...event, action: PAUSE_ALL_AUDIT_ACTION, ...(lastResume ? { createdAt: { gt: lastResume.createdAt } } : {}) },
+    orderBy: { createdAt: "desc" }, take: 100, select: { after: true },
+  });
+  return pauses.flatMap((pause) => pausedEntries(pause.after));
+}
+
+/**
+ * Switches on again what was paused from the console, however often Pause was
+ * pressed, and nothing the customer switched off. One whose account is gone
+ * waits for that account, and one the plan has no room for waits for the plan
+ * (src/lib/automation/pause-reason.ts), oldest first.
  */
 export async function resumeAdminWorkspaceAutomations(workspaceId: string, version: number) {
   const protectedMember = await prisma.workspaceMember.findFirst({ where: { workspaceId, userId: { in: getServerEnv().platformOwnerUserIds } }, select: { userId: true } });
   protectPlatformOwner(protectedMember?.userId);
-  const lastPause = await prisma.adminAuditEvent.findFirst({
-    where: { action: PAUSE_ALL_AUDIT_ACTION, targetType: "workspace", targetId: workspaceId, phase: "SUCCESS" },
-    orderBy: { createdAt: "desc" },
-    select: { requestId: true, after: true },
-  });
-  const entries = pausedEntries(lastPause?.after);
-  if (!lastPause || entries.length === 0) throw new AdminWorkspaceError(409, "nothing_to_resume");
+  if (!await prisma.workspace.count({ where: { id: workspaceId } })) throw new AdminWorkspaceError(404, "workspace_not_found");
+  const older = await pausedWithoutReason(workspaceId);
+  const { automationLimit } = await getEntitlementService().getEffectiveEntitlements(workspaceId);
   return prisma.$transaction(async (transaction) => {
     const workspace = await transaction.workspace.updateMany({
       where: { id: workspaceId, version, status: "ACTIVE", deletionScheduledAt: null },
       data: { version: { increment: 1 } },
     });
-    if (workspace.count !== 1) {
-      const exists = await transaction.workspace.count({ where: { id: workspaceId } });
-      throw new AdminWorkspaceError(exists ? 409 : 404, exists ? "stale_version" : "workspace_not_found");
-    }
-    // One statement for every recorded automation. Each row must still be in
-    // this workspace, at the version the pause left it, paused and not archived.
-    const rows = await transaction.$queryRaw<Array<{ id: string }>>`
-      UPDATE "Automation" AS automation
-      SET "status" = 'ACTIVE', "version" = automation."version" + 1, "updatedAt" = NOW()
-      FROM unnest(${entries.map((entry) => entry.id)}::text[], ${entries.map((entry) => entry.version)}::integer[]) AS entry("id", "version")
-      WHERE automation."id" = entry."id"
-        AND automation."workspaceId" = ${workspaceId}
-        AND automation."version" = entry."version"
-        AND automation."status" = 'PAUSED'
-        AND automation."archivedAt" IS NULL
-      RETURNING automation."id"
-    `;
-    // Keep the order the pause recorded them in.
-    const changed = new Set(rows.map((row) => row.id));
-    const resumed = [...new Set(entries.map((entry) => entry.id))].filter((id) => changed.has(id));
-    return { resumed: resumed.length, skipped: entries.length - resumed.length, automationIds: chunked(resumed), pausedBy: lastPause.requestId, version: version + 1 };
+    if (workspace.count !== 1) return refuseUnchanged(transaction, workspaceId, version);
+    const live = await transaction.automation.count({ where: { workspaceId, status: "ACTIVE" } });
+    const room = automationLimit === null ? Number.MAX_SAFE_INTEGER : Math.max(0, automationLimit - live);
+    const rows = (await transaction.$queryRaw<Array<{ id: string; pausedReason: PauseReason | null }>>`
+      WITH paused AS (
+        SELECT automation."id", automation."version", automation."createdAt", CASE automation."provider"
+          WHEN 'FACEBOOK' THEN EXISTS (
+            SELECT 1 FROM "FacebookPageConnection" AS page
+            WHERE page."workspaceId" = automation."workspaceId" AND page."pageId" = automation."facebookPageId" AND page."status" <> 'DISCONNECTED'
+          )
+          ELSE automation."instagramAccountId" IS NULL OR EXISTS (
+            SELECT 1 FROM "InstagramConnection" AS account
+            WHERE account."workspaceId" = automation."workspaceId" AND account."igUserId" = automation."instagramAccountId" AND account."status" <> 'DISCONNECTED'
+          )
+        END AS "connected"
+        FROM "Automation" AS automation
+        WHERE automation."workspaceId" = ${workspaceId} AND automation."status" = 'PAUSED' AND automation."archivedAt" IS NULL
+          AND (automation."pausedReason" = ${PAUSED_FROM_CONSOLE} OR (automation."pausedReason" IS NULL AND EXISTS (
+            SELECT 1 FROM unnest(${older.map((entry) => entry.id)}::text[], ${older.map((entry) => entry.version)}::integer[]) AS entry("id", "version")
+            WHERE entry."id" = automation."id" AND entry."version" = automation."version"
+          )))
+      ), placed AS (
+        SELECT "id", "version", "connected", ROW_NUMBER() OVER (PARTITION BY "connected" ORDER BY "createdAt", "id") <= ${room} AS "fits" FROM paused
+      )
+      UPDATE "Automation" AS automation SET
+        "status" = CASE WHEN placed."connected" AND placed."fits" THEN 'ACTIVE' ELSE automation."status" END,
+        "pausedReason" = CASE WHEN NOT placed."connected" THEN 'channel_disconnected' WHEN NOT placed."fits" THEN 'plan_limit' END,
+        "pausedAt" = CASE WHEN placed."connected" AND placed."fits" THEN NULL ELSE automation."pausedAt" END,
+        "version" = automation."version" + 1,
+        "updatedAt" = (NOW() AT TIME ZONE 'UTC')
+      FROM placed
+      WHERE automation."id" = placed."id" AND automation."version" = placed."version"
+      RETURNING automation."id", automation."pausedReason"
+    `).sort(byId);
+    if (!rows.length) throw new AdminWorkspaceError(409, "nothing_to_resume", "Nothing here is paused from the console. What the customer switched off themselves stays off.");
+    const ids = (reason: PauseReason | null) => rows.filter((row) => row.pausedReason === reason).map((row) => row.id);
+    const resumed = ids(null);
+    return {
+      resumed: resumed.length, overPlanLimit: ids("plan_limit").length, accountDisconnected: ids("channel_disconnected").length,
+      automationIds: chunked(resumed), stillPausedIds: chunked([...ids("plan_limit"), ...ids("channel_disconnected")]), version: version + 1,
+    };
   }, BULK_AUTOMATION_TRANSACTION);
 }
 

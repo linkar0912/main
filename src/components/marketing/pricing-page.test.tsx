@@ -240,7 +240,7 @@ describe("PricingPage plan finder", () => {
     fireEvent.click(within(finder).getByRole("button", { name: /Instagram comments/ }));
     fireEvent.click(within(finder).getByRole("button", { name: /Next step/ }));
 
-    fireEvent.click(within(finder).getByRole("button", { name: /Two or three/ }));
+    fireEvent.click(within(finder).getByRole("button", { name: /Two/ }));
     fireEvent.click(within(finder).getByRole("button", { name: /Next step/ }));
 
     fireEvent.click(within(finder).getByRole("button", { name: /5,000 to 25,000/ }));
@@ -256,18 +256,35 @@ describe("PricingPage plan finder", () => {
     expect(within(finder).getByRole("heading", { name: "Where do your conversations start?" })).toBeTruthy();
   });
 
-  it("offers only channels Linkar supports and shows Facebook as a public comment reply", () => {
-    render(<PricingPage />);
-    const finder = screen.getByRole("region", { name: "Find your plan" });
+  /** The two tests below walk through the finder several times, longer than five seconds on a busy machine. */
+  const SEVERAL_WALKS_MS = 30_000;
 
-    expect(within(finder).queryByRole("button", { name: /Messenger/ })).toBeNull();
-    expect(finder.textContent).not.toMatch(/Messenger/);
+  /** The plan the finder names when only one answer asks for more than the smallest plan. */
+  function planFor(answers: { channel?: RegExp; accounts?: RegExp }): string {
+    const { unmount } = render(<PricingPage />);
+    const finder = within(screen.getByRole("region", { name: "Find your plan" }));
+    for (const answer of [answers.channel ?? /Instagram comments/, answers.accounts ?? /Just one/, /Under 1,000/, /Just me/]) {
+      fireEvent.click(finder.getByRole("button", { name: answer }));
+      fireEvent.click(finder.getByRole("button", { name: /Next step|See my plan/ }));
+    }
+    const name = finder.getByRole("link", { name: /^Start with / }).textContent!.replace("Start with ", "");
+    unmount();
+    return name;
+  }
 
-    fireEvent.click(within(finder).getByRole("button", { name: /Facebook Page comments/ }));
-    expect(finder.textContent).toContain("Commented on your Page post");
-    // Facebook support is public comment replies only: no inbox hand-off.
-    expect(finder.textContent).not.toMatch(/inbox/i);
-  });
+  it("names a plan that holds as many Instagram accounts as the visitor runs", () => {
+    const plans = [FREE_BILLING_PLAN, ...Object.values(BILLING_PLANS)];
+    for (const [answer, accounts] of [[/Just one/, 1], [/^Two\b/, 2], [/Three to five/, 5], [/More than five/, 10]] as const) {
+      const smallest = plans.find((plan) => plan.instagramConnectionLimit >= accounts)!;
+      expect(planFor({ accounts: answer }), String(answer)).toBe(smallest.name);
+    }
+  }, SEVERAL_WALKS_MS);
+
+  it("asks nobody to pay for a channel the free plan has", () => {
+    for (const channel of [/Instagram comments/, /Instagram DMs/, /Story replies/]) {
+      expect(planFor({ channel }), String(channel)).toBe(FREE_BILLING_PLAN.name);
+    }
+  }, SEVERAL_WALKS_MS);
 
   it("keeps a shortcut to the finder, out of the tab order until it is shown", () => {
     const { container } = render(<PricingPage />);
@@ -336,8 +353,9 @@ describe("PricingPage billing sections", () => {
     const cheapest = Math.min(...Object.values(BILLING_PLANS).map((plan) => plan.monthlyPaise)) / 100;
     expect(answer).toContain(`${FREE_BILLING_PLAN.monthlyDeliveryLimit.toLocaleString("en-IN")} deliveries (messages Linkar sends) a month`);
     expect(answer).toContain(`${FREE_BILLING_PLAN.automationLimit} automations`);
-    expect(answer).toContain(`${FREE_BILLING_PLAN.instagramConnectionLimit} Instagram account `);
-    expect(answer).toContain(`${FREE_BILLING_PLAN.facebookConnectionLimit} Facebook Page.`);
+    expect(answer).toContain(`${FREE_BILLING_PLAN.instagramConnectionLimit} Instagram account.`);
+    // Not part of the offer until Meta approves Facebook Pages.
+    expect(answer).not.toContain("Facebook");
     expect(answer).toContain("₹0");
     expect(answer).toContain("no card");
     expect(answer).toContain(`₹${cheapest} a month, including applicable GST`);

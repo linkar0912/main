@@ -1,6 +1,7 @@
 import { createHmac } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { REQUIRED_FACEBOOK_PERMISSIONS } from "@/src/lib/facebook/oauth";
+import { readFacebookPageSelection } from "@/src/lib/facebook/page-selection";
 
 const mocks = vi.hoisted(() => ({
   cookieJar: new Map<string, string>(),
@@ -139,6 +140,16 @@ describe("GET /api/facebook/oauth/callback", () => {
     expect(response.headers.get("location")).toBe("https://app.linkar.in/settings?facebook=select-page");
     expect(response.headers.getSetCookie().some((cookie) => cookie.startsWith("linkar_facebook_page_selection=") && !cookie.startsWith("linkar_facebook_page_selection=;"))).toBe(true);
     expect(deletesStateCookie(response)).toBe(true);
+  });
+
+  it("remembers which Page a Reconnect is for", async () => {
+    stubGraph();
+
+    const response = await GET(returningWithCode({ workspaceId: "w1", userId: "u1", accountId: "page_1" }));
+
+    const sealed = response.headers.getSetCookie().find((cookie) => cookie.startsWith("linkar_facebook_page_selection="))
+      ?.split(";")[0].slice("linkar_facebook_page_selection=".length) ?? "";
+    expect(readFacebookPageSelection(decodeURIComponent(sealed), "a".repeat(64), "w1", "u1")).toMatchObject({ requestedPageId: "page_1" });
   });
 
   it.each([

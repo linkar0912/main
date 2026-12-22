@@ -38,6 +38,11 @@ describe("sidebar accounts", () => {
     ]);
   });
 
+  it("marks an account the plan has no room for", () => {
+    const [waiting] = sidebarAccounts([instagram("a", "studio"), { ...instagram("b", "second"), planLimited: true }], []);
+    expect(waiting).toMatchObject({ name: "@second", tone: "warning", statusLabel: "Over your plan - not replying" });
+  });
+
   it("offers another connection only while the plan has room", () => {
     expect(canConnectMore(planRows.free, 0, 0)).toBe(true);
     expect(canConnectMore(planRows.free, 1, 1)).toBe(false);

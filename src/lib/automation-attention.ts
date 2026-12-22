@@ -29,6 +29,8 @@ type ConnectionState = "CONNECTED" | "DISCONNECTED" | "EXPIRED";
 export type AttentionAutomation = {
   id: string;
   status: string;
+  /** Why it is paused (src/lib/automation/pause-reason.ts). */
+  pausedReason?: string;
   provider?: string;
   instagramAccountId?: string | null;
   facebookPageId?: string | null;
@@ -39,7 +41,7 @@ export type AutomationAttentionInput = {
   instagram: Array<{ igUserId: string; username: string; status: ConnectionState }> | null;
   facebook: Array<{ pageId: string; pageName: string; status: ConnectionState }> | null;
   /** Recent delivery problems (GET /api/automations/deliveries); null while unknown. */
-  failures: Array<{ automationId?: string; updatedAt: string }> | null;
+  failures: Array<{ automationId?: string; updatedAt: string; retrying?: boolean }> | null;
   now?: number;
 };
 
@@ -125,10 +127,10 @@ function connectionAttention(automation: AttentionAutomation, input: AutomationA
   };
 }
 
-/** Messages this automation couldn't send inside Home's 7-day failure window. */
+/** Messages this automation couldn't send inside Home's 7-day failure window; one that is still being retried is not among them. */
 export function recentFailureCount(automationId: string, failures: AutomationAttentionInput["failures"], now = Date.now()): number {
   return (failures ?? []).filter((failure) => {
-    if (failure.automationId !== automationId) return false;
+    if (failure.automationId !== automationId || failure.retrying) return false;
     const time = Date.parse(failure.updatedAt);
     return Number.isFinite(time) && now - time <= RECENT_FAILURE_WINDOW_MS;
   }).length;
@@ -137,9 +139,15 @@ export function recentFailureCount(automationId: string, failures: AutomationAtt
 /**
  * The most pressing problem with a live automation, or null when it is fine.
  * Drafts and paused automations aren't replying by choice, so nothing about
- * them is urgent; they keep their own groups.
+ * them is urgent; they keep their own groups. The exception is one that only
+ * its disconnected account keeps off: that is a problem to fix, not a choice.
  */
 export function automationAttention(automation: AttentionAutomation, input: AutomationAttentionInput): AutomationAttention | null {
+  if (automation.status === "PAUSED" && automation.pausedReason === "channel_disconnected") {
+    const missing = connectionAttention(automation, input);
+    const place = isFacebookAutomation(automation) ? "Page" : "account";
+    return missing && { ...missing, text: `${missing.text} It comes back on when you connect the same ${place} again.` };
+  }
   if (automation.status !== "ACTIVE") return null;
   const connection = connectionAttention(automation, input);
   if (connection) return connection;

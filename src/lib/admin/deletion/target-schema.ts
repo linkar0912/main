@@ -7,3 +7,8 @@ export const DeletionTargetSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("USER"), id: z.string().uuid() }).strict(),
   z.object({ kind: z.literal("WORKSPACE"), id: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/) }).strict(),
 ]);
+
+/** The workspace an audit entry about this deletion belongs to. A person can be in several, so theirs names none. */
+export function deletedWorkspaceId(target: { kind: string; id: string }): string | undefined {
+  return target.kind === "WORKSPACE" ? target.id : undefined;
+}

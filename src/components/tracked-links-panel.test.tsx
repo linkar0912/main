@@ -109,7 +109,65 @@ describe("TrackedLinksPanel", () => {
     expect(screen.getByText("Use only letters, numbers and dashes.")).toBeTruthy();
     expect(screen.getByText("Add the page this link should open.")).toBeTruthy();
     expect(screen.getByLabelText("Short link").getAttribute("aria-invalid")).toBe("true");
+    // The first field with a mistake may be off the screen on a phone.
+    expect(document.activeElement).toBe(screen.getByLabelText("Short link"));
     expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    fireEvent.change(screen.getByLabelText("Short link"), { target: { value: "summer-sale" } });
+    fireEvent.change(screen.getByLabelText("Opens this page"), { target: { value: "example.com/sale" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create link" }));
+    expect(screen.getByText("Start the address with https://, like https://example.com/sale.")).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByLabelText("Opens this page"));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("says next to the name that it is taken, and anything else right above the button", async () => {
+    const answers = [
+      { ...jsonResponse({ error: "That short link is already taken. Choose another name." }, false), status: 409 } as Response,
+      jsonResponse({ error: "Could not create the link" }, false),
+    ];
+    global.fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => init?.method === "POST" ? answers.shift()! : jsonResponse({ data: [] })) as unknown as typeof fetch;
+    render(<TrackedLinksPanel />);
+    await screen.findByText(/No tracked links yet/);
+    fireEvent.click(screen.getByRole("button", { name: /New link/ }));
+    fireEvent.change(screen.getByLabelText("Short link"), { target: { value: "sale" } });
+    fireEvent.change(screen.getByLabelText("Opens this page"), { target: { value: "https://example.com/sale" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Create link" }));
+    expect((await screen.findByText("That short link is already taken. Choose another name.")).id).toBe("tracked-link-slug-error");
+    expect(document.activeElement).toBe(screen.getByLabelText("Short link"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Create link" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe("Could not create the link");
+    expect(alert.nextElementSibling?.contains(screen.getByRole("button", { name: "Create link" }))).toBe(true);
+  });
+
+  it("loads the links beyond the first page, and keeps the clicks of deleted ones readable", async () => {
+    const link = (id: number, more: object = {}) => ({ id: `link_${id}`, slug: `sale-${id}`, destination: "https://example.com/", createdAt: "2026-08-20T10:00:00.000Z", ...more });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/links?limit=50") return jsonResponse({ data: [link(1), link(2)], total: 3, deletedCount: 1 });
+      // A link made in the meantime moved link 2 to this page.
+      if (url === "/api/links?limit=50&offset=2") return jsonResponse({ data: [link(2), link(3)], total: 3, deletedCount: 1 });
+      if (url === "/api/links?limit=50&deleted=1&offset=0") return jsonResponse({ data: [link(9, { deletedAt: "2026-08-21T10:00:00.000Z" })], total: 1, deletedCount: 1 });
+      if (url === "/api/links/sale-9/stats") return jsonResponse({ data: { totalClicks: 25, uniqueClicks: 20, topCountries: [] } });
+      throw new Error(`Unexpected fetch ${url}`);
+    });
+    global.fetch = fetchMock as unknown as typeof fetch;
+    render(<TrackedLinksPanel />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Load more (showing 2 of 3)" }));
+    expect(await screen.findByText("/r/sale-3")).toBeTruthy();
+    expect(screen.getAllByText("/r/sale-2")).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: /Load more/ })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Deleted links (1)" }));
+    expect(await screen.findByText("/r/sale-9")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "View stats for deleted link /r/sale-9" }));
+    expect(await screen.findByText("25 clicks")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Hide deleted links" }));
+    expect(screen.queryByText("/r/sale-9")).toBeNull();
   });
 
   it("surfaces server errors from /api/links", async () => {

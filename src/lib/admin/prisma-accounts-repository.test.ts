@@ -47,4 +47,15 @@ describe("admin user listing", () => {
     expect(result.items.map((item) => item.email)).toEqual(["needle@acme.test"]);
     expect(result.searchLimited).toBe(true);
   });
+
+  it("finds a person by their user id, without reading everybody", async () => {
+    const user = authUser(7);
+    getUserById.mockResolvedValueOnce({ data: { user }, error: null });
+    await expect(repository.listAdminUsers({ search: ` ${user.id.toUpperCase()} ` })).resolves.toMatchObject({ items: [{ id: user.id, email: user.email }], nextCursor: null });
+    getUserById.mockResolvedValueOnce({ data: { user: null }, error: { status: 404 } });
+    await expect(repository.listAdminUsers({ search: user.id })).resolves.toEqual({ items: [], nextCursor: null });
+    getUserById.mockResolvedValueOnce({ data: { user: null }, error: { status: 500 } });
+    await expect(repository.listAdminUsers({ search: user.id })).rejects.toMatchObject({ status: 500 });
+    expect(listUsers).not.toHaveBeenCalled();
+  });
 });

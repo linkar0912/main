@@ -46,7 +46,7 @@ export function InboxWorkspace() {
         <button ref={(element) => { tabRefs.current.facebook = element; }} type="button" role="tab" className="page-tab" id="facebook-tab" aria-controls="facebook-panel" aria-selected={active === "facebook"} tabIndex={active === "facebook" ? 0 : -1} onKeyDown={onTabKeyDown} onClick={() => select("facebook")}><FacebookGlyph size={16} />Facebook</button>
       </div>}
     />
-    <div className="ibx-panel" role="tabpanel" id="instagram-panel" aria-labelledby="instagram-tab" hidden={active !== "instagram"}><InstagramInbox /></div>
+    <div className="ibx-panel" role="tabpanel" id="instagram-panel" aria-labelledby="instagram-tab" hidden={active !== "instagram"}><InstagramInbox onLinkFollowed={() => select("instagram")} /></div>
     <div className="ibx-panel" role="tabpanel" id="facebook-panel" aria-labelledby="facebook-tab" hidden={active !== "facebook"}>{facebookOpened && <FacebookActivity />}</div>
   </div>;
 }

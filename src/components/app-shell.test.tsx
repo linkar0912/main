@@ -12,6 +12,7 @@ vi.mock("next/navigation", () => ({ usePathname: () => navigation.pathname, useR
 const { AppShell } = await import("./app-shell");
 const { watchSession } = await import("@/src/lib/client/session");
 const { invalidateWorkspaceResource, notifyWorkspaceChanged } = await import("@/src/lib/client/workspace-data");
+const { contactEdits } = await import("@/src/lib/client/contact-edits");
 const { OnboardingScreen } = await import("./onboarding/onboarding-screen");
 const {
   deferOnboarding,
@@ -69,6 +70,22 @@ describe("AppShell", () => {
     view.rerender(<AppShell><main>Settings</main></AppShell>);
 
     expect(scrollTo).toHaveBeenCalledWith({ top: 0, left: 0, behavior: "instant" });
+  });
+
+  it("names the open workspace and offers the others to someone in more than one", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => ({
+      ok: true,
+      json: async () => ({
+        data: String(input).includes("/api/workspace/bootstrap")
+          ? { email: "alex.rivera@example.com", role: "MEMBER", plan: "free", platformOwner: false, workspaceId: "ws_b", workspaces: [{ id: "ws_a", name: "Alex's shop", open: true }, { id: "ws_b", name: "Priya's bakery", open: true }] }
+          : [],
+      }),
+    } as Response)));
+    render(<AppShell><main>Workspace</main></AppShell>);
+
+    expect((await within(screen.getByRole("complementary", { name: "Workspace sidebar" })).findByText("Priya's bakery")).className).toBe("sidebar-workspace");
+    fireEvent.click(await screen.findByRole("button", { name: "Account menu" }));
+    expect(screen.getAllByRole("menuitemradio").map((item) => [item.textContent, item.getAttribute("aria-checked")])).toEqual([["Alex's shop", "false"], ["Priya's bakery", "true"]]);
   });
 
   it("leaves the scroll alone for a section in the address, and on Back", async () => {
@@ -506,6 +523,11 @@ describe("AppShell", () => {
     await screen.findByRole("button", { name: "Account menu" });
     // That account's onboarding could not load, so it was deferred.
     deferOnboarding();
+    contactEdits.change("contact_1", () => ({ notes: { value: "Half a note", base: "" } }));
+    cleanup();
+    render(<AppShell><p>Home content</p></AppShell>);
+    await screen.findByRole("button", { name: "Account menu" });
+    expect(contactEdits.get("contact_1").notes?.value).toBe("Half a note");
     cleanup();
 
     invalidateWorkspaceResource("bootstrap");
@@ -518,6 +540,7 @@ describe("AppShell", () => {
     render(<AppShell><p>Home content</p></AppShell>);
     await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/onboarding"));
     expect(readOnboardingDeferral()).toBeNull();
+    expect(contactEdits.get("contact_1")).toEqual({});
   });
 
   it("shows the page when the bootstrap fails, and never redirects on an error", async () => {
@@ -732,6 +755,7 @@ describe("AppShell", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Account menu" }));
     deferOnboarding();
     rememberOnboardingNotRequired(true);
+    contactEdits.change("contact_1", () => ({ notes: { value: "Half a note", base: "" } }));
     expect(window.sessionStorage.getItem(ONBOARDING_IDENTITY_KEY)).not.toBeNull();
 
     fireEvent.submit(screen.getByRole("menuitem", { name: "Sign out" }).closest("form") as HTMLFormElement);
@@ -739,6 +763,7 @@ describe("AppShell", () => {
     for (const key of [ONBOARDING_DEFERRED_KEY, ONBOARDING_NOT_REQUIRED_KEY, ONBOARDING_IDENTITY_KEY]) {
       expect(window.sessionStorage.getItem(key), key).toBeNull();
     }
+    expect(contactEdits.get("contact_1")).toEqual({});
   });
 
   it("does not redirect when the bootstrap carries no onboarding requirement", async () => {

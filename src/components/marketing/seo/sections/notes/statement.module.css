@@ -108,6 +108,9 @@
   text-wrap: pretty;
 }
 
+/* Instagram's own limits, under the white cards. */
+.rule { grid-column: 2; }
+
 /* Recipes only: the plan download as an ink card, so it stands apart from the white notes. */
 .download {
   display: flex;
@@ -141,6 +144,7 @@
 
 @media (max-width: 1099px) {
   .guide { grid-template-columns: minmax(0, 1fr); }
+  .rule { grid-column: auto; }
   .guideTitle { max-inline-size: 640px; }
 }
 

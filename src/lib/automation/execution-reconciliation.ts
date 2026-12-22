@@ -1,6 +1,7 @@
 import type { AutomationRepository, ExecutionRecord } from "../repository";
 import { facebookReplyDeliveryKey } from "../facebook/runner";
 import { deliveryKeys } from "./outbound-delivery";
+import { replyIdOf } from "./turn-order";
 
 /**
  * How long past its claim lease a PROCESSING execution must sit before the
@@ -15,22 +16,20 @@ export const INTERRUPTED_WHILE_SENDING = "Interrupted while sending - the reply 
 export const INTERRUPTED_UNKNOWN = "Interrupted before it finished";
 
 /** Classic flows send their actions in order, so this bounds the probe. */
-const MAX_CLASSIC_ACTIONS = 20;
+export const MAX_CLASSIC_ACTIONS = 20;
 
 /**
  * The outbound-ledger keys this execution would have written, in send order,
  * or null when they cannot be derived from the execution alone.
  */
-function ledgerKeysFor(execution: ExecutionRecord): ((index: number) => string | null) | null {
+export function ledgerKeysFor(execution: Pick<ExecutionRecord, "dedupeKey" | "automationId" | "externalEventId">): ((index: number) => string | null) | null {
   const campaign = /^campaign:([^:]+):(.+)$/.exec(execution.dedupeKey);
   if (campaign) {
     const [, participantId, action] = campaign;
     return (index) => (index === 0 ? deliveryKeys.campaignAction(participantId, action) : null);
   }
-  if (execution.dedupeKey === `${execution.automationId}:${execution.externalEventId}`) {
-    return (index) => deliveryKeys.classicAction(execution.automationId, execution.externalEventId, index);
-  }
-  return null;
+  const id = replyIdOf(execution);
+  return id ? (index) => deliveryKeys.classicAction(execution.automationId, id, index) : null;
 }
 
 function reachedMeta(state: string | undefined): boolean {

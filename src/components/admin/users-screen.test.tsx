@@ -30,3 +30,22 @@ it("adds a user from a dialog and sends the same payload as before", async () =>
     vi.unstubAllGlobals();
   }
 });
+
+it.each([
+  [{ passwordLinkSent: true }, "Account created for new@acme.test. We sent them a link to choose a password."],
+  [{ passwordLinkSent: false }, "Account created for new@acme.test, but the email with a link to choose a password could not be sent. Open the user and send a password reset."],
+])("says whether a created user was sent a link to choose their password (%j)", async (data, notice) => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ data })));
+  try {
+    render(<UsersScreen page={{ nextCursor: null, items: [] }} />);
+    await userEvent.click(screen.getByRole("button", { name: "Add user" }));
+    const dialog = screen.getByRole("dialog", { name: "Add a user" });
+    await userEvent.type(within(dialog).getByRole("textbox", { name: "Email address" }), "new@acme.test");
+    await userEvent.click(within(dialog).getByRole("radio", { name: "Create the account now" }));
+    await userEvent.type(within(dialog).getByRole("textbox", { name: /^Reason/ }), "Agency onboarding");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Create user" }));
+    expect((await screen.findByRole("status")).textContent).toBe(notice);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

@@ -1,6 +1,7 @@
 import { getRepository } from "@/src/lib/repository-provider";
 import { getValidatedSession } from "@/src/lib/auth/session";
 import { requireManager } from "@/src/lib/auth/require-role";
+import { answerAfterDisconnect } from "@/src/lib/billing/freed-accounts";
 import { getServerEnv } from "@/src/lib/env";
 import { logger } from "@/src/lib/logger";
 import { MetaClient } from "@/src/lib/meta/client";
@@ -23,12 +24,13 @@ export async function GET(request: Request) {
   const data = await measureServerOperation(
     "instagram.connections.avatars",
     () => Promise.all(
-      connections.map(async ({ id, igUserId, username, status, connectedAt, accessTokenEncrypted }) => ({
+      connections.map(async ({ id, igUserId, username, status, connectedAt, planLimitedAt, accessTokenEncrypted }) => ({
         id,
         igUserId,
         username,
         status,
         connectedAt,
+        ...(planLimitedAt ? { planLimited: true } : {}),
         profilePictureUrl: await loadProfilePictureUrl(env, igUserId, accessTokenEncrypted),
       })),
     ),
@@ -63,24 +65,23 @@ export async function DELETE(request: Request) {
       error: error instanceof Error ? error.message : String(error),
     });
   }
-  await getRepository().expireParticipantsByInstagramAccount(connection.igUserId, "Instagram account disconnected");
   try {
+    // One transaction: it pauses the account's automations, closes the people
+    // half-way through a campaign and removes the connection, or none of it.
     await getRepository().deleteConnection(session.workspaceId, connection.id);
   } catch (error) {
-    // Participants are already expired at this point (by design - see the test
-    // "expires participants before deleting the connection record"), so a
-    // failure here leaves the connection row showing CONNECTED with automations
-    // that will never fire again. Surface that clearly instead of letting an
-    // unhandled exception fall through as an opaque 500 with no diagnostic
-    // trail and no signal to the caller that a retry is needed.
-    logger.warn("Connection row survives as CONNECTED after its participants were already expired", {
+    // Meta may already have stopped sending events for an account that still
+    // shows as connected, so say that a retry is needed.
+    logger.warn("Could not disconnect the Instagram account", {
       connectionId: connection.id,
       igUserId: connection.igUserId,
       workspaceId: session.workspaceId,
+      remoteAlreadyUnsubscribed: remoteUnsubscribed,
       error: error instanceof Error ? error.message : String(error),
     });
-    return Response.json({ error: "Disconnected the account's automations, but could not remove the connection. Try disconnecting again." }, { status: 500 });
+    return Response.json({ error: "Could not remove the connection. Try disconnecting again." }, { status: 500 });
   }
   clearProfilePictureCache(connection.igUserId);
+  await answerAfterDisconnect(session.workspaceId);
   return Response.json({ disconnected: true, remoteUnsubscribed });
 }

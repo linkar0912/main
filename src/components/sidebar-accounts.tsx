@@ -29,24 +29,25 @@ export type SidebarAccount = {
 
 /** Connected accounts as the sidebar lists them: problems first, then by channel. */
 export function sidebarAccounts(instagram: readonly InstagramConnectionSummary[], facebook: readonly FacebookPageSummary[]): SidebarAccount[] {
-  const tone = (status: string): SidebarAccount["tone"] => (status === "CONNECTED" ? "ok" : status === "EXPIRED" ? "danger" : "warning");
-  const label = (status: string) => (status === "CONNECTED" ? "Connected" : status === "EXPIRED" ? "Expired - reconnect" : "Disconnected - reconnect");
+  type State = { status: string; planLimited?: boolean };
+  const tone = ({ status, planLimited }: State): SidebarAccount["tone"] => (status === "CONNECTED" ? planLimited ? "warning" : "ok" : status === "EXPIRED" ? "danger" : "warning");
+  const label = ({ status, planLimited }: State) => (status === "CONNECTED" ? planLimited ? "Over your plan - not replying" : "Connected" : status === "EXPIRED" ? "Expired - reconnect" : "Disconnected - reconnect");
   const accounts: SidebarAccount[] = [
     ...instagram.map((account) => ({
       id: account.id,
       channel: "instagram" as const,
       name: `@${account.username}`,
       avatarUrl: account.profilePictureUrl ?? undefined,
-      tone: tone(account.status),
-      statusLabel: label(account.status),
+      tone: tone(account),
+      statusLabel: label(account),
     })),
     ...facebook.map((page) => ({
       id: page.id,
       channel: "facebook" as const,
       name: page.pageName,
       avatarUrl: page.avatarUrl,
-      tone: tone(page.status),
-      statusLabel: label(page.status),
+      tone: tone(page),
+      statusLabel: label(page),
     })),
   ];
   const weight = { danger: 0, warning: 1, ok: 2 } as const;

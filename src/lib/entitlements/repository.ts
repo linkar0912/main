@@ -1,11 +1,17 @@
-import { Prisma } from "@prisma/client";
+import { Prisma, type PrismaClient } from "@prisma/client";
 
 import { prisma } from "@/src/lib/prisma";
+import { bestOfPlans } from "./effective";
 import type { EntitlementOverrides, PlanEntitlements } from "./types";
 
+export { higherPlan } from "./effective";
+
 export type WorkspaceEntitlementConfig = {
+  /** The best of what the workspace pays for, was given by the owner, and has from an invite code. */
   plan: PlanEntitlements;
   overrides: unknown;
+  /** Which `overrides` are extras; null or missing means they replace the plan's values. */
+  overrideFloors?: unknown;
 };
 
 export type MonthlyReservationResult = { reserved: boolean; used: number; limit: number | null };
@@ -41,44 +47,39 @@ function mapPlan(plan: {
   return plan;
 }
 
-// Launch catalog order. A plan outside it (an admin-defined custom plan) is
-// compared by monthly delivery capacity, with null meaning unlimited.
-const PLAN_RANK: Record<string, number> = { free: 0, creator: 1, growth: 2, agency: 3 };
-
-function planCapacity(plan: PlanEntitlements): number {
-  return plan.monthlyDeliveryLimit ?? Number.POSITIVE_INFINITY;
-}
-
-/** The higher of the paid/base plan and an invite plan; ties keep the base plan. */
-export function higherPlan(base: PlanEntitlements, premium: PlanEntitlements): PlanEntitlements {
-  const baseRank = PLAN_RANK[base.key];
-  const premiumRank = PLAN_RANK[premium.key];
-  if (baseRank !== undefined && premiumRank !== undefined) return premiumRank > baseRank ? premium : base;
-  return planCapacity(premium) > planCapacity(base) ? premium : base;
-}
-
 class MonthlyLimitReached extends Error {}
+
+/** What a workspace may use at a given moment. Also runs inside a transaction that changes it. */
+export async function readWorkspaceEntitlement(
+  client: Pick<PrismaClient, "workspaceEntitlement" | "premiumInviteRedemption">,
+  workspaceId: string,
+  at: Date,
+): Promise<WorkspaceEntitlementConfig | null> {
+  const [entitlement, premium] = await Promise.all([
+    client.workspaceEntitlement.findUnique({
+      where: { workspaceId },
+      select: { overrides: true, overrideFloors: true, plan: true, grantPlan: true },
+    }),
+    client.premiumInviteRedemption.findFirst({
+      where: { workspaceId, startsAt: { lte: at }, expiresAt: { gt: at } },
+      orderBy: { expiresAt: "desc" },
+      select: { plan: true },
+    }),
+  ]);
+  // An invite or a plan from the owner never downgrades a paid plan and never
+  // drops the workspace's custom limits; it only lifts what is paid for.
+  if (!entitlement) return premium ? { plan: mapPlan(premium.plan), overrides: {} } : null;
+  return {
+    plan: bestOfPlans(mapPlan(entitlement.plan), [entitlement.grantPlan, premium?.plan].map((plan) => plan && mapPlan(plan))),
+    overrides: entitlement.overrides,
+    overrideFloors: entitlement.overrideFloors,
+  };
+}
 
 export function createPrismaEntitlementRepository(client = prisma, now: () => Date = () => new Date()): EntitlementRepository {
   return {
     async getWorkspaceEntitlement(workspaceId) {
-      const timestamp = now();
-      const [entitlement, premium] = await Promise.all([
-        client.workspaceEntitlement.findUnique({
-          where: { workspaceId },
-          select: { overrides: true, plan: true },
-        }),
-        client.premiumInviteRedemption.findFirst({
-          where: { workspaceId, startsAt: { lte: timestamp }, expiresAt: { gt: timestamp } },
-          orderBy: { expiresAt: "desc" },
-          select: { plan: true },
-        }),
-      ]);
-      // An invite never downgrades a paid plan and never drops the workspace's
-      // admin overrides; it only lifts the base plan while it is active.
-      if (!entitlement) return premium ? { plan: mapPlan(premium.plan), overrides: {} } : null;
-      const base = mapPlan(entitlement.plan);
-      return { plan: premium ? higherPlan(base, mapPlan(premium.plan)) : base, overrides: entitlement.overrides };
+      return readWorkspaceEntitlement(client, workspaceId, now());
     },
 
     async reserveMonthlyDelivery(input) {

@@ -25,6 +25,7 @@ import { useAccountIdentity } from "./app-shell";
 import { useCanSendEmail } from "./automation-builder/email-not-ready";
 import { FacebookGlyph } from "./facebook-glyph";
 import { InstagramGlyph } from "./instagram-glyph";
+import { CLOSED_WORKSPACE_DAYS } from "@/src/lib/auth/membership";
 import { helpArticleMatchesQuery, normalizeHelpQuery } from "@/src/lib/help-search";
 import { PageHeader } from "./page-header";
 
@@ -87,8 +88,8 @@ const TOPICS: Topic[] = [
         a: (
           <>
             An <strong>automation</strong> reacts to one event with an immediate reply. A{" "}
-            <strong>campaign</strong> is the follow-gated flow: public reply, opt-in DM, follow check,
-            then delivery. A <strong>sequence</strong> is a timed multi-step DM journey people enroll
+            <strong>campaign</strong> turns a comment into a link: public reply, opt-in DM, then
+            delivery, with a follow check if you want one. A <strong>sequence</strong> is a timed multi-step DM journey people enroll
             into. A <strong>broadcast</strong> is one message sent once to a segment of your contacts.
           </>
         ),
@@ -225,9 +226,12 @@ const TOPICS: Topic[] = [
         q: "How do keywords work?",
         a: (
           <>
-            Keyword matching is case-insensitive and takes a comma-separated list. Match mode decides
-            how strictly: any keyword, all keywords, an exact whole-message match, a substring
-            contains, or a regex. Negative keywords drop an event even when the positive match passed.
+            Capital letters, accents and punctuation don&apos;t matter, and only whole words count:
+            &ldquo;price&rdquo; matches &ldquo;PRICE!!&rdquo; but not &ldquo;priceless&rdquo;. It works the
+            same way in Hindi, Tamil and every other script. For comments, <strong>More matching
+            options</strong> lets you ask for all of the words, the words as one phrase, the whole
+            comment, any of the words even inside longer words, or a pattern (regex). Words to ignore
+            stop the reply even when your words match, and they count as whole words too.
           </>
         ),
       },
@@ -259,7 +263,9 @@ const TOPICS: Topic[] = [
           <>
             Use <code>{"{username}"}</code> for the person&apos;s handle (or &ldquo;there&rdquo; when Meta
             doesn&apos;t supply one), <code>{"{keyword}"}</code> for the keyword that matched, and{" "}
-            <code>{"{media}"}</code> for a friendly label for the post. Unknown tokens are left
+            <code>{"{media}"}</code> for a friendly label for the post. They work in every message and
+            button an automation sends, public replies included. Sequences and broadcasts answer no
+            comment or keyword, so only <code>{"{username}"}</code> works there. Unknown tokens are left
             untouched, so a typo never corrupts a live reply.
           </>
         ),
@@ -268,9 +274,10 @@ const TOPICS: Topic[] = [
         q: "What are follow-ups?",
         a: (
           <>
-            A timed nudge sent after the flow&apos;s own messages - &ldquo;Still interested?&rdquo; a day
-            later. Follow-ups are DM-side only, and each one is skipped if the person opted out or if
-            Meta&apos;s 24-hour messaging window closed before it was due.
+            A timed nudge sent after the flow&apos;s own messages - &ldquo;Still interested?&rdquo; 20
+            hours later. Follow-ups are DM-side only, and each one is dropped if the person replies or
+            opts out, or if you change or remove it first. Keep the wait under 24 hours: Meta
+            doesn&apos;t allow a message later than that after the person&apos;s last one.
           </>
         ),
       },
@@ -278,9 +285,25 @@ const TOPICS: Topic[] = [
         q: "What guardrails can I set?",
         a: (
           <>
-            A daily send limit per automation, enforced by the runner, and an activation window
-            (&ldquo;active from&rdquo; / &ldquo;active until&rdquo;) so a launch flow switches itself off.
-            Events outside the window are skipped, not queued.
+            A daily limit: the most people an automation replies to in a day. Everyone counts once, and
+            whoever has started can still finish. <strong>Reply once per person</strong>: someone who
+            comments again gets no second reply; campaigns have it on unless you switch it off. And dates
+            (&ldquo;Run from&rdquo; / &ldquo;Run until&rdquo;) so a launch flow switches itself off.
+            Events outside the dates are skipped, not queued, and the next automation that matches
+            gets its turn.
+          </>
+        ),
+      },
+      {
+        q: "What happens when two automations match?",
+        a: (
+          <>
+            One of them replies, so nobody gets two answers to one comment or message. The higher
+            priority goes first; you set it in the Limits step, under &ldquo;If another automation also
+            matches&rdquo;. With the same number a campaign goes before an ordinary automation, and after
+            that they go by name. An automation outside its dates is passed over, so the next one
+            replies. Two things stay apart: a welcome message is sent as well as the answer to a first
+            question, and a <strong>Any DM</strong> automation only replies when nothing else did.
           </>
         ),
       },
@@ -310,17 +333,20 @@ const TOPICS: Topic[] = [
   },
   {
     id: "campaigns",
-    title: "Follow-gated campaigns",
-    blurb: "Public reply, opt-in DM, follow verification, and delivering the link only to followers.",
+    title: "Campaigns and follow gates",
+    blurb: "Public reply, opt-in DM, an optional follow check, and delivering the link.",
     icon: Sparkles,
     articles: [
       {
         q: "What is a follow gate?",
         a: (
           <>
-            A campaign checks that the person follows you before delivering the goods. The opening DM
-            asks them to follow and tap a button; only verified followers get the delivery message. You
-            can also turn the gate off, in which case the link is sent right after the opt-in tap.
+            A campaign can check that the person follows you before it sends the link. They tap a button
+            in the opening DM, and only verified followers get the delivery message. The check is off in
+            a new campaign, so the link is sent right after the tap. Think before you switch it on:
+            Meta&apos;s spam rules don&apos;t allow making people follow you before they get what you
+            promised, and Instagram can limit or ban your account for it. Asking for a follow in the
+            message with your link is safer.
           </>
         ),
       },
@@ -328,21 +354,21 @@ const TOPICS: Topic[] = [
         q: "What does a campaign actually send?",
         a: (
           <>
-            Four things in order: a public reply under the comment (up to five variations, rotated so
-            your comment section doesn&apos;t read like a bot), an opening DM with an opt-in button, the
-            follow check, then the delivery message with your link. Opening and delivery copy also
-            support variations.
+            Three messages in order: a public reply under the comment (up to five variations, rotated so
+            your comment section doesn&apos;t read like a bot), an opening DM with an opt-in button, then
+            the delivery message with your link. The follow check, if you switch it on, comes before the
+            last one. Opening and delivery copy also support variations.
           </>
         ),
       },
       {
-        q: "Someone followed me but didn't get the link.",
+        q: "Someone followed, but the link never came.",
         a: (
           <>
-            Following alone sends nothing: Instagram doesn&apos;t tell Linkar about it. Linkar looks again
-            when the person taps the button in the message, <strong>I followed</strong> unless you changed
-            its text, so ask them to tap it. That works days later too. Commenting again doesn&apos;t start
-            a second try while <strong>Reply once per person</strong> is on.
+            Following alone sends nothing. Ask them to tap the button in your message again: Linkar then
+            checks once more and sends the link, also days later. Another comment gets no new message
+            while <strong>Reply once per person</strong> is on. If they no longer have the chat, send them
+            the link yourself from the Instagram app.
           </>
         ),
       },
@@ -362,6 +388,10 @@ const TOPICS: Topic[] = [
             for the next message from that person, validates it as an email address, stores it on their
             contact record, and sends your confirmation. A non-email reply gets the retry message, up to
             a small retry budget. Email capture is DM-side only - comment triggers can&apos;t use it.
+            Someone whose address you already have is not asked for it again: they get your other
+            questions, or your confirmation straight away. A question stays open for 24 hours. After
+            that, or when a message is exactly another automation&apos;s keyword, the person gets the
+            normal reply to what they wrote.
           </>
         ),
       },
@@ -370,9 +400,11 @@ const TOPICS: Topic[] = [
         a: (
           <>
             Yes - add questions after the email and Linkar asks them one at a time. Each answer is
-            validated as text, email, phone, or number, and stored on the contact. Give a question stop
+            validated as text, email, phone, or number, and kept with its question: you see both when you
+            open the contact, and in the CSV export. Give a question stop
             words (&ldquo;no&rdquo;, &ldquo;skip&rdquo;) and a matching reply ends the queue politely
-            instead of failing the lead.
+            instead of failing the lead. Someone who stops halfway is still a lead: the email you
+            promised goes out as soon as you have their address.
           </>
         ),
       },
@@ -391,8 +423,10 @@ const TOPICS: Topic[] = [
         a: (
           <>
             Add the receiving app&apos;s URL under “Send new leads to another app.” Linkar sends the
-            person&apos;s answers there as soon as collection finishes. Your Zapier, Make, or n8n setup
-            can then continue the work.
+            email address there as soon as the person shares it, marked “lead.captured”. If you ask
+            more questions, the answers follow once the person finishes or stops, marked
+            “lead.updated”, with the same email address. Your Zapier, Make, or n8n setup can then
+            continue the work.
           </>
         ),
       },
@@ -402,7 +436,9 @@ const TOPICS: Topic[] = [
           <>
             On <Link href="/contacts">Contacts</Link>, where you can search, filter, export, assign,
             and add notes. Open a contact from <Link href="/activity">Inbox</Link> to see its history
-            or hand the conversation to a person, which pauses automation while your team takes over.
+            or hand the conversation to a person. Automations then stay quiet for that contact until
+            someone presses <strong>Resume automations</strong>: reminders and broadcasts skip them
+            meanwhile, and the next step of a sequence waits.
           </>
         ),
       },
@@ -410,9 +446,10 @@ const TOPICS: Topic[] = [
         q: "How does opting out work?",
         a: (
           <>
-            Anyone who replies STOP is suppressed workspace-wide. They never enroll in a sequence, never
-            continue one, and are skipped by broadcasts and follow-ups. This is not configurable, by
-            design.
+            Anyone who replies STOP gets no more automated messages: no automations, sequences,
+            broadcasts or follow-ups. This is not configurable, by design. Only they can change it, by
+            sending START. Once they have written to you again, your team can also answer them by hand
+            in the <Link href="/activity">Inbox</Link>.
           </>
         ),
       },
@@ -500,9 +537,10 @@ const TOPICS: Topic[] = [
         q: "A run failed. Can I retry it?",
         a: (
           <>
-            Yes - failed executions can be retried from the automation&apos;s activity view, and the
-            delivery diagnostics panel groups failures by cause so you fix the reason rather than
-            re-running blindly.
+            Yes, for a campaign: open its activity and choose <strong>Retry delivery</strong> next to the
+            person. Linkar tries the step again on the spot and tells you how it went. It never repeats a
+            message that arrived or may have, and Instagram&apos;s time limits still apply: 7 days after
+            the comment for the first DM, 24 hours after their last tap or message for the link.
           </>
         ),
       },
@@ -598,8 +636,8 @@ const TOPICS: Topic[] = [
         q: "The reply worked once and then stopped for the same person.",
         a: (
           <>
-            Check whether the automation is set to reply once per commenter, and whether the flow is a
-            first-contact or follow-gated one - both are deliberately once-per-person. Otherwise you
+            Check whether <strong>Reply once per person</strong> is on: campaigns have it on unless you
+            switch it off, in the Limits step. A welcome message greets everyone just once. Otherwise you
             may be outside Meta&apos;s 24-hour messaging window.
           </>
         ),
@@ -646,9 +684,10 @@ const TOPICS: Topic[] = [
         q: "How do I change my password?",
         a: (
           <>
-            <Link href="/profile">My profile</Link> → Password &amp; sessions. Updating your password
-            keeps your other devices signed in; &ldquo;Sign out all&rdquo; invalidates every session
-            across all devices, including the one you&apos;re using.
+            <Link href="/profile">My profile</Link> → Password. Updating your password signs out your
+            other devices within an hour; &ldquo;Sign out all&rdquo; ends every session at once,
+            including the one you&apos;re using. If you forgot your password, or only ever signed in
+            with Google or Facebook, the same page emails you a link to choose one.
           </>
         ),
       },
@@ -676,9 +715,11 @@ const TOPICS: Topic[] = [
         q: "How do I export or delete my data?",
         a: (
           <>
-            Contact exports live with your contacts when your plan includes exports. For deletion, see{" "}
-            <a href="/data-deletion">Data deletion</a> - it covers both the self-serve route and
-            an owner-initiated request, and returns a confirmation code to keep.
+            Contact exports live with your contacts when your plan includes exports. To delete a
+            workspace, its owner closes it in <Link href="/settings?section=general">Settings, under
+            General</Link>. Everything in it stops at once and is deleted {CLOSED_WORKSPACE_DAYS} days later;
+            until then the owner can reopen it. To delete your sign-in account as well, see{" "}
+            <a href="/data-deletion">Data deletion</a>.
           </>
         ),
       },

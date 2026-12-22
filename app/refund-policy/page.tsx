@@ -4,14 +4,15 @@ import { PublicPage } from "@/src/components/public-page";
 import { getServerEnv } from "@/src/lib/env";
 import { PRODUCT_NAME } from "@/src/lib/branding";
 import { grievanceOfficerContact, legalOperatorStatement } from "@/src/lib/legal-entity";
+import { publicPageMetadata } from "@/src/lib/public-page-metadata";
 
 export const dynamic = "force-dynamic";
 
-export const metadata: Metadata = {
-  title: `Refund and cancellation policy · ${PRODUCT_NAME}`,
+export const metadata: Metadata = publicPageMetadata({
+  path: "/refund-policy",
+  name: "Refund and cancellation policy",
   description: `How to cancel a ${PRODUCT_NAME} subscription, what happens to your plan when you do, and when a payment is refunded.`,
-  alternates: { canonical: "/refund-policy" },
-};
+});
 
 /**
  * Mirrors src/lib/billing/service.ts: cancellation is cancel_at_cycle_end on
@@ -48,7 +49,7 @@ export default function RefundPolicyPage() {
       <p>Email <a href={`mailto:${supportEmail}?subject=${PRODUCT_NAME}%20refund%20request`}>{supportEmail}</a> from the workspace owner&#8217;s address within 30 days of the charge. Include the workspace name, the date and amount of the charge, and the Razorpay payment ID from your receipt. We acknowledge requests within two business days.</p>
       <p>Approved refunds are issued through Razorpay to the original payment method. Razorpay and your bank usually take five to seven business days to show the credit.</p>
       <h2>Complaints</h2>
-      <p>If you are not satisfied with how a cancellation or refund request was handled, write to our grievance officer, {grievance.name}, at <a href={`mailto:${grievance.email}`}>{grievance.email}</a>. The process is described in the <Link href="/terms">terms of service</Link>, and our full details are on the <Link href="/contact">contact page</Link>.</p>
+      <p>If you are not satisfied with how a cancellation or refund request was handled, write to our grievance officer, {grievance.name}, at <a href={`mailto:${grievance.email}`}>{grievance.email}</a>. The process is described in the <Link href="/terms">terms of service</Link>, and our contact details are on the <Link href="/contact">contact page</Link>.</p>
     </PublicPage>
   );
 }

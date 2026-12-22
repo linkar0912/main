@@ -3,8 +3,9 @@ import { getServerEnv } from "@/src/lib/env";
 import { logger } from "@/src/lib/logger";
 import { isRetryableAutomationError, processNormalizedEvent } from "@/src/lib/automation/runner";
 import { MetaClient } from "@/src/lib/meta/client";
-import { normalizeWebhook } from "@/src/lib/meta/webhooks";
-import { enqueueManualReplyEchoes, enqueueWebhookEvents } from "@/src/lib/queue";
+import { forgetUnsentMessage } from "@/src/lib/meta/unsent-messages";
+import { normalizeUnsentMessages, normalizeWebhook } from "@/src/lib/meta/webhooks";
+import { enqueueManualReplyEchoes, enqueueUnsentMessages, enqueueWebhookEvents } from "@/src/lib/queue";
 import { normalizeManualReplyEchoes, processManualReplyEcho } from "@/src/lib/automation/manual-reply";
 import { getRepository } from "@/src/lib/repository-provider";
 import { verifyWebhookSignature } from "@/src/lib/security/signature";
@@ -75,13 +76,16 @@ export async function POST(request: Request) {
   }
 
   const events = normalizeWebhook(payload);
-  const echoes = normalizeManualReplyEchoes(payload);
+  const echoes = normalizeManualReplyEchoes(payload).map((echo) => ({ ...echo, receivedAt }));
+  const unsent = normalizeUnsentMessages(payload);
   let enqueued: number;
   let echoesEnqueued: number;
+  let unsentEnqueued: number;
   try {
-    [enqueued, echoesEnqueued] = await withEnqueueDeadline(Promise.all([
+    [enqueued, echoesEnqueued, unsentEnqueued] = await withEnqueueDeadline(Promise.all([
       enqueueWebhookEvents(events, undefined, { receivedAt }),
       enqueueManualReplyEchoes(echoes),
+      enqueueUnsentMessages(unsent),
     ]));
   } catch (error) {
     // Ask Meta to redeliver. Job ids are deterministic, so BullMQ drops a
@@ -90,6 +94,7 @@ export async function POST(request: Request) {
       channel: "instagram",
       events: events.length,
       echoes: echoes.length,
+      unsent: unsent.length,
       error: error instanceof Error ? error.message : String(error),
     });
     return Response.json({ received: false, retryable: true }, { status: 503 });
@@ -99,7 +104,7 @@ export async function POST(request: Request) {
     // retry here, so an undecided echo simply leaves automations running.
     const repository = getRepository();
     for (const echo of echoes) {
-      await processManualReplyEcho(echo, repository).catch((error) => {
+      await processManualReplyEcho(echo, repository, { finalAttempt: true }).catch((error) => {
         logger.warn("Inline manual-reply echo processing failed", {
           accountId: echo.accountId,
           error: error instanceof Error ? error.message : String(error),
@@ -134,6 +139,18 @@ export async function POST(request: Request) {
         });
         if (isRetryableAutomationError(error)) retryableFailure = true;
       }
+    }
+  }
+  if (unsent.length > 0 && unsentEnqueued === 0) {
+    const repository = getRepository();
+    for (const message of unsent) {
+      await forgetUnsentMessage(message, repository, async () => undefined).catch((error) => {
+        logger.error("Inline removal of an unsent message failed", {
+          accountId: message.accountId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        retryableFailure = true;
+      });
     }
   }
   if (retryableFailure) {

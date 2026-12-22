@@ -1,9 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { Lock } from "lucide-react";
-import { loadTeamMembers } from "@/src/lib/client/team-members";
+import { useTeam } from "@/src/lib/client/team-members";
 import { planNeeded, refusalFor, refusalHelp, refusalReason, type Refusal } from "@/src/lib/entitlements/refusal";
 import type { EntitlementCapability } from "@/src/lib/entitlements/types";
 import { useAccountIdentity } from "./app-shell";
@@ -22,14 +22,7 @@ export function usePlanRefusal(capability: EntitlementCapability, used?: number)
 
 /** "Ask the workspace owner, name@example.com." */
 function AskOwner({ to = "" }: { to?: string }) {
-  const [email, setEmail] = useState("");
-  useEffect(() => {
-    let active = true;
-    void loadTeamMembers().then((members) => {
-      if (active) setEmail(members.find((member) => member.role === "OWNER")?.email ?? "");
-    });
-    return () => { active = false; };
-  }, []);
+  const email = useTeam().members.find((member) => member.role === "OWNER")?.email;
   return <>Ask the workspace owner{email ? <>, <a href={`mailto:${email}`}>{email}</a>{to ? "," : ""}</> : null}{to}.</>;
 }
 

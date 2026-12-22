@@ -1,5 +1,6 @@
 import "server-only";
 
+import { sessionHasEnded, sessionTimes } from "@/src/lib/auth/session-cutoff";
 import { getServerEnv } from "@/src/lib/env";
 import { createSupabaseServerClient } from "@/src/lib/supabase/server";
 import { getRepository } from "@/src/lib/repository-provider";
@@ -69,11 +70,6 @@ async function getAuthorizedOwner(requireAal2: boolean): Promise<PlatformOwnerId
   const owner = authorizePlatformOwner(claims, getServerEnv().platformOwnerUserIds, requireAal2);
   const control = await getRepository().getPlatformUserControlState(owner.userId);
   if (control.status !== "ACTIVE") throw new PlatformOwnerAuthError(403, "forbidden");
-  if (control.sessionInvalidBefore) {
-    const issuedAt = typeof claims.iat === "number" ? claims.iat * 1000 : Number.NaN;
-    if (!Number.isFinite(issuedAt) || issuedAt < Date.parse(control.sessionInvalidBefore)) {
-      throw new PlatformOwnerAuthError(401, "unauthorized");
-    }
-  }
+  if (sessionHasEnded(sessionTimes(claims), control)) throw new PlatformOwnerAuthError(401, "unauthorized");
   return owner;
 }

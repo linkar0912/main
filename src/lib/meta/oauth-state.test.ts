@@ -20,6 +20,14 @@ describe("Meta OAuth state", () => {
     ).toEqual({ workspaceId: "workspace_owner", userId: "user_owner" });
   });
 
+  it("carries the account a reconnect is for", () => {
+    const secret = "session-secret-with-at-least-32-characters";
+    const at = new Date("2026-08-20T10:00:00.000Z");
+    const state = createOAuthState("workspace_owner", "user_owner", secret, at, "17841400000000001");
+
+    expect(readOAuthState(state, secret, at)).toEqual({ workspaceId: "workspace_owner", userId: "user_owner", accountId: "17841400000000001" });
+  });
+
   it("reads a state signed before it carried the user, without inventing one", () => {
     // Issued by the previous release (10 minute lifetime): the callback must
     // see that no user is bound and refuse it, not crash on it.

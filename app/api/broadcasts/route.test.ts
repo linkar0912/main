@@ -20,6 +20,10 @@ const mocks = vi.hoisted(() => ({
   reconcileBroadcastCounters: vi.fn(),
   reserveMonthlyBroadcast: vi.fn(),
   releaseMonthlyBroadcast: vi.fn(),
+  releaseUnsentBroadcasts: vi.fn(),
+  markBroadcastQueued: vi.fn(),
+  getWorkspaceUsage: vi.fn(),
+  getMonthlyDeliveryLimit: vi.fn(),
   enqueueBroadcastSends: vi.fn(),
   assertEntitled: vi.fn(),
   getEffectiveEntitlements: vi.fn(),
@@ -45,6 +49,9 @@ vi.mock("@/src/lib/repository-provider", () => ({
     reconcileBroadcastCounters: mocks.reconcileBroadcastCounters,
     reserveMonthlyBroadcast: mocks.reserveMonthlyBroadcast,
     releaseMonthlyBroadcast: mocks.releaseMonthlyBroadcast,
+    releaseUnsentBroadcasts: mocks.releaseUnsentBroadcasts,
+    markBroadcastQueued: mocks.markBroadcastQueued,
+    getWorkspaceUsage: mocks.getWorkspaceUsage,
   }),
 }));
 vi.mock("@/src/lib/queue", () => ({
@@ -56,6 +63,7 @@ vi.mock("@/src/lib/entitlements/service", async (importOriginal) => ({
   getEntitlementService: () => ({
     assertEntitled: mocks.assertEntitled,
     getEffectiveEntitlements: mocks.getEffectiveEntitlements,
+    getMonthlyDeliveryLimit: mocks.getMonthlyDeliveryLimit,
   }),
 }));
 
@@ -94,6 +102,10 @@ describe("/api/broadcasts", () => {
     mocks.reconcileBroadcastCounters.mockReset().mockResolvedValue({ total: 2, sent: 0, failed: 1, skipped: 0, pending: 1 });
     mocks.reserveMonthlyBroadcast.mockReset().mockResolvedValue({ reserved: true, used: 1 });
     mocks.releaseMonthlyBroadcast.mockReset().mockResolvedValue(undefined);
+    mocks.releaseUnsentBroadcasts.mockReset().mockResolvedValue(1);
+    mocks.markBroadcastQueued.mockReset().mockResolvedValue(undefined);
+    mocks.getWorkspaceUsage.mockReset().mockResolvedValue({ deliveriesReserved: 0, broadcastsCreated: 0 });
+    mocks.getMonthlyDeliveryLimit.mockReset().mockResolvedValue(null);
     mocks.enqueueBroadcastSends.mockReset().mockResolvedValue({ accepted: [], rejected: [] });
     mocks.assertEntitled.mockReset().mockResolvedValue(undefined);
     mocks.getEffectiveEntitlements.mockReset().mockResolvedValue({ monthlyBroadcastLimit: 4 });
@@ -173,25 +185,109 @@ describe("/api/broadcasts", () => {
     const response = await create();
 
     expect(response.status).toBe(201);
-    expect((await response.json()).audience).toEqual({ eligible: 740, queued: 2, truncated: true });
+    expect((await response.json()).audience).toEqual({ eligible: 740, queued: 2, truncated: true, outOfMessages: false });
     expect(mocks.listBroadcastRecipients).toHaveBeenCalledWith("workspace_1", "all_contacts", 500);
+    expect(mocks.markBroadcastQueued).toHaveBeenCalledWith("workspace_1", "broadcast_1");
   });
+
+  const onePerson = { recipients: [{ instagramAccountId: "ig_a", igScopedUserId: "recipient_a" }], totalEligible: 1 };
 
   it("enforces the monthly limit through the atomic reservation, not a row count", async () => {
     mocks.getValidatedSession.mockResolvedValue({ userId: "user_1", workspaceId: "workspace_1" });
+    mocks.listBroadcastRecipients.mockResolvedValue(onePerson);
     mocks.reserveMonthlyBroadcast.mockResolvedValue({ reserved: false, used: 4 });
 
     const response = await create();
 
     expect(response.status).toBe(409);
-    await expect(response.json()).resolves.toEqual({ error: "limit_reached", capability: "broadcasts", used: 4, limit: 4 });
+    await expect(response.json()).resolves.toEqual({ error: "limit_reached", capability: "broadcasts", used: 4, limit: 4, plan: { key: "growth", name: "Growth" } });
     expect(mocks.reserveMonthlyBroadcast).toHaveBeenCalledWith("workspace_1", expect.stringMatching(/^\d{4}-\d{2}-01$/), 4);
     expect(mocks.createBroadcast).not.toHaveBeenCalled();
     expect(mocks.listBroadcasts).not.toHaveBeenCalled();
   });
 
+  it("takes none of the month's broadcasts when there is nobody to message", async () => {
+    mocks.getValidatedSession.mockResolvedValue({ userId: "user_1", workspaceId: "workspace_1" });
+
+    const response = await create();
+
+    expect(response.status).toBe(201);
+    expect((await response.json()).audience).toEqual({ eligible: 0, queued: 0, truncated: false, outOfMessages: false });
+    expect(mocks.reserveMonthlyBroadcast).not.toHaveBeenCalled();
+    expect(mocks.createBroadcast).toHaveBeenCalledWith("workspace_1", expect.objectContaining({ total: 0, countsTowardMonth: false }));
+  });
+
+  it("messages no more people than the messages left this month, the most recently active ones", async () => {
+    mocks.getValidatedSession.mockResolvedValue({ userId: "user_1", workspaceId: "workspace_1" });
+    mocks.getMonthlyDeliveryLimit.mockResolvedValue(1_000);
+    mocks.getWorkspaceUsage.mockResolvedValue({ deliveriesReserved: 998, broadcastsCreated: 0 });
+    // The store lists the soonest-expiring first, so the most recent are last.
+    mocks.listBroadcastRecipients.mockResolvedValue({
+      recipients: ["day_old", "half_day", "new"].map((igScopedUserId) => ({ instagramAccountId: "ig_a", igScopedUserId })),
+      totalEligible: 3,
+    });
+    mocks.createBroadcast.mockResolvedValue(createdBroadcast);
+
+    const response = await create();
+
+    expect((await response.json()).audience).toEqual({ eligible: 3, queued: 2, truncated: true, outOfMessages: true });
+    expect(mocks.enqueueBroadcastSends.mock.calls[0][0].map((job: { igScopedUserId: string }) => job.igScopedUserId)).toEqual(["half_day", "new"]);
+  });
+
+  it("refuses to start when no messages are left this month, and takes no broadcast", async () => {
+    mocks.getValidatedSession.mockResolvedValue({ userId: "user_1", workspaceId: "workspace_1" });
+    mocks.getMonthlyDeliveryLimit.mockResolvedValue(1_000);
+    mocks.getWorkspaceUsage.mockResolvedValue({ deliveriesReserved: 1_000, broadcastsCreated: 0 });
+    mocks.listBroadcastRecipients.mockResolvedValue(onePerson);
+
+    const response = await create();
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({ error: "You have no messages left this month, so nobody was messaged.", queued: 0 });
+    expect(mocks.reserveMonthlyBroadcast).not.toHaveBeenCalled();
+    expect(mocks.createBroadcast).not.toHaveBeenCalled();
+  });
+
+  describe("a start that is not now", () => {
+    const later = new Date(Date.now() + 26 * 60 * 60_000).toISOString();
+    beforeEach(() => {
+      mocks.getValidatedSession.mockResolvedValue({ userId: "user_1", workspaceId: "workspace_1" });
+      mocks.createBroadcast.mockResolvedValue({ ...createdBroadcast, status: "PENDING", total: 0, startsAt: later });
+    });
+
+    it("only saves the broadcast: its people are chosen when it starts", async () => {
+      const response = await create({ name: "Update", text: "Hello", segment: "all_contacts", scheduleStart: later });
+
+      expect(response.status).toBe(201);
+      const body = await response.json() as { data: { status: string }; audience?: unknown };
+      expect(body.data.status).toBe("PENDING");
+      expect(body).not.toHaveProperty("audience");
+      expect(mocks.createBroadcast).toHaveBeenCalledWith("workspace_1", expect.objectContaining({ status: "PENDING", total: 0, startsAt: later }));
+      expect(mocks.reserveMonthlyBroadcast).toHaveBeenCalledTimes(1);
+      expect(mocks.listBroadcastRecipients).not.toHaveBeenCalled();
+      expect(mocks.ensureOutboundDeliveries).not.toHaveBeenCalled();
+      expect(mocks.enqueueBroadcastSends).not.toHaveBeenCalled();
+    });
+
+    it("saves it for the end of quiet hours when they are on now", async () => {
+      const hour = new Date().getUTCHours();
+      mocks.getMessagingWindow.mockResolvedValue({ startHour: hour, endHour: (hour + 3) % 24, timezone: "UTC" });
+
+      const response = await create();
+
+      expect(response.status).toBe(201);
+      const input = mocks.createBroadcast.mock.calls[0][1] as { status: string; startsAt: string };
+      expect(input.status).toBe("PENDING");
+      const startsAt = new Date(input.startsAt);
+      expect(startsAt.getUTCHours()).toBe((hour + 3) % 24);
+      expect(startsAt.getTime()).toBeGreaterThan(Date.now());
+      expect(mocks.enqueueBroadcastSends).not.toHaveBeenCalled();
+    });
+  });
+
   it("gives the reservation back when the broadcast row cannot be created", async () => {
     mocks.getValidatedSession.mockResolvedValue({ userId: "user_1", workspaceId: "workspace_1" });
+    mocks.listBroadcastRecipients.mockResolvedValue(onePerson);
     mocks.createBroadcast.mockRejectedValue(new Error("db down"));
 
     await expect(create()).rejects.toThrow("db down");
@@ -265,7 +361,7 @@ describe("/api/broadcasts", () => {
     expect(body.error).not.toMatch(/pool timeout/);
     expect(errorLog).toHaveBeenCalled();
     expect(mocks.cancelBroadcast).toHaveBeenCalledWith("workspace_1", "broadcast_1");
-    expect(mocks.releaseMonthlyBroadcast).toHaveBeenCalledWith("workspace_1", expect.stringMatching(/-01$/));
+    expect(mocks.releaseUnsentBroadcasts).toHaveBeenCalledWith({ workspaceId: "workspace_1", id: "broadcast_1" });
     expect(mocks.enqueueBroadcastSends).not.toHaveBeenCalled();
     // Counts come up to date after the close, so a lost-answer retry replays a broadcast that reached nobody.
     expect(mocks.reconcileBroadcastCounters).toHaveBeenCalledWith("workspace_1", "broadcast_1");
@@ -324,7 +420,7 @@ describe("/api/broadcasts", () => {
       expect(body.error).not.toMatch(/recipient|partial/i);
       expect(body.data.status).toBe("CANCELLED");
       expect(mocks.cancelBroadcast).toHaveBeenCalledWith("workspace_1", "broadcast_1");
-      expect(mocks.releaseMonthlyBroadcast).toHaveBeenCalledWith("workspace_1", expect.stringMatching(/-01$/));
+      expect(mocks.releaseUnsentBroadcasts).toHaveBeenCalledWith({ workspaceId: "workspace_1", id: "broadcast_1" });
       // Not recorded as a finished broadcast with everyone failed. The counts
       // are brought up to date after the close, so the cancelled deliveries
       // count as skipped and a same-key replay reads as reaching nobody.
@@ -361,7 +457,7 @@ describe("/api/broadcasts", () => {
       expect(mocks.enqueueBroadcastSends).toHaveBeenCalledTimes(2);
       // The failed try gave its slot back, so the month counts one broadcast.
       expect(mocks.reserveMonthlyBroadcast).toHaveBeenCalledTimes(2);
-      expect(mocks.releaseMonthlyBroadcast).toHaveBeenCalledTimes(1);
+      expect(mocks.releaseUnsentBroadcasts).toHaveBeenCalledTimes(1);
       warnLog.mockRestore();
     });
 
@@ -373,7 +469,9 @@ describe("/api/broadcasts", () => {
       expect(response.status).toBe(502);
       expect(mocks.failOutboundDelivery).toHaveBeenCalledTimes(2);
       expect(mocks.reconcileBroadcastCounters).toHaveBeenCalledWith("workspace_1", "broadcast_1");
-      expect(mocks.releaseMonthlyBroadcast).not.toHaveBeenCalled();
+      expect(mocks.releaseUnsentBroadcasts).not.toHaveBeenCalled();
+      // Settled here, so the worker must not queue them again.
+      expect(mocks.markBroadcastQueued).toHaveBeenCalledWith("workspace_1", "broadcast_1");
     });
   });
 
@@ -553,7 +651,7 @@ describe("/api/broadcasts", () => {
     const response = await create();
 
     expect(response.status).toBe(403);
-    await expect(response.json()).resolves.toEqual({ error: "entitlement_required", capability: "broadcasts" });
+    await expect(response.json()).resolves.toEqual({ error: "entitlement_required", capability: "broadcasts", plan: { key: "growth", name: "Growth" } });
   });
 });
 

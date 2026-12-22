@@ -111,6 +111,7 @@ export async function GET(request: Request) {
         facebookUserId,
         userAccessToken: token.accessToken,
         tokenExpiresAt,
+        requestedPageId: responseState.accountId,
         selectionExpiresAt: new Date(Date.now() + 10 * 60 * 1_000).toISOString(),
       }, env.facebookTokenEncryptionKey),
       httpOnly: true,

@@ -124,19 +124,26 @@ export async function POST(request: Request) {
     // Both repositories raise "Slug ... is already used" for a unique
     // violation; slugs share one public namespace across every workspace.
     if (error instanceof Error && error.message.includes("already used")) {
-      return NextResponse.json({ error: "That slug is already taken. Choose another one." }, { status: 409 });
+      return NextResponse.json({ error: "That short link is already taken. Choose another name." }, { status: 409 });
     }
     logger.error("Failed to create tracked link", { error: error instanceof Error ? error.message : String(error) });
     return NextResponse.json({ error: "Could not create the link" }, { status: 500 });
   }
 }
 
-// GET /api/links - list the workspace's tracked links.
+// GET /api/links - list the workspace's tracked links, newest first, a page at
+// a time (`offset`). `deleted=1` lists the deleted ones, whose clicks stay readable.
 export async function GET(request: Request) {
   const session = await getValidatedSession(request);
   if (!session) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   const url = new URL(request.url);
   const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 25));
-  const links = await getRepository().listTrackedLinks(session.workspaceId, limit);
-  return NextResponse.json({ data: links });
+  const offset = Math.max(0, Math.trunc(Number(url.searchParams.get("offset")) || 0));
+  const deleted = url.searchParams.get("deleted") === "1";
+  const repository = getRepository();
+  const [links, counts] = await Promise.all([
+    repository.listTrackedLinks(session.workspaceId, limit, { offset, deleted }),
+    repository.countTrackedLinks(session.workspaceId),
+  ]);
+  return NextResponse.json({ data: links, total: deleted ? counts.deleted : counts.inUse, deletedCount: counts.deleted });
 }

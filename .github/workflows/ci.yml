@@ -64,6 +64,10 @@ jobs:
           sh ops/dokploy/forced-deploy.test.sh
           sh ops/dokploy/release-linkar.test.sh
 
+      # Makes, encrypts and restores a copy with the runner's own PostgreSQL.
+      - name: Backup tests
+        run: sh ops/backup/linkar-backup.test.sh
+
       # The same `next build` + worker bundle the image runs. Runtime secrets
       # are injected by Dokploy, not at build time, and the build must not
       # need them.
@@ -104,6 +108,7 @@ jobs:
       CHECKPOINT_DISABLE: "1"
       DATABASE_URL: postgresql://linkar:linkar@localhost:5432/linkar?schema=public
       SHADOW_DATABASE_URL: postgresql://linkar:linkar@localhost:5433/linkar_shadow?schema=public
+      TEST_DATABASE_URL: postgresql://linkar:linkar@localhost:5432/linkar?schema=public
     steps:
       - uses: actions/checkout@v7
 
@@ -130,6 +135,14 @@ jobs:
           --to-schema-datamodel prisma/schema.prisma
           --shadow-database-url "$SHADOW_DATABASE_URL"
           --exit-code
+
+      # What the in-memory tests cannot see: check constraints, raw SQL, time
+      # zones (src/test/postgres.ts).
+      - name: Tests against Postgres
+        run: |
+          pnpm db:generate
+          # One file at a time: they share this database, and some of them read all of it.
+          pnpm exec vitest run postgres.test --no-file-parallelism
 
   # End-to-end tests run only against services started inside this job: a
   # local Supabase stack (Postgres + Auth, configured by supabase/config.toml)

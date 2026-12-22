@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { findMatchedKeyword } from "./match";
+import { findMatchedKeyword, isOnMedia } from "./match";
 import type { FlowDefinitionV2, NormalizedEvent } from "./types";
 
 export type CampaignMatchResult =
@@ -21,11 +21,16 @@ export function matchCampaign(definition: FlowDefinitionV2, event: NormalizedEve
 
   if (
     definition.trigger.source === "specific_media" &&
-    (!event.mediaId || !definition.trigger.mediaIds.includes(event.mediaId))
+    !isOnMedia(event, definition.trigger.mediaIds)
   ) {
     return { matched: false, reason: "media did not match" };
   }
 
+  return matchCampaignText(definition, event);
+}
+
+/** The keyword half of the match, for a campaign that does not know its post yet. */
+export function matchCampaignText(definition: FlowDefinitionV2, event: NormalizedEvent): CampaignMatchResult {
   if (definition.trigger.match === "any") {
     return { matched: true };
   }

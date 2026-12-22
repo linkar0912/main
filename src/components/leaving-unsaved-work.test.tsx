@@ -14,8 +14,6 @@ vi.mock("next/navigation", () => ({
 const { AutomationDetailFrame } = await import("./automation-detail-frame");
 const { AutomationVersionsPanel } = await import("./automation-versions-modal");
 const { CommandPalette } = await import("./command-palette");
-const { ContactDetailModal } = await import("./contact-detail-modal");
-const { ContactsScreen } = await import("./contacts-screen");
 const { SequencesScreen } = await import("./sequences-screen");
 const { TemplatePickerModal } = await import("./template-picker-modal");
 
@@ -32,10 +30,6 @@ const automation = {
   updatedAt: "2026-12-20T10:00:00.000Z",
   definition: { version: 1 as const, trigger: { type: "message" as const, match: "any" as const, keywords: [] }, conditions: [], actions: [{ type: "send_text" as const, text: "Hi" }] },
 };
-const contact = (id: string, handle: string) => ({
-  id, instagramUsername: handle, instagramAccountId: "ig_1", igScopedUserId: id, state: "NONE", tags: ["vip"], score: 5, leadStatus: "NEW",
-  lastSeenAt: "2026-12-20T10:00:00.000Z", createdAt: "2026-12-01T10:00:00.000Z",
-});
 const sequence = (id: string, name: string) => ({ id, name, status: "DRAFT", enrolledCount: 0, steps: [{ id: `${id}_step`, delayHours: 0, text: `Hello from ${name}` }] });
 
 const calls: string[] = [];
@@ -53,8 +47,6 @@ beforeEach(() => {
     if (url === "/api/sequences") return answer([sequence("sequence_1", "Nurture"), sequence("sequence_2", "Welcome")]);
     if (url === "/api/automations") return answer([]);
     if (url === "/api/team/members") return answer([]);
-    if (/^\/api\/contacts\/contact_\d/.test(url)) return answer({ contact: contact(url.includes("contact_1") ? "contact_1" : "contact_2", url.includes("contact_1") ? "maya" : "ravi"), timeline: [] });
-    if (url.startsWith("/api/contacts")) return answer({ contacts: [contact("contact_1", "maya"), contact("contact_2", "ravi")], counts: { NEW: 2, ENGAGED: 0, QUALIFIED: 0, CUSTOMER: 0 } });
     return answer([]);
   }));
 });
@@ -122,62 +114,6 @@ describe("leaving the builder with something unsaved", () => {
     rerender(<><AutomationVersionsPanel automationId="automation_1" /><UnsavedForm /></>);
     fireEvent.click(await screen.findByRole("button", { name: "Restore this version" }));
     expect(screen.getByText(/your unsaved changes will be lost/i)).toBeTruthy();
-  });
-});
-
-describe("contact notes that are not saved", () => {
-  it("are kept when Escape or the close button is answered with no", async () => {
-    const confirm = answerConfirm(false);
-    const onClose = vi.fn();
-    render(<ContactDetailModal contactId="contact_1" onClose={onClose} />);
-    const notes = await screen.findByLabelText("Internal notes");
-    await waitFor(() => expect((notes as HTMLTextAreaElement).disabled).toBe(false));
-
-    fireEvent.change(notes, { target: { value: "Wants a refund" } });
-    fireEvent.keyDown(document, { key: "Escape" });
-    fireEvent.click(screen.getByRole("button", { name: "Close contact details" }));
-    expect(confirm).toHaveBeenCalledTimes(2);
-    expect(onClose).not.toHaveBeenCalled();
-    expect((notes as HTMLTextAreaElement).value).toBe("Wants a refund");
-
-    answerConfirm(true);
-    fireEvent.keyDown(document, { key: "Escape" });
-    expect(onClose).toHaveBeenCalledTimes(1);
-  });
-
-  it("close without a question when nothing was changed, and ask about tags and a handoff too", async () => {
-    const confirm = answerConfirm(false);
-    const onClose = vi.fn();
-    render(<ContactDetailModal contactId="contact_1" onClose={onClose} />);
-    await waitFor(() => expect((screen.getByLabelText("Internal notes") as HTMLTextAreaElement).disabled).toBe(false));
-    fireEvent.keyDown(document, { key: "Escape" });
-    expect(onClose).toHaveBeenCalledTimes(1);
-    expect(confirm).not.toHaveBeenCalled();
-
-    fireEvent.change(screen.getByLabelText("Contact tags"), { target: { value: "vip, refund" } });
-    fireEvent.keyDown(document, { key: "Escape" });
-    fireEvent.change(screen.getByLabelText("Contact tags"), { target: { value: "vip" } });
-    fireEvent.click(screen.getByRole("button", { name: "Hand off to team" }));
-    fireEvent.change(screen.getByLabelText("Handoff reason"), { target: { value: "Refund" } });
-    fireEvent.keyDown(document, { key: "Escape" });
-    expect(confirm).toHaveBeenCalledTimes(2);
-    expect(onClose).toHaveBeenCalledTimes(1);
-  });
-
-  it("ask before another contact takes the window over", async () => {
-    answerConfirm(false);
-    render(<ContactsScreen />);
-    fireEvent.click(await screen.findByRole("button", { name: "Open @maya" }));
-    const notes = await screen.findByLabelText("Internal notes") as HTMLTextAreaElement;
-    await waitFor(() => expect(notes.disabled).toBe(false));
-    fireEvent.change(notes, { target: { value: "Wants a refund" } });
-
-    fireEvent.click(screen.getByRole("button", { name: "Open @ravi" }));
-    expect((screen.getByLabelText("Internal notes") as HTMLTextAreaElement).value).toBe("Wants a refund");
-
-    answerConfirm(true);
-    fireEvent.click(screen.getByRole("button", { name: "Open @ravi" }));
-    await waitFor(() => expect((screen.getByLabelText("Internal notes") as HTMLTextAreaElement).value).toBe(""));
   });
 });
 

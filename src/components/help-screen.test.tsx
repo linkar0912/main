@@ -50,7 +50,7 @@ describe("HelpScreen search", () => {
     render(<HelpScreen supportEmail="support@example.com" />);
 
     fireEvent.change(screen.getByRole("searchbox", { name: "Search help articles" }), {
-      target: { value: "suppressed workspace-wide" },
+      target: { value: "no more automated messages" },
     });
 
     expect(screen.getByText("How does opting out work?")).toBeTruthy();
@@ -140,6 +140,15 @@ describe("HelpScreen search", () => {
     fireEvent.click(screen.getByText("What can Facebook automations reply to?"));
     expect(screen.getByText(/public replies to top-level comments/i)).toBeTruthy();
     expect(screen.getByText(/Facebook does not use Instagram private-reply or DM actions/i)).toBeTruthy();
+  });
+
+  it("says how somebody who followed gets the link after all: another tap, not another comment", () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ data: {} }), { status: 200 })));
+    render(<HelpScreen supportEmail="support@example.com" />);
+
+    fireEvent.click(screen.getByText("Someone followed, but the link never came."));
+    expect(screen.getByText(/tap the button in your message again/).textContent).toMatch(/Another comment gets no new message while Reply once per person is on/);
+    expect(screen.queryByText(/fresh participant record/)).toBeNull();
   });
 });
 

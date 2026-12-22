@@ -55,6 +55,8 @@ function ReminderField({ value, onCommit }: { value?: string; onCommit: (reminde
 
 export function ConversationHeaderActions({ contact, members, onOperation }: { contact: InboxContact; members: InboxMember[]; onOperation: (operation: InboxOperation) => void }) {
   const open = contact.inboxStatus === "OPEN";
+  // The owner has left the team, or the team has not loaded: the choice must not read "Unassigned".
+  const unknownOwner = contact.assigneeUserId !== undefined && !members.some((member) => member.userId === contact.assigneeUserId);
   return <div className="ibx-actions" id="ibx-conversation-actions" role="toolbar" aria-label="Conversation actions">
     <button className={`ibx-icon-button ${contact.favorite ? "is-on" : ""}`} type="button" aria-pressed={contact.favorite} aria-label={contact.favorite ? "Remove from favourites" : "Add to favourites"} title={contact.favorite ? "Starred" : "Star"} onClick={() => onOperation({ action: "set_favorite", favorite: !contact.favorite })}>
       <Star size={16} fill={contact.favorite ? "currentColor" : "none"} />
@@ -67,6 +69,7 @@ export function ConversationHeaderActions({ contact, members, onOperation }: { c
       <UserRound size={15} aria-hidden="true" />
       <select aria-label="Assign conversation" value={contact.assigneeUserId ?? ""} onChange={(event) => onOperation({ action: "set_assignment", assigneeUserId: event.target.value || null })}>
         <option value="">Unassigned</option>
+        {unknownOwner && <option value={contact.assigneeUserId}>{members.length > 0 ? "Former member" : "Assigned"}</option>}
         {members.map((member) => <option key={member.userId} value={member.userId}>{member.email}</option>)}
       </select>
     </label>

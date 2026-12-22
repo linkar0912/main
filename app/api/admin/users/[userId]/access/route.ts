@@ -5,6 +5,7 @@ import { adminJson, adminRouteError, runAuditedAdminMutation } from "@/src/lib/a
 import { isAdminUserId } from "@/src/lib/admin/ids";
 import { requireAdminWrite } from "@/src/lib/admin/request-guard";
 import { setAdminUserAccess } from "@/src/lib/admin/user-service";
+import { AdminWorkspaceError } from "@/src/lib/admin/workspace-service";
 
 const Command = z.object({ action: z.enum(["SUSPEND", "RESTORE", "REVOKE_LINKAR_SESSIONS", "BAN", "UNBAN"]) }).strict();
 
@@ -14,11 +15,11 @@ export async function POST(request: Request, context: RouteContext<"/api/admin/u
     if (!isAdminUserId(userId)) return adminJson({ error: "user_not_found" }, { status: 404 });
     const input = Command.parse(await request.json());
     const guard = await requireAdminWrite(request, { action: `user.access.${input.action.toLowerCase()}`, targetType: "user", targetId: userId });
-    const data = await runAuditedAdminMutation(
-      guard,
-      () => setAdminUserAccess(userId, { ...input, reason: guard.reason, actorUserId: guard.owner.userId }),
-      { before: await userAuditSnapshot(userId) },
-    );
+    const before = await userAuditSnapshot(userId);
+    const data = await runAuditedAdminMutation(guard, async () => {
+      if (!before) throw new AdminWorkspaceError(404, "user_not_found");
+      return setAdminUserAccess(userId, { ...input, reason: guard.reason, actorUserId: guard.owner.userId });
+    }, { before });
     return adminJson({ data });
   } catch (error) { return adminRouteError(error, "user_access_failed"); }
 }

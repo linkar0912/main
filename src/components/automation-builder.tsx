@@ -57,6 +57,8 @@ import { useCanManage, usePlanRefusal } from "./plan-notice";
 import { toReadableApiError } from "@/src/lib/api-error-message";
 import type { AutomationRecord, AutomationStatus } from "@/src/lib/repository";
 import { formatDateTime } from "@/src/lib/format-date";
+import { keywordPhrases } from "@/src/lib/automation/keyword-phrases";
+import { DEFAULT_REMINDER_MINUTES, reminderReachProblem } from "@/src/lib/automation/reminder";
 import { renderTemplate } from "@/src/lib/automation/send-limits";
 import { useFocusTrap } from "./use-focus-trap";
 import { adoptEditUrl, useStepHistory } from "./automation-builder/step-history";
@@ -466,25 +468,24 @@ function scheduleSentence(scheduleStart: string, scheduleEnd: string): string | 
 }
 
 /** The "how often and when" beat of a review story. */
-function limitsSentences({ dailyLimit, scheduleStart, scheduleEnd, priority, oncePerPerson, noun }: {
+function limitsSentences({ dailyLimit, scheduleStart, scheduleEnd, priority, oncePerPerson }: {
   dailyLimit: string;
   scheduleStart: string;
   scheduleEnd: string;
   priority: string;
   oncePerPerson?: boolean;
-  noun: string;
 }): string[] {
   const sentences: string[] = [];
   if (oncePerPerson) sentences.push("Each person gets one reply, even if they comment again.");
   const parsedLimit = Number.parseInt(dailyLimit, 10);
-  if (dailyLimit) sentences.push(`It stops for the day after ${Number.isFinite(parsedLimit) ? parsedLimit.toLocaleString("en-IN") : dailyLimit} ${noun}.`);
+  if (dailyLimit) sentences.push(`It stops for the day after ${Number.isFinite(parsedLimit) ? parsedLimit.toLocaleString("en-IN") : dailyLimit} ${parsedLimit === 1 ? "person" : "people"}.`);
   const schedule = scheduleSentence(scheduleStart, scheduleEnd);
   if (schedule) sentences.push(schedule);
   const parsedPriority = Number.parseInt(priority, 10);
   if (Number.isFinite(parsedPriority) && parsedPriority !== 0) {
     sentences.push(`If another automation also matches, the higher priority wins (this one is ${parsedPriority}).`);
   }
-  if (sentences.length === 0) sentences.push("No daily limit or end date. It keeps running until you turn it off.");
+  if (sentences.length === (oncePerPerson ? 1 : 0)) sentences.push("No daily limit or end date. It keeps running until you turn it off.");
   return sentences;
 }
 
@@ -561,7 +562,9 @@ function AutomationBuilderV1({
       : "",
   );
   const [keywordMode, setKeywordMode] = useState<CommentKeywordMode>(
-    initialDefinition.trigger.type === "comment" ? initialDefinition.trigger.mode ?? "any" : "any",
+    initialDefinition.trigger.type !== "comment"
+      ? "any"
+      : initialDefinition.trigger.mode === "contains" && initialDefinition.trigger.phrase ? "phrase" : initialDefinition.trigger.mode ?? "any",
   );
   const [negativeKeywords, setNegativeKeywords] = useState(
     initialDefinition.trigger.type === "comment" ? commaSeparated(initialDefinition.trigger.negativeKeywords ?? []) : "",
@@ -887,7 +890,9 @@ function AutomationBuilderV1({
             match: triggerMatch,
             keywords: triggerMatch === "keyword" ? parseKeywords(keywords) : [],
             mediaIds: chosenPosts,
-            ...(triggerMatch === "keyword" && keywordMode !== "any" ? { mode: keywordMode } : {}),
+            ...(triggerMatch === "keyword" && keywordMode !== "any"
+              ? keywordMode === "phrase" ? { mode: "contains" as const, phrase: true } : { mode: keywordMode }
+              : {}),
             ...(parseKeywords(negativeKeywords).length > 0
               ? { negativeKeywords: parseKeywords(negativeKeywords) }
               : {}),
@@ -1230,7 +1235,7 @@ function AutomationBuilderV1({
     let sentence = triggerType === "comment" ? "Someone comments" : classicTriggerSentence(triggerType, isFacebook);
     if (usesTextTrigger && triggerMatch === "keyword") {
       sentence += keywordList.length
-        ? `${triggerType === "comment" ? "" : " with"} ${quotedList(keywordList)}`
+        ? `${triggerType === "comment" ? "" : " with"} ${quotedList(triggerType === "comment" && keywordMode === "phrase" ? keywordPhrases(keywordList) : keywordList)}`
         : " with a keyword (add one in step 1)";
     }
     if (triggerType === "comment") {
@@ -1256,10 +1261,11 @@ function AutomationBuilderV1({
       ? "Linkar replies with:"
       : `Linkar replies with ${actions.length} messages, in order:`;
 
+  const reminderNote = reminderReachProblem(...activeFollowUps.map((followUp) => Number.parseInt(followUp.delayMinutes, 10)));
   const reminderBeat = activeFollowUps.length > 0
     ? `Then ${activeFollowUps.length} reminder message${activeFollowUps.length === 1 ? " follows" : "s follow"}, ${activeFollowUps
       .map((followUp) => describeDelay(Math.max(1, Math.min(10_080, Number.parseInt(followUp.delayMinutes, 10) || 60))))
-      .join(" and ")} later.`
+      .join(" and ")} later.${reminderNote ? ` ${reminderNote}` : ""}`
     : null;
 
   const notice = error && !errors.errorField
@@ -1317,7 +1323,7 @@ function AutomationBuilderV1({
 
           <StepGroup title="What starts it?">
             <div className="builder-field-row">
-              <Field label="Starts when">
+              <Field label="Starts when" hint={triggerType === "referral" ? "Someone new to you gets this after their first message. Instagram doesn’t tell Linkar sooner." : undefined}>
                 <select value={triggerType} onChange={(event) => changeTriggerType(event.target.value as ClassicTriggerType)}>
                   <option value="comment">{classicTriggerSentence("comment", isFacebook)}</option>
                   {!isFacebook && <option value="message">{classicTriggerSentence("message", false)}</option>}
@@ -1481,7 +1487,7 @@ function AutomationBuilderV1({
           {multiMessage && (
             <StepGroup
               title="Send a reminder later?"
-              description="For example “Still interested?” a day later. Linkar skips it if the person asked you to stop, or if Instagram no longer allows a reply."
+              description="For example “Still interested?” 20 hours later. Linkar drops it when the person replies or asks you to stop."
             >
               {followUps.map((followUp, index) => (
                 <fieldset className="message-editor" key={index}>
@@ -1498,7 +1504,7 @@ function AutomationBuilderV1({
                     label="Wait before sending (minutes)"
                     className="is-short"
                     error={fieldError(reminderDelayField(index))}
-                    hint={describeDelay(Number.parseInt(followUp.delayMinutes, 10)) ? `Sends ${describeDelay(Number.parseInt(followUp.delayMinutes, 10))} later.` : "60 is an hour, 1440 is a day."}
+                    hint={describeDelay(Number.parseInt(followUp.delayMinutes, 10)) ? `Sends ${describeDelay(Number.parseInt(followUp.delayMinutes, 10))} later.` : "60 is an hour, 1200 is 20 hours."}
                   >
                     <input
                       type="number"
@@ -1509,6 +1515,12 @@ function AutomationBuilderV1({
                         setFollowUps((current) => current.map((f, i) => (i === index ? { ...f, delayMinutes: event.target.value } : f)))}
                     />
                   </Field>
+                  {reminderReachProblem(Number.parseInt(followUp.delayMinutes, 10)) && (
+                    <p className="builder-callout is-warning" role="status">
+                      <AlertTriangle size={16} aria-hidden />
+                      <span>{reminderReachProblem(Number.parseInt(followUp.delayMinutes, 10))}</span>
+                    </p>
+                  )}
                   <Field
                     label="Reminder message"
                     hint={<PersonalizeButtons onInsert={(token) => setFollowUps((current) => current.map((f, i) => (i === index ? { ...f, text: appendToken(f.text, token) } : f)))} />}
@@ -1550,7 +1562,7 @@ function AutomationBuilderV1({
                   <button
                     type="button"
                     className="button button-secondary"
-                    onClick={() => setFollowUps((current) => [...current, { delayMinutes: "1440", text: "", buttonLabel: "", url: "" }])}
+                    onClick={() => setFollowUps((current) => [...current, { delayMinutes: String(DEFAULT_REMINDER_MINUTES), text: "", buttonLabel: "", url: "" }])}
                   >
                     <Plus size={16} /> Add a reminder message
                   </button>
@@ -1664,7 +1676,7 @@ function AutomationBuilderV1({
                 >
                   <StepGroup
                     title="Extra questions"
-                    description="Asked after their email, up to five. Answers are saved with the contact."
+                    description="Asked after their email, up to five. Answers are saved with the contact. Someone whose email you already have is asked only these."
                   >
                     {captureFields.map((field, index) => (
                       <fieldset className="message-editor" key={field.id}>
@@ -1736,7 +1748,7 @@ function AutomationBuilderV1({
                   <Field
                     label="Send new leads to another app"
                     optional
-                    hint="For tools like Zapier. Linkar sends each new email, the automation name and the time to this address."
+                    hint="For tools like Zapier. Linkar sends each new email, the automation name and the time to this address. Answers to your extra questions follow in a second message."
                   >
                     <input
                       value={notifyUrl}
@@ -1820,7 +1832,7 @@ function AutomationBuilderV1({
               </ReviewBeat>
             )}
             <ReviewBeat icon={<CalendarClock size={17} />}>
-              {limitsSentences({ dailyLimit, scheduleStart, scheduleEnd, priority, oncePerPerson: triggerType === "comment" && replyOncePerUser, noun: "replies" })
+              {limitsSentences({ dailyLimit, scheduleStart, scheduleEnd, priority, oncePerPerson: triggerType === "comment" && replyOncePerUser })
                 .map((sentence) => <p key={sentence}>{sentence}</p>)}
             </ReviewBeat>
           </ReviewStory>
@@ -1891,7 +1903,8 @@ const defaultDefinitionV2: FlowDefinitionV2 = {
   trigger: { type: "comment", source: "specific_media", mediaIds: [], mediaSnapshots: [], match: "keyword", keywords: [] },
   publicReplies: [""],
   openingMessage: { text: "", optInButtonLabel: "Get it" },
-  followGate: { required: true, notFollowingMessage: "", recheckButtonLabel: "I followed" },
+  // Off unless someone switches it on: Meta's spam rules speak against it.
+  followGate: { required: false, notFollowingMessage: "", recheckButtonLabel: "I followed" },
   delivery: { text: "", url: "", buttonLabel: "" },
 };
 
@@ -1943,6 +1956,8 @@ function AutomationBuilderV2({
   const [mediaSnapshots, setMediaSnapshots] = useState<MediaSnapshot[]>(initialDefinition.trigger.mediaSnapshots);
   const [match, setMatch] = useState<"keyword" | "any">(initialDefinition.trigger.match);
   const [keywords, setKeywords] = useState(commaSeparated(initialDefinition.trigger.keywords));
+  // On unless switched off, also for campaigns saved before the option existed.
+  const [oncePerPerson, setOncePerPerson] = useState(initialDefinition.trigger.replyOncePerUser !== false);
   const [publicReplies, setPublicReplies] = useState<string[]>(
     initialDefinition.publicReplies.length > 0 ? initialDefinition.publicReplies : [""],
   );
@@ -2020,6 +2035,7 @@ function AutomationBuilderV2({
         mediaSnapshots: source === "specific_media" ? mediaSnapshots : [],
         match,
         keywords: match === "keyword" ? parseKeywords(keywords) : [],
+        ...(oncePerPerson ? {} : { replyOncePerUser: false }),
       },
       publicReplies: publicReplies.map((reply) => reply.trim()).filter(Boolean),
       openingMessage: {
@@ -2219,22 +2235,23 @@ function AutomationBuilderV2({
     keyword: match === "keyword" ? keywordList[0] : undefined,
     hasPost: true,
   });
+  const optInButton = renderTemplate(optInButtonLabel.trim(), previewVars) || "Get it";
   const dmMessages: DmBubble[] = [];
   if (openingText.trim()) {
     dmMessages.push({
       id: "opening",
       from: "bot",
       text: renderTemplate(openingText, previewVars),
-      actions: [optInButtonLabel.trim() || "Get it"],
+      actions: [optInButton],
     });
-    dmMessages.push({ id: "opt-in", from: "tap", button: optInButtonLabel.trim() || "Get it" });
+    dmMessages.push({ id: "opt-in", from: "tap", button: optInButton });
   }
   if (followGateRequired && notFollowingMessage.trim()) {
     dmMessages.push({
       id: "not-following",
       from: "bot",
       text: renderTemplate(notFollowingMessage, previewVars),
-      actions: ["Visit Profile", recheckButtonLabel.trim() || "I followed"],
+      actions: ["Visit Profile", renderTemplate(recheckButtonLabel.trim(), previewVars) || "I followed"],
     });
   }
   if (deliveryText.trim()) {
@@ -2242,7 +2259,7 @@ function AutomationBuilderV2({
       id: "delivery",
       from: "bot",
       text: renderTemplate(deliveryText, previewVars),
-      ...(deliveryButtonLabel.trim() ? { actions: [deliveryButtonLabel.trim()] } : {}),
+      ...(deliveryButtonLabel.trim() ? { actions: [renderTemplate(deliveryButtonLabel.trim(), previewVars)] } : {}),
     });
   }
 
@@ -2522,7 +2539,8 @@ function AutomationBuilderV2({
           optional
           description="Most automations don’t need these. Leave them empty to run all the time."
         >
-          <Field label="Daily limit" optional className="is-short" hint="The most links it sends in a day. After that it pauses until tomorrow." error={fieldError("dailyLimit")}>
+          <ReplyOncePerPersonToggle role="switch" checked={oncePerPerson} onChange={setOncePerPerson} />
+          <Field label="Daily limit" optional className="is-short" hint="The most people it replies to in a day. After that it pauses until tomorrow." error={fieldError("dailyLimit")}>
             <input
               type="number"
               name={DAILY_LIMIT_FIELD}
@@ -2600,7 +2618,7 @@ function AutomationBuilderV2({
               </div>
             </ReviewBeat>
             <ReviewBeat icon={<CalendarClock size={17} />}>
-              {limitsSentences({ dailyLimit: campaignDailyLimit, scheduleStart, scheduleEnd, priority, noun: "links" })
+              {limitsSentences({ dailyLimit: campaignDailyLimit, scheduleStart, scheduleEnd, priority, oncePerPerson })
                 .map((sentence) => <p key={sentence}>{sentence}</p>)}
             </ReviewBeat>
           </ReviewStory>

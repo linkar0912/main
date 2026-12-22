@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { createEntitlementService } from "@/src/lib/entitlements/service";
+import { createEntitlementService, EntitlementError } from "@/src/lib/entitlements/service";
 import { createMemoryEntitlementRepository } from "@/src/lib/entitlements/memory-repository";
 
 const mocks = vi.hoisted(() => ({
@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   listConnections: vi.fn(),
   upsertConnection: vi.fn(),
   assertEntitled: vi.fn(),
+  restoreChannelAutomations: vi.fn(),
   exchangeInstagramCode: vi.fn(),
   getOwnProfile: vi.fn(),
   subscribeToWebhooks: vi.fn(),
@@ -44,6 +45,7 @@ vi.mock("@/src/lib/entitlements/service", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/src/lib/entitlements/service")>()),
   getEntitlementService: () => ({ assertEntitled: mocks.assertEntitled }),
 }));
+vi.mock("@/src/lib/automation/channel-return", () => ({ restoreChannelAutomations: mocks.restoreChannelAutomations }));
 vi.mock("@/src/lib/meta/oauth", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/src/lib/meta/oauth")>()),
   exchangeInstagramCode: mocks.exchangeInstagramCode,
@@ -95,6 +97,7 @@ describe("GET /api/meta/oauth/callback", () => {
     mocks.getMemberRole.mockReset().mockResolvedValue("OWNER");
     mocks.listConnections.mockReset().mockResolvedValue([]);
     mocks.upsertConnection.mockReset().mockResolvedValue(undefined);
+    mocks.restoreChannelAutomations.mockReset().mockResolvedValue({ restored: 0, overLimit: 0 });
     // The real Free plan rules: one Instagram account.
     mocks.assertEntitled.mockReset().mockImplementation(createEntitlementService(createMemoryEntitlementRepository()).assertEntitled);
     mocks.exchangeInstagramCode.mockReset().mockResolvedValue({ accessToken: "instagram-token", userId: IG_USER_ID, expiresIn: 5_184_000 });
@@ -109,24 +112,72 @@ describe("GET /api/meta/oauth/callback", () => {
 
     const response = await GET(returningWith());
 
-    expect(response.headers.get("location")).toBe("https://app.linkar.in/settings?meta=connected");
+    // It had expired, so the page says that nobody was answered meanwhile.
+    expect(response.headers.get("location")).toBe("https://app.linkar.in/settings?meta=connected&name=linkar&missed=1");
     expect(mocks.upsertConnection).toHaveBeenCalledWith(expect.objectContaining({
       workspaceId: "w1",
       igUserId: IG_USER_ID,
       status: "CONNECTED",
-    }));
+    }), { limit: 1 });
     expect(deletesStateCookie(response)).toBe(true);
   });
 
-  it("still refuses a second, different account on the Free plan", async () => {
+  it("keeps both of Meta's ids for the account", async () => {
+    mocks.getOwnProfile.mockResolvedValueOnce({ id: IG_USER_ID, username: "linkar", appScopedId: "app_1" });
+    await GET(returningWith());
+    expect(mocks.upsertConnection).toHaveBeenLastCalledWith(expect.objectContaining({ igUserId: IG_USER_ID, appScopedUserId: "app_1" }), { limit: 1 });
+
+    // Without it in the profile, the token answer names the account by the same id.
+    mocks.exchangeInstagramCode.mockResolvedValueOnce({ accessToken: "instagram-token", userId: "app_2", expiresIn: 5_184_000 });
+    await GET(returningWith());
+    expect(mocks.upsertConnection).toHaveBeenLastCalledWith(expect.objectContaining({ igUserId: IG_USER_ID, appScopedUserId: "app_2" }), { limit: 1 });
+  });
+
+  it("changes nothing when another account comes back than the one Reconnect was for", async () => {
     mocks.listConnections.mockResolvedValue([
-      { id: "ig_row_1", workspaceId: "w1", igUserId: "17841400000000999", username: "other", status: "CONNECTED" },
+      { id: "ig_row_1", workspaceId: "w1", igUserId: "17841400000000777", username: "shop_main", status: "EXPIRED" },
     ]);
+    mocks.assertEntitled.mockResolvedValue(undefined);
+    mocks.getOwnProfile.mockResolvedValue({ id: IG_USER_ID, username: "my.other_account" });
+
+    const response = await GET(returningWith({ workspaceId: "w1", userId: "u1", accountId: "17841400000000777" }));
+
+    expect(response.headers.get("location")).toBe("https://app.linkar.in/settings?meta=different-account&name=my.other_account&wanted=shop_main");
+    // Not even its events are asked for: this account is not theirs to lose here.
+    expect(mocks.subscribeToWebhooks).not.toHaveBeenCalled();
+    expect(mocks.upsertConnection).not.toHaveBeenCalled();
+    expect(mocks.restoreChannelAutomations).not.toHaveBeenCalled();
+    expect(deletesStateCookie(response)).toBe(true);
+  });
+
+  it("names the account that came back, and how many automations came back with it", async () => {
+    mocks.restoreChannelAutomations.mockResolvedValue({ restored: 3, overLimit: 1 });
+
+    const response = await GET(returningWith({ workspaceId: "w1", userId: "u1", accountId: IG_USER_ID }));
+
+    expect(response.headers.get("location")).toBe("https://app.linkar.in/settings?meta=connected&name=linkar&back=3&held=1");
+    expect(mocks.restoreChannelAutomations).toHaveBeenCalledWith("w1", { provider: "INSTAGRAM", instagramAccountId: IG_USER_ID }, expect.anything());
+  });
+
+  it("says so when Connect another account brings back one that was connected already", async () => {
+    mocks.listConnections.mockResolvedValue([
+      { id: "ig_row_1", workspaceId: "w1", igUserId: IG_USER_ID, username: "linkar", status: "CONNECTED" },
+    ]);
+
+    expect((await GET(returningWith())).headers.get("location")).toBe("https://app.linkar.in/settings?meta=connected&name=linkar&known=1");
+    // Reconnecting it on purpose is no surprise.
+    expect((await GET(returningWith({ workspaceId: "w1", userId: "u1", accountId: IG_USER_ID }))).headers.get("location"))
+      .toBe("https://app.linkar.in/settings?meta=connected&name=linkar");
+  });
+
+  it("says so when the store has no room for a second, different account on the Free plan", async () => {
+    // Counting and adding are one step in the store (plan-room.postgres.test.ts).
+    mocks.upsertConnection.mockRejectedValue(new EntitlementError("limit_reached", "instagram", 1, 1));
 
     const response = await GET(returningWith());
 
     expect(response.headers.get("location")).toBe("https://app.linkar.in/settings?meta=limit-reached");
-    expect(mocks.upsertConnection).not.toHaveBeenCalled();
+    expect(mocks.upsertConnection).toHaveBeenCalledWith(expect.anything(), { limit: 1 });
   });
 
   it.each([
@@ -183,6 +234,6 @@ describe("GET /api/meta/oauth/callback", () => {
 
     const response = await GET(returningWith());
 
-    expect(response.headers.get("location")).toBe("https://app.linkar.in/onboarding?meta=connected");
+    expect(response.headers.get("location")).toBe("https://app.linkar.in/onboarding?meta=connected&name=linkar");
   });
 });

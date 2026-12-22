@@ -20,6 +20,7 @@ const APP_ROUTE_PREFIXES = [
   "/profile",
   "/help",
   "/onboarding",
+  "/workspaces",
 ] as const;
 
 // Every top-level route under app/(app) must be listed here (a test enforces
@@ -35,6 +36,7 @@ const PROTECTED_APP_ROUTE_PREFIXES = [
   "/profile",
   "/help",
   "/onboarding",
+  "/workspaces",
   "/admin",
 ] as const;
 
@@ -155,6 +157,16 @@ export function applicationOriginForPath(pathname: string, origins: { appUrl: st
 /** Whether a request belongs to the owner-console route family. */
 export function isAdminRoutePath(pathname: string): boolean {
   return ADMIN_ROUTE_PREFIXES.some((prefix) => matchesPathPrefix(pathname, prefix));
+}
+
+/**
+ * The page for someone who is signed in but cannot open the app, or is
+ * choosing which workspace to open. It needs a session, not a workspace.
+ */
+export const WORKSPACES_PATH = "/workspaces";
+
+export function isWorkspacesPath(pathname: string): boolean {
+  return matchesPathPrefix(pathname, WORKSPACES_PATH);
 }
 
 /** Whether a page path should run the optimistic Supabase session gate. */

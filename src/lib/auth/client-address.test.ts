@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clientAddress } from "./client-address";
+import { clientAddress, visitorNetwork } from "./client-address";
 
 function requestWith(headers: Record<string, string>): Request {
   return new Request("http://internal/test", { headers });
@@ -65,5 +65,23 @@ describe("clientAddress", () => {
     expect(clientAddress(request, 1)).toBe("1.2.3.4");
     // trustedProxyHops=2 -> not enough entries, fall back to "unknown"
     expect(clientAddress(request, 2)).toBe("unknown");
+  });
+});
+
+describe("visitorNetwork", () => {
+  it("counts the addresses one home or phone can pick from as one visitor", () => {
+    const home = visitorNetwork("2405:201:4000:12::1");
+    expect(visitorNetwork("2405:201:4000:12:ffff:8a2e:370:7334")).toBe(home);
+    expect(visitorNetwork("2405:0201:4000:0012:0000:0000:0000:0001")).toBe(home);
+    expect(visitorNetwork("2405:201:4000:13::1")).not.toBe(home);
+    expect(visitorNetwork("::1")).not.toBe(home);
+  });
+
+  it("leaves an IPv4 address as it is, however it is written", () => {
+    expect(visitorNetwork("203.0.113.10")).toBe("203.0.113.10");
+    expect(visitorNetwork("::ffff:203.0.113.10")).toBe("203.0.113.10");
+    expect(visitorNetwork("::ffff:203.0.113.11")).not.toBe("203.0.113.10");
+    expect(visitorNetwork("unknown")).toBe("unknown");
+    expect(visitorNetwork("not an address")).toBe("not an address");
   });
 });

@@ -58,8 +58,12 @@ export function UsersScreen({ page, search = "", cursor = null, history = [] }: 
     setNotice(null);
     try {
       const address = email.trim();
-      await adminCommand("/api/admin/users", { body: { email: address, mode, confirmed: mode === "CREATE" && confirmed }, reason, fallback: "user_create_failed" });
-      setNotice(mode === "INVITE" ? `Invitation sent to ${address}.` : `Account created for ${address}.`);
+      const added = await adminCommand<{ passwordLinkSent?: boolean }>("/api/admin/users", { body: { email: address, mode, confirmed: mode === "CREATE" && confirmed }, reason, fallback: "user_create_failed" });
+      setNotice(mode === "INVITE"
+        ? `Invitation sent to ${address}.`
+        : added?.passwordLinkSent === false
+          ? `Account created for ${address}, but the email with a link to choose a password could not be sent. Open the user and send a password reset.`
+          : `Account created for ${address}. We sent them a link to choose a password.`);
       setEmail("");
       setReason("");
       setConfirmed(false);
@@ -97,7 +101,7 @@ export function UsersScreen({ page, search = "", cursor = null, history = [] }: 
             </>
           )}
         >
-          <p className="admin-dialog-intro">Send an invitation email, or create the account straight away.</p>
+          <p className="admin-dialog-intro">Send an invitation email, or create the account straight away. Either way they get a link to choose a password.</p>
           {error ? <div className="form-error admin-message" role="alert">{error}</div> : null}
           <label className="field">
             <span>Email address</span>
@@ -123,7 +127,7 @@ export function UsersScreen({ page, search = "", cursor = null, history = [] }: 
             <span>Search users</span>
             <span className="admin-search">
               <Search size={17} aria-hidden />
-              <input inputMode="email" autoCapitalize="none" spellCheck={false} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Email address" />
+              <input inputMode="email" autoCapitalize="none" spellCheck={false} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Email address or user ID" />
             </span>
           </label>
           <button className="button button-secondary" type="submit">Search</button>
@@ -137,7 +141,7 @@ export function UsersScreen({ page, search = "", cursor = null, history = [] }: 
         <div className="admin-card is-flush">
           {page.items.length === 0 ? (
             <div className="admin-empty">
-              <p>{search ? "No one matches that email. Check the spelling or search part of the address." : "Invited and created users appear here."}</p>
+              <p>{search ? "No one matches that search. Check the spelling, or try part of the email address." : "Invited and created users appear here."}</p>
             </div>
           ) : (
             <div className="table-scroll">

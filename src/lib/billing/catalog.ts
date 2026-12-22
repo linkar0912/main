@@ -87,5 +87,18 @@ export function resolveLinkarPlanFromRazorpayId(
       }
     }
   }
-  return null;
+  const retired = env.razorpay.retiredPlans?.find((candidate) => candidate.id === providerPlanId);
+  return retired ? { plan: retired.plan, planId: `plan_${retired.plan}`, interval: retired.interval } : null;
+}
+
+export function catalogPrice(plan: BillingPlanKey, interval: BillingInterval): number {
+  return interval === "MONTHLY" ? BILLING_PLANS[plan].monthlyPaise : BILLING_PLANS[plan].annualPaise;
+}
+
+/** What a customer on this Razorpay plan pays each time, in paise; null when Linkar does not know the plan. */
+export function razorpayPlanPrice(providerPlanId: string, env: Pick<ServerEnv, "razorpay">): number | null {
+  const retired = env.razorpay.retiredPlans?.find((candidate) => candidate.id === providerPlanId);
+  if (retired) return retired.amountPaise;
+  const known = resolveLinkarPlanFromRazorpayId(providerPlanId, env);
+  return known && catalogPrice(known.plan, known.interval);
 }

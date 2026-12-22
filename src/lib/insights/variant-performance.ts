@@ -1,7 +1,7 @@
 import type { VariantPerformance } from "@/src/lib/repository";
 
 /**
- * Aggregates A/B opening-variant performance from grouped participant counts.
+ * Aggregates A/B performance of one message from grouped participant counts.
  *
  * `variantLabel` is nullable: participants created before a campaign had an
  * opening variant carry NULL, and Postgres groups NULL separately from 'A'.

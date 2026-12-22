@@ -13,6 +13,7 @@ const API_ERROR_MESSAGES: Record<string, string> = {
   // Answers that say what they are about get a full sentence below.
   entitlement_required: "Your plan does not include this. See Billing.",
   limit_reached: "Your plan has no room for more of these. See Billing.",
+  account_over_limit: "This account is over your plan's limit, so its automations wait. Upgrade, or disconnect another account.",
 };
 
 /** `error` is the code or sentence the server sent, or its whole answer, which says more when the plan is in the way. */

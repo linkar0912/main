@@ -29,6 +29,7 @@ const STATUS: Record<AdminMcpKeySummary["status"], { label: string; tone: "succe
   ACTIVE: { label: "Active", tone: "success" },
   EXPIRED: { label: "Expired", tone: "neutral" },
   REVOKED: { label: "Revoked", tone: "neutral" },
+  SIGNED_OUT: { label: "Signed out", tone: "neutral" },
 };
 
 type Draft = { label: string; scope: "READ" | "WRITE"; ttlDays: number; reason: string };

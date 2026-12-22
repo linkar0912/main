@@ -88,9 +88,7 @@ describe("GET /api/meta/oauth/start", () => {
     expect(mocks.assertEntitled).toHaveBeenCalledWith("w1", "instagram", 0);
   });
 
-  it("still counts the workspace's other accounts for a Reconnect, before sending anyone to Instagram", async () => {
-    // Over the limit (after a downgrade, say): the callback would refuse this
-    // after Instagram's dialog, so the start refuses it first.
+  it("lets Reconnect renew an account after a downgrade, when there are more than the plan allows", async () => {
     onFreePlan();
     mocks.listConnections.mockResolvedValue([
       EXPIRED_ROW,
@@ -99,7 +97,8 @@ describe("GET /api/meta/oauth/start", () => {
 
     const response = await GET(start(`?reconnect=${EXPIRED_ROW.id}`));
 
-    expect(response.headers.get("location")).toBe("https://app.linkar.in/settings?meta=limit-reached");
+    expect(response.headers.get("location")).toMatch(/^https:\/\/www\.instagram\.com\/oauth\/authorize\?/);
+    expect((await GET(start())).headers.get("location")).toBe("https://app.linkar.in/settings?meta=limit-reached");
   });
 
   it("still applies the limit when the Reconnect id is not one of this workspace's accounts", async () => {
@@ -132,6 +131,21 @@ describe("GET /api/meta/oauth/start", () => {
 
     mocks.listConnections.mockRejectedValueOnce(new Error("database unavailable"));
     expect((await GET(start("?return=onboarding"))).headers.get("location")).toBe("https://app.linkar.in/onboarding?meta=error");
+  });
+
+  it("asks Instagram for a fresh sign-in, and remembers which account a Reconnect is for", async () => {
+    mocks.listConnections.mockResolvedValue([EXPIRED_ROW]);
+    const authorizeUrl = async (query: string) => {
+      const location = new URL((await GET(start(query))).headers.get("location") ?? "");
+      return { forced: location.searchParams.get("force_reauth"), state: readOAuthState(location.searchParams.get("state") ?? "", "test-secret-at-least-32-characters") };
+    };
+
+    expect(await authorizeUrl(`?reconnect=${EXPIRED_ROW.id}`)).toEqual({ forced: "true", state: { workspaceId: "w1", userId: "u1", accountId: EXPIRED_ROW.igUserId } });
+    // Another account beside the first: without a fresh sign-in, Instagram hands back the one it is signed in as.
+    expect(await authorizeUrl("")).toEqual({ forced: "true", state: { workspaceId: "w1", userId: "u1" } });
+    // The very first account: whoever is signed in to Instagram is who they mean.
+    mocks.listConnections.mockResolvedValue([]);
+    expect(await authorizeUrl("")).toEqual({ forced: null, state: { workspaceId: "w1", userId: "u1" } });
   });
 
   it("deletes a return cookie left by an abandoned onboarding connect when Settings starts one", async () => {

@@ -37,12 +37,18 @@ function summarizeTrigger(definition: FlowDefinition): string {
   if (trigger.type === "referral") return "Referral tap";
   if (trigger.type === "optin") return "One-time notification opt-in";
   if (trigger.type === "first_contact") return "First-time contact";
+  if (trigger.type === "story_reply") {
+    return trigger.match === "any" ? "Replies to any Story reply" : `Story reply has ${trigger.keywords.join(", ")}`;
+  }
   return "Story mention";
 }
 
 /** Standalone panel for the automation history list. Reusable from the row or the editor. */
 export function AutomationVersionsPanel({ automationId, onRestored }: { automationId: string; onRestored?: (automation?: AutomationRecord) => void }) {
   const [versions, setVersions] = useState<Version[]>([]);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [olderError, setOlderError] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   // Kept apart from the load error: a failed restore must not replace the list
@@ -61,11 +67,12 @@ export function AutomationVersionsPanel({ automationId, onRestored }: { automati
       if (!cancelled) setLoading(true);
       try {
         const response = await fetch(`/api/automations/${automationId}/versions`, { signal: timeLimit() });
-        const payload = (await response.json().catch(() => ({}))) as { data?: Version[]; error?: string };
+        const payload = (await response.json().catch(() => ({}))) as { data?: Version[]; hasMore?: boolean; error?: string };
         if (cancelled) return;
         if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload.error, "Could not load history"));
         if (!active) return;
         setVersions(payload.data);
+        setHasMore(payload.hasMore === true);
       } catch (caught: unknown) {
         if (!cancelled) setError(requestErrorMessage(caught, "Could not load history"));
       } finally {
@@ -77,6 +84,23 @@ export function AutomationVersionsPanel({ automationId, onRestored }: { automati
       cancelled = true;
     };
   }, [automationId]);
+
+  async function loadOlder() {
+    setLoadingOlder(true);
+    setOlderError("");
+    try {
+      const response = await fetch(`/api/automations/${automationId}/versions?before=${versions.at(-1)!.version}`);
+      const payload = (await response.json().catch(() => ({}))) as { data?: Version[]; hasMore?: boolean };
+      if (!response.ok || !payload.data) throw new Error();
+      const older = payload.data;
+      setVersions((current) => [...current, ...older.filter((version) => version.version < current.at(-1)!.version)]);
+      setHasMore(payload.hasMore === true);
+    } catch {
+      setOlderError("Could not load older versions. Try again.");
+    } finally {
+      setLoadingOlder(false);
+    }
+  }
 
   async function restore(versionId: string) {
     setRestoringId(versionId);
@@ -90,8 +114,11 @@ export function AutomationVersionsPanel({ automationId, onRestored }: { automati
       // Re-fetch the list so the new pre-restore snapshot is visible at the top.
       const refreshed = await fetch(`/api/automations/${automationId}/versions`);
       if (refreshed.ok) {
-        const data = (await refreshed.json()) as { data?: Version[] };
-        if (data.data) setVersions(data.data);
+        const data = (await refreshed.json()) as { data?: Version[]; hasMore?: boolean };
+        if (data.data) {
+          setVersions(data.data);
+          setHasMore(data.hasMore === true);
+        }
       }
     } catch (caught) {
       setRestoreError(requestErrorMessage(caught, "Could not restore this version"));
@@ -154,6 +181,12 @@ export function AutomationVersionsPanel({ automationId, onRestored }: { automati
         );
       })}
     </ol>
+    {olderError ? <p className="form-error" role="alert">{olderError}</p> : null}
+    {hasMore ? (
+      <button className="button button-secondary button-small" type="button" disabled={loadingOlder} onClick={() => void loadOlder()}>
+        {loadingOlder ? "Loading…" : "Show older versions"}
+      </button>
+    ) : null}
     </>
   );
 }

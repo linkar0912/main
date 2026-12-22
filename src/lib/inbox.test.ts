@@ -82,6 +82,26 @@ describe("inbox projections", () => {
     ]);
   });
 
+  it("shows a picture as a picture, whoever sent it", () => {
+    const sent = (id: string, minute: number, payload: Record<string, unknown>): OutboundDeliveryRecord => ({
+      id, deliveryKey: id, workspaceId: "workspace_1", kind: "CLASSIC_ACTION", recipientId: "person_1", instagramAccountId: "ig_1",
+      payload, state: "SENT", retryable: false, attemptCount: 1, createdAt: `2026-09-03T10:0${minute}:00.000Z`, updatedAt: `2026-09-03T10:0${minute}:00.000Z`,
+    });
+
+    const conversation = buildConversation(contact, [
+      sent("automation", 1, { type: "send_image", recipientId: "person_1", imageUrl: "https://cdn.example.com/menu.jpg" }),
+      sent("app", 2, { type: "text", source: "instagram_app", attachmentType: "audio", attachmentUrl: "https://lookaside.fbsbx.com/a" }),
+      sent("caption", 3, { type: "text", source: "instagram_app", text: "This one", attachmentType: "image" }),
+      sent("not_a_message", 4, { commentId: "comment_1" }),
+    ], []);
+
+    expect(conversation.map(({ id, text, attachment }) => [id, text, attachment])).toEqual([
+      ["automation", "Sent a photo", { type: "image", label: "Sent a photo" }],
+      ["app", "Sent a voice message", { type: "audio", label: "Sent a voice message", url: "https://lookaside.fbsbx.com/a" }],
+      ["caption", "This one", { type: "image", label: "Sent a photo" }],
+    ]);
+  });
+
   it("does not treat comments as opening the Instagram messaging window", () => {
     const comment = { ...inbound, id: "event_2", eventType: "comment.created", receivedAt: "2026-09-03T10:30:00.000Z" };
     const result = buildInboxContacts([contact], [comment], new Map(), Date.parse("2026-09-03T11:00:00.000Z"));

@@ -156,6 +156,66 @@ describe("POST /api/admin/mcp", () => {
     expect(mocks.logInfo).toHaveBeenCalledWith("Admin MCP tool call", { keyId: "mcpkey_1", tool: "probe" });
     expect(currentAdminKeyPrincipal()).toBeUndefined();
   });
+
+  it("logs which record a call is about, never what was searched for or typed", async () => {
+    const probe = (name: string, args: unknown) => POST(mcpRequest({ jsonrpc: "2.0", id: 5, method: "tools/call", params: { name, arguments: args } }));
+    await probe("no_such_tool", { kind: "contact", id: "contact_1", workspaceId: "workspace_1", search: "asha@example.test", reason: "Ticket 12", userId: "x; drop", version: 3 });
+    expect(mocks.logInfo).toHaveBeenCalledWith("Admin MCP tool call", { keyId: "mcpkey_1", tool: "no_such_tool", kind: "contact", id: "contact_1", workspaceId: "workspace_1" });
+  });
+});
+
+describe("the limit of one key", () => {
+  const asKey = (keyId: string) => mocks.authenticate.mockResolvedValue({ ...principal("WRITE"), keyId });
+  const ping = () => POST(mcpRequest({ jsonrpc: "2.0", id: 1, method: "ping" }));
+
+  it("answers 120 requests in a minute and refuses the next, for this key only", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-23T05:00:10.000Z") });
+    try {
+      asKey("mcpkey_loop");
+      for (let index = 0; index < 120; index += 1) expect((await ping()).status).toBe(200);
+      const refused = await ping();
+      expect(refused.status).toBe(429);
+      expect(refused.headers.get("retry-after")).toBe("50");
+      expect(await refused.json()).toEqual({ error: "too_many_requests", message: expect.stringMatching(/^This key made 120 requests this minute.*Wait until 10:31/) });
+
+      const call = await POST(mcpRequest({ jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "list_plans", arguments: {} } }));
+      expect(call.status).toBe(200);
+      const { id, result } = await call.json();
+      expect([id, result.isError]).toEqual([9, true]);
+      expect(JSON.parse(result.content[0].text)).toMatchObject({ status: 429, error: "too_many_requests", retryAfterSeconds: 50 });
+
+      asKey("mcpkey_quiet");
+      expect((await ping()).status).toBe(200);
+      asKey("mcpkey_loop");
+      vi.setSystemTime(new Date("2026-12-23T05:01:00.000Z"));
+      expect((await ping()).status).toBe(200);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops changes after 200 in an hour, before anything runs, and still answers reads", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-23T05:00:00.000Z") });
+    const run = vi.fn(async () => ({ content: [{ type: "text" as const, text: "{}" }] }));
+    const tool = (name: string, access: "read" | "write") => ({ name, title: name, description: name, access, inputSchema: { type: "object" }, annotations: { readOnlyHint: access === "read", destructiveHint: false, idempotentHint: false, openWorldHint: false }, call: run });
+    vi.mocked(tools.buildAdminMcpTools).mockReturnValue([tool("change", "write"), tool("look", "read")]);
+    try {
+      asKey("mcpkey_bulk");
+      const call = (name: string) => POST(mcpRequest({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: {} } }));
+      for (let index = 0; index < 200; index += 1) {
+        vi.setSystemTime(new Date(Date.parse("2026-12-23T05:00:00.000Z") + index * 1_000));
+        expect((await (await call("change")).json()).result.isError).toBeUndefined();
+      }
+      expect(run).toHaveBeenCalledTimes(200);
+      const refused = JSON.parse((await (await call("change")).json()).result.content[0].text);
+      expect(refused).toMatchObject({ status: 429, message: expect.stringMatching(/^This key asked for 200 changes this hour.*This one was not made.*Stop, tell the user.*at 11:30/) });
+      expect(run).toHaveBeenCalledTimes(200);
+      expect((await (await call("look")).json()).result.isError).toBeUndefined();
+    } finally {
+      vi.mocked(tools.buildAdminMcpTools).mockRestore();
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("other methods on /api/admin/mcp", () => {

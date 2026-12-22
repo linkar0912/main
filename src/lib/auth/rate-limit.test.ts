@@ -147,6 +147,13 @@ describe("rate-limit keys", () => {
       .not.toBe(loginRateLimitKey(secret, "a@example.com", "198.51.100.2"));
   });
 
+  it("counts every address of one IPv6 network together", () => {
+    const secret = "test-secret-at-least-32-characters";
+    expect(networkRateLimitKey(secret, "login", "2405:201:4000:12::1")).toBe(networkRateLimitKey(secret, "login", "2405:201:4000:12::2"));
+    expect(loginRateLimitKey(secret, "a@example.com", "2405:201:4000:12::1")).toBe(loginRateLimitKey(secret, "a@example.com", "2405:201:4000:12::2"));
+    expect(networkRateLimitKey(secret, "login", "2405:201:4000:12::1")).not.toBe(networkRateLimitKey(secret, "login", "2405:201:4000:13::1"));
+  });
+
   it("has no per-network bucket when the client address is unknown", () => {
     const secret = "test-secret-at-least-32-characters";
     expect(networkRateLimitKey(secret, "login", "unknown")).toBeNull();

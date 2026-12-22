@@ -19,7 +19,10 @@ export const featureKeys = [
   "exportsEnabled",
 ] as const;
 
-const NullableLimit = z.number().int().min(0).nullable();
+/** The largest limit the database can count to. Whoever needs more gets "unlimited" (null). */
+export const MAX_PLAN_LIMIT = 2_147_483_647;
+
+export const NullableLimit = z.number().int().min(0).max(MAX_PLAN_LIMIT).nullable();
 
 export const EntitlementOverridesSchema = z.object({
   memberLimit: NullableLimit.optional(),
@@ -38,6 +41,14 @@ export const EntitlementOverridesSchema = z.object({
 }).strict();
 
 export type EntitlementOverrides = z.infer<typeof EntitlementOverridesSchema>;
+
+/** Custom limits as they are stored. One saved before there was a maximum counts as the maximum. */
+export function parseStoredOverrides(value: unknown) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return EntitlementOverridesSchema.safeParse(value);
+  return EntitlementOverridesSchema.safeParse(Object.fromEntries(
+    Object.entries(value).map(([key, limit]) => [key, typeof limit === "number" ? Math.min(limit, MAX_PLAN_LIMIT) : limit]),
+  ));
+}
 
 export type PlanEntitlements = {
   key: string;

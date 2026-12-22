@@ -10,6 +10,8 @@ import {
 } from "./automation-builder/review-section";
 import type { AutomationRecord } from "@/src/lib/repository";
 import type { FlowAction, FlowDefinitionV1, FlowDefinitionV2 } from "@/src/lib/automation/types";
+import { keywordPhrases } from "@/src/lib/automation/keyword-phrases";
+import { reminderReachProblem } from "@/src/lib/automation/reminder";
 import { formatDateTime } from "@/src/lib/format-date";
 
 /**
@@ -36,7 +38,8 @@ function triggerSentence(trigger: V1Trigger, facebook: boolean): string {
 /** The opening beat: what starts it, which words count, which posts. */
 export function describeTrigger(definition: FlowDefinitionV1, facebook: boolean): string {
   const trigger = definition.trigger;
-  const keywords = "match" in trigger && trigger.match === "keyword" ? trigger.keywords.filter((word) => word.trim()) : [];
+  const words = "match" in trigger && trigger.match === "keyword" ? trigger.keywords.filter((word) => word.trim()) : [];
+  const keywords = trigger.type === "comment" && trigger.phrase ? keywordPhrases(words) : words;
   let sentence = trigger.type === "comment" ? "Someone comments" : triggerSentence(trigger, facebook);
   if ("match" in trigger && trigger.match === "keyword") {
     sentence += keywords.length ? `${trigger.type === "comment" ? "" : " with"} ${quotedList(keywords)}` : " with a keyword";
@@ -93,22 +96,21 @@ function scheduleSentence(schedule: { startsAt?: string; endsAt?: string } | und
 }
 
 /** The "how often and when" beat, as the Review step words it. */
-export function limitsSentences({ dailyLimit, schedule, priority, oncePerPerson, noun }: {
+export function limitsSentences({ dailyLimit, schedule, priority, oncePerPerson }: {
   dailyLimit?: number;
   schedule?: { startsAt?: string; endsAt?: string };
   priority: number;
   oncePerPerson?: boolean;
-  noun: string;
 }): string[] {
   const sentences: string[] = [];
   if (oncePerPerson) sentences.push("Each person gets one reply, even if they comment again.");
-  if (dailyLimit) sentences.push(`It stops for the day after ${dailyLimit.toLocaleString("en-IN")} ${noun}.`);
+  if (dailyLimit) sentences.push(`It stops for the day after ${dailyLimit.toLocaleString("en-IN")} ${dailyLimit === 1 ? "person" : "people"}.`);
   const when = scheduleSentence(schedule);
   if (when) sentences.push(when);
   if (Number.isFinite(priority) && priority !== 0) {
     sentences.push(`If another automation also matches, the higher priority wins (this one is ${priority}).`);
   }
-  if (sentences.length === 0) sentences.push("No daily limit or end date. It keeps running until you turn it off.");
+  if (sentences.length === (oncePerPerson ? 1 : 0)) sentences.push("No daily limit or end date. It keeps running until you turn it off.");
   return sentences;
 }
 
@@ -124,10 +126,11 @@ function ClassicStory({ automation, definition, facebook, place }: {
     ? facebook ? "Your Page replies under their comment:" : "Linkar sends them a private DM:"
     : actions.length === 1 ? "Linkar replies with:" : `Linkar replies with ${actions.length} messages, in order:`;
   const followUps = (definition.followUps ?? []).filter((followUp) => followUp.text.trim());
+  const reminderNote = reminderReachProblem(...followUps.map((followUp) => followUp.delayMinutes));
   const reminders = followUps.length > 0
     ? `Then ${followUps.length} reminder message${followUps.length === 1 ? " follows" : "s follow"}, ${followUps
       .map((followUp) => describeDelay(Math.max(1, Math.min(10_080, followUp.delayMinutes || 60))))
-      .join(" and ")} later.`
+      .join(" and ")} later.${reminderNote ? ` ${reminderNote}` : ""}`
     : null;
   const capture = trigger.type !== "comment" ? definition.emailCapture : undefined;
   return (
@@ -158,7 +161,6 @@ function ClassicStory({ automation, definition, facebook, place }: {
           schedule: definition.schedule,
           priority: automation.priority,
           oncePerPerson: trigger.type === "comment" && trigger.replyOncePerUser,
-          noun: "replies",
         }).map((sentence) => <p key={sentence}>{sentence}</p>)}
       </ReviewBeat>
     </ReviewStory>
@@ -215,8 +217,12 @@ function CampaignStory({ automation, definition, place, nextPost }: { automation
         </div>
       </ReviewBeat>
       <ReviewBeat icon={<CalendarClock size={17} />}>
-        {limitsSentences({ dailyLimit: definition.dailySendLimit, schedule: definition.schedule, priority: automation.priority, noun: "links" })
-          .map((sentence) => <p key={sentence}>{sentence}</p>)}
+        {limitsSentences({
+          dailyLimit: definition.dailySendLimit,
+          schedule: definition.schedule,
+          priority: automation.priority,
+          oncePerPerson: trigger.replyOncePerUser !== false,
+        }).map((sentence) => <p key={sentence}>{sentence}</p>)}
       </ReviewBeat>
     </ReviewStory>
   );

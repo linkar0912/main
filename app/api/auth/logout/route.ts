@@ -4,6 +4,7 @@ import { getServerEnv } from "@/src/lib/env";
 import { logger } from "@/src/lib/logger";
 import { createSupabaseServerClient } from "@/src/lib/supabase/server";
 import { ADMIN_HOST, resolveRequestHostname } from "@/src/lib/site-routing";
+import { authPageUrl, sanitizeInvite } from "@/src/lib/auth/auth-redirect";
 import { sharedAuthCookieDomain, supabaseAuthCookieOptions } from "@/src/lib/auth/cookie-domain";
 import { hostOnlyCookieDeletions, sessionCookieNames, supabaseSessionStorageKey } from "@/src/lib/auth/session-cookie-cleanup";
 
@@ -22,10 +23,12 @@ export async function POST(request: Request) {
   // cookie elsewhere can't be replayed. "Sign out everywhere" lives in
   // /api/account instead.
   const { error } = await supabase.auth.signOut({ scope: "local" });
+  // The workspaces page sends along an invitation meant for another account.
+  const invite = sanitizeInvite(await request.formData().then((form) => String(form.get("invite") ?? ""), () => ""));
   const hostname = resolveRequestHostname(request.headers, new URL(request.url).hostname).toLowerCase().replace(/:\d+$/, "");
   // Signing out of the owner console comes back to its own sign-in page, with
   // next=/admin so signing in again returns to the console on this host.
-  const login = hostname === ADMIN_HOST ? new URL("/login?next=%2Fadmin", env.adminUrl) : new URL("/login", env.appUrl);
+  const login = hostname === ADMIN_HOST ? new URL("/login?next=%2Fadmin", env.adminUrl) : authPageUrl("/login", { invite }, env.appUrl);
   const response = NextResponse.redirect(login, 303);
   for (const { name, value, options } of written) response.cookies.set(name, value, options);
 

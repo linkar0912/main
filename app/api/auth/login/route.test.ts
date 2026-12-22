@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ signIn: vi.fn(), workspace: vi.fn() }));
 vi.mock("@/src/lib/env", () => ({ getServerEnv: () => ({ appUrl: "https://app.linkar.in", adminUrl: "https://admin.linkar.in", redisUrl: undefined, trustedProxyHops: 0, authSessionSecret: "test-secret-at-least-32-characters", platformOwnerUserIds: ["11111111-1111-4111-8111-111111111111"] }) }));
 vi.mock("@/src/lib/supabase/server", () => ({ createSupabaseServerClient: async () => ({ auth: { signInWithPassword: mocks.signIn } }) }));
-vi.mock("@/src/lib/repository-provider", () => ({ getRepository: () => ({ findWorkspaceIdByMemberEmail: mocks.workspace }) }));
+vi.mock("@/src/lib/repository-provider", () => ({ getRepository: () => ({ findWorkspaceIdByMemberUserId: mocks.workspace }) }));
 
 const { POST } = await import("./route");
 
@@ -17,6 +17,7 @@ describe("owner login origin", () => {
   it("allows an allowlisted owner without a workspace and stays on admin.linkar.in", async () => {
     const response = await POST(request("/admin"));
     expect(response.headers.get("location")).toBe("https://admin.linkar.in/admin");
+    expect(mocks.workspace).not.toHaveBeenCalled();
   });
   it("keeps ordinary workspace navigation on app.linkar.in", async () => {
     mocks.workspace.mockResolvedValue("workspace-1");

@@ -1,11 +1,14 @@
 import { unsealSecret } from "../security/secrets";
-import type { AutomationRepository, MessagingWindow } from "../repository";
+import type { AutomationRepository, DueSequenceSend, MessagingWindow } from "../repository";
 import type { MetaConnection } from "../meta/types";
 import { logger } from "../logger";
-import { isQuietNow, isWithinMessagingWindow, msUntilQuietEnd } from "../messaging-window";
+import { isQuietNow, msUntilQuietEnd, msUntilWindowCloses } from "../messaging-window";
 import { deliveryKeys, executeOutboundDelivery } from "./outbound-delivery";
 import { checkSendRateLimit } from "./send-rate-limiter";
+import { spreadWait } from "./send-deferral";
 import { lastInboundDmAt } from "./last-inbound-dm";
+import { contactAutomationsPaused } from "./manual-reply";
+import { personalize } from "./personalize";
 
 export type SequenceRunnerClient = {
   sendDirectMessage: (
@@ -25,6 +28,13 @@ export type SequenceRunnerOptions = {
 
 export const SEQUENCE_BATCH_SIZE = 25;
 const SEQUENCE_RETRY_BACKOFF_MS = 2 * 60 * 1_000;
+/**
+ * How long a step waits when only the customer can clear the way: a teammate
+ * who has the chat, an expired connection, the plan's limits, a connection
+ * that cannot be read. Long enough that one customer's waiting steps never
+ * crowd out everyone else's.
+ */
+const SEQUENCE_HOLD_MS = 15 * 60 * 1_000;
 
 export type SequenceSweepResult = {
   /** Due rows this sweep read; equal to the batch size when more are waiting. */
@@ -37,9 +47,10 @@ export type SequenceSweepResult = {
 
 /**
  * Delivers every sequence step that is due. Runs on a short interval from the worker:
- * for each ACTIVE enrollment whose nextSendAt has passed it DMs the current step, then
- * either schedules the next step or completes the enrollment. Suppressed contacts and
- * paused/deleted sequences are cancelled instead of messaged.
+ * for each ACTIVE enrollment whose nextSendAt has passed it DMs the next step, then
+ * either schedules the one after it or completes the enrollment. A step that cannot
+ * go out right now is held; the enrollment is cancelled when the contact opted out,
+ * the 24-hour window closed, or Meta refused the message for good.
  */
 export async function processDueSequences(
   repository: AutomationRepository,
@@ -52,7 +63,8 @@ export async function processDueSequences(
 
   // Without Meta credentials there is nothing to deliver - leave everything as-is
   // so a configured deployment picks the work up instead of failing it here.
-  if (!options.client || !options.tokenEncryptionKey) {
+  const { client, tokenEncryptionKey } = options;
+  if (!client || !tokenEncryptionKey) {
     logger.warn("Sequence sweep skipped: Meta client is not configured");
     return result;
   }
@@ -69,155 +81,203 @@ export async function processDueSequences(
     return resolved;
   };
 
-  for (const { enrollment, sequence, contact } of due) {
-    if (await repository.getWorkspaceStatus(enrollment.workspaceId) !== "ACTIVE") continue;
-    result.processed += 1;
-    // Every move is a compare-and-set on the step this sweep read, so a
-    // replica running the same sweep concurrently can never rewind (or
-    // double-advance) the enrollment.
-    const expectedStep = enrollment.currentStepIndex;
-
-    // Quiet hours: hold the step (keep it due) until the window reopens.
-    const messagingWindow = await messagingWindowFor(enrollment.workspaceId);
-    if (messagingWindow && isQuietNow(new Date(), messagingWindow)) {
-      await repository.advanceSequenceEnrollment(
-        enrollment.id,
-        enrollment.currentStepIndex,
-        new Date(Date.now() + msUntilQuietEnd(new Date(), messagingWindow)).toISOString(),
-        expectedStep,
-      );
-      continue;
-    }
-
-    if (contact.suppressedAt) {
-      await repository.cancelEnrollmentsForContact(contact.id);
-      result.cancelled += 1;
-      continue;
-    }
-
-    // Meta's 24-hour messaging window. Sequence steps are scheduled in hours
-    // (delayHours), so any step at 24h or beyond lands outside the window by
-    // definition, and even a short step lands outside it whenever the contact
-    // stopped replying. There is nothing to retry once the window shuts - the
-    // enrollment is cancelled rather than held, so it cannot resume into a
-    // policy-violating DM days later. The window runs from the person's last
-    // inbound DM; with none on record it counts as closed.
-    const lastInboundAt = await lastInboundDmAt(
-      repository,
-      enrollment.workspaceId,
-      contact.instagramAccountId,
-      contact.igScopedUserId,
-    );
-    if (!isWithinMessagingWindow(lastInboundAt)) {
-      await repository.cancelEnrollmentsForContact(contact.id);
-      logger.info("Sequence enrollment cancelled: 24-hour messaging window closed", {
+  for (const send of due) {
+    try {
+      if (await repository.getWorkspaceStatus(send.enrollment.workspaceId) !== "ACTIVE") continue;
+      result.processed += 1;
+      await deliverDueStep(send, { repository, client, tokenEncryptionKey, claimLeaseMs: options.claimLeaseMs, messagingWindowFor, result });
+    } catch (error) {
+      // One person's step must never stop everyone behind it. It goes to the
+      // back of the line, where the 24-hour check ends it if nothing changes.
+      const { enrollment } = send;
+      result.failed += 1;
+      logger.warn("Sequence step held after an error", {
         enrollmentId: enrollment.id,
         workspaceId: enrollment.workspaceId,
+        error: error instanceof Error ? error.message : String(error),
       });
-      result.cancelled += 1;
-      continue;
-    }
-
-    const step = sequence.steps[enrollment.currentStepIndex];
-    if (!step) {
-      await repository.advanceSequenceEnrollment(enrollment.id, sequence.steps.length, null, expectedStep);
-      result.cancelled += 1;
-      continue;
-    }
-
-    const mapping = await repository.findWorkspaceByInstagramAccount(contact.instagramAccountId);
-    if (!mapping || mapping.workspaceId !== enrollment.workspaceId) {
-      await repository.cancelEnrollmentsForContact(contact.id);
-      result.cancelled += 1;
-      continue;
-    }
-
-    // Per-account send ceiling; hold the step (keep it due) rather than
-    // burning it, so a busy account resumes the sequence instead of skipping.
-    const rateLimit = await checkSendRateLimit(mapping.connection.igUserId, "direct_message");
-    if (!rateLimit.allowed) {
       await repository.advanceSequenceEnrollment(
         enrollment.id,
         enrollment.currentStepIndex,
-        new Date(Date.now() + rateLimit.retryAfterMs).toISOString(),
-        expectedStep,
-      );
-      continue;
+        new Date(Date.now() + SEQUENCE_HOLD_MS).toISOString(),
+        enrollment.currentStepIndex,
+      ).catch(() => false);
     }
-
-    const connection: MetaConnection = {
-      igUserId: mapping.connection.igUserId,
-      accessToken: unsealSecret(mapping.connection.accessTokenEncrypted, options.tokenEncryptionKey),
-    };
-    const delivery = await executeOutboundDelivery({
-      deliveryKey: deliveryKeys.sequenceStep(enrollment.id, step.id),
-      workspaceId: enrollment.workspaceId,
-      sequenceEnrollmentId: enrollment.id,
-      instagramAccountId: contact.instagramAccountId,
-      recipientId: contact.igScopedUserId,
-      kind: "SEQUENCE_STEP",
-      payload: { type: "text", text: step.text },
-      claimLeaseMs: options.claimLeaseMs ?? 30_000,
-      repository,
-    }, async (payload) => {
-      const response = await options.client!.sendDirectMessage(
-        connection,
-        contact.igScopedUserId,
-        payload as { type: "text"; text: string },
-      );
-      const messageId = typeof response === "object" && response !== null
-        && "message_id" in response && typeof response.message_id === "string"
-        ? response.message_id
-        : undefined;
-      return { id: messageId };
-    });
-    if (delivery.status !== "SENT") {
-      if (delivery.status === "FAILED" || delivery.status === "UNKNOWN") {
-        logger.warn("Sequence step delivery did not complete", {
-          enrollmentId: enrollment.id,
-          status: delivery.status,
-        });
-        // Terminal outcomes would otherwise leave the enrollment stuck re-reading
-        // the same dead delivery on every sweep - cancel this enrollment. The
-        // contact's other sequences have their own steps and stay untouched.
-        if (delivery.status === "UNKNOWN" || !delivery.retryable) {
-          await repository.cancelSequenceEnrollment(enrollment.id);
-        }
-        result.failed += 1;
-      }
-      if (delivery.status === "BUSY" || (delivery.status === "FAILED" && delivery.retryable)) {
-        // Back the step off briefly instead of leaving it at the head of the due
-        // queue, where it would be retried immediately and crowd out steps
-        // that can actually go out.
-        await repository.advanceSequenceEnrollment(
-          enrollment.id,
-          enrollment.currentStepIndex,
-          new Date(Date.now() + SEQUENCE_RETRY_BACKOFF_MS).toISOString(),
-          expectedStep,
-        );
-      }
-      continue;
-    }
-
-    result.sent += 1;
-    const nextIndex = enrollment.currentStepIndex + 1;
-    const nextStep = sequence.steps[nextIndex];
-    if (!nextStep) {
-      await repository.advanceSequenceEnrollment(enrollment.id, nextIndex, null, expectedStep);
-      continue;
-    }
-    // Schedule relative to when this step was due (not wall-clock now) so a
-    // late sweep does not stretch the gap after the next step.
-    const baseMs = Number.isFinite(Date.parse(enrollment.nextSendAt ?? ""))
-      ? Date.parse(enrollment.nextSendAt!)
-      : Date.now();
-    await repository.advanceSequenceEnrollment(
-      enrollment.id,
-      nextIndex,
-      new Date(baseMs + nextStep.delayHours * 3_600_000).toISOString(),
-      expectedStep,
-    );
   }
 
   return result;
+}
+
+/**
+ * The steps this person already got. The stored position only tells while the
+ * steps are the ones they joined with; after an edit the ledger knows, so a
+ * removed or moved step never makes anyone miss a message.
+ */
+async function sentStepIds(repository: AutomationRepository, { enrollment, sequence }: DueSequenceSend): Promise<Set<string>> {
+  if (enrollment.currentStepIndex === 0) return new Set();
+  if (sequence.updatedAt < enrollment.enrolledAt) {
+    return new Set(sequence.steps.slice(0, enrollment.currentStepIndex).map((step) => step.id));
+  }
+  const deliveries = await Promise.all(sequence.steps.map(async (step) => ({
+    id: step.id,
+    delivery: await repository.getOutboundDelivery(deliveryKeys.sequenceStep(enrollment.id, step.id)),
+  })));
+  return new Set(deliveries.filter(({ delivery }) => delivery?.state === "SENT").map(({ id }) => id));
+}
+
+async function deliverDueStep(send: DueSequenceSend, context: {
+  repository: AutomationRepository;
+  client: SequenceRunnerClient;
+  tokenEncryptionKey: string;
+  claimLeaseMs?: number;
+  messagingWindowFor: (workspaceId: string) => Promise<MessagingWindow | null>;
+  result: SequenceSweepResult;
+}): Promise<void> {
+  const { enrollment, sequence, contact } = send;
+  const { repository, client, result } = context;
+  if (contact.suppressedAt) {
+    await repository.cancelEnrollmentsForContact(contact.id);
+    result.cancelled += 1;
+    return;
+  }
+
+  // Meta's 24-hour messaging window, from the person's last inbound DM; with
+  // none on record it counts as closed. There is nothing to retry once it
+  // shuts, so this enrollment ends rather than resuming into a
+  // policy-violating DM days later. The contact's other sequences get the same
+  // check when their own steps are due: the person may have written by then.
+  const closesInMs = msUntilWindowCloses(await lastInboundDmAt(
+    repository,
+    enrollment.workspaceId,
+    contact.instagramAccountId,
+    contact.igScopedUserId,
+  ));
+  if (closesInMs === 0) {
+    await repository.cancelSequenceEnrollment(enrollment.id);
+    logger.info("Sequence enrollment cancelled: 24-hour messaging window closed", {
+      enrollmentId: enrollment.id,
+      workspaceId: enrollment.workspaceId,
+    });
+    result.cancelled += 1;
+    return;
+  }
+
+  // Every move is a compare-and-set on the position this sweep read, so a
+  // replica running the same sweep concurrently can never rewind (or
+  // double-advance) the enrollment.
+  const position = enrollment.currentStepIndex;
+  const hold = (nextSendAtMs: number) =>
+    repository.advanceSequenceEnrollment(enrollment.id, position, new Date(nextSendAtMs).toISOString(), position);
+  const holdFor = (waitMs: number) => hold(Date.now() + spreadWait(waitMs, closesInMs - 60_000));
+
+  // Quiet hours: hold the step (keep it due) until the window reopens.
+  const messagingWindow = await context.messagingWindowFor(enrollment.workspaceId);
+  if (messagingWindow && isQuietNow(new Date(), messagingWindow)) {
+    await holdFor(msUntilQuietEnd(new Date(), messagingWindow));
+    return;
+  }
+
+  // A teammate has this chat: the step waits until it is Linkar's again, or
+  // until the window above closes.
+  if (contactAutomationsPaused(contact, Date.now())
+    || await repository.hasPausedParticipant(enrollment.workspaceId, contact.instagramAccountId, contact.igScopedUserId)) {
+    await holdFor(SEQUENCE_HOLD_MS);
+    return;
+  }
+
+  const sent = await sentStepIds(repository, send);
+  const [step, nextStep] = sequence.steps.filter((candidate) => !sent.has(candidate.id));
+  if (!step) {
+    await repository.advanceSequenceEnrollment(enrollment.id, position, null, position);
+    result.cancelled += 1;
+    return;
+  }
+
+  // An expired or disconnected account: the step waits for the reconnect. One
+  // the plan has no room for waits the same way.
+  const mapping = await repository.findWorkspaceByInstagramAccount(contact.instagramAccountId);
+  if (!mapping || mapping.workspaceId !== enrollment.workspaceId || mapping.connection.planLimitedAt) {
+    await holdFor(SEQUENCE_HOLD_MS);
+    return;
+  }
+
+  // Per-account send ceiling; hold the step (keep it due) rather than
+  // burning it, so a busy account resumes the sequence instead of skipping.
+  const rateLimit = await checkSendRateLimit(mapping.connection.igUserId, "direct_message");
+  if (!rateLimit.allowed) {
+    await holdFor(rateLimit.retryAfterMs);
+    return;
+  }
+
+  const connection: MetaConnection = {
+    igUserId: mapping.connection.igUserId,
+    accessToken: unsealSecret(mapping.connection.accessTokenEncrypted, context.tokenEncryptionKey),
+  };
+  const delivery = await executeOutboundDelivery({
+    deliveryKey: deliveryKeys.sequenceStep(enrollment.id, step.id),
+    workspaceId: enrollment.workspaceId,
+    sequenceEnrollmentId: enrollment.id,
+    instagramAccountId: contact.instagramAccountId,
+    recipientId: contact.igScopedUserId,
+    kind: "SEQUENCE_STEP",
+    payload: { type: "text", text: personalize(step.text, { username: contact.instagramUsername ?? "there" }) },
+    claimLeaseMs: context.claimLeaseMs ?? 30_000,
+    repository,
+  }, async (payload) => {
+    const response = await client.sendDirectMessage(
+      connection,
+      contact.igScopedUserId,
+      payload as { type: "text"; text: string },
+    );
+    const messageId = typeof response === "object" && response !== null
+      && "message_id" in response && typeof response.message_id === "string"
+      ? response.message_id
+      : undefined;
+    return { id: messageId };
+  });
+  if (delivery.status === "FAILED" && delivery.reason === "QUOTA_REJECTED") {
+    // The plan's monthly limit: an upgrade lets the step out.
+    result.failed += 1;
+    await holdFor(SEQUENCE_HOLD_MS);
+    return;
+  }
+  if (delivery.status !== "SENT") {
+    if (delivery.status === "FAILED" || delivery.status === "UNKNOWN") {
+      logger.warn("Sequence step delivery did not complete", {
+        enrollmentId: enrollment.id,
+        status: delivery.status,
+      });
+      // Terminal outcomes would otherwise leave the enrollment stuck re-reading
+      // the same dead delivery on every sweep - cancel this enrollment. The
+      // contact's other sequences have their own steps and stay untouched.
+      if (delivery.status === "UNKNOWN" || !delivery.retryable) {
+        await repository.cancelSequenceEnrollment(enrollment.id);
+      }
+      result.failed += 1;
+    }
+    if (delivery.status === "BUSY" || (delivery.status === "FAILED" && delivery.retryable)) {
+      // Back the step off briefly instead of leaving it at the head of the due
+      // queue, where it would be retried immediately and crowd out steps
+      // that can actually go out.
+      await hold(Date.now() + SEQUENCE_RETRY_BACKOFF_MS);
+    }
+    return;
+  }
+
+  result.sent += 1;
+  if (!nextStep) {
+    await repository.advanceSequenceEnrollment(enrollment.id, position + 1, null, position);
+    return;
+  }
+  // Schedule relative to when this step was due (not wall-clock now) so a
+  // late sweep does not stretch the gap after the next step.
+  const baseMs = Number.isFinite(Date.parse(enrollment.nextSendAt ?? ""))
+    ? Date.parse(enrollment.nextSendAt!)
+    : Date.now();
+  await repository.advanceSequenceEnrollment(
+    enrollment.id,
+    position + 1,
+    new Date(baseMs + nextStep.delayHours * 3_600_000).toISOString(),
+    position,
+  );
 }

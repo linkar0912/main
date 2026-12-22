@@ -9,6 +9,8 @@ const next = vi.fn();
 
 function Form({ dirty = true, message = "Discard the form?" }: { dirty?: boolean; message?: string }) {
   useUnsavedChangesGuard(dirty, message);
+  // Plain on purpose: `next` stands in for Next.js here.
+  // eslint-disable-next-line @next/next/no-html-link-for-pages
   return <a href="/automations">Automations</a>;
 }
 

@@ -1,9 +1,11 @@
 import { clientAddress } from "@/src/lib/auth/client-address";
 import { LoginRateLimitStore, networkRateLimitKey } from "@/src/lib/auth/rate-limit";
+import { countKeyUse, KEY_LIMITS, type KeyLimit } from "@/src/lib/admin/mcp/key-limits";
 import { AdminMcpKeyError, authenticateAdminMcpKey } from "@/src/lib/admin/mcp/keys";
 import { runWithAdminKeyPrincipal } from "@/src/lib/admin/mcp/principal";
 import { handleMcpMessage, mcpErrorResponse, SUPPORTED_MCP_PROTOCOL_VERSIONS } from "@/src/lib/admin/mcp/protocol";
 import { getServerEnv } from "@/src/lib/env";
+import { formatDateParts } from "@/src/lib/format-date";
 import { logger } from "@/src/lib/logger";
 
 import { ADMIN_MCP_INSTRUCTIONS, buildAdminMcpTools } from "./tools";
@@ -30,6 +32,39 @@ function failures(): LoginRateLimitStore {
 
 function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store", ...headers } });
+}
+
+/** The call a message makes, when it makes one: its id, the tool and the input. */
+function toolCall(message: unknown): { id: unknown; name: string; input: Record<string, unknown> } | null {
+  if (typeof message !== "object" || message === null || !("method" in message) || message.method !== "tools/call") return null;
+  const params = "params" in message && typeof message.params === "object" && message.params !== null ? message.params as Record<string, unknown> : {};
+  const input = typeof params.arguments === "object" && params.arguments !== null ? params.arguments as Record<string, unknown> : {};
+  return { id: "id" in message ? message.id : undefined, name: typeof params.name === "string" ? params.name.slice(0, 80) : "unknown", input };
+}
+
+// Enough to see afterwards which records a key looked at. Searches, names and
+// addresses are personal data and stay out of the log.
+const RECORD_FIELDS = ["userId", "workspaceId", "kind", "provider", "id", "planId", "queue"] as const;
+
+function recordOf(input: Record<string, unknown>): Record<string, string> {
+  return Object.fromEntries(RECORD_FIELDS.flatMap((field) => {
+    const value = input[field];
+    return typeof value === "string" && /^[\w-]{1,128}$/.test(value) ? [[field, value]] : [];
+  }));
+}
+
+/** A tool answers in words that Claude reads; anything else gets the HTTP status a client understands. */
+function overLimit(limit: KeyLimit, retryAt: number, call: ReturnType<typeof toolCall>): Response {
+  const time = formatDateParts(new Date(retryAt), { hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" });
+  const message = limit === "changes"
+    ? `This key asked for ${KEY_LIMITS.changes.max} changes this hour, the most it may. This one was not made. Stop, tell the user, and check with them that the changes so far were meant. It can make changes again at ${time} (India).`
+    : `This key made ${KEY_LIMITS.requests.max} requests this minute, the most it may. Nothing was done. Wait until ${time} (India) before the next one.`;
+  const retryAfterSeconds = Math.max(1, Math.ceil((retryAt - Date.now()) / 1_000));
+  if (call && (typeof call.id === "string" || typeof call.id === "number")) {
+    const text = JSON.stringify({ status: 429, error: "too_many_requests", message, retryAfterSeconds }, null, 2);
+    return json({ jsonrpc: "2.0", id: call.id, result: { isError: true, content: [{ type: "text", text }] } });
+  }
+  return json({ error: "too_many_requests", message }, 429, { "retry-after": String(retryAfterSeconds) });
 }
 
 function bearerToken(header: string | null): string {
@@ -78,14 +113,21 @@ export async function POST(request: Request): Promise<Response> {
   }
   if (Array.isArray(message)) return json(mcpErrorResponse(-32600, "Batch requests are not supported"), 400);
 
-  if (typeof message === "object" && message !== null && "method" in message && message.method === "tools/call") {
-    const params = "params" in message && typeof message.params === "object" && message.params !== null ? message.params as Record<string, unknown> : {};
-    logger.info("Admin MCP tool call", { keyId: principal.keyId, tool: typeof params.name === "string" ? params.name.slice(0, 80) : "unknown" });
+  const authorized = principal;
+  const tools = buildAdminMcpTools(request, authorized);
+  const call = toolCall(message);
+  if (call) logger.info("Admin MCP tool call", { keyId: authorized.keyId, tool: call.name, ...recordOf(call.input) });
+
+  const limits: KeyLimit[] = tools.find((tool) => tool.name === call?.name)?.access === "write" ? ["requests", "changes"] : ["requests"];
+  for (const limit of limits) {
+    const use = await countKeyUse(authorized.keyId, limit);
+    if (!use.over) continue;
+    logger.warn("Admin MCP key over its limit", { keyId: authorized.keyId, limit });
+    return overLimit(limit, use.retryAt, call);
   }
 
-  const authorized = principal;
   const response = await runWithAdminKeyPrincipal(authorized, () => handleMcpMessage(message, {
-    tools: buildAdminMcpTools(request, authorized),
+    tools,
     name: SERVER_NAME,
     version: SERVER_VERSION,
     instructions: ADMIN_MCP_INSTRUCTIONS,

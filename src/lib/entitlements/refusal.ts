@@ -1,4 +1,5 @@
 import { BILLING_PLANS } from "@/src/lib/billing/catalog";
+import { neededPlan } from "./needed-plan";
 import type { EffectiveEntitlements, EntitlementCapability } from "./types";
 
 /** What the plan lets a workspace do. The app gets it when it starts, so a screen can say no before any work is done. */
@@ -19,8 +20,6 @@ type Rule = {
   /** Same switches and limits as `capabilityRules` in ./service. */
   feature?: FeatureKey;
   limit?: LimitKey;
-  /** The smallest plan that has it. */
-  plan?: keyof typeof BILLING_PLANS;
   name: string;
   /** "1 sequence", "10 sequences". */
   counted?: [one: string, many: string];
@@ -31,14 +30,14 @@ type Rule = {
 };
 
 const RULES: Record<Refusal["capability"], Rule> = {
-  members: { feature: "teamEnabled", limit: "memberLimit", plan: "creator", name: "Teammates", counted: ["person", "people"], makeRoom: "revoke an invitation" },
+  members: { feature: "teamEnabled", limit: "memberLimit", name: "Teammates", counted: ["person", "people"], makeRoom: "revoke an invitation" },
   automations: { limit: "automationLimit", name: "Automations", counted: ["automation", "automations"], makeRoom: "delete one you no longer need" },
   instagram: { limit: "instagramConnectionLimit", name: "Instagram accounts", counted: ["Instagram account", "Instagram accounts"], makeRoom: "disconnect one first" },
   facebook: { feature: "facebookEnabled", limit: "facebookConnectionLimit", name: "Facebook Pages", counted: ["Facebook Page", "Facebook Pages"], makeRoom: "disconnect one first" },
-  sequences: { feature: "sequencesEnabled", limit: "sequenceLimit", plan: "creator", name: "Sequences", counted: ["sequence", "sequences"], makeRoom: "delete one you no longer need" },
-  broadcasts: { feature: "broadcastsEnabled", limit: "monthlyBroadcastLimit", plan: "growth", name: "Broadcasts", counted: ["broadcast", "broadcasts"], monthly: true },
-  tracked_links: { feature: "trackedLinksEnabled", plan: "creator", name: "Tracked links" },
-  exports: { feature: "exportsEnabled", plan: "growth", name: "CSV exports" },
+  sequences: { feature: "sequencesEnabled", limit: "sequenceLimit", name: "Sequences", counted: ["sequence", "sequences"], makeRoom: "delete one you no longer need" },
+  broadcasts: { feature: "broadcastsEnabled", limit: "monthlyBroadcastLimit", name: "Broadcasts", counted: ["broadcast", "broadcasts"], monthly: true },
+  tracked_links: { feature: "trackedLinksEnabled", name: "Tracked links" },
+  exports: { feature: "exportsEnabled", name: "CSV exports" },
   deliveries: { limit: "monthlyDeliveryLimit", name: "Messages", counted: ["message", "messages"], monthly: true },
 };
 
@@ -67,10 +66,12 @@ const count = (value: number, [one, many]: [string, string]) => `${value.toLocal
 
 const isLimit = (refusal: Refusal) => refusal.error === "limit_reached" && refusal.limit !== 0;
 
+/** The same plan the server names in its answer (./http); undefined when none helps, or the limit is not known. */
 function nextPlan(refusal: Refusal) {
-  const { limit: key, plan } = RULES[refusal.capability];
-  if (!isLimit(refusal)) return plan && BILLING_PLANS[plan];
-  return Object.values(BILLING_PLANS).find((candidate) => key && refusal.limit !== undefined && candidate[key] > refusal.limit);
+  const limited = isLimit(refusal);
+  if (limited && refusal.limit === undefined) return undefined;
+  const plan = neededPlan(refusal.capability, limited ? refusal.limit : undefined);
+  return plan ? BILLING_PLANS[plan.key] : undefined;
 }
 
 /** The smallest plan that would allow it ("Growth"); null when none does or it is not known. */

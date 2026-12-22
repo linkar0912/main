@@ -16,7 +16,8 @@ async function serverAnswer(plan: PlanRow, capability: EntitlementCapability, us
     await service.assertEntitled("ws", capability, used);
     return null;
   } catch (error) {
-    return await entitlementErrorResponse(error)!.json() as Record<string, unknown>;
+    const answer = await entitlementErrorResponse(error)!.json() as Record<string, unknown> & { plan: { name: string } | null };
+    return { ...answer, plan: answer.plan?.name ?? null };
   }
 }
 
@@ -25,7 +26,9 @@ describe("plan refusals", () => {
     for (const plan of Object.values(plans)) {
       for (const capability of capabilities) {
         for (const used of [0, 1, 2, 5, 10, 25, 50, 99, 100, 101]) {
-          expect(refusalFor(plan, capability, used), `${plan.key} ${capability} ${used}`).toEqual(await serverAnswer(plan, capability, used));
+          const refusal = refusalFor(plan, capability, used);
+          // The server also names the plan that has room, as planNeeded does here.
+          expect(refusal && { ...refusal, plan: planNeeded(refusal) }, `${plan.key} ${capability} ${used}`).toEqual(await serverAnswer(plan, capability, used));
         }
       }
     }

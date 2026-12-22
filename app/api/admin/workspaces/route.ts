@@ -32,6 +32,7 @@ export async function POST(request: Request) {
     const context = await requireAdminWrite(request, { action: "workspace.create", targetType: "workspace", targetId: "new" });
     const workspace = await runAuditedAdminMutation(context, () => createAdminWorkspace(input), {
       summarize: (result) => ({ id: result.id, name: result.name, slug: result.slug, status: result.status, version: result.version }),
+      created: (result) => ({ targetId: result.id, workspaceId: result.id }),
     });
     return adminJson({ data: workspace }, { status: 201 });
   } catch (error) {

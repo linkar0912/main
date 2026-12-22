@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { seoPagePath, type SeoCollection, type SeoPage } from "@/src/content/seo";
+import { facebookPagesWaiting } from "../../../facebook-availability";
 import { HashLink } from "../../hash-link";
 import { Icon } from "../../mock-ui";
 import shell from "../../seo-section.module.css";
@@ -48,7 +49,7 @@ const channels: readonly Channel[] = [
   {
     key: "facebook",
     name: "Facebook Page",
-    account: "A Facebook Page you are authorised to manage.",
+    account: facebookPagesWaiting ?? "A Facebook Page you are authorised to manage.",
     detail: "Replies are posted publicly under comments on your Page posts, so everyone reading the thread sees the answer.",
     supports: ["Public comment replies", "Selected Page posts", "Keywords"],
     href: "/features/facebook-comment-auto-reply",
@@ -80,7 +81,7 @@ export function ExtraChannels({ page }: { page: SeoPage }) {
         <header className={shell.head}>
           <p className={shell.monoPill}>Supported channels</p>
           <h2 id="channels-title" className={`${shell.h2} ${styles.title}`}>Where this works</h2>
-          <p className={shell.sub}>Linkar connects to Instagram professional accounts and Facebook Pages. What an automation can do depends on the channel and the account you connect.</p>
+          <p className={shell.sub}>Linkar connects to Instagram professional accounts{facebookPagesWaiting ? "" : " and Facebook Pages"}. What an automation can do depends on the channel and the account you connect.</p>
         </header>
         <ul className={styles.cards}>
           {ordered.map((channel) => {

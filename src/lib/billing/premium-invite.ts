@@ -1,10 +1,16 @@
 import "server-only";
 
 import { createHash, randomBytes } from "node:crypto";
-import { Prisma, type PrismaClient } from "@prisma/client";
+import type { PrismaClient } from "@prisma/client";
 
+import { bestOfPlans } from "@/src/lib/entitlements/effective";
+import { readWorkspaceEntitlement, type WorkspaceEntitlementConfig } from "@/src/lib/entitlements/repository";
+import { effectiveEntitlements } from "@/src/lib/entitlements/service";
+import type { PlanEntitlements } from "@/src/lib/entitlements/types";
 import { createId } from "@/src/lib/id";
 import { prisma } from "@/src/lib/prisma";
+import { withPlanLimits } from "./plan-limits";
+import { serializable } from "./sync";
 
 const DAY_MS = 24 * 60 * 60 * 1_000;
 
@@ -21,41 +27,49 @@ function generateCode(): string {
   return `LINKAR-${token.slice(0, 4)}-${token.slice(4, 8)}-${token.slice(8, 12)}`;
 }
 
+/** Whether the invited plan gives this workspace anything it does not have already. */
+function addsSomething(current: WorkspaceEntitlementConfig, invited: PlanEntitlements): boolean {
+  const has = effectiveEntitlements(current);
+  const gets = effectiveEntitlements({ ...current, plan: bestOfPlans(current.plan, [invited]) });
+  return (Object.keys(gets) as Array<keyof typeof gets>).some((key) => gets[key] !== has[key]);
+}
+
 export function createPremiumInviteService(client: PrismaClient = prisma, now: () => Date = () => new Date()) {
   async function redeem(input: { code: string; workspaceId: string; userId: string }) {
     const startsAt = now();
     try {
-      return await client.$transaction(async (transaction) => {
-      const invite = await transaction.premiumInviteCode.findUnique({
-        where: { codeHash: hashPremiumInviteCode(input.code) },
-        include: {
-          plan: { select: { key: true, name: true } },
-          redemption: { select: { id: true } },
-        },
+      return await serializable(client, async (transaction) => {
+        const invite = await transaction.premiumInviteCode.findUnique({
+          where: { codeHash: hashPremiumInviteCode(input.code) },
+          include: { plan: true, redemption: { select: { id: true } } },
+        });
+        if (!invite) throw new Error("invite_code_invalid");
+        if (invite.redemption) throw new Error("invite_code_used");
+        if (invite.revokedAt) throw new Error("invite_code_revoked");
+        if (invite.expiresAt && invite.expiresAt <= startsAt) throw new Error("invite_code_expired");
+        const active = await transaction.premiumInviteRedemption.findFirst({
+          where: { workspaceId: input.workspaceId, startsAt: { lte: startsAt }, expiresAt: { gt: startsAt } },
+          select: { id: true },
+        });
+        if (active) throw new Error("premium_access_already_active");
+        // Its days start now, so a code that adds nothing stays unused for later.
+        const current = await readWorkspaceEntitlement(transaction, input.workspaceId, startsAt);
+        if (current && !addsSomething(current, invite.plan)) throw new Error("invite_code_not_needed");
+        const expiresAt = new Date(startsAt.getTime() + invite.durationDays * DAY_MS);
+        const redemption = await withPlanLimits(transaction, input.workspaceId, startsAt, () => transaction.premiumInviteRedemption.create({
+          data: {
+            id: createId("premium"),
+            codeId: invite.id,
+            workspaceId: input.workspaceId,
+            redeemedByUserId: input.userId,
+            planId: invite.planId,
+            startsAt,
+            expiresAt,
+          },
+        }));
+        const { key, name } = invite.plan;
+        return { ...redemption, plan: { key, name }, startsAt: startsAt.toISOString(), expiresAt: expiresAt.toISOString() };
       });
-      if (!invite) throw new Error("invite_code_invalid");
-      if (invite.redemption) throw new Error("invite_code_used");
-      if (invite.revokedAt) throw new Error("invite_code_revoked");
-      if (invite.expiresAt && invite.expiresAt <= startsAt) throw new Error("invite_code_expired");
-      const active = await transaction.premiumInviteRedemption.findFirst({
-        where: { workspaceId: input.workspaceId, startsAt: { lte: startsAt }, expiresAt: { gt: startsAt } },
-        select: { id: true },
-      });
-      if (active) throw new Error("premium_access_already_active");
-      const expiresAt = new Date(startsAt.getTime() + invite.durationDays * DAY_MS);
-      const redemption = await transaction.premiumInviteRedemption.create({
-        data: {
-          id: createId("premium"),
-          codeId: invite.id,
-          workspaceId: input.workspaceId,
-          redeemedByUserId: input.userId,
-          planId: invite.planId,
-          startsAt,
-          expiresAt,
-        },
-      });
-        return { ...redemption, plan: invite.plan, startsAt: startsAt.toISOString(), expiresAt: expiresAt.toISOString() };
-      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
     } catch (error) {
       if ((error as { code?: string }).code === "P2002") throw new Error("invite_code_used");
       throw error;

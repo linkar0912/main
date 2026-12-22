@@ -1,23 +1,15 @@
-import { createPrismaEntitlementRepository, type EntitlementRepository, type MonthlyReservationResult } from "./repository";
+import { createPrismaEntitlementRepository, type EntitlementRepository, type MonthlyReservationResult, type WorkspaceEntitlementConfig } from "./repository";
 import { createMemoryEntitlementRepository } from "./memory-repository";
 import { getServerEnv } from "@/src/lib/env";
+import { parseCustomExtras, withCustomLimits } from "./effective";
+import { assertRoom, EntitlementError } from "./error";
 import {
-  EntitlementOverridesSchema,
+  parseStoredOverrides,
   type EffectiveEntitlements,
   type EntitlementCapability,
 } from "./types";
 
-export class EntitlementError extends Error {
-  constructor(
-    public readonly code: "entitlement_required" | "limit_reached",
-    public readonly capability: EntitlementCapability | "deliveries",
-    public readonly used?: number,
-    public readonly limit?: number,
-  ) {
-    super(code);
-    this.name = "EntitlementError";
-  }
-}
+export { EntitlementError };
 
 const capabilityRules: Record<EntitlementCapability, {
   feature?: keyof Pick<EffectiveEntitlements,
@@ -34,6 +26,14 @@ const capabilityRules: Record<EntitlementCapability, {
   tracked_links: { feature: "trackedLinksEnabled" },
   exports: { feature: "exportsEnabled" },
 };
+
+/** What a stored plan and its custom limits add up to; the one place that decides it. */
+export function effectiveEntitlements(config: WorkspaceEntitlementConfig): EffectiveEntitlements {
+  const parsed = parseStoredOverrides(config.overrides);
+  if (!parsed.success) throw new Error("invalid_entitlement_overrides");
+  const { key, name, ...defaults } = config.plan;
+  return { planKey: key, planName: name, ...withCustomLimits(defaults, parsed.data, parseCustomExtras(config.overrideFloors)) };
+}
 
 function currentPeriodStart(now: Date): string {
   return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}-01`;
@@ -76,10 +76,7 @@ export function createEntitlementService(
   ): Promise<EffectiveEntitlements> {
     const config = await repository.getWorkspaceEntitlement(workspaceId);
     if (!config) throw new Error("workspace_entitlement_missing");
-    const parsed = EntitlementOverridesSchema.safeParse(config.overrides);
-    if (!parsed.success) throw new Error("invalid_entitlement_overrides");
-    const { key, name, ...defaults } = config.plan;
-    const value = { planKey: key, planName: name, ...defaults, ...parsed.data };
+    const value = effectiveEntitlements(config);
     if ((generations.get(workspaceId) ?? 0) === generation) {
       entitlementCache.set(workspaceId, { expiresAt: timestamp + cacheTtlMs, value });
     }
@@ -90,20 +87,26 @@ export function createEntitlementService(
     return (await getEffectiveEntitlements(workspaceId)).monthlyDeliveryLimit;
   }
 
+  /**
+   * Refuses what the plan does not include or has no room for. Answers with the
+   * limit, so that whoever creates something can check it again while counting.
+   * Always reads the plan as it is now: a customer who has just upgraded should
+   * not be refused because of an answer kept from before.
+   */
   async function assertEntitled(
     workspaceId: string,
     capability: EntitlementCapability,
     currentUsage: number,
-  ): Promise<void> {
+  ): Promise<number | null> {
+    invalidateWorkspace(workspaceId);
     const entitlements = await getEffectiveEntitlements(workspaceId);
     const rule = capabilityRules[capability];
     if (rule.feature && !entitlements[rule.feature]) {
       throw new EntitlementError("entitlement_required", capability);
     }
     const limit = rule.limit ? entitlements[rule.limit] : null;
-    if (typeof limit === "number" && currentUsage >= limit) {
-      throw new EntitlementError("limit_reached", capability, currentUsage, limit);
-    }
+    assertRoom(capability, currentUsage, limit);
+    return limit;
   }
 
   async function reserveMonthlyDelivery(workspaceId: string, deliveryKey: string): Promise<MonthlyReservationResult> {
