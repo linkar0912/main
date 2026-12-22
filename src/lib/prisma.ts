@@ -53,12 +53,15 @@ import type {
   MemberOnboardingPatch,
   InboxContactRow,
 } from "./repository";
-import { broadcastSegmentCutoff, InstagramAccountOwnershipError, FacebookPageOwnershipError, AUTOMATIC_CONTACT_TAGS, LEAD_STATUS_SCORE_DELTA, resolveSnapshotProvider } from "./repository";
+import { broadcastSegmentCutoff, InstagramAccountOwnershipError, FacebookPageOwnershipError, resolveSnapshotProvider } from "./repository";
 import { createPrismaBroadcastStartStore } from "./broadcast-store";
 import { CAPTURED_STATES, EXECUTION_CLAIM_LEASE_MS } from "./repository";
 import { LEAD_FORM_CLOSINGS } from "./automation/lead-form-keys";
 import { cutText } from "./automation/cut-text";
-import { containsPattern, type ContactSearch } from "./repository";
+import { containsPattern, inboxSearchTerms, type ContactSearch } from "./repository";
+import { addTagsSql, bumpScoreSql, contactBaseSql, contactChangesSql, contactKeySql } from "./contact-changes-sql";
+import { answeredQuestion, rememberAnswer, type CaptureQuestion, type ContactAnswer } from "./contact-answers";
+import { answerShapesSql, captureQuestionsSql, readAnswerShapes, type AnswerShapeRow } from "./contact-answers-sql";
 import type { EmailCaptureField } from "./automation/types";
 import { MESSAGING_WINDOW_MS, toMessagingWindow } from "./messaging-window";
 import { FOLLOWED_STATES, OPTED_IN_OR_LATER_STATES, type ParticipantFunnelSummary } from "./automation/activity-summary";
@@ -433,6 +436,8 @@ function mapContact(record: {
   suppressedAt: Date | null;
   automationsPausedUntil?: Date | null;
   automationsPausedReason?: string | null;
+  automationsPausedAt?: Date | null;
+  automationsPausedBy?: string | null;
   inboxStatus: string;
   inboxFavorite: boolean;
   inboxReminderAt: Date | null;
@@ -471,10 +476,13 @@ function mapContact(record: {
     ...(record.emailCapturedBy ? { emailCapturedBy: record.emailCapturedBy } : {}),
     ...(record.emailCapturedAt ? { emailCapturedAt: record.emailCapturedAt.toISOString() } : {}),
     fields: (record as unknown as { fields?: Record<string, string> | null }).fields ?? undefined,
+    fieldAnswers: (record as unknown as { fieldAnswers?: ContactAnswer[] | null }).fieldAnswers ?? undefined,
     awaitingFields: (record as unknown as { awaitingFields?: { id: string; question: string }[] | null }).awaitingFields ?? undefined,
     suppressedAt: record.suppressedAt?.toISOString(),
     automationsPausedUntil: record.automationsPausedUntil?.toISOString(),
     automationsPausedReason: record.automationsPausedReason ?? undefined,
+    automationsPausedAt: record.automationsPausedAt?.toISOString(),
+    automationsPausedBy: record.automationsPausedBy ?? undefined,
     lastSeenAt: record.lastSeenAt.toISOString(),
     createdAt: record.createdAt.toISOString(),
     updatedAt: record.updatedAt.toISOString(),
@@ -1295,7 +1303,15 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       }));
     },
 
-    async pauseContactAutomations(workspaceId, instagramAccountId, igScopedUserId, untilIso, reason) {
+    async findPausedParticipant(workspaceId, instagramAccountId, igScopedUserId) {
+      const record = await client.automationParticipant.findFirst({
+        where: { workspaceId, instagramAccountId, igScopedUserId, pausedAt: { not: null } },
+        orderBy: [{ pausedAt: "desc" }, { id: "asc" }],
+      });
+      return record ? mapParticipant(record) : null;
+    },
+
+    async pauseContactAutomations(workspaceId, instagramAccountId, igScopedUserId, untilIso, reason, by) {
       const until = new Date(untilIso);
       const result = await client.automationContact.updateMany({
         where: {
@@ -1304,7 +1320,12 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
           igScopedUserId,
           OR: [{ automationsPausedUntil: null }, { automationsPausedUntil: { lt: until } }],
         },
-        data: { automationsPausedUntil: until, automationsPausedReason: reason },
+        data: {
+          automationsPausedUntil: until,
+          automationsPausedReason: reason,
+          automationsPausedAt: by?.atIso ? new Date(by.atIso) : new Date(),
+          automationsPausedBy: by?.userId ?? null,
+        },
       });
       if (result.count > 0) return true;
       // Either no contact, or it's already paused for at least as long.
@@ -1317,7 +1338,7 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
     async resumeContactAutomations(workspaceId, contactId) {
       const result = await client.automationContact.updateMany({
         where: { workspaceId, id: contactId, automationsPausedUntil: { not: null } },
-        data: { automationsPausedUntil: null, automationsPausedReason: null },
+        data: { automationsPausedUntil: null, automationsPausedReason: null, automationsPausedAt: null, automationsPausedBy: null },
       });
       return result.count > 0;
     },
@@ -2099,6 +2120,15 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       return { status: "QUOTA_REJECTED" as const, record: mapOutboundDelivery(rejected) };
     },
 
+    async reopenRefusedReply(deliveryKey, atIso) {
+      // It counts as written now, so it shows below what was said meanwhile.
+      const { count } = await client.outboundDelivery.updateMany({
+        where: { deliveryKey, kind: "MANUAL_INBOX", state: "FAILED" },
+        data: { retryable: true, createdAt: new Date(atIso) },
+      });
+      return count === 1;
+    },
+
     async releaseOutboundDeliveryReservation(deliveryKey) {
       // One statement, so the shared counter row is locked only while it runs.
       const [row] = await client.$queryRaw<Array<{ released: boolean }>>(Prisma.sql`
@@ -2663,6 +2693,7 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
           where: { id: current.id },
           data: {
             fields: { ...existingFields, [fieldId]: cutText(answer.trim(), 200) },
+            fieldAnswers: rememberAnswer(mapContact(current).fieldAnswers, answeredQuestion(mapContact(current), fieldId, answer, atIso)),
             awaitingFields: remainingAfter,
             state: remainingAfter.length > 0 ? "AWAITING_FIELD" : "CAPTURED",
             ...(remainingAfter.length === 0 ? { awaitingAutomationId: null, awaitingSince: null } : { awaitingSince: new Date(atIso) }),
@@ -2743,6 +2774,28 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       return Boolean(lead ?? closing);
     },
 
+    async liftOptOut(workspaceId, instagramAccountId, igScopedUserId, atIso) {
+      const person = { workspaceId, instagramAccountId, igScopedUserId };
+      const [contacts, remembered] = await client.$transaction([
+        client.$executeRaw(Prisma.sql`
+          UPDATE "AutomationContact"
+          SET "suppressedAt" = NULL, "tags" = array_remove("tags", 'opted_out'), "updatedAt" = (NOW() AT TIME ZONE 'UTC')
+          WHERE ${contactKeySql(workspaceId, instagramAccountId, igScopedUserId)}
+            AND "suppressedAt" < (${atIso}::timestamptz AT TIME ZONE 'UTC')
+        `),
+        client.messagingOptOut.deleteMany({ where: { ...person, optedOutAt: { lt: new Date(atIso) } } }),
+      ]);
+      return contacts + remembered.count > 0;
+    },
+
+    async listCaptureQuestions(workspaceId, automationIds) {
+      return client.$queryRaw<CaptureQuestion[]>(captureQuestionsSql(workspaceId, automationIds));
+    },
+
+    async listAnswerShapes(workspaceId) {
+      return readAnswerShapes(await client.$queryRaw<AnswerShapeRow[]>(answerShapesSql(workspaceId)));
+    },
+
     async countCapturedContacts(workspaceId) {
       return client.automationContact.count({
         where: { workspaceId, state: { in: CAPTURED_STATES }, email: { not: null } },
@@ -2784,52 +2837,33 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
     },
 
     async setContactTags(workspaceId, instagramAccountId, igScopedUserId, tags) {
-      const current = await client.automationContact.findUnique({
-        where: {
-          workspaceId_instagramAccountId_igScopedUserId: { workspaceId, instagramAccountId, igScopedUserId },
-        },
-      });
-      if (!current) return null;
       // Manual tags replace previous manual tags; automatic labels always survive.
-      const automatic = current.tags.filter((tag) => (AUTOMATIC_CONTACT_TAGS as readonly string[]).includes(tag));
-      const manual = [...new Set(tags.map((t) => t.trim().toLowerCase()).filter(Boolean))]
-        .filter((tag) => !(AUTOMATIC_CONTACT_TAGS as readonly string[]).includes(tag))
-        .slice(0, 20);
-      const updated = await client.automationContact.update({
-        where: { id: current.id },
-        data: { tags: [...automatic, ...manual] },
-      });
-      return mapContact(updated);
+      const [updated] = await client.$queryRaw<Parameters<typeof mapContact>[0][]>(Prisma.sql`
+        UPDATE "AutomationContact" SET ${Prisma.join(contactChangesSql({ tags: { replace: tags } }))}
+        WHERE ${contactKeySql(workspaceId, instagramAccountId, igScopedUserId)}
+        RETURNING *
+      `);
+      return updated ? mapContact(updated) : null;
     },
 
     async addContactTags(workspaceId, instagramAccountId, igScopedUserId, tags) {
-      const current = await client.automationContact.findUnique({
-        where: {
-          workspaceId_instagramAccountId_igScopedUserId: { workspaceId, instagramAccountId, igScopedUserId },
-        },
-      });
-      if (!current) return null;
-      const merged = [...new Set([...current.tags, ...tags.map((t) => t.trim().toLowerCase()).filter(Boolean)])].slice(0, 30);
-      if (merged.length === current.tags.length) return mapContact(current);
-      const updated = await client.automationContact.update({
-        where: { id: current.id },
-        data: { tags: merged },
-      });
-      return mapContact(updated);
+      const add = addTagsSql(tags);
+      const [updated] = await client.$queryRaw<Parameters<typeof mapContact>[0][]>(Prisma.sql`
+        UPDATE "AutomationContact" SET ${add.set}
+        WHERE ${contactKeySql(workspaceId, instagramAccountId, igScopedUserId)} AND ${add.where}
+        RETURNING *
+      `);
+      // Nothing new to add, or nobody to add it to.
+      return updated ? mapContact(updated) : this.getContact(workspaceId, instagramAccountId, igScopedUserId);
     },
 
     async bumpContactScore(workspaceId, instagramAccountId, igScopedUserId, delta) {
-      const current = await client.automationContact.findUnique({
-        where: {
-          workspaceId_instagramAccountId_igScopedUserId: { workspaceId, instagramAccountId, igScopedUserId },
-        },
-      });
-      if (!current) return -1;
-      const updated = await client.automationContact.update({
-        where: { id: current.id },
-        data: { score: Math.min(Math.max(current.score + delta, 0), 9999) },
-      });
-      return updated.score;
+      const [updated] = await client.$queryRaw<{ score: number }[]>(Prisma.sql`
+        UPDATE "AutomationContact" SET ${bumpScoreSql(delta)}
+        WHERE ${contactKeySql(workspaceId, instagramAccountId, igScopedUserId)}
+        RETURNING "score"
+      `);
+      return updated ? updated.score : -1;
     },
 
     async getContactTimeline(workspaceId, contactId, limit): Promise<ContactTimelineEntry[]> {
@@ -2878,31 +2912,15 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       return entries.sort((a, b) => b.at.localeCompare(a.at)).slice(0, limit);
     },
 
-    async updateContactProfile(workspaceId, contactId, patch) {
-      const current = await client.automationContact.findFirst({ where: { id: contactId, workspaceId } });
-      if (!current) return null;
-      const data: Prisma.AutomationContactUncheckedUpdateInput = {};
-      let scoreDelta = 0;
-      if (patch.leadStatus && patch.leadStatus !== current.leadStatus) {
-        data.leadStatus = patch.leadStatus;
-        scoreDelta = LEAD_STATUS_SCORE_DELTA[patch.leadStatus] - LEAD_STATUS_SCORE_DELTA[current.leadStatus];
-      }
-      if (patch.assigneeUserId !== undefined) {
-        data.assigneeUserId = patch.assigneeUserId || null;
-      }
-      if (patch.notes !== undefined) {
-        const trimmed = patch.notes?.trim();
-        data.notes = trimmed ? trimmed.slice(0, 4000) : null;
-      }
-      if (patch.sourceAutomationId !== undefined) {
-        data.sourceAutomationId = patch.sourceAutomationId || null;
-      }
-      if (Object.keys(data).length === 0 && scoreDelta === 0) return mapContact(current);
-      if (scoreDelta !== 0) {
-        data.score = Math.min(Math.max(current.score + scoreDelta, 0), 9999);
-      }
-      const updated = await client.automationContact.update({ where: { id: current.id }, data });
-      return mapContact(updated);
+    async updateContactProfile(workspaceId, contactId, patch, base) {
+      const changes = contactChangesSql(patch);
+      if (!changes.length) return this.getContactById(workspaceId, contactId);
+      const [updated] = await client.$queryRaw<Parameters<typeof mapContact>[0][]>(Prisma.sql`
+        UPDATE "AutomationContact" SET ${Prisma.join(changes)}
+        WHERE "id" = ${contactId} AND "workspaceId" = ${workspaceId} ${contactBaseSql(patch, base)}
+        RETURNING *
+      `);
+      return updated ? mapContact(updated) : null;
     },
 
     async countContactsByLeadStatus(workspaceId, search) {
@@ -2984,7 +3002,11 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       // indexed scan of AutomationContact.
       const unreadSql = Prisma.sql`(c."lastInboundAt" IS NOT NULL AND (c."inboxLastReadAt" IS NULL OR c."lastInboundAt" > c."inboxLastReadAt"))`;
       const activitySql = Prisma.sql`c."lastInboundAt"`;
-      const conditions: Prisma.Sql[] = [Prisma.sql`c."workspaceId" = ${workspaceId}`, Prisma.sql`c."lastInboundAt" IS NOT NULL`];
+      const conditions: Prisma.Sql[] = [
+        Prisma.sql`c."workspaceId" = ${workspaceId}`,
+        query.contactId ? Prisma.sql`c."id" = ${query.contactId}` : Prisma.sql`c."lastInboundAt" IS NOT NULL`,
+      ];
+      if (query.accountId) conditions.push(Prisma.sql`c."instagramAccountId" = ${query.accountId}`);
       if (query.status) conditions.push(Prisma.sql`c."inboxStatus" = ${query.status}`);
       if (query.unread !== undefined) conditions.push(query.unread ? unreadSql : Prisma.sql`NOT ${unreadSql}`);
       if (query.assignment === "mine") conditions.push(Prisma.sql`c."assigneeUserId" = ${query.currentUserId ?? ""}`);
@@ -2993,13 +3015,12 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       if (query.label) conditions.push(Prisma.sql`${query.label.toLowerCase()} = ANY(c."tags")`);
       if (query.reminder === "due") conditions.push(Prisma.sql`c."inboxReminderAt" IS NOT NULL AND c."inboxReminderAt" <= ${new Date(query.now)}`);
       if (query.reminder === "scheduled") conditions.push(Prisma.sql`c."inboxReminderAt" > ${new Date(query.now)}`);
-      if (query.query?.trim()) {
-        const pattern = `%${query.query.trim()}%`;
+      const search = inboxSearchTerms(query.query);
+      if (search) {
         conditions.push(Prisma.sql`(
-          c."igScopedUserId" ILIKE ${pattern}
-          OR COALESCE(c."email", '') ILIKE ${pattern}
-          OR c."tags"::text ILIKE ${pattern}
-          OR COALESCE(c."lastInboundPreview", '') ILIKE ${pattern}
+          COALESCE(c."lastInboundPreview", '') ILIKE ${containsPattern(search.text)}
+          OR c."igScopedUserId" ILIKE ${containsPattern(search.name)}
+          OR ${contactSearchSql({ text: search.name })}
         )`);
       }
       if (cursor) {
@@ -3066,6 +3087,36 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       if (patch.action === "set_assignment") data.assigneeUserId = patch.assigneeUserId;
       const updated = await client.automationContact.update({ where: { id: current.id }, data });
       return mapContact(updated);
+    },
+
+    async recordAssignmentNotice({ workspaceId, contactId, userId, byUserId, reason, atIso }) {
+      const notice = { byUserId: byUserId ?? null, reason: reason ?? null, createdAt: new Date(atIso), seenAt: null };
+      await client.assignmentNotice.upsert({
+        where: { contactId_userId: { contactId, userId } },
+        create: { id: createId("assigned"), workspaceId, contactId, userId, ...notice },
+        update: notice,
+      });
+    },
+
+    async listAssignmentNotices(workspaceId, userId, limit) {
+      const records = await client.assignmentNotice.findMany({
+        // A chat that went to somebody else since is no longer theirs to open.
+        where: { workspaceId, userId, seenAt: null, contact: { assigneeUserId: userId } },
+        orderBy: [{ createdAt: "desc" }, { id: "asc" }],
+        take: limit,
+        include: { contact: { select: { instagramUsername: true } } },
+      });
+      return records.map((record) => ({
+        contactId: record.contactId,
+        username: record.contact.instagramUsername ?? undefined,
+        byUserId: record.byUserId ?? undefined,
+        reason: record.reason ?? undefined,
+        createdAt: record.createdAt.toISOString(),
+      }));
+    },
+
+    async markAssignmentNoticeSeen(workspaceId, contactId, userId, atIso) {
+      await client.assignmentNotice.updateMany({ where: { workspaceId, contactId, userId, seenAt: null }, data: { seenAt: new Date(atIso) } });
     },
 
     async countParticipantsByVariant(workspaceId, automationId, message) {

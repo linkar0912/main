@@ -388,7 +388,8 @@ const TOPICS: Topic[] = [
         a: (
           <>
             Yes - add questions after the email and Linkar asks them one at a time. Each answer is
-            validated as text, email, phone, or number, and stored on the contact. Give a question stop
+            validated as text, email, phone, or number, and kept with its question: you see both when you
+            open the contact, and in the CSV export. Give a question stop
             words (&ldquo;no&rdquo;, &ldquo;skip&rdquo;) and a matching reply ends the queue politely
             instead of failing the lead. Someone who stops halfway is still a lead: the email you
             promised goes out as soon as you have their address.
@@ -423,8 +424,9 @@ const TOPICS: Topic[] = [
           <>
             On <Link href="/contacts">Contacts</Link>, where you can search, filter, export, assign,
             and add notes. Open a contact from <Link href="/activity">Inbox</Link> to see its history
-            or hand the conversation to a person, which pauses automation while your team takes over.
-            Reminders and broadcasts skip that person meanwhile, and the next step of a sequence waits.
+            or hand the conversation to a person. Automations then stay quiet for that contact until
+            someone presses <strong>Resume automations</strong>: reminders and broadcasts skip them
+            meanwhile, and the next step of a sequence waits.
           </>
         ),
       },
@@ -432,9 +434,10 @@ const TOPICS: Topic[] = [
         q: "How does opting out work?",
         a: (
           <>
-            Anyone who replies STOP is suppressed workspace-wide. They never enroll in a sequence, never
-            continue one, and are skipped by broadcasts and follow-ups. This is not configurable, by
-            design.
+            Anyone who replies STOP gets no more automated messages: no automations, sequences,
+            broadcasts or follow-ups. This is not configurable, by design. Only they can change it, by
+            sending START. Once they have written to you again, your team can also answer them by hand
+            in the <Link href="/activity">Inbox</Link>.
           </>
         ),
       },

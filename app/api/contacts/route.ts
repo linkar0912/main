@@ -118,7 +118,7 @@ export async function GET(request: Request) {
         .flatMap((member) => (member.userId && member.email.toLowerCase().includes(needle) ? [member.userId] : []));
       search = { text, ...(owners.length ? { assigneeUserIds: owners } : {}) };
     }
-    const [counts, page, events] = await Promise.all([
+    const [counts, page] = await Promise.all([
       repository.countContactsByLeadStatus(session.workspaceId, search),
       repository.listContactsByLeadStatus(session.workspaceId, {
         ...(leadStatus ? { leadStatus } : {}),
@@ -128,7 +128,6 @@ export async function GET(request: Request) {
         limit: limit + 1,
         ...(after ? { after } : { offset }),
       }),
-      repository.listRecentWebhookEvents(session.workspaceId, CONTACT_RECONCILIATION_LIMIT),
     ]);
     const contacts = page.slice(0, limit);
     const lastContact = contacts.at(-1);
@@ -142,7 +141,8 @@ export async function GET(request: Request) {
       : [];
     const usernames = await resolveInstagramUsernames({
       identities: contacts,
-      events,
+      // Handles from events are already stored on the contact.
+      events: [],
       connections,
       apiVersion: env.metaApiVersion,
       ...(enrich && env.metaTokenEncryptionKey ? {

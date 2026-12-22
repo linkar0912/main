@@ -1,5 +1,6 @@
 import { isWithinMessagingWindow } from "./messaging-window";
 import { decodeInteractionPayloadShape, isCanonicalBase64Url } from "./automation/postback";
+import { clientKeyOf, replyProblem } from "./inbox-reply";
 import type { AutomationContactRecord, OutboundDeliveryRecord, WebhookEventRecord } from "./repository";
 
 const MESSAGE_EVENT_TYPES = new Set([
@@ -29,6 +30,8 @@ export type InboxMessage = {
   error?: string;
   /** Photo, reel, voice note...; `url` may expire on Meta's CDN. */
   attachment?: { type: string; label: string; url?: string };
+  /** The key of a reply typed in this inbox; Retry uses it again. */
+  clientKey?: string;
 };
 
 function identityKey(accountId: string, personId: string): string {
@@ -170,14 +173,19 @@ export function buildConversation(
     const attachment = attachmentOf(delivery.payload);
     const text = deliveryText(delivery) ?? attachment?.label;
     if (!text) return [];
+    const clientKey = clientKeyOf(delivery);
+    const error = clientKey && (delivery.state === "FAILED" || delivery.state === "UNKNOWN")
+      ? replyProblem(delivery.state, delivery.lastError)
+      : delivery.lastError;
     return [{
       id: delivery.id,
       direction: "outbound",
       text,
       at: delivery.createdAt,
       status: deliveryStatus(delivery.state),
-      ...(delivery.lastError ? { error: delivery.lastError } : {}),
+      ...(error ? { error } : {}),
       ...(attachment ? { attachment } : {}),
+      ...(clientKey ? { clientKey } : {}),
     }];
   });
   return [...inbound, ...outbound].sort((left, right) => left.at.localeCompare(right.at) || left.id.localeCompare(right.id));

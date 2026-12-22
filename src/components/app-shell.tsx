@@ -23,6 +23,7 @@ import {
 import { PRODUCT_NAME } from "@/src/lib/branding";
 import { friendlyFirstName } from "@/src/lib/display-name";
 import { LinkarMark } from "@/src/components/linkar-mark";
+import { forgetPrivateMemory, keepPrivateMemoryFor } from "@/src/lib/client/private-memory";
 import { getWorkspaceBootstrap, peekWorkspaceBootstrap, refreshWorkspaceBootstrap, WORKSPACE_CHANGE_EVENT, type WorkspaceBootstrap } from "@/src/lib/client/workspace-data";
 import {
   adoptOnboardingIdentity,
@@ -38,6 +39,7 @@ import type { OnboardingSummary } from "@/src/lib/onboarding/status";
 import { WORKSPACE_RECENT_KEY, workspaceActions, workspacePages } from "./command-palette-items";
 import { workspaceSources } from "./command-palette-sources";
 import { SidebarAccountsSection } from "./sidebar-accounts";
+import { InboxBadge } from "./inbox/inbox-badge";
 import { DashboardSkeleton, ScreenSkeleton } from "./skeleton";
 import { AccountMenuButton, AccountMenuHead, MenuDivider, NewMenu, SearchTrigger, menuItemProps, usePaletteHotkey } from "./top-bar";
 import { Presence, usePresence } from "./ui/use-presence";
@@ -260,6 +262,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
     // A different account signed in on this tab: the deferral and the
     // "not required" flag were someone else's.
     adoptOnboardingIdentity(data.email ?? "");
+    keepPrivateMemoryFor(data.email ?? "");
     if (data.onboarding) rememberOnboardingNotRequired(!data.onboarding.required);
     // A deferral (onboarding could not load, or a skip could not be saved)
     // lets people use the app instead of bouncing them straight back.
@@ -444,6 +447,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
               >
                 <Icon size={17} strokeWidth={1.9} />
                 {label}
+                {href === "/activity" ? <InboxBadge pathname={pathname} /> : null}
               </Link>
             </Fragment>
           ))}
@@ -534,8 +538,8 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
                       </Fragment>
                     ))}
                     <MenuDivider />
-                    {/* The next account on this tab must not inherit this one's onboarding flags. */}
-                    <form action="/api/auth/logout" method="post" onSubmit={() => clearOnboardingTabFlags()}>
+                    {/* The next account on this tab must not inherit this one's onboarding flags or half-typed replies. */}
+                    <form action="/api/auth/logout" method="post" onSubmit={() => { clearOnboardingTabFlags(); forgetPrivateMemory(); }}>
                       <button className="menu-item is-danger" type="submit" {...menuItemProps}>
                         <LogOut size={16} strokeWidth={1.9} aria-hidden />
                         <span className="menu-item-label">Sign out</span>

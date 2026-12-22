@@ -11,6 +11,7 @@ vi.mock("next/navigation", () => ({ usePathname: () => navigation.pathname, useR
 
 const { AppShell } = await import("./app-shell");
 const { invalidateWorkspaceResource, notifyWorkspaceChanged } = await import("@/src/lib/client/workspace-data");
+const { contactEdits } = await import("@/src/lib/client/contact-edits");
 const { OnboardingScreen } = await import("./onboarding/onboarding-screen");
 const {
   deferOnboarding,
@@ -486,6 +487,11 @@ describe("AppShell", () => {
     await screen.findByRole("button", { name: "Account menu" });
     // That account's onboarding could not load, so it was deferred.
     deferOnboarding();
+    contactEdits.change("contact_1", () => ({ notes: { value: "Half a note", base: "" } }));
+    cleanup();
+    render(<AppShell><p>Home content</p></AppShell>);
+    await screen.findByRole("button", { name: "Account menu" });
+    expect(contactEdits.get("contact_1").notes?.value).toBe("Half a note");
     cleanup();
 
     invalidateWorkspaceResource("bootstrap");
@@ -498,6 +504,7 @@ describe("AppShell", () => {
     render(<AppShell><p>Home content</p></AppShell>);
     await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/onboarding"));
     expect(readOnboardingDeferral()).toBeNull();
+    expect(contactEdits.get("contact_1")).toEqual({});
   });
 
   it("shows the page when the bootstrap fails, and never redirects on an error", async () => {
@@ -693,6 +700,7 @@ describe("AppShell", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Account menu" }));
     deferOnboarding();
     rememberOnboardingNotRequired(true);
+    contactEdits.change("contact_1", () => ({ notes: { value: "Half a note", base: "" } }));
     expect(window.sessionStorage.getItem(ONBOARDING_IDENTITY_KEY)).not.toBeNull();
 
     fireEvent.submit(screen.getByRole("menuitem", { name: "Sign out" }).closest("form") as HTMLFormElement);
@@ -700,6 +708,7 @@ describe("AppShell", () => {
     for (const key of [ONBOARDING_DEFERRED_KEY, ONBOARDING_NOT_REQUIRED_KEY, ONBOARDING_IDENTITY_KEY]) {
       expect(window.sessionStorage.getItem(key), key).toBeNull();
     }
+    expect(contactEdits.get("contact_1")).toEqual({});
   });
 
   it("does not redirect when the bootstrap carries no onboarding requirement", async () => {

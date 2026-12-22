@@ -255,6 +255,7 @@ model Workspace {
   memberOnboarding         MemberOnboarding[]
   messagingOptOuts         MessagingOptOut[]
   disconnectedMetaAccounts DisconnectedMetaAccount[]
+  assignmentNotices        AssignmentNotice[]
 
   @@index([status, createdAt])
   @@index([updatedAt, id])
@@ -766,12 +767,19 @@ model AutomationContact {
   // Automation that first brought this contact into the workspace (source attribution).
   sourceAutomationId      String?
   fields                  Json?
+  // The same answers with the question each one answers (contact-answers.ts).
+  // Answers from before this column are only in `fields`.
+  fieldAnswers            Json?
   awaitingFields          Json?
   suppressedAt            DateTime?
   // Automations stay silent for this person until this time - set when a
   // teammate replies by hand, cleared by "Resume automations".
   automationsPausedUntil  DateTime?
   automationsPausedReason String?
+  // When that pause began and which teammate (user id) set it. Nobody = a reply
+  // typed in the Instagram app, or a pause from before this was kept.
+  automationsPausedAt     DateTime?
+  automationsPausedBy     String?
   // Human-inbox workflow state. This is separate from suppression and lead status.
   inboxStatus             String               @default("OPEN")
   inboxFavorite           Boolean              @default(false)
@@ -802,6 +810,7 @@ model AutomationContact {
   updatedAt               DateTime             @updatedAt
   workspace               Workspace            @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   enrollments             SequenceEnrollment[]
+  assignmentNotices       AssignmentNotice[]
 
   @@unique([workspaceId, instagramAccountId, igScopedUserId], map: "AutomationContact_workspaceId_instagramAccountId_igScopedU_key")
   @@unique([id, workspaceId])
@@ -859,6 +868,25 @@ model MessagingOptOut {
 
   @@unique([workspaceId, instagramAccountId, igScopedUserId], map: "MessagingOptOut_person_key")
   @@index([instagramAccountId])
+}
+
+/// Tells a teammate, in the app, that a chat was given to them. One row per
+/// chat and teammate: giving it to them again renews the row, and opening the
+/// chat sets `seenAt`.
+model AssignmentNotice {
+  id          String            @id
+  workspaceId String
+  contactId   String
+  userId      String
+  byUserId    String?
+  reason      String?
+  createdAt   DateTime          @default(now())
+  seenAt      DateTime?
+  workspace   Workspace         @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  contact     AutomationContact @relation(fields: [contactId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
+
+  @@unique([contactId, userId])
+  @@index([workspaceId, userId, seenAt, createdAt])
 }
 
 model SequenceEnrollment {

@@ -4,6 +4,8 @@ import type { BroadcastClosedReason, BroadcastRecipient, BroadcastStartStore } f
 import type { ParticipantFunnelSummary } from "./automation/activity-summary";
 import type { ReplyCounts, ReplyOutcome } from "./reply-counts";
 import type { FlowDefinition, MediaSnapshot } from "./automation/types";
+import type { AnswerSource, CaptureQuestion, ContactAnswer } from "./contact-answers";
+import type { ContactProfileBase, ContactProfilePatch } from "./contact-changes";
 
 export type AutomationStatus = "DRAFT" | "ACTIVE" | "PAUSED";
 export type AutomationProvider = "INSTAGRAM" | "FACEBOOK";
@@ -401,6 +403,8 @@ export type AutomationContactRecord = {
   attempts: number;
   /** Answers collected by conversational field questions, keyed by field id. */
   fields?: Record<string, string>;
+  /** The same answers with the question each one answers; older ones are only in `fields`. */
+  fieldAnswers?: ContactAnswer[];
   /** Remaining questions while state is AWAITING_FIELD. */
   awaitingFields?: { id: string; question: string; kind?: "text" | "email" | "phone" | "number"; exitKeywords?: string[] }[];
   /** Set when the person opted out (STOP/unsubscribe); every automated send is skipped. */
@@ -409,6 +413,9 @@ export type AutomationContactRecord = {
   automationsPausedUntil?: string;
   /** Why automations are paused ("manual_reply" or a handoff reason). */
   automationsPausedReason?: string;
+  /** When that pause began, and the teammate (user id) who set it, when known. */
+  automationsPausedAt?: string;
+  automationsPausedBy?: string;
   /** Manual + automatic labels ("email_captured", "opted_out", "clicked", ...). */
   tags: string[];
   /** Engagement score; the repository bumps it on notable interactions. */
@@ -452,6 +459,10 @@ export type InboxContactQuery = {
   favorite?: boolean;
   label?: string;
   reminder?: "due" | "scheduled";
+  /** Only chats with this connected Instagram account. */
+  accountId?: string;
+  /** Only this person, also when they have not written yet. */
+  contactId?: string;
   sort: InboxContactSort;
   now: string;
 };
@@ -487,11 +498,27 @@ export function contactMatchesSearch(
   return [contact.instagramUsername ?? "", contact.email ?? "", ...contact.tags].some((value) => value.toLowerCase().includes(needle));
 }
 
+/** What an inbox search looks for: `name` in the person's own details ("@aanya" as shown), `text` in their latest message. */
+export function inboxSearchTerms(query: string | undefined): { name: string; text: string } | null {
+  const text = query?.trim() ?? "";
+  const name = text.replace(/^@+/, "").trim();
+  return name ? { name, text } : null;
+}
+
 /** `text` as an ILIKE pattern: %, _ and \ match themselves (ESCAPE '\'). */
 export function containsPattern(text: string): string {
   return `%${text.trim().replace(/[\\%_]/g, (char) => `\\${char}`)}%`;
 }
 export type InboxRecordPage<T> = { records: T[]; nextCursor?: string };
+
+/** A chat somebody gave to a teammate who has not opened it yet. */
+export type AssignmentNoticeRecord = {
+  contactId: string;
+  username?: string;
+  byUserId?: string;
+  reason?: string;
+  createdAt: string;
+};
 export type InboxStatePatch =
   | { action: "mark_read"; readAt: string }
   | { action: "set_status"; status: InboxStatus }
@@ -1061,9 +1088,12 @@ export interface AutomationRepository extends WorkspaceMembershipStore, Broadcas
   listPausedParticipantsByWorkspace(workspaceId: string, limit: number): Promise<AutomationParticipantRecord[]>;
   /** Hot-path handoff check for one exact Instagram sender. */
   hasPausedParticipant(workspaceId: string, instagramAccountId: string, igScopedUserId: string): Promise<boolean>;
+  /** The newest handed-off participant of one sender: who paused it, when and why. */
+  findPausedParticipant(workspaceId: string, instagramAccountId: string, igScopedUserId: string): Promise<AutomationParticipantRecord | null>;
   /**
    * Silences every automation for one person until `untilIso`. Never shortens
    * an existing pause. Returns false when there is no contact row to pause.
+   * `by` is the teammate who set it and when (default: nobody known, now).
    */
   pauseContactAutomations(
     workspaceId: string,
@@ -1071,6 +1101,7 @@ export interface AutomationRepository extends WorkspaceMembershipStore, Broadcas
     igScopedUserId: string,
     untilIso: string,
     reason: string,
+    by?: { userId?: string; atIso?: string },
   ): Promise<boolean>;
   /** Clears the contact-level pause; returns whether a pause was cleared. */
   resumeContactAutomations(workspaceId: string, contactId: string): Promise<boolean>;
@@ -1208,6 +1239,12 @@ export interface AutomationRepository extends WorkspaceMembershipStore, Broadcas
   setUnsentDeliveryPayload(deliveryKey: string, payload: Record<string, unknown>): Promise<void>;
   /** Atomically creates/claims the delivery and reserves its monthly usage slot. */
   prepareOutboundDelivery(input: PrepareOutboundDeliveryInput): Promise<PrepareOutboundDeliveryResult>;
+  /**
+   * Lets a reply typed by hand be sent again under the same key, after Meta
+   * definitely refused it. False for every other outcome: what may have
+   * arrived is never sent twice.
+   */
+  reopenRefusedReply(deliveryKey: string, atIso: string): Promise<boolean>;
   /** Releases an idempotent monthly reservation after a known provider rejection. */
   releaseOutboundDeliveryReservation(deliveryKey: string): Promise<boolean>;
   claimOutboundDelivery(
@@ -1380,13 +1417,19 @@ export interface AutomationRepository extends WorkspaceMembershipStore, Broadcas
   /** Records one invalid reply; returns the updated attempts count. `atIso` is when the question was asked again. */
   bumpContactEmailAttempt(workspaceId: string, instagramAccountId: string, igScopedUserId: string, atIso?: string): Promise<number>;
   clearContactAwaitingEmail(workspaceId: string, instagramAccountId: string, igScopedUserId: string): Promise<void>;
-  /** Marks the person as opted out; idempotent. All automated sends skip them afterwards. */
   /** Remembers an opt-out even if the contact is deleted later. Keeps the first date. */
   recordMessagingOptOut(record: MessagingOptOutRecord): Promise<void>;
   /** Forgets an opt-out, when the person asks to hear from the account again. */
   clearMessagingOptOut(workspaceId: string, instagramAccountId: string, igScopedUserId: string): Promise<boolean>;
   findMessagingOptOut(workspaceId: string, instagramAccountId: string, igScopedUserId: string): Promise<MessagingOptOutRecord | null>;
+  /** Marks the person as opted out; idempotent. All automated sends skip them afterwards. */
   suppressContact(workspaceId: string, instagramAccountId: string, igScopedUserId: string, atIso: string): Promise<AutomationContactRecord>;
+  /**
+   * Undoes an opt-out made before `atIso`, on the contact and in the lasting
+   * list. Only for a person who asked for messages again themselves. False
+   * when there was none to undo.
+   */
+  liftOptOut(workspaceId: string, instagramAccountId: string, igScopedUserId: string, atIso: string): Promise<boolean>;
   /** Starts the conversational field queue after the email is stored. */
   beginContactFieldCollection(
     workspaceId: string,
@@ -1424,6 +1467,14 @@ export interface AutomationRepository extends WorkspaceMembershipStore, Broadcas
     leadKeys: string[];
     beforeIso: string;
   }): Promise<boolean>;
+  /**
+   * The questions the workspace's automations ask, then those they (and
+   * `automationIds`, which may be deleted by now) asked in saved versions,
+   * newest first.
+   */
+  listCaptureQuestions(workspaceId: string, automationIds: string[]): Promise<CaptureQuestion[]>;
+  /** Every distinct question answered in the workspace, shaped like a contact with that one answer. */
+  listAnswerShapes(workspaceId: string): Promise<AnswerSource[]>;
   /** People whose email address is known, also while a form's other questions are still open. */
   countCapturedContacts(workspaceId: string): Promise<number>;
   /**
@@ -1455,14 +1506,18 @@ export interface AutomationRepository extends WorkspaceMembershipStore, Broadcas
   /** Interaction timeline for one contact (participants + milestones), newest first. */
   getContactTimeline(workspaceId: string, contactId: string, limit: number): Promise<ContactTimelineEntry[]>;
   /**
-   * Partial update of the mini-CRM fields on a contact. Any field left undefined is
-   * untouched; passing `null` clears it. Unknown contact IDs return null. Status
-   * changes auto-bump the engagement score using {@link LEAD_STATUS_SCORE_DELTA}.
+   * Partial update of the mini-CRM fields on a contact, in one statement. Any
+   * field left undefined is untouched; passing `null` clears it. Unknown contact
+   * IDs return null. Status changes auto-bump the engagement score using
+   * {@link LEAD_STATUS_SCORE_DELTA}. With `base` (what the changed fields held
+   * when the person began editing) nothing is written, and null returned, when
+   * somebody else changed one of those fields meanwhile.
    */
   updateContactProfile(
     workspaceId: string,
     contactId: string,
-    patch: { leadStatus?: LeadStatus; assigneeUserId?: string | null; notes?: string | null; sourceAutomationId?: string | null },
+    patch: ContactProfilePatch,
+    base?: ContactProfileBase,
   ): Promise<AutomationContactRecord | null>;
   /**
    * Workspace-wide count of contacts grouped by lead status (for the dashboard).
@@ -1487,6 +1542,11 @@ export interface AutomationRepository extends WorkspaceMembershipStore, Broadcas
   ): Promise<AutomationContactRecord[]>;
   listInboxContacts(workspaceId: string, query: InboxContactQuery): Promise<InboxContactPage>;
   updateInboxState(workspaceId: string, contactId: string, patch: InboxStatePatch): Promise<AutomationContactRecord | null>;
+  /** Remembers that a chat was given to a teammate, until they open it. A second time renews the notice. */
+  recordAssignmentNotice(input: { workspaceId: string; contactId: string; userId: string; byUserId?: string; reason?: string; atIso: string }): Promise<void>;
+  /** Chats given to this teammate that they have not opened and still own, newest first. */
+  listAssignmentNotices(workspaceId: string, userId: string, limit: number): Promise<AssignmentNoticeRecord[]>;
+  markAssignmentNoticeSeen(workspaceId: string, contactId: string, userId: string, atIso: string): Promise<void>;
   deleteContactsByWorkspaceIds(workspaceIds: string[]): Promise<number>;
   // Tracked short links.
   /** A name this workspace deleted earlier is taken up again, with its clicks; any other taken name is refused. */
