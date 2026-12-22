@@ -52,13 +52,16 @@ describe("the way back in after a STOP", () => {
   let repository: ReturnType<typeof createMemoryRepository>;
   let client: AutomationRunnerClient;
   let minute = 0;
+  const connect = (status: "CONNECTED" | "EXPIRED") => repository.upsertConnection({
+    workspaceId: WORKSPACE, igUserId: "ig_1", username: "shop", accessTokenEncrypted: sealSecret("token", TOKEN_KEY), status,
+  });
 
   beforeEach(async () => {
     vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-22T10:00:00.000Z") });
     minute = 0;
     resetAccountPauseStateForTests();
     repository = createMemoryRepository();
-    await repository.upsertConnection({ workspaceId: WORKSPACE, igUserId: "ig_1", username: "shop", accessTokenEncrypted: sealSecret("token", TOKEN_KEY), status: "CONNECTED" });
+    await connect("CONNECTED");
     await repository.createAutomation(WORKSPACE, {
       name: "Any DM",
       definition: { version: 1, trigger: { type: "message", keywords: [], match: "any" }, conditions: [], actions: [{ type: "send_text", text: "Welcome!" }] },
@@ -119,6 +122,15 @@ describe("the way back in after a STOP", () => {
     expect((await says("start")).answers).toEqual([expect.stringContaining(BACK)]);
     expect(await repository.findMessagingOptOut(WORKSPACE, "ig_1", "person_1")).toBeNull();
     expect((await contact())?.suppressedAt).toBeUndefined();
+  });
+
+  it("counts while the account waits to be connected again, though nobody is answered then", async () => {
+    await says("STOP");
+    await connect("EXPIRED");
+    expect((await says("START")).answers).toEqual([]);
+    expect((await contact())?.suppressedAt).toBeUndefined();
+    await connect("CONNECTED");
+    expect((await says("price")).answers).toEqual(["Welcome!"]);
   });
 
   it("does not undo a STOP that was written after it", async () => {

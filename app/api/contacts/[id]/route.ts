@@ -5,6 +5,7 @@ import { MetaClient } from "@/src/lib/meta/client";
 import { instagramIdentityKey, resolveInstagramUsernames } from "@/src/lib/meta/username-resolver";
 import { getRepository } from "@/src/lib/repository-provider";
 import { describeContactPause } from "@/src/lib/automation/contact-pause";
+import { cutText } from "@/src/lib/automation/cut-text";
 import { contactAnswers, loadCaptureQuestions } from "@/src/lib/contact-answers";
 import { tellNewOwner } from "@/src/lib/contact-assignment";
 import { baseStillHolds, manualTags, MAX_MANUAL_CONTACT_TAGS, readContactBase, type ContactProfilePatch } from "@/src/lib/contact-changes";
@@ -194,7 +195,7 @@ export async function PATCH(
       return NextResponse.json({ error: "notes must be a string or null." }, { status: 400 });
     } else {
       const trimmed = payload.notes.trim();
-      notes = trimmed ? trimmed.slice(0, MAX_NOTES_LENGTH) : null;
+      notes = trimmed ? cutText(trimmed, MAX_NOTES_LENGTH) : null;
     }
   }
 

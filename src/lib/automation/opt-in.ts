@@ -98,6 +98,16 @@ async function confirmOptIn(
   }
 }
 
+function isOptIn(event: NormalizedEvent): boolean {
+  return (event.type === "message.received" || event.type === "quick_reply.received") && isOptInCommand(event.text);
+}
+
+/** Takes a START at its word. False when a later STOP is stored already: their last word counts. */
+export async function liftOwnOptOut(workspaceId: string, event: NormalizedEvent, repository: AutomationRepository): Promise<boolean> {
+  return Boolean(event.recipientId) && isOptIn(event)
+    && await repository.liftOptOut(workspaceId, event.accountId, event.recipientId!, new Date(event.timestamp).toISOString());
+}
+
 /**
  * Lets somebody who opted out back in, on their own word only. Returns the
  * handled result when the message was a START; for everybody else "start" is a
@@ -111,16 +121,12 @@ export async function processOptIn(
   options: CampaignRunnerOptions,
 ): Promise<{ matched: number; sent: number; skipped: number; failed: number } | null> {
   const { accountId, recipientId } = event;
-  if (!recipientId || (event.type !== "message.received" && event.type !== "quick_reply.received")) return null;
-  if (!isOptInCommand(event.text)) return null;
+  if (!recipientId || !isOptIn(event)) return null;
   const { workspaceId } = mapping;
   // The contact may have been deleted since the STOP; that is remembered apart from it.
   if (!contact?.suppressedAt && !await repository.findMessagingOptOut(workspaceId, accountId, recipientId)) return null;
 
-  const at = new Date(event.timestamp).toISOString();
-  await repository.touchContact(workspaceId, accountId, recipientId, at);
-  // False when a later STOP is stored already: their last word counts.
-  if (!await repository.liftOptOut(workspaceId, accountId, recipientId, at)) return { matched: 0, sent: 0, skipped: 0, failed: 0 };
+  if (!await liftOwnOptOut(workspaceId, event, repository)) return { matched: 0, sent: 0, skipped: 0, failed: 0 };
   await confirmOptIn(event, recipientId, mapping, repository, options).catch((error: unknown) => {
     logger.error("Opt-in confirmation DM failed", { accountId, error: error instanceof Error ? error.message : String(error) });
   });

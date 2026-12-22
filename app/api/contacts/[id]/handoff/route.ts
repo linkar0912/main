@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { describeContactPause, PAUSED_UNTIL_RESUMED } from "@/src/lib/automation/contact-pause";
+import { cutText } from "@/src/lib/automation/cut-text";
 import { getValidatedSession } from "@/src/lib/auth/session";
 import { handoffNote, tellNewOwner } from "@/src/lib/contact-assignment";
 import { readContactBase } from "@/src/lib/contact-changes";
@@ -32,7 +33,7 @@ export async function POST(request: Request, context: RouteContext) {
     notes?: unknown;
     base?: unknown;
   };
-  const reason = typeof payload.reason === "string" ? payload.reason.trim().slice(0, MAX_REASON_LENGTH) : "";
+  const reason = typeof payload.reason === "string" ? cutText(payload.reason.trim(), MAX_REASON_LENGTH) : "";
   if (!reason) {
     return NextResponse.json({ error: "reason is required" }, { status: 400 });
   }
@@ -44,7 +45,7 @@ export async function POST(request: Request, context: RouteContext) {
     : typeof payload.assigneeUserId === "string" ? payload.assigneeUserId.trim() || null : null;
   const notes = payload.notes === undefined
     ? undefined
-    : typeof payload.notes === "string" ? payload.notes.trim().slice(0, 4_000) || null : null;
+    : typeof payload.notes === "string" ? cutText(payload.notes.trim(), 4_000) || null : null;
 
   const repository = getRepository();
   const contact = await repository.getContactById(session.workspaceId, id);

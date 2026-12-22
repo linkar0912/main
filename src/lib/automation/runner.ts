@@ -27,7 +27,7 @@ import {
   type SendLimitReservation,
 } from "./send-limits";
 import { checkSendRateLimit } from "./send-rate-limiter";
-import { processOptIn } from "./opt-in";
+import { liftOwnOptOut, processOptIn } from "./opt-in";
 import { findSendDeferral, SendDeferredError } from "./send-deferral";
 import {
   isForCampaign,
@@ -1524,6 +1524,8 @@ async function processEvent(
     // An account that has to be connected again keeps its messages, but nobody
     // is answered, now or once it is back. A STOP counts all the same.
     if (incoming?.contact && isOptOut(event)) await suppressSender(incoming.workspaceId, event, repository);
+    // So does a START.
+    else if (incoming?.contact) await liftOwnOptOut(incoming.workspaceId, event, repository);
     return { matched: 0, sent: 0, skipped: 0, failed: 0 };
   }
   rememberWorkspaceHint(workspaceHints, event.accountId, mapping.workspaceId);

@@ -107,6 +107,17 @@ export function describeContactStore(name: string, open: () => AutomationReposit
       expect((await repository.updateContactProfile(workspaceId, contactId, { appendNote: "too long", leadStatus: "ENGAGED" }))).toMatchObject({ notes: full, leadStatus: "ENGAGED" });
     });
 
+    it("never cuts a long text through the middle of an emoji, which no database takes", async () => {
+      const full = "x".repeat(3_999);
+      await repository.updateContactProfile(workspaceId, contactId, { notes: `${full}🙂` });
+      expect((await contact()).notes).toBe(full);
+
+      await repository.beginContactFieldCollection(workspaceId, account, "person_1", [{ id: "city", question: "Which city?" }], "automation_1", "2026-12-20T07:00:00.000Z");
+      const city = "y".repeat(199);
+      await repository.recordContactFieldAnswer(workspaceId, account, "person_1", "city", `${city}🙂`, [], "2026-12-20T07:01:00.000Z");
+      expect((await contact()).fieldAnswers).toMatchObject([{ question: "Which city?", answer: city }]);
+    });
+
     it("knows who paused automations and since when, until they are resumed", async () => {
       await repository.pauseContactAutomations(workspaceId, account, "person_1", "2026-12-23T18:00:00.000Z", MANUAL_REPLY_REASON);
       expect(await contact()).toMatchObject({ automationsPausedReason: MANUAL_REPLY_REASON });
