@@ -2657,6 +2657,7 @@ a.section-nav-link.is-active:hover { color: var(--ink); }
 .surface.is-flush > .surface-body > .form-error,
 .surface.is-flush > .surface-body > .muted,
 .surface.is-flush > .surface-body > .all-clear { margin: 0; padding: 16px var(--surface-pad); }
+.surface.is-flush > .surface-body > .list-toggle { border-top: 1px solid var(--line); margin: 0; padding: 14px var(--surface-pad); }
 
 /* Rows inside flush cards run edge to edge with matching inner padding. */
 .surface.is-flush .automation-list { gap: 0; }
