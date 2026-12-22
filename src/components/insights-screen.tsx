@@ -14,6 +14,7 @@ import { PageHeader, SectionCard } from "./page-header";
 import { PerformanceFigure, PeriodChangeNote } from "./performance-figures";
 import { InsightsContentSkeleton } from "./skeleton";
 import { TrackedLinksPanel } from "./tracked-links-panel";
+import { useHashSection } from "./use-hash-section";
 import { TrendChart } from "./trend-chart";
 import { TopPosts, usePostMedia } from "./top-posts";
 import { LocalStatusBadge, lifecycleStatus } from "./workspace-primitives";
@@ -265,6 +266,7 @@ export function InsightsScreen() {
   const mediaInfo = usePostMedia(automations, hasPosts);
 
   const loading = data === null && !error;
+  useHashSection(!loading);
   const refreshing = data !== null && shownKey !== key;
   const days = data?.timeseries.days ?? range;
   const sent = sumPoints(data?.timeseries.sentPerDay ?? []);

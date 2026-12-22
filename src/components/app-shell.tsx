@@ -40,6 +40,7 @@ import type { WorkspaceLimits } from "@/src/lib/entitlements/refusal";
 import { WORKSPACE_RECENT_KEY, workspaceActions, workspacePages } from "./command-palette-items";
 import { workspaceSources } from "./command-palette-sources";
 import { SidebarAccountsSection } from "./sidebar-accounts";
+import { hashSection } from "./use-hash-section";
 import { SignedOutNotice } from "./signed-out-notice";
 import { DashboardSkeleton, ScreenSkeleton } from "./skeleton";
 import { AccountMenuButton, AccountMenuHead, MenuDivider, NewMenu, SearchTrigger, menuItemProps, usePaletteHotkey } from "./top-bar";
@@ -248,9 +249,22 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
     menuButtonRef.current?.focus();
   }, [drawerOpen]);
 
+  // Back and Forward, once nothing is left to ask about (unsaved-changes.ts).
+  const cameBackTo = useRef<string | null>(null);
+  useEffect(() => {
+    const onPopState = () => { cameBackTo.current = window.location.pathname; };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
   // Instant, not smooth: html has scroll-behavior: smooth for in-page anchors,
   // and animating back to the top on every navigation made pages feel slow.
+  // Back returns to the place the page was left at (the browser sees to it),
+  // and an address with a section in it (#tracked-links) opens at that section.
   useEffect(() => {
+    const cameBack = cameBackTo.current === pathname;
+    cameBackTo.current = null;
+    if (cameBack || hashSection()) return;
     window.scrollTo({ top: 0, left: 0, behavior: "instant" });
   }, [pathname]);
 

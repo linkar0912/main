@@ -6,6 +6,7 @@ import { InlineConfirm } from "./inline-confirm";
 import { ErrorText } from "./error-text";
 import { PlanNotice, RoleNotice, useCanManage, usePlanRefusal } from "./plan-notice";
 import { InlineContentSkeleton } from "./skeleton";
+import { useHashSection } from "./use-hash-section";
 import { LocalStatusBadge, type StatusTone } from "./workspace-primitives";
 import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
 
@@ -176,6 +177,7 @@ export function BroadcastsScreen() {
   const refusal = usePlanRefusal("broadcasts");
   const [broadcasts, setBroadcasts] = useState<BroadcastRow[]>([]);
   const [loading, setLoading] = useState(true);
+  useHashSection(!loading);
   const [name, setName] = useState("");
   const [text, setText] = useState("");
   const [segment, setSegment] = useState<Segment>("captured_email");

@@ -2,7 +2,8 @@
 
 import { Collapse } from "@/src/components/ui/collapse";
 import { Check, Copy, Link as LinkIcon, Plus, RefreshCw, Trash2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { Suspense, useCallback, useEffect, useState } from "react";
 import { InlineConfirm } from "./inline-confirm";
 import { ErrorText } from "./error-text";
 import { PlanNotice, useCanManage, usePlanRefusal } from "./plan-notice";
@@ -81,6 +82,21 @@ const EMPTY_FORM = {
   notes: "",
 };
 
+/** "New tracked link" in search and the + menu (?new=link) opens the page with the form ready. */
+function OpenNewLink({ onOpen }: { onOpen: () => void }) {
+  const wanted = useSearchParams()?.get("new") === "link";
+  useEffect(() => {
+    if (!wanted) return;
+    onOpen();
+    // Gone from the address, so choosing it again opens the form again. Next
+    // follows the change because the state is not its own.
+    const url = new URL(window.location.href);
+    url.searchParams.delete("new");
+    window.history.replaceState(null, "", url);
+  }, [wanted, onOpen]);
+  return null;
+}
+
 export function TrackedLinksPanel() {
   const canManage = useCanManage();
   const refusal = usePlanRefusal("tracked_links");
@@ -98,6 +114,10 @@ export function TrackedLinksPanel() {
   const [statsFor, setStatsFor] = useState<string | null>(null);
   const [copiedSlug, setCopiedSlug] = useState<string | null>(null);
   const [stats, setStats] = useState<Record<string, Stats>>({});
+  const openForm = useCallback(() => {
+    setShowForm(true);
+    window.requestAnimationFrame(() => document.querySelector<HTMLInputElement>(".tracked-link-form input")?.focus({ preventScroll: true }));
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -201,6 +221,7 @@ export function TrackedLinksPanel() {
 
   return (
     <div className="tracked-links-stack">
+      <Suspense fallback={null}><OpenNewLink onOpen={openForm} /></Suspense>
       <div className="surface-head">
         <div className="surface-head-copy">
           <h2 id="tracked-links-heading">Tracked links</h2>
@@ -218,7 +239,7 @@ export function TrackedLinksPanel() {
       <div className="surface-body">
       {error && <p className="form-error" role="alert"><ErrorText>{error}</ErrorText></p>}
       {refusal ? <PlanNotice refusal={refusal} /> : null}
-      <Collapse open={showForm}>{showForm && (
+      <Collapse open={showForm && !refusal}>{showForm && !refusal && (
         <form className="tracked-link-form" onSubmit={createLink} noValidate>
           <div className="field-grid">
             <div className="field">

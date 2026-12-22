@@ -186,7 +186,7 @@ export const WORKSPACE_ACTIONS: PaletteItem[] = [
   { id: "action:new-automation", section: "Actions", kind: "action", label: "New automation", hint: "Start from a blank builder", keywords: "create add", href: "/automations/new" },
   { id: "action:quick-automation", section: "Actions", kind: "action", label: "Quick automation", hint: "Reply to comments on one post in a minute", keywords: "create add fast reel", href: "/quick-automation" },
   { id: "action:template", section: "Actions", kind: "action", label: "From a template", hint: "Pick a ready-made automation", keywords: "create add template gallery", action: "template" },
-  { id: "action:tracked-link", section: "Actions", kind: "action", label: "New tracked link", hint: "Count the clicks on a link you share", keywords: "create add url short link", href: "/insights#tracked-links" },
+  { id: "action:tracked-link", section: "Actions", kind: "action", label: "New tracked link", hint: "Count the clicks on a link you share", keywords: "create add url short link", href: "/insights?new=link#tracked-links" },
   { id: "action:broadcast", section: "Actions", kind: "action", label: "New broadcast", hint: "Send one message to a group of contacts", keywords: "create add send message", href: "/automations/broadcasts#new-broadcast" },
 ];
 

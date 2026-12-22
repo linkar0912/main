@@ -5,7 +5,7 @@ import type { AutomationRecord } from "@/src/lib/repository";
 
 const automationState = vi.hoisted(() => ({ automations: [] as AutomationRecord[] }));
 
-vi.mock("next/navigation", () => ({ usePathname: () => "/insights" }));
+vi.mock("next/navigation", () => ({ usePathname: () => "/insights", useSearchParams: () => new URLSearchParams() }));
 vi.mock("./automation-list", () => ({
   useAutomations: () => ({ automations: automationState.automations, loading: false, error: "", reload: () => undefined }),
 }));

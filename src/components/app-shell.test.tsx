@@ -71,6 +71,41 @@ describe("AppShell", () => {
     expect(scrollTo).toHaveBeenCalledWith({ top: 0, left: 0, behavior: "instant" });
   });
 
+  it("leaves the scroll alone for a section in the address, and on Back", async () => {
+    stubShellFetch();
+    const scrollTo = vi.mocked(window.scrollTo);
+    const open = (path: string) => {
+      navigation.pathname = path.split("#")[0];
+      window.history.pushState(null, "", path);
+      view.rerender(<AppShell><section id="tracked-links">{path}</section></AppShell>);
+    };
+    const view = render(<AppShell><main>Dashboard</main></AppShell>);
+    await screen.findByText("Dashboard");
+
+    try {
+      scrollTo.mockClear();
+      open("/insights#tracked-links");
+      expect(scrollTo).not.toHaveBeenCalled();
+      // Nothing by that name on the page.
+      open("/contacts#gone");
+      expect(scrollTo).toHaveBeenCalledOnce();
+
+      scrollTo.mockClear();
+      window.history.replaceState(null, "", "/automations");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      navigation.pathname = "/automations";
+      view.rerender(<AppShell><main>List</main></AppShell>);
+      expect(scrollTo).not.toHaveBeenCalled();
+
+      // The next link starts at the top again.
+      open("/automations/1");
+      open("/automations");
+      expect(scrollTo).toHaveBeenCalledTimes(2);
+    } finally {
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
   it("shows the signed-in user's actual workspace role", async () => {
     stubShellFetch("MEMBER");
 
@@ -164,7 +199,7 @@ describe("AppShell", () => {
     expect(within(menu).getByRole("menuitem", { name: /^New automation/ }).getAttribute("href")).toBe("/automations/new");
     expect(within(menu).getByRole("menuitem", { name: /^Quick automation/ }).getAttribute("href")).toBe("/quick-automation");
     expect(within(menu).getByRole("menuitem", { name: /^From a template/ }).tagName).toBe("BUTTON");
-    expect(within(menu).getByRole("menuitem", { name: /^New tracked link/ }).getAttribute("href")).toBe("/insights#tracked-links");
+    expect(within(menu).getByRole("menuitem", { name: /^New tracked link/ }).getAttribute("href")).toBe("/insights?new=link#tracked-links");
     expect(within(menu).getByRole("menuitem", { name: /^New broadcast/ }).getAttribute("href")).toBe("/automations/broadcasts#new-broadcast");
   });
 
