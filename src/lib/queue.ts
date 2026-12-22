@@ -604,7 +604,8 @@ export async function getWebhookQueueCounts(): Promise<WebhookQueueCounts> {
 
 export async function enqueueBroadcastSends(
   jobs: BroadcastSendJob[],
-  baseDelayMs = 0,
+  /** One wait before the paced sends, or each person's own wait (see broadcast-plan.ts). */
+  delayMs: number | readonly number[] = 0,
   retryId?: string,
 ): Promise<BroadcastEnqueueResult> {
   const recipientKey = (job: BroadcastSendJob): BroadcastRecipientKey => ({
@@ -633,7 +634,7 @@ export async function enqueueBroadcastSends(
         {
           jobId: `broadcast_${createHash("sha256").update(JSON.stringify(retryId ? [job.broadcastId, job.igAccountId, job.igScopedUserId, "admin", retryId] : [job.broadcastId, job.igAccountId, job.igScopedUserId])).digest("base64url")}`,
           priority: QUEUE_PRIORITY.BULK,
-          delay: baseDelayMs + positions[index] * intervalMs,
+          delay: typeof delayMs === "number" ? delayMs + positions[index] * intervalMs : delayMs[index],
           attempts: 2,
           backoff: { type: "fixed", delay: 5_000 },
           removeOnComplete: 500,

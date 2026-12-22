@@ -59,6 +59,7 @@ import type {
 } from "./repository";
 import { broadcastSegmentCutoff, InstagramAccountOwnershipError, FacebookPageOwnershipError, AUTOMATIC_CONTACT_TAGS, LEAD_STATUS_SCORE_DELTA, resolveSnapshotProvider } from "./repository";
 import { EXECUTION_CLAIM_LEASE_MS, isAbandonedExecutionClaim, isStaleExecutionClaim } from "./repository";
+import { createMemoryBroadcastStartStore } from "./broadcast-store";
 import { contactMatchesSearch } from "./repository";
 import type { EmailCaptureField } from "./automation/types";
 import { MESSAGING_WINDOW_MS } from "./messaging-window";
@@ -2640,11 +2641,21 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
         failed: 0,
         skipped: 0,
         createdAt: timestamp,
-        ...(input.total > 0 ? {} : { completedAt: timestamp }),
+        ...(input.total > 0 || input.status === "PENDING" ? {} : { completedAt: timestamp }),
+        ...(input.startsAt ? { startsAt: input.startsAt } : {}),
+        ...(input.countsTowardMonth === false ? { usageReleasedAt: timestamp } : {}),
       };
       broadcasts.set(record.id, record);
       return copy(record);
     },
+
+    ...createMemoryBroadcastStartStore({
+      broadcasts,
+      outboundDeliveries,
+      monthlyUsage: broadcastMonthlyUsage,
+      isActive: (workspaceId) => (workspaceLifecycle.get(workspaceId)?.status ?? "ACTIVE") === "ACTIVE",
+      ensureDelivery: ensureDeliveryRecord,
+    }),
 
     async getBroadcast(workspaceId, id) {
       const record = broadcasts.get(id);
@@ -2695,7 +2706,9 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
         }
       }
       const broadcast = broadcasts.get(broadcastId);
-      if (broadcast?.workspaceId === workspaceId) {
+      // A broadcast that has not started has no deliveries yet; counting
+      // them would mark it finished.
+      if (broadcast?.workspaceId === workspaceId && !(broadcast.status === "PENDING" && broadcast.startsAt)) {
         const completed = counters.pending === 0;
         broadcasts.set(broadcastId, {
           ...broadcast,
@@ -2780,6 +2793,11 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       const eligible = [...contacts.values()]
         .filter((contact) => {
           if (contact.workspaceId !== workspaceId || contact.suppressedAt) return false;
+          if (contact.automationsPausedUntil && contact.automationsPausedUntil > now.toISOString()) return false;
+          if ([...participants.values()].some((participant) => participant.pausedAt
+            && participant.workspaceId === workspaceId
+            && participant.instagramAccountId === contact.instagramAccountId
+            && participant.igScopedUserId === contact.igScopedUserId)) return false;
           if (cutoff && contact.lastSeenAt >= cutoff.toISOString()) return false;
           if (segment === "captured_email" && !(contact.state === "CAPTURED" && contact.email)) return false;
           return true;
@@ -2789,22 +2807,23 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
           Boolean(row.lastInboundAt && row.lastInboundAt >= windowStart))
         .sort((a, b) => b.lastInboundAt.localeCompare(a.lastInboundAt) || a.contact.id.localeCompare(b.contact.id));
       return {
-        recipients: eligible.slice(0, limit).map(({ contact }) => ({
+        recipients: eligible.slice(0, limit).reverse().map(({ contact, lastInboundAt: at }) => ({
           igScopedUserId: contact.igScopedUserId,
           instagramAccountId: contact.instagramAccountId,
+          lastInboundAt: at,
         })),
         totalEligible: eligible.length,
       };
     },
 
-    async cancelBroadcast(workspaceId, id) {
+    async cancelBroadcast(workspaceId, id, closedReason) {
       const broadcast = broadcasts.get(id);
       if (!broadcast || broadcast.workspaceId !== workspaceId) return { status: "not_found" as const };
       if (broadcast.status !== "PENDING" && broadcast.status !== "RUNNING") {
         return { status: "not_cancellable" as const, broadcast: copy(broadcast) };
       }
       const timestamp = now();
-      const cancelled: BroadcastRecord = { ...broadcast, status: "CANCELLED", cancelledAt: timestamp, completedAt: timestamp };
+      const cancelled: BroadcastRecord = { ...broadcast, status: "CANCELLED", cancelledAt: timestamp, completedAt: timestamp, ...(closedReason ? { closedReason } : {}) };
       broadcasts.set(id, cancelled);
       for (const [key, delivery] of outboundDeliveries) {
         if (delivery.workspaceId !== workspaceId || delivery.broadcastId !== id) continue;

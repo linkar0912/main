@@ -9,6 +9,7 @@ import { isQuietNow, isWithinMessagingWindow, msUntilQuietEnd } from "../messagi
 import { checkSendRateLimit } from "./send-rate-limiter";
 import { findSendDeferral, SendDeferredError } from "./send-deferral";
 import { lastInboundDmAt } from "./last-inbound-dm";
+import { contactAutomationsPaused } from "./manual-reply";
 import { withBroadcastOptOutLine } from "./broadcast-opt-out";
 
 export type BroadcastRunnerOptions = {
@@ -66,15 +67,22 @@ async function settleBroadcast(
   job: BroadcastSendJob,
   outcome: BroadcastOutcome | null,
 ): Promise<void> {
+  const reconcile = async () => {
+    const counters = await repository.reconcileBroadcastCounters(job.workspaceId, job.broadcastId);
+    // Finished without messaging anyone: the month's broadcast goes back.
+    if (counters.pending === 0 && counters.sent === 0) {
+      await repository.releaseUnsentBroadcasts({ workspaceId: job.workspaceId, id: job.broadcastId });
+    }
+  };
   if (!outcome) {
-    await repository.reconcileBroadcastCounters(job.workspaceId, job.broadcastId);
+    await reconcile();
     return;
   }
   await repository.incrementBroadcastCounters(job.broadcastId, { [outcome]: 1 });
   const broadcast = await repository.getBroadcast(job.workspaceId, job.broadcastId);
   if (!broadcast) return;
   if (broadcast.status === "PENDING" || broadcast.sent + broadcast.failed + broadcast.skipped >= broadcast.total) {
-    await repository.reconcileBroadcastCounters(job.workspaceId, job.broadcastId);
+    await reconcile();
   }
 }
 
@@ -140,6 +148,12 @@ async function deliverBroadcastRecipient(
   const contact = await repository.getContact(job.workspaceId, job.igAccountId, job.igScopedUserId);
   if (!contact || contact.suppressedAt) {
     await skipRecipient(repository, job, "Recipient is suppressed", "SUPPRESSED");
+    return;
+  }
+  // Checked again here: a teammate may have taken over since the people were chosen.
+  if (contactAutomationsPaused(contact, Date.now())
+    || await repository.hasPausedParticipant(job.workspaceId, job.igAccountId, job.igScopedUserId)) {
+    await skipRecipient(repository, job, "A teammate has taken over this chat", "SUPPRESSED");
     return;
   }
 

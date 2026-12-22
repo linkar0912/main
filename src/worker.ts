@@ -15,6 +15,7 @@ import { refreshExpiringInstagramTokens } from "./lib/meta/token-refresh";
 import { sweepStaleParticipants } from "./lib/automation/participant-retention";
 import { processDueSequences, SEQUENCE_BATCH_SIZE } from "./lib/automation/sequence-runner";
 import { processBroadcastSend, type BroadcastRunnerOptions } from "./lib/automation/broadcast-runner";
+import { startDueBroadcasts } from "./lib/automation/broadcast-start";
 import type { BroadcastSendJob, LeadDeliveryJob } from "./lib/queue";
 import { reconcileExpiredDeliveryClaims } from "./lib/automation/delivery-reconciliation";
 import { reconcileStaleExecutions } from "./lib/automation/execution-reconciliation";
@@ -44,6 +45,7 @@ const SYSTEM_MONITOR_INTERVAL_MS = 5 * 60 * 1_000;
 const INBOX_RECONCILE_INTERVAL_MS = 2 * 60 * 1_000;
 const INBOX_RECONCILE_WINDOW_MS = 10 * 60 * 1_000;
 const SEQUENCE_SWEEP_INTERVAL_MS = 60 * 1_000;
+const BROADCAST_START_INTERVAL_MS = 30 * 1_000;
 /** Caps one tick at 20 batches (500 steps) so a huge backlog can't pin the worker. */
 const SEQUENCE_MAX_ROUNDS_PER_TICK = 20;
 /** How long shutdown waits for a running sweep before closing connections anyway. */
@@ -367,6 +369,15 @@ if (!env.redisUrl) {
       logger.info("Production system monitor", result);
     }
   });
+
+  // Scheduled broadcasts choose their people and start here, within half a
+  // minute of their time.
+  background.every("Broadcast start", BROADCAST_START_INTERVAL_MS, async () => {
+    const totals = await startDueBroadcasts(getRepository());
+    if (totals.started || totals.nobody || totals.closed || totals.failed || totals.givenBack) {
+      logger.info("Broadcast start", totals);
+    }
+  }, { firstRunDelayMs: BROADCAST_START_INTERVAL_MS });
 
   // Sequence scheduler: delivers drip steps that are due. Runs shortly after boot and
   // then every minute, so a step lands within a minute of its delay instead of up

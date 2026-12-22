@@ -1,10 +1,18 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { BroadcastPreview } from "@/src/lib/automation/broadcast-start";
 import { BroadcastsScreen } from "./broadcasts-screen";
 
 // En and em dashes, built from char codes so the branding check never sees the characters in source.
 const LONG_DASHES = new RegExp(`[${String.fromCharCode(0x2013, 0x2014)}]`);
+
+/** The numbers are asked for on the first press; the second press waits for them. */
+async function pressConfirm(name: RegExp | string = "Confirm send") {
+  const button = await screen.findByRole<HTMLButtonElement>("button", { name });
+  await waitFor(() => expect(button.disabled).toBe(false));
+  fireEvent.click(button);
+}
 
 const running = { id: "broadcast_1", name: "Weekend offer", status: "RUNNING", segment: "all_contacts", total: 10, sent: 3, failed: 0, skipped: 0 };
 
@@ -64,9 +72,93 @@ describe("BroadcastsScreen", () => {
     fireEvent.change(screen.getByPlaceholderText("e.g. Weekend offer"), { target: { value: "Drop" } });
     fireEvent.change(screen.getByPlaceholderText("Write the message everyone will get"), { target: { value: "New stock" } });
     fireEvent.click(screen.getByRole("button", { name: "Send broadcast" }));
-    fireEvent.click(screen.getByRole("button", { name: "Confirm send" }));
+    await pressConfirm();
 
     expect(await screen.findByText(/500 most recently active of 740/)).toBeTruthy();
+  });
+
+  describe("what it says before the send is confirmed", () => {
+    const preview: BroadcastPreview = {
+      startsLater: false, startsAt: "2099-01-05T04:30:00.000Z", people: 64, maximum: 500, willMessage: 64, outOfTime: 0,
+      endsAt: "2099-01-05T04:31:00.000Z", heldByQuietHours: false, messagesLeft: 930, messagesLimit: 1_000, broadcastsLeft: 9, broadcastsLimit: 10,
+    };
+    /** Answers the check with `answer`, everything else with an empty list. */
+    function stubCheck(answer: Response | Promise<Response>) {
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => String(input).startsWith("/api/broadcasts/audience")
+        ? answer
+        : new Response(JSON.stringify({ data: [] }), { status: 200 }));
+      vi.stubGlobal("fetch", fetchMock);
+      return fetchMock;
+    }
+    async function fillAndAsk(startAt = "") {
+      render(<BroadcastsScreen />);
+      await screen.findByText("No broadcasts yet");
+      fireEvent.change(screen.getByPlaceholderText("e.g. Weekend offer"), { target: { value: "Drop" } });
+      fireEvent.change(screen.getByPlaceholderText("Write the message everyone will get"), { target: { value: "New stock" } });
+      if (startAt) fireEvent.change(screen.getByLabelText(/Start at \(optional\)/), { target: { value: startAt } });
+      fireEvent.click(screen.getByRole("button", { name: /^(Send|Schedule) broadcast$/ }));
+    }
+
+    it("shows how many people get it and what is left, and cannot be confirmed before that", async () => {
+      let answer: ((response: Response) => void) | undefined;
+      const fetchMock = stubCheck(new Promise<Response>((resolve) => { answer = resolve; }));
+      await fillAndAsk();
+
+      expect(await screen.findByText("Checking how many people can get it…")).toBeTruthy();
+      expect(screen.getByRole<HTMLButtonElement>("button", { name: "Confirm send" }).disabled).toBe(true);
+      answer!(new Response(JSON.stringify({ data: preview }), { status: 200 }));
+
+      expect(await screen.findByText(/64 people can get it right now\. It uses 64 of the 930 messages you have left this month\./)).toBeTruthy();
+      expect(screen.getByRole<HTMLButtonElement>("button", { name: "Confirm send" }).disabled).toBe(false);
+      expect(fetchMock).toHaveBeenCalledWith("/api/broadcasts/audience?segment=captured_email", expect.anything());
+    });
+
+    it("does not offer to send when there is nobody to send it to", async () => {
+      stubCheck(new Response(JSON.stringify({ data: { ...preview, people: 0, willMessage: 0 } }), { status: 200 }));
+      await fillAndAsk();
+
+      expect(await screen.findByText(/there is no one to send it to right now\. No broadcast was used\./)).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Confirm send" })).toBeNull();
+      // Back to the form, unchanged.
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(screen.getByRole("button", { name: "Send broadcast" })).toBeTruthy();
+    });
+
+    it("asks for the chosen start time and says the people are chosen then", async () => {
+      const startsAt = new Date("2099-01-05T10:00").toISOString();
+      const fetchMock = stubCheck(new Response(JSON.stringify({ data: { ...preview, startsLater: true, startsAt, endsAt: startsAt } }), { status: 200 }));
+      await fillAndAsk("2099-01-05T10:00");
+
+      expect(await screen.findByText(/Its people are chosen when it starts: everyone in this group who messaged you in the 24 hours before, 500 at most\. Right now that would be 64 people\./)).toBeTruthy();
+      expect(screen.getByText(/You can cancel it until it starts/)).toBeTruthy();
+      expect(fetchMock).toHaveBeenCalledWith(`/api/broadcasts/audience?${new URLSearchParams({ segment: "captured_email", startAt: startsAt })}`, expect.anything());
+    });
+
+    it("can still be sent when the check fails", async () => {
+      stubCheck(new Response(null, { status: 500 }));
+      await fillAndAsk();
+      expect(await screen.findByText("We could not check how many people can get it. You can still go on.")).toBeTruthy();
+      expect(screen.getByRole<HTMLButtonElement>("button", { name: "Confirm send" }).disabled).toBe(false);
+    });
+  });
+
+  it("says when a broadcast starts and why one did not go out", async () => {
+    const row = { ...running, total: 0, sent: 0 };
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+      data: [
+        { ...row, id: "b1", name: "Later", status: "PENDING", startsAt: new Date("2099-01-05T10:00").toISOString() },
+        { ...row, id: "b2", name: "Late", status: "CANCELLED", closedReason: "missed_start", usageReleasedAt: "2026-12-20T06:00:00.000Z" },
+        { ...row, id: "b3", name: "Empty", status: "COMPLETED", usageReleasedAt: "2026-12-20T06:00:00.000Z" },
+        { ...row, id: "b4", name: "Used up", status: "CANCELLED", closedReason: "no_messages_left", usageReleasedAt: "2026-12-20T06:00:00.000Z" },
+      ],
+    }), { status: 200 })));
+
+    render(<BroadcastsScreen />);
+
+    expect(await screen.findByText(/^Starts 5 January.* 10:00 am\. Its people are chosen then\.$/)).toBeTruthy();
+    expect(screen.getByText("Linkar could not send it in time, so it did not go out. No broadcast was used.")).toBeTruthy();
+    expect(screen.getByText("Nobody had messaged you in the 24 hours before, so there was no one to send it to. No broadcast was used.")).toBeTruthy();
+    expect(screen.getByText("You had no messages left that month when it was due, so it did not go out. No broadcast was used.")).toBeTruthy();
   });
 
   it("notes under the message that one text sent to many people looks repetitive, without blocking the send", async () => {
@@ -93,7 +185,7 @@ describe("BroadcastsScreen", () => {
     fireEvent.change(screen.getByPlaceholderText("e.g. Weekend offer"), { target: { value: "Drop" } });
     fireEvent.change(message, { target: { value: "New stock" } });
     fireEvent.click(screen.getByRole("button", { name: "Send broadcast" }));
-    fireEvent.click(screen.getByRole("button", { name: "Confirm send" }));
+    await pressConfirm();
 
     expect(await screen.findByText(/for 3 people in the 24-hour window/)).toBeTruthy();
     expect(fetchMock).toHaveBeenCalledWith("/api/broadcasts", expect.objectContaining({ method: "POST" }));
@@ -122,7 +214,7 @@ describe("BroadcastsScreen", () => {
     fireEvent.change(screen.getByPlaceholderText("e.g. Weekend offer"), { target: { value: "Drop" } });
     fireEvent.change(screen.getByPlaceholderText("Write the message everyone will get"), { target: { value: "New stock" } });
     fireEvent.click(screen.getByRole("button", { name: "Send broadcast" }));
-    fireEvent.click(screen.getByRole("button", { name: "Confirm send" }));
+    await pressConfirm();
 
     expect(await screen.findByText(/Only workspace owners and admins/)).toBeTruthy();
   });
@@ -142,12 +234,12 @@ describe("BroadcastsScreen", () => {
       fireEvent.change(screen.getByPlaceholderText("e.g. Weekend offer"), { target: { value: "Drop" } });
       fireEvent.change(screen.getByPlaceholderText("Write the message everyone will get"), { target: { value: "New stock" } });
       fireEvent.click(screen.getByRole("button", { name: "Send broadcast" }));
-      fireEvent.click(screen.getByRole("button", { name: "Confirm send" }));
+      await pressConfirm();
     }
 
-    function confirmAgain() {
+    async function confirmAgain() {
       fireEvent.click(screen.getByRole("button", { name: "Send broadcast" }));
-      fireEvent.click(screen.getByRole("button", { name: "Confirm send" }));
+      await pressConfirm();
     }
 
     it("reuses the same key when a send is retried after a 502, and says the retry was not sent again", async () => {
@@ -166,7 +258,7 @@ describe("BroadcastsScreen", () => {
       await fillAndSend();
       expect(await screen.findByText(/Some people could not be queued/)).toBeTruthy();
 
-      confirmAgain();
+      await confirmAgain();
 
       // Read from the broadcast the first try made: it is still going out.
       expect(await screen.findByText(/earlier try of this broadcast is already sending, so it was not sent again/)).toBeTruthy();
@@ -197,7 +289,7 @@ describe("BroadcastsScreen", () => {
       expect(await screen.findByText("Could not start this broadcast.")).toBeTruthy();
 
       fireEvent.change(screen.getByPlaceholderText("Write the message everyone will get"), { target: { value: "New stock, now" } });
-      confirmAgain();
+      await confirmAgain();
       expect(await screen.findByText(/for 1 person in the 24-hour window/)).toBeTruthy();
 
       await fillAndSend();
@@ -227,7 +319,7 @@ describe("BroadcastsScreen", () => {
       expect((screen.getByPlaceholderText("e.g. Weekend offer") as HTMLInputElement).value).toBe("Drop");
 
       // Sending the same form again must not message those 3 people twice.
-      confirmAgain();
+      await confirmAgain();
       await waitFor(() => expect(postKeys(fetchMock)).toHaveLength(2));
       const keys = postKeys(fetchMock);
       expect(keys[1]).toBe(keys[0]);
@@ -255,7 +347,7 @@ describe("BroadcastsScreen", () => {
       await fillAndSend();
       expect(await screen.findByText(/Some people could not be queued/)).toBeTruthy();
 
-      confirmAgain();
+      await confirmAgain();
 
       const alert = await screen.findByText(/earlier try of this broadcast could not confirm whether its messages went out, so it was not sent again/);
       expect(alert.getAttribute("role")).toBe("alert");
@@ -268,13 +360,13 @@ describe("BroadcastsScreen", () => {
 
       // Sending the same form again replays the same broadcast; it cannot
       // start a second one to the same people.
-      confirmAgain();
+      await confirmAgain();
       await waitFor(() => expect(postKeys(fetchMock)).toHaveLength(3));
       expect(await screen.findByText(/could not confirm whether its messages went out/)).toBeTruthy();
 
       // Only an edit starts a new broadcast.
       fireEvent.change(screen.getByPlaceholderText("Write the message everyone will get"), { target: { value: "New stock, now" } });
-      confirmAgain();
+      await confirmAgain();
       expect(await screen.findByText(/for 2 people in the 24-hour window/)).toBeTruthy();
 
       const keys = postKeys(fetchMock);
@@ -304,7 +396,7 @@ describe("BroadcastsScreen", () => {
       expect(screen.queryByText(/reached nobody/)).toBeNull();
       expect((screen.getByPlaceholderText("e.g. Weekend offer") as HTMLInputElement).value).toBe("Drop");
 
-      confirmAgain();
+      await confirmAgain();
       await waitFor(() => expect(postKeys(fetchMock)).toHaveLength(2));
       const keys = postKeys(fetchMock);
       expect(keys[1]).toBe(keys[0]);
@@ -334,7 +426,7 @@ describe("BroadcastsScreen", () => {
       expect(alert.textContent).not.toMatch(LONG_DASHES);
       expect((screen.getByPlaceholderText("e.g. Weekend offer") as HTMLInputElement).value).toBe("Drop");
 
-      confirmAgain();
+      await confirmAgain();
 
       expect(await screen.findByText(/for 2 people in the 24-hour window/)).toBeTruthy();
       const keys = postKeys(fetchMock);
@@ -382,7 +474,7 @@ describe("BroadcastsScreen", () => {
       expect(await screen.findByText(/send queue did not answer, so nobody was messaged/)).toBeTruthy();
       expect((screen.getByPlaceholderText("e.g. Weekend offer") as HTMLInputElement).value).toBe("Drop");
 
-      confirmAgain();
+      await confirmAgain();
 
       expect(await screen.findByText(/for 2 people in the 24-hour window/)).toBeTruthy();
       const keys = postKeys(fetchMock);
@@ -455,7 +547,7 @@ describe("BroadcastsScreen", () => {
 
       // Believing nothing started, the person fixes the text and sends again.
       fireEvent.change(screen.getByPlaceholderText("Write the message everyone will get"), { target: { value: "New stock is in" } });
-      confirmAgain();
+      await confirmAgain();
 
       // The same key replays the first broadcast, not the edited one. The
       // screen says so and keeps the edit instead of clearing it under an
@@ -471,7 +563,7 @@ describe("BroadcastsScreen", () => {
 
       // Told the first one is going out, the person sends the edited version
       // on purpose, which is a new broadcast with the edited text.
-      confirmAgain();
+      await confirmAgain();
       expect(await screen.findByText(/for 2 people in the 24-hour window/)).toBeTruthy();
       keys = postKeys(fetchMock);
       expect(keys).toHaveLength(3);
@@ -508,9 +600,9 @@ describe("BroadcastsScreen", () => {
 
     const lost = () => { throw new TypeError("Failed to fetch"); };
 
-    function pressSendAndConfirm() {
+    async function pressSendAndConfirm() {
       fireEvent.click(screen.getByRole("button", { name: /^(Send|Schedule) broadcast$/ }));
-      fireEvent.click(screen.getByRole("button", { name: /^Confirm (send|schedule)$/ }));
+      await pressConfirm(/^Confirm (send|schedule)$/);
     }
 
     it("locks the fields while a send is in flight, and a lost answer keeps the key for the unchanged retry", async () => {
@@ -541,7 +633,7 @@ describe("BroadcastsScreen", () => {
       // The retry replays what the server holds, so it is not warned about as a repeat.
       fireEvent.click(screen.getByRole("button", { name: "Send broadcast" }));
       expect(screen.queryByText(/You already sent this same message/)).toBeNull();
-      fireEvent.click(screen.getByRole("button", { name: "Confirm send" }));
+      await pressConfirm();
 
       expect(await screen.findByText(/earlier try of this broadcast is already sending, so it was not sent again/)).toBeTruthy();
       const keys = postKeys(fetchMock);
@@ -562,7 +654,7 @@ describe("BroadcastsScreen", () => {
       expect(await screen.findByText(UNCONFIRMED)).toBeTruthy();
 
       change();
-      confirmAgain();
+      await confirmAgain();
 
       const alert = await screen.findByText(/Your earlier send of this message, “Drop”, is going out now, so your changes to its name, audience or start time were not applied/);
       expect(alert.getAttribute("role")).toBe("alert");
@@ -573,7 +665,7 @@ describe("BroadcastsScreen", () => {
       expect(alert.textContent).not.toMatch(LONG_DASHES);
       // The form keeps the change, and pressing again replays instead of sending a second broadcast.
       expect((screen.getByPlaceholderText("Write the message everyone will get") as HTMLTextAreaElement).value).toBe("New stock");
-      confirmAgain();
+      await confirmAgain();
       await waitFor(() => expect(postKeys(fetchMock)).toHaveLength(3));
       expect(new Set(postKeys(fetchMock)).size).toBe(1);
       expect(stored.size).toBe(1);
@@ -587,11 +679,11 @@ describe("BroadcastsScreen", () => {
       fireEvent.change(screen.getByPlaceholderText("e.g. Weekend offer"), { target: { value: "Drop" } });
       fireEvent.change(screen.getByPlaceholderText("Write the message everyone will get"), { target: { value: "New stock" } });
       fireEvent.change(screen.getByLabelText(/Start at \(optional\)/), { target: { value: "2099-01-01T10:00" } });
-      pressSendAndConfirm();
+      await pressSendAndConfirm();
       expect(await screen.findByText(UNCONFIRMED)).toBeTruthy();
 
       fireEvent.change(screen.getByLabelText(/Start at \(optional\)/), { target: { value: "2099-01-02T10:00" } });
-      pressSendAndConfirm();
+      await pressSendAndConfirm();
 
       const alert = await screen.findByText(/Your earlier send of this message, “Drop”, is scheduled, so your changes to its name, audience or start time were not applied/);
       expect(alert.getAttribute("role")).toBe("alert");
@@ -620,7 +712,7 @@ describe("BroadcastsScreen", () => {
       const warning = await screen.findByText(/You already sent this same message in the last 24 hours, as “Drop”. Sending it again would message anyone in both audiences twice./);
       expect(warning.textContent).not.toMatch(LONG_DASHES);
       // A second send stays possible, as a warned choice.
-      fireEvent.click(screen.getByRole("button", { name: "Confirm send" }));
+      await pressConfirm();
       expect(await screen.findByText(/for 2 people in the 24-hour window/)).toBeTruthy();
       expect(stored.size).toBe(2);
     });
@@ -635,15 +727,15 @@ describe("BroadcastsScreen", () => {
 
       const message = () => screen.getByPlaceholderText("Write the message everyone will get");
       fireEvent.change(message(), { target: { value: "New stock is in" } });
-      confirmAgain();
+      await confirmAgain();
       expect(await screen.findByText(/so this edited message was not sent/)).toBeTruthy();
-      confirmAgain();
+      await confirmAgain();
       expect(await screen.findByText(UNCONFIRMED)).toBeTruthy();
       expect(stored.size).toBe(2);
 
       // Back to the first message: the kept key replays the second send.
       fireEvent.change(message(), { target: { value: "New stock" } });
-      confirmAgain();
+      await confirmAgain();
       expect(await screen.findByText(/so this edited message was not sent/)).toBeTruthy();
 
       // Sending as the alert suggests would repeat the first message, so the confirm step says so.
@@ -670,7 +762,7 @@ describe("BroadcastsScreen", () => {
 
       fireEvent.change(screen.getByPlaceholderText("e.g. Weekend offer"), { target: { value: "Promo" } });
       fireEvent.change(screen.getByPlaceholderText("Write the message everyone will get"), { target: { value: "Something else" } });
-      confirmAgain();
+      await confirmAgain();
       expect(await screen.findByText(UNCONFIRMED)).toBeTruthy();
       expect(stored.size).toBe(1);
 
@@ -707,15 +799,15 @@ describe("BroadcastsScreen", () => {
       fireEvent.change(screen.getByPlaceholderText("e.g. Weekend offer"), { target: { value: "Drop" } });
       fireEvent.change(screen.getByPlaceholderText("Write the message everyone will get"), { target: { value: "New stock" } });
       fireEvent.change(start(), { target: { value: "2099-01-01T10:00" } });
-      pressSendAndConfirm();
+      await pressSendAndConfirm();
       expect(await screen.findByText(UNCONFIRMED)).toBeTruthy();
       fireEvent.change(start(), { target: { value: "2099-01-01T18:00" } });
-      pressSendAndConfirm();
+      await pressSendAndConfirm();
       await waitFor(() => expect(stored.size).toBe(1));
       expect(await screen.findByText(UNCONFIRMED)).toBeTruthy();
 
       fireEvent.change(start(), { target: { value: retryTime } });
-      pressSendAndConfirm();
+      await pressSendAndConfirm();
 
       const alert = await screen.findByText(/its start time changed while answers were lost, so the time it was stored with is not confirmed/);
       expect(alert.getAttribute("role")).toBe("alert");
@@ -737,7 +829,7 @@ describe("BroadcastsScreen", () => {
       expect((screen.getByPlaceholderText("Write the message everyone will get") as HTMLTextAreaElement).value).toBe("New stock");
 
       fireEvent.change(screen.getByPlaceholderText("Write the message everyone will get"), { target: { value: "Completely different message" } });
-      confirmAgain();
+      await confirmAgain();
 
       expect(await screen.findByText(/so this edited message was not sent/)).toBeTruthy();
       expect((screen.getByPlaceholderText("Write the message everyone will get") as HTMLTextAreaElement).value).toBe("Completely different message");
@@ -766,12 +858,12 @@ describe("BroadcastsScreen", () => {
       await fillAndSend();
       expect(await screen.findByText(/was cancelled after some messages went out, so it was not sent again. Change the message to send a new one./)).toBeTruthy();
 
-      confirmAgain();
+      await confirmAgain();
       await waitFor(() => expect(keysSeen).toHaveLength(2));
       expect(keysSeen[1]).toBe(keysSeen[0]);
 
       fireEvent.change(screen.getByPlaceholderText("Write the message everyone will get"), { target: { value: "Back in stock" } });
-      confirmAgain();
+      await confirmAgain();
       expect(await screen.findByText(/for 2 people in the 24-hour window/)).toBeTruthy();
       expect(keysSeen).toHaveLength(3);
       expect(keysSeen[2]).not.toBe(keysSeen[0]);

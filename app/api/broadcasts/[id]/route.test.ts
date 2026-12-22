@@ -73,6 +73,35 @@ describe("cancelling a broadcast", () => {
     expect(prepared.status).toBe("TERMINAL");
   });
 
+  it("gives the month's broadcast back when nothing went out, and only once", async () => {
+    const period = `${new Date().toISOString().slice(0, 7)}-01`;
+    const used = async () => (await repository.getWorkspaceUsage("workspace_1", period)).broadcastsCreated;
+    await repository.reserveMonthlyBroadcast("workspace_1", period, 10);
+    await repository.reserveMonthlyBroadcast("workspace_1", period, 10);
+    const waiting = await seedBroadcast("PENDING");
+    const cancel = () => DELETE(new Request("http://localhost", { method: "DELETE" }), context(waiting.id));
+
+    const body = await (await cancel()).json();
+    expect(body.data).toMatchObject({ status: "CANCELLED", usageReleasedAt: expect.any(String) });
+    expect((await cancel()).status).toBe(409);
+    expect(await used()).toBe(1);
+  });
+
+  it("keeps the month's broadcast when someone already got the message", async () => {
+    const period = `${new Date().toISOString().slice(0, 7)}-01`;
+    await repository.reserveMonthlyBroadcast("workspace_1", period, 10);
+    const broadcast = await seedBroadcast();
+    const key = `broadcast:${broadcast.id}:ig_1:person_1`;
+    await repository.claimOutboundDelivery(key, "worker", new Date(Date.now() + 30_000).toISOString());
+    await repository.completeOutboundDelivery(key, "worker", "message_1", new Date().toISOString());
+
+    const body = await (await DELETE(new Request("http://localhost", { method: "DELETE" }), context(broadcast.id))).json();
+
+    expect(body.data).toMatchObject({ status: "CANCELLED", sent: 1, skipped: 1 });
+    expect(body.data.usageReleasedAt).toBeUndefined();
+    expect((await repository.getWorkspaceUsage("workspace_1", period)).broadcastsCreated).toBe(1);
+  });
+
   it("refuses to cancel a finished broadcast", async () => {
     const broadcast = await seedBroadcast("COMPLETED");
     const response = await DELETE(new Request("http://localhost", { method: "DELETE" }), context(broadcast.id));

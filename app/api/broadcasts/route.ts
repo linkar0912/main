@@ -3,10 +3,16 @@ import { NextResponse } from "next/server";
 import { getRepository } from "@/src/lib/repository-provider";
 import { getValidatedSession } from "@/src/lib/auth/session";
 import { requireManager } from "@/src/lib/auth/require-role";
-import { enqueueBroadcastSends, isQueueConfigured, type BroadcastSendJob } from "@/src/lib/queue";
-import { isQuietNow, msUntilQuietEnd } from "@/src/lib/messaging-window";
+import { isQueueConfigured } from "@/src/lib/queue";
 import { z } from "zod";
-import { deliveryKeys } from "@/src/lib/automation/outbound-delivery";
+import {
+  broadcastDeliveries,
+  broadcastStartTime,
+  chooseBroadcastPeople,
+  currentPeriodStart,
+  MAX_BROADCAST_PEOPLE,
+  queueBroadcastPeople,
+} from "@/src/lib/automation/broadcast-start";
 import { createId } from "@/src/lib/id";
 import { EntitlementError, getEntitlementService } from "@/src/lib/entitlements/service";
 import { entitlementErrorResponse } from "@/src/lib/entitlements/http";
@@ -14,13 +20,6 @@ import { toReadableValidationError } from "@/src/lib/validation-error";
 import { logger } from "@/src/lib/logger";
 
 export const runtime = "nodejs";
-
-const MAX_BROADCAST_RECIPIENTS = 500;
-
-/** WorkspaceUsagePeriod.periodStart for the current UTC month. */
-function currentPeriodStart(now = new Date()): string {
-  return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}-01`;
-}
 
 // Same shape the inbox reply route accepts; a malformed key is ignored, as there.
 const IDEMPOTENCY_KEY_PATTERN = /^[a-zA-Z0-9_-]{1,100}$/;
@@ -56,8 +55,8 @@ const broadcastSchema = z.object({
   // messages while looking like a working feature. Historical rows keep their
   // stored value for display.
   segment: z.enum(["all_contacts", "captured_email"]),
-  // Optional ISO timestamp. When in the future, jobs are enqueued with a matching
-  // BullMQ delay instead of fanning out immediately (quiet hours still apply).
+  // Optional ISO timestamp. When in the future, the broadcast is only saved:
+  // the worker chooses its people and starts it then (quiet hours still apply).
   scheduleStart: z.string().datetime({ offset: true }).optional(),
 });
 
@@ -69,7 +68,7 @@ export async function GET(request: Request) {
   return NextResponse.json({ data: broadcasts });
 }
 
-// POST /api/broadcasts - compose + fan out a DM blast (staggered ~1/second).
+// POST /api/broadcasts - start a DM blast now, or save it for a later start.
 export async function POST(request: Request) {
   // A blast DMs a whole segment from the workspace's account: manager-only.
   const guard = await requireManager(request);
@@ -86,11 +85,9 @@ export async function POST(request: Request) {
   const repository = getRepository();
   // A retry of a send whose answer was lost (or came back as a partial 502)
   // carries the same key. It gets the broadcast the first attempt made, and
-  // nothing is reserved, created or queued a second time. Known gap: if the
-  // first attempt died after createBroadcast but before anything was queued
-  // (a restart mid-deploy), the row stays RUNNING with nothing to send and
-  // nothing sweeps it, so this replays it as still sending. That never sends
-  // twice; cancelling the row lets the screen start a fresh one.
+  // nothing is reserved, created or queued a second time. If the first attempt
+  // died before everything was queued (a restart mid-deploy), the worker
+  // finishes or closes that broadcast within minutes (see broadcast-start.ts).
   const idempotencyKey = readIdempotencyKey(request);
   const broadcastId = idempotencyKey ? idempotentBroadcastId(session.workspaceId, idempotencyKey) : undefined;
   if (broadcastId) {
@@ -109,38 +106,51 @@ export async function POST(request: Request) {
     return entitlementErrorResponse(error)
       ?? NextResponse.json({ error: "entitlement_check_failed" }, { status: 500 });
   }
-  const { recipients, totalEligible } = await repository.listBroadcastRecipients(
-    session.workspaceId,
-    input.segment,
-    MAX_BROADCAST_RECIPIENTS,
+  // A broadcast that waits, for the time asked for or for quiet hours to end,
+  // chooses its people when it starts. Choosing them now would keep people
+  // whose 24 hours are over by then and miss everyone who writes meanwhile.
+  const quietHours = await repository.getMessagingWindow(session.workspaceId).catch(() => null);
+  const { startsAt, startsLater } = broadcastStartTime(
+    input.scheduleStart ? new Date(input.scheduleStart) : null,
+    quietHours,
+    new Date(),
   );
+  const { recipients, eligible, messages } = startsLater
+    ? { recipients: [], eligible: 0, messages: { left: null } }
+    : await chooseBroadcastPeople(repository, session.workspaceId, input.segment, startsAt);
   // People outside the 24-hour window are not counted at all; this reports
   // the per-broadcast cap so the UI can say who was left out.
-  const audience = {
-    eligible: totalEligible,
+  const audience = startsLater ? undefined : {
+    eligible,
     queued: recipients.length,
-    truncated: totalEligible > recipients.length,
+    truncated: eligible > recipients.length,
+    outOfMessages: messages.left !== null && messages.left < Math.min(eligible, MAX_BROADCAST_PEOPLE),
   };
+  if (eligible > 0 && messages.left === 0) {
+    return NextResponse.json(
+      { error: "You have no messages left this month, so nobody was messaged.", queued: 0 },
+      { status: 409 },
+    );
+  }
 
   // Delivery needs the queue. Checked before the broadcast row is created, because a
   // row created here with total > 0 can never reach COMPLETED without workers and
   // would sit in the UI as permanently in-progress.
-  if (recipients.length > 0 && !isQueueConfigured()) {
+  if ((startsLater || recipients.length > 0) && !isQueueConfigured()) {
     return NextResponse.json(
       { error: "Broadcasting requires the queue (REDIS_URL) to be configured." },
       { status: 503 },
     );
   }
 
-  // A future scheduleStart turns the blast into delayed jobs; quiet hours stack on top.
-  const scheduledFor = input.scheduleStart ? new Date(input.scheduleStart) : null;
-  const scheduledHoldMs = scheduledFor ? Math.max(0, scheduledFor.getTime() - Date.now()) : 0;
-  const isScheduled = scheduledHoldMs > 60_000;
-
+  // A broadcast to nobody takes none of the month's broadcasts.
+  const countsTowardMonth = startsLater || recipients.length > 0;
   // Check-and-count in one statement: two concurrent creates can no longer
   // both read "limit - 1 used" and both go out.
   const periodStart = currentPeriodStart();
-  const reservation = await repository.reserveMonthlyBroadcast(session.workspaceId, periodStart, monthlyLimit);
+  const reservation = countsTowardMonth
+    ? await repository.reserveMonthlyBroadcast(session.workspaceId, periodStart, monthlyLimit)
+    : { reserved: true, used: 0 };
   if (!reservation.reserved) {
     // A same-key attempt running alongside this one may have taken the last
     // slot with this very broadcast; that is a replay, not a limit.
@@ -164,10 +174,12 @@ export async function POST(request: Request) {
       text: input.text,
       segment: input.segment,
       total: recipients.length,
-      status: recipients.length === 0 ? undefined : isScheduled ? "PENDING" : undefined,
+      startsAt: startsAt.toISOString(),
+      ...(startsLater ? { status: "PENDING" as const } : {}),
+      ...(countsTowardMonth ? {} : { countsTowardMonth }),
     });
   } catch (error) {
-    await repository.releaseMonthlyBroadcast(session.workspaceId, periodStart).catch(() => undefined);
+    if (countsTowardMonth) await repository.releaseMonthlyBroadcast(session.workspaceId, periodStart).catch(() => undefined);
     // Two attempts with the same key both got past the lookup: the other one
     // created the broadcast and is the one that queues it. Delivery keys and
     // job ids come from broadcast.id, so even an overlap cannot send twice.
@@ -178,27 +190,16 @@ export async function POST(request: Request) {
     throw error;
   }
 
+  if (startsLater) return NextResponse.json({ data: broadcast }, { status: 201 });
   if (recipients.length === 0) {
     return NextResponse.json({ data: broadcast, audience }, { status: 201 });
   }
 
   // One batched insert and one read for up to 500 people; one statement per
   // person fired about 500 at once and starved the shared database pool.
-  let deliveries;
+  const deliveries = broadcastDeliveries(broadcast, recipients);
   try {
-    deliveries = await repository.ensureOutboundDeliveries(recipients.map((recipient) => ({
-      deliveryKey: deliveryKeys.broadcastRecipient(
-        broadcast.id,
-        recipient.instagramAccountId,
-        recipient.igScopedUserId,
-      ),
-      workspaceId: session.workspaceId,
-      broadcastId: broadcast.id,
-      instagramAccountId: recipient.instagramAccountId,
-      recipientId: recipient.igScopedUserId,
-      kind: "BROADCAST_RECIPIENT" as const,
-      payload: { type: "text", text: input.text },
-    })));
+    await repository.ensureOutboundDeliveries(deliveries);
   } catch (error) {
     // Nothing is queued yet. Close the broadcast (and any delivery rows that
     // were stored) so it never sits in the list as running, and give the
@@ -211,7 +212,7 @@ export async function POST(request: Request) {
     if (closed?.status === "cancelled") {
       await repository.reconcileBroadcastCounters(session.workspaceId, broadcast.id).catch(() => undefined);
     }
-    await repository.releaseMonthlyBroadcast(session.workspaceId, periodStart).catch(() => undefined);
+    await repository.releaseUnsentBroadcasts({ workspaceId: session.workspaceId, id: broadcast.id }).catch(() => undefined);
     logger.error("Broadcast deliveries could not be stored", {
       workspaceId: session.workspaceId,
       broadcastId: broadcast.id,
@@ -225,22 +226,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const messagingWindow = await repository.getMessagingWindow(session.workspaceId).catch(() => null);
-  const now = new Date();
-  const effectiveSendAt = scheduledFor && scheduledFor > now ? scheduledFor : now;
-  const quietHoldMs = messagingWindow && isQuietNow(effectiveSendAt, messagingWindow)
-    ? msUntilQuietEnd(effectiveSendAt, messagingWindow)
-    : 0;
-
-  const jobs: BroadcastSendJob[] = recipients.map((recipient, index) => ({
-    deliveryKey: deliveries[index].deliveryKey,
-    broadcastId: broadcast.id,
-    workspaceId: session.workspaceId,
-    igAccountId: recipient.instagramAccountId,
-    igScopedUserId: recipient.igScopedUserId,
-  }));
-
-  const enqueueResult = await enqueueBroadcastSends(jobs, quietHoldMs + scheduledHoldMs);
+  const enqueueResult = await queueBroadcastPeople(broadcast, recipients, { quietHours, startAt: startsAt });
   if (enqueueResult.rejected.length > 0 && enqueueResult.accepted.length === 0) {
     // Nothing was queued (usually the queue did not answer), so nobody can
     // get this broadcast and a new try cannot message anyone twice. Close it
@@ -251,11 +237,11 @@ export async function POST(request: Request) {
       // As above: a same-key retry then replays a broadcast that reached nobody.
       await repository.reconcileBroadcastCounters(session.workspaceId, broadcast.id).catch(() => undefined);
       const reconciled = await repository.getBroadcast(session.workspaceId, broadcast.id).catch(() => null);
-      await repository.releaseMonthlyBroadcast(session.workspaceId, periodStart).catch(() => undefined);
+      await repository.releaseUnsentBroadcasts({ workspaceId: session.workspaceId, id: broadcast.id }).catch(() => undefined);
       logger.warn("Broadcast could not be queued for anyone", {
         workspaceId: session.workspaceId,
         broadcastId: broadcast.id,
-        people: jobs.length,
+        people: recipients.length,
       });
       return NextResponse.json(
         { error: "The send queue did not answer, so nobody was messaged. Try again in a minute.", data: reconciled ?? closed.broadcast, queued: 0 },
@@ -265,9 +251,9 @@ export async function POST(request: Request) {
     // Could not close it: fall through and record everyone as failed.
   }
   if (enqueueResult.rejected.length > 0) {
-    const deliveryKeyByRecipient = new Map(jobs.map((job) => [
-      `${job.igAccountId}:${job.igScopedUserId}`,
-      job.deliveryKey,
+    const deliveryKeyByRecipient = new Map(deliveries.map((delivery) => [
+      `${delivery.instagramAccountId}:${delivery.recipientId}`,
+      delivery.deliveryKey,
     ]));
     for (const recipient of enqueueResult.rejected) {
       const deliveryKey = deliveryKeyByRecipient.get(
@@ -291,11 +277,15 @@ export async function POST(request: Request) {
       }
     }
     await repository.reconcileBroadcastCounters(session.workspaceId, broadcast.id);
+    await repository.markBroadcastQueued(session.workspaceId, broadcast.id);
     return NextResponse.json(
       { error: "Some people could not be queued. Delivery is partial - check the queue.", data: broadcast, audience },
       { status: 502 },
     );
   }
 
+  // Not worth failing a send that is on its way: without this mark the worker
+  // queues the same people again, which changes nothing.
+  await repository.markBroadcastQueued(session.workspaceId, broadcast.id).catch(() => undefined);
   return NextResponse.json({ data: broadcast, audience }, { status: 201 });
 }

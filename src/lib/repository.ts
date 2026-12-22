@@ -1,4 +1,5 @@
 import type { PauseReason } from "./automation/pause-reason";
+import type { BroadcastClosedReason, BroadcastRecipient, BroadcastStartStore } from "./broadcast-store";
 import type { FlowDefinition, MediaSnapshot } from "./automation/types";
 
 export type AutomationStatus = "DRAFT" | "ACTIVE" | "PAUSED";
@@ -298,6 +299,10 @@ export type CreateBroadcastInput = {
   segment: BroadcastSegment;
   total: number;
   status?: BroadcastStatus;
+  /** When it is due; the people are chosen then (see broadcast-store.ts). */
+  startsAt?: string;
+  /** False when none of the month's broadcasts was taken for it (nobody to send to). */
+  countsTowardMonth?: boolean;
 };
 
 export type UpdateAutomationInput = Partial<Pick<AutomationRecord, "name" | "status" | "definition" | "activatedAt" | "priority">> & {
@@ -721,6 +726,14 @@ export type BroadcastRecord = {
   createdAt: string;
   completedAt?: string;
   cancelledAt?: string;
+  /** When it is due. Missing on broadcasts saved before people were chosen at the start. */
+  startsAt?: string;
+  /** Every message has been handed to the queue. */
+  queuedAt?: string;
+  /** Holds none of the month's broadcasts: given back, or never taken. */
+  usageReleasedAt?: string;
+  /** Why Linkar closed it when nobody cancelled it. */
+  closedReason?: BroadcastClosedReason;
 };
 
 export type RecordExecutionInput = Omit<ExecutionRecord, "id" | "createdAt" | "dispatchStatus"> & {
@@ -850,7 +863,7 @@ export type ParticipantFunnelCounts = {
   linkSent: number;
 };
 
-export interface AutomationRepository {
+export interface AutomationRepository extends BroadcastStartStore {
   ensureWorkspace(workspaceId: string, ownerEmail: string, ownerUserId?: string): Promise<void>;
   listMembers(workspaceId: string): Promise<MemberRecord[]>;
   listWorkspaceMembershipsByUserId(userId: string): Promise<MemberRecord[]>;
@@ -1386,9 +1399,10 @@ export interface AutomationRepository {
   ): Promise<{ total: number; sent: number; failed: number; skipped: number; pending: number }>;
   /**
    * User cancel: PENDING/RUNNING -> CANCELLED (+cancelledAt) and every
-   * not-yet-sent recipient delivery -> CANCELLED, atomically.
+   * not-yet-sent recipient delivery -> CANCELLED, atomically. `closedReason`
+   * is given when Linkar closes it itself.
    */
-  cancelBroadcast(workspaceId: string, id: string): Promise<
+  cancelBroadcast(workspaceId: string, id: string, closedReason?: BroadcastClosedReason): Promise<
     | { status: "cancelled"; broadcast: BroadcastRecord }
     | { status: "not_cancellable"; broadcast: BroadcastRecord }
     | { status: "not_found" }
@@ -1426,14 +1440,17 @@ export interface AutomationRepository {
   /**
    * Recipients for a broadcast segment: not suppressed, and only people whose
    * last inbound message is inside Meta's 24-hour window (anyone else would be
-   * skipped as WINDOW_CLOSED). Most recently active first, capped at `limit`;
-   * `totalEligible` is the uncapped count so callers can report truncation.
+   * skipped as WINDOW_CLOSED), and nobody whose chat a teammate has taken
+   * over. The `limit` most recently active are chosen, and listed with the
+   * one whose 24 hours end soonest first, so nobody runs out of time behind
+   * people who can wait. `totalEligible` is the uncapped count so callers can
+   * report truncation.
    */
   listBroadcastRecipients(
     workspaceId: string,
     segment: BroadcastSegment,
     limit: number,
-  ): Promise<{ recipients: { igScopedUserId: string; instagramAccountId: string }[]; totalEligible: number }>;
+  ): Promise<{ recipients: BroadcastRecipient[]; totalEligible: number }>;
   // Webhook activity inbox (persisted summaries of every inbound event).
   /** Idempotent per (workspaceId, providerEventId); never throws on duplicates. */
   recordWebhookEvent(workspaceId: string, input: RecordWebhookEventInput): Promise<void>;

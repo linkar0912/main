@@ -53,6 +53,7 @@ import type {
   InboxContactRow,
 } from "./repository";
 import { broadcastSegmentCutoff, InstagramAccountOwnershipError, FacebookPageOwnershipError, AUTOMATIC_CONTACT_TAGS, LEAD_STATUS_SCORE_DELTA, resolveSnapshotProvider } from "./repository";
+import { createPrismaBroadcastStartStore } from "./broadcast-store";
 import { EXECUTION_CLAIM_LEASE_MS } from "./repository";
 import { containsPattern, type ContactSearch } from "./repository";
 import type { EmailCaptureField } from "./automation/types";
@@ -558,6 +559,10 @@ function mapBroadcastRow(record: {
   createdAt: Date;
   completedAt: Date | null;
   cancelledAt?: Date | null;
+  startsAt?: Date | null;
+  queuedAt?: Date | null;
+  usageReleasedAt?: Date | null;
+  closedReason?: string | null;
 }): BroadcastRecord {
   return {
     id: record.id,
@@ -573,6 +578,10 @@ function mapBroadcastRow(record: {
     createdAt: record.createdAt.toISOString(),
     completedAt: record.completedAt?.toISOString(),
     ...(record.cancelledAt ? { cancelledAt: record.cancelledAt.toISOString() } : {}),
+    ...(record.startsAt ? { startsAt: record.startsAt.toISOString() } : {}),
+    ...(record.queuedAt ? { queuedAt: record.queuedAt.toISOString() } : {}),
+    ...(record.usageReleasedAt ? { usageReleasedAt: record.usageReleasedAt.toISOString() } : {}),
+    ...(record.closedReason ? { closedReason: record.closedReason as BroadcastRecord["closedReason"] } : {}),
   };
 }
 
@@ -3677,11 +3686,15 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
           segment: input.segment,
           status: input.status ?? (input.total > 0 ? "RUNNING" : "COMPLETED"),
           total: input.total,
-          ...(input.total > 0 ? {} : { completedAt: new Date() }),
+          ...(input.total > 0 || input.status === "PENDING" ? {} : { completedAt: new Date() }),
+          ...(input.startsAt ? { startsAt: new Date(input.startsAt) } : {}),
+          ...(input.countsTowardMonth === false ? { usageReleasedAt: new Date() } : {}),
         },
       });
       return mapBroadcastRow(created);
     },
+
+    ...createPrismaBroadcastStartStore(client, mapBroadcastRow),
 
     async getBroadcast(workspaceId, id) {
       const record = await client.broadcast.findFirst({ where: { workspaceId, id } });
@@ -3745,8 +3758,10 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
           skipped: counters.skipped,
           version: { increment: 1 },
         };
+        // A broadcast that has not started has no deliveries yet; counting
+        // them would mark it finished.
         await transaction.broadcast.updateMany({
-          where: { id: broadcastId, workspaceId, status: { not: "CANCELLED" } },
+          where: { id: broadcastId, workspaceId, status: { not: "CANCELLED" }, OR: [{ status: { not: "PENDING" } }, { startsAt: null }] },
           data: { ...data, status: completed ? "COMPLETED" : "RUNNING", completedAt: completed ? new Date() : null },
         });
         // Cancellation remains terminal even when an in-flight worker finishes.
@@ -3835,34 +3850,45 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
     async listBroadcastRecipients(workspaceId, segment, limit) {
       const now = new Date();
       const cutoff = broadcastSegmentCutoff(segment, now);
+      const utc = (date: Date) => Prisma.sql`(${date.toISOString()}::timestamptz AT TIME ZONE 'UTC')`;
       // Only people inside Meta's 24-hour window can be messaged at all, so the
       // cap is spent on them - most recently active first - instead of on the
       // newest contact rows, most of which the runner would skip.
-      const where: Prisma.AutomationContactWhereInput = {
-        workspaceId,
-        suppressedAt: null,
-        lastInboundAt: { gte: new Date(now.getTime() - MESSAGING_WINDOW_MS) },
-        ...(cutoff ? { lastSeenAt: { lt: cutoff } } : {}),
-        ...(segment === "captured_email" ? { state: "CAPTURED", email: { not: null } } : {}),
+      const rows = await client.$queryRaw<Array<{ igScopedUserId: string; instagramAccountId: string; lastInboundAt: Date; eligible: number }>>(Prisma.sql`
+        SELECT c."igScopedUserId", c."instagramAccountId", c."lastInboundAt", (COUNT(*) OVER ())::int AS "eligible"
+        FROM "AutomationContact" c
+        WHERE c."workspaceId" = ${workspaceId}
+          AND c."suppressedAt" IS NULL
+          AND c."lastInboundAt" >= ${utc(new Date(now.getTime() - MESSAGING_WINDOW_MS))}
+          AND (c."automationsPausedUntil" IS NULL OR c."automationsPausedUntil" <= ${utc(now)})
+          AND NOT EXISTS (
+            SELECT 1 FROM "AutomationParticipant" p
+            WHERE p."workspaceId" = c."workspaceId"
+              AND p."instagramAccountId" = c."instagramAccountId"
+              AND p."igScopedUserId" = c."igScopedUserId"
+              AND p."pausedAt" IS NOT NULL
+          )
+          ${cutoff ? Prisma.sql`AND c."lastSeenAt" < ${utc(cutoff)}` : Prisma.empty}
+          ${segment === "captured_email" ? Prisma.sql`AND c."state" = 'CAPTURED' AND c."email" IS NOT NULL` : Prisma.empty}
+        ORDER BY c."lastInboundAt" DESC, c."id" ASC
+        LIMIT ${limit}
+      `);
+      return {
+        recipients: rows.reverse().map((row) => ({
+          igScopedUserId: row.igScopedUserId,
+          instagramAccountId: row.instagramAccountId,
+          lastInboundAt: row.lastInboundAt.toISOString(),
+        })),
+        totalEligible: Number(rows[0]?.eligible ?? 0),
       };
-      const [recipients, totalEligible] = await Promise.all([
-        client.automationContact.findMany({
-          where,
-          orderBy: [{ lastInboundAt: "desc" }, { id: "asc" }],
-          take: limit,
-          select: { igScopedUserId: true, instagramAccountId: true },
-        }),
-        client.automationContact.count({ where }),
-      ]);
-      return { recipients, totalEligible };
     },
 
-    async cancelBroadcast(workspaceId, id) {
+    async cancelBroadcast(workspaceId, id, closedReason) {
       return client.$transaction(async (transaction) => {
         const now = new Date();
         const changed = await transaction.broadcast.updateMany({
           where: { id, workspaceId, status: { in: ["PENDING", "RUNNING"] } },
-          data: { status: "CANCELLED", cancelledAt: now, completedAt: now, version: { increment: 1 } },
+          data: { status: "CANCELLED", cancelledAt: now, completedAt: now, version: { increment: 1 }, ...(closedReason ? { closedReason } : {}) },
         });
         const record = await transaction.broadcast.findFirst({ where: { id, workspaceId } });
         if (!record) return { status: "not_found" as const };

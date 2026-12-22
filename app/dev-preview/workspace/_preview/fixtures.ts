@@ -935,7 +935,23 @@ function broadcasts(scenario: PreviewScenario) {
       { id: "bc_diwali_early", name: "Diwali early access - waitlist", status: "COMPLETED", segment: "captured_email", total: 186, sent: 179, failed: 3, skipped: 4 },
       { id: "bc_navratri", name: "Navratri restock alert", status: "COMPLETED", segment: "all_contacts", total: 344, sent: 331, failed: 5, skipped: 8 },
       { id: "bc_monsoon", name: "Monsoon sale last call", status: "CANCELLED", segment: "captured_email", total: 120, sent: 41, failed: 0, skipped: 0 },
+      { id: "bc_newyear", name: "New Year preview", status: "PENDING", segment: "all_contacts", total: 0, sent: 0, failed: 0, skipped: 0, startsAt: new Date(Date.now() + 26 * HOUR).toISOString() },
+      { id: "bc_empty", name: "Weekday reminder", status: "COMPLETED", segment: "captured_email", total: 0, sent: 0, failed: 0, skipped: 0, usageReleasedAt: new Date().toISOString() },
     ],
+  };
+}
+
+/** What the confirm step reads before a broadcast is sent. */
+function broadcastAudience(scenario: PreviewScenario, url: URL) {
+  const startAt = url.searchParams.get("startAt");
+  const startsAt = startAt ? new Date(startAt) : new Date();
+  const people = scenario === "empty" ? 0 : 612;
+  return {
+    data: {
+      startsLater: Boolean(startAt), startsAt: startsAt.toISOString(), people, maximum: 500, willMessage: Math.min(people, 446), outOfTime: people ? 54 : 0,
+      endsAt: new Date(startsAt.getTime() + (people ? 13 * HOUR : 0)).toISOString(), heldByQuietHours: people > 0,
+      messagesLeft: 1_518, messagesLimit: BILLING_PLANS.growth.monthlyDeliveryLimit, broadcastsLeft: 7, broadcastsLimit: 10,
+    },
   };
 }
 
@@ -1111,6 +1127,7 @@ export function answer(method: string, url: URL, requested: PreviewScenario, raw
       case "/api/activity": return json(facebookActivity(scenario));
       case "/api/sequences": return json(sequences(scenario));
       case "/api/broadcasts": return json(broadcasts(scenario));
+      case "/api/broadcasts/audience": return json(broadcastAudience(scenario, url));
       case "/api/meta/media": {
         const page = media(scenario);
         return page ? json(page) : json({ error: "Connect Instagram first" }, 409);
@@ -1199,7 +1216,9 @@ export function answer(method: string, url: URL, requested: PreviewScenario, raw
   }
   if (/^\/api\/sequences\/[^/]+$/.test(path) && verb === "DELETE") return json({ deleted: true });
   if (path === "/api/broadcasts" && verb === "POST") {
-    return json({ data: { broadcast: { id: `bc_${Date.now()}`, status: "PENDING", ...body }, audience: { eligible: 64, queued: 64, truncated: false } } }, 201);
+    return body.scheduleStart
+      ? json({ data: { id: `bc_${Date.now()}`, total: 0, sent: 0, failed: 0, skipped: 0, ...body, status: "PENDING", startsAt: body.scheduleStart } }, 201)
+      : json({ data: { id: `bc_${Date.now()}`, total: 64, sent: 0, failed: 0, skipped: 0, ...body, status: "RUNNING" }, audience: { eligible: 64, queued: 64, truncated: false } }, 201);
   }
   if (/^\/api\/broadcasts\/[^/]+$/.test(path)) return json({ data: { status: "CANCELLED" } });
   return null;
