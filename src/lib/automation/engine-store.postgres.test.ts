@@ -235,6 +235,30 @@ function describeEngineStore(name: string, store: () => AutomationRepository) {
       expect(await reworded("sent")).toBe("Hi {username}");
     });
 
+    it("clears away old rows about events that were not for an automation, and no others", async () => {
+      const workspaceId = await workspace();
+      const { id: automationId } = await store().createAutomation(workspaceId, {
+        name: "Prices",
+        definition: { version: 1, trigger: { type: "message", match: "keyword", keywords: ["price"] }, conditions: [], actions: [{ type: "send_text", text: "Rs 499" }] },
+      });
+      const row = (event: string, status: "SENT" | "SKIPPED" | "FAILED", reason?: string) => ({
+        workspaceId, automationId, externalEventId: event, dedupeKey: `${automationId}:${event}`, status, ...(reason ? { reason } : {}),
+      });
+      await store().recordExecutions([
+        ...["a", "b", "c", "d", "e"].map((event) => row(event, "SKIPPED", "trigger did not match")),
+        row("sent", "SENT"),
+        row("failed", "FAILED", "trigger did not match"),
+        row("skipped", "SKIPPED", "daily_send_limit_reached"),
+      ]);
+      const inAMinute = new Date(Date.now() + 60_000).toISOString();
+      // A test database is shared, so other workspaces may have some as well.
+      expect(await store().deleteUnmatchedExecutions(ago(HOUR), 100)).toBe(0);
+      expect(await store().deleteUnmatchedExecutions(inAMinute, 2)).toBe(2);
+      while (await store().deleteUnmatchedExecutions(inAMinute, 100) > 0);
+      expect((await store().listAutomationExecutions(workspaceId, automationId, 20)).map((execution) => execution.externalEventId).sort())
+        .toEqual(["failed", "sent", "skipped"]);
+    });
+
     it("keeps an answer that is cut at an emoji", async () => {
       const workspaceId = await workspace();
       await store().touchContact(workspaceId, ACCOUNT, "person", ago(HOUR));

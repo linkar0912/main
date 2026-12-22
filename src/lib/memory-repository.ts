@@ -61,6 +61,7 @@ import { broadcastSegmentCutoff, InstagramAccountOwnershipError, FacebookPageOwn
 import { CAPTURED_STATES, EXECUTION_CLAIM_LEASE_MS, isAbandonedExecutionClaim, isStaleExecutionClaim } from "./repository";
 import { LEAD_FORM_CLOSINGS } from "./automation/lead-form-keys";
 import { cutText } from "./automation/cut-text";
+import { NO_MATCH_REASON } from "./automation/engine";
 import { contactMatchesSearch } from "./repository";
 import type { EmailCaptureField } from "./automation/types";
 import { MESSAGING_WINDOW_MS } from "./messaging-window";
@@ -1276,6 +1277,15 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
         record.workspaceId === workspaceId && record.dedupeKey === dedupeKey && record.status === "PROCESSING",
       );
       if (entry) executions.delete(entry[0]);
+    },
+
+    async deleteUnmatchedExecutions(beforeIso, limit) {
+      const old = [...executions.values()]
+        .filter((execution) => execution.status === "SKIPPED" && execution.reason === NO_MATCH_REASON && execution.createdAt < beforeIso)
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+        .slice(0, Math.max(0, limit));
+      for (const execution of old) executions.delete(execution.id);
+      return old.length;
     },
 
     async releaseOwnedExecutionClaim(workspaceId, dedupeKey, dispatchOwner) {

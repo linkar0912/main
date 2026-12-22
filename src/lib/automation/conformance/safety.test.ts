@@ -457,3 +457,23 @@ describe("interrupted executions (worker restart)", () => {
     expect((await repository.listAutomationExecutions(WORKSPACE_ID, automation.id, 5))[0].status).toBe("PROCESSING");
   });
 });
+
+describe("the run history", () => {
+  it("loses its old rows about events that were for no automation, at night", async () => {
+    const { id: automationId } = await addAutomation(repository, "Price", keywordReply);
+    const night = Date.parse("2026-12-27T21:00:00.000Z"); // 2:30 in India
+    const row = (event: string, reason: string) => ({
+      workspaceId: WORKSPACE_ID, automationId, externalEventId: event, dedupeKey: `${automationId}:${event}`, status: "SKIPPED" as const, reason,
+    });
+    await withClock(night - 8 * 24 * 60 * 60_000, () => repository.recordExecutions([
+      row("mid_not_for_us", "trigger did not match"),
+      row("mid_limit", "daily_send_limit_reached"),
+    ]));
+    const left = async () => (await repository.listAutomationExecutions(WORKSPACE_ID, automationId, 5)).map((run) => run.externalEventId).sort();
+
+    await withClock(night - 12 * 60 * 60_000, () => runSweep("Run history clean-up"));
+    expect(await left()).toEqual(["mid_limit", "mid_not_for_us"]);
+    await withClock(night, () => runSweep("Run history clean-up"));
+    expect(await left()).toEqual(["mid_limit"]);
+  });
+});

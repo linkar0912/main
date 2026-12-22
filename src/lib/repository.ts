@@ -1078,6 +1078,8 @@ export interface AutomationRepository {
   /** Fails one stale claim, only if it is still PROCESSING and still stale at `cutoffIso`. */
   failStaleExecutionClaim(id: string, cutoffIso: string, reason: string): Promise<boolean>;
   releaseExecutionClaim(workspaceId: string, dedupeKey: string): Promise<void>;
+  /** Removes up to `limit` rows from before `beforeIso` that say an event was not for an automation; they are no longer written. */
+  deleteUnmatchedExecutions(beforeIso: string, limit: number): Promise<number>;
   releaseOwnedExecutionClaim(workspaceId: string, dedupeKey: string, dispatchOwner: string): Promise<boolean>;
   hasExecution(workspaceId: string, dedupeKey: string): Promise<boolean>;
   /** Lists the most recent FAILED outbound deliveries (newest first) for the dashboard. */

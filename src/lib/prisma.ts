@@ -1997,6 +1997,23 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       });
     },
 
+    async deleteUnmatchedExecutions(beforeIso, limit) {
+      // Literals, not parameters: the partial index 20261223030200 serves this
+      // only when the planner can see that they are the same. Rows another
+      // worker is deleting are left to it.
+      return client.$executeRaw(Prisma.sql`
+        DELETE FROM "AutomationExecution"
+        WHERE "id" IN (
+          SELECT "id" FROM "AutomationExecution"
+          WHERE "status" = 'SKIPPED' AND "reason" = 'trigger did not match'
+            AND "createdAt" < (${beforeIso}::timestamptz AT TIME ZONE 'UTC')
+          ORDER BY "createdAt"
+          LIMIT ${Math.max(0, limit)}
+          FOR UPDATE SKIP LOCKED
+        )
+      `);
+    },
+
     async releaseOwnedExecutionClaim(workspaceId, dedupeKey, dispatchOwner) {
       const released = await client.automationExecution.deleteMany({
         where: {
