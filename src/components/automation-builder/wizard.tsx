@@ -157,13 +157,15 @@ export function Field({ label, hint, error, optional, className = "", children }
 }
 
 /** Optional extras folded away so the main question stays in front. Opens by
- * itself when it already holds a value, so nothing set is ever hidden. */
-export function Disclosure({ summary, initiallyOpen = false, children }: {
+ * itself when it already holds a value or a problem, so neither is ever hidden. */
+export function Disclosure({ summary, initiallyOpen = false, hasError = false, children }: {
   summary: string;
   initiallyOpen?: boolean;
+  hasError?: boolean;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(initiallyOpen);
+  if (hasError && !open) setOpen(true);
   return (
     <details className="builder-disclosure" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>{summary}</summary>
@@ -241,7 +243,9 @@ function dedupeKeywords(values: string[]): string[] {
 /**
  * Keyword chips over the same comma-separated value the builders always
  * stored: committed words render as removable chips and the word being typed
- * stays the last item, so a half-typed keyword still counts when saving.
+ * stays the last item, so a half-typed keyword still counts when saving. The
+ * two are kept apart here: "price" is a word of its own, and stays one while
+ * "price list" is being typed.
  */
 export function KeywordInput({ label, value, onChange, placeholder, hint, error, suggestions = [] }: {
   label: string;
@@ -253,15 +257,18 @@ export function KeywordInput({ label, value, onChange, placeholder, hint, error,
   suggestions?: string[];
 }) {
   const id = useId();
-  const [draft, setDraft] = useState("");
-  const all = splitKeywords(value);
+  const [typed, setTyped] = useState(() => ({ value, committed: splitKeywords(value), draft: "" }));
+  // Not the value given out last: it was changed from outside, so start from it.
+  if (typed.value !== value) setTyped({ value, committed: splitKeywords(value), draft: "" });
+  const { committed, draft } = typed;
   const draftKey = draft.trim();
-  const committed = draftKey && all[all.length - 1] === draftKey ? all.slice(0, -1) : all;
   const committedKeys = new Set(committed.map((keyword) => keyword.toLowerCase()));
 
   function emit(words: string[], nextDraft: string) {
-    setDraft(nextDraft);
-    onChange(dedupeKeywords([...words, ...(nextDraft.trim() ? [nextDraft.trim()] : [])]).join(", "));
+    const nextCommitted = dedupeKeywords(words);
+    const next = dedupeKeywords([...nextCommitted, ...(nextDraft.trim() ? [nextDraft.trim()] : [])]).join(", ");
+    setTyped({ value: next, committed: nextCommitted, draft: nextDraft });
+    onChange(next);
   }
 
   function handleInput(next: string) {

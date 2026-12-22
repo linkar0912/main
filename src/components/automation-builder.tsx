@@ -24,6 +24,7 @@ import { ChannelSelector } from "./automation-builder/channel-selector";
 import { CommentKeywordControls, type CommentKeywordMode } from "./automation-builder/trigger-section";
 import { CommentPostsField, ReplyOncePerPersonToggle } from "./automation-builder/comment-conditions-section";
 import { PublicPageReplyVariants, ReplyVarietyHint } from "./automation-builder/action-section";
+import { DAILY_LIMIT_FIELD, dailyLimitProblem, priorityProblem, reminderDelayField, reminderDelayProblem } from "./automation-builder/numbers";
 import { saveChoices, savedMessage, type SaveIntent } from "./automation-builder/saving";
 import { AutomationPriorityField } from "./automation-builder/delivery-controls-section";
 import {
@@ -364,6 +365,24 @@ function BuilderHeader({ embedded, title, description, stepper }: { embedded: bo
  * shown (and focused) next to that field instead of in a distant banner. */
 type StepIssue = { field: string; message: string };
 
+/** What is wrong on the Limits step, in the order its fields appear. Both builders share the step. */
+function limitsIssue(root: ParentNode | null, { dailyLimit, scheduleStart, scheduleEnd, priority }: {
+  dailyLimit: string;
+  scheduleStart: string;
+  scheduleEnd: string;
+  priority: string;
+}): StepIssue | null {
+  const limit = dailyLimitProblem(dailyLimit, root);
+  if (limit) return { field: "dailyLimit", message: limit };
+  const startsAt = localInputToIso(scheduleStart);
+  const endsAt = localInputToIso(scheduleEnd);
+  if (scheduleStart && !startsAt) return { field: "schedule", message: "Enter a valid start date and time." };
+  if (scheduleEnd && !endsAt) return { field: "schedule", message: "Enter a valid end date and time." };
+  if (startsAt && endsAt && startsAt > endsAt) return { field: "schedule", message: "The start must come before the end of the schedule." };
+  const order = priorityProblem(priority, root);
+  return order ? { field: "priority", message: order } : null;
+}
+
 /**
  * Error plumbing shared by both builders. An issue on the visible step renders
  * inline under its field and moves focus there; anything else (save errors,
@@ -682,6 +701,8 @@ function AutomationBuilderV1({
       if (followUps.some((followUp) => followUp.text.trim() && followUp.buttonLabel.trim() && !followUp.url.trim())) {
         return { field: "followUps", message: "A reminder button needs a link." };
       }
+      const badDelay = followUps.findIndex((followUp) => reminderDelayProblem(followUp.delayMinutes));
+      if (badDelay !== -1) return { field: reminderDelayField(badDelay), message: reminderDelayProblem(followUps[badDelay].delayMinutes)! };
     }
     if (key === "email") {
       if (emailCaptureEnabled && (!emailPrompt.trim() || !emailConfirmation.trim())) {
@@ -692,13 +713,23 @@ function AutomationBuilderV1({
       }
     }
     if (key === "guardrails") {
-      const startsAt = localInputToIso(scheduleStart);
-      const endsAt = localInputToIso(scheduleEnd);
-      if (scheduleStart && !startsAt) return { field: "schedule", message: "Enter a valid start date and time." };
-      if (scheduleEnd && !endsAt) return { field: "schedule", message: "Enter a valid end date and time." };
-      if (startsAt && endsAt && startsAt > endsAt) return { field: "schedule", message: "The start must come before the end of the schedule." };
+      return limitsIssue(rootRef.current, { dailyLimit, scheduleStart, scheduleEnd, priority });
     }
     return null;
+  }
+
+  /** Opens the first of these steps with something missing, its problem shown on the field. False when all are fine. */
+  function openFirstIssue(from: number, to: number): boolean {
+    for (let i = from; i < to; i++) {
+      const issue = validateStep(wizardSteps[i]);
+      if (!issue) continue;
+      setHighestUnlockedStep((current) => Math.max(current, i));
+      setActiveStep(i);
+      setPreviewView(previewViewForStep(wizardSteps[i]));
+      errors.showIssue(issue, true);
+      return true;
+    }
+    return false;
   }
 
   // Any step can be opened from the stepper. Jumping ahead checks the steps
@@ -707,16 +738,7 @@ function AutomationBuilderV1({
   function goToStep(next: number) {
     const clamped = Math.max(0, Math.min(wizardSteps.length - 1, next));
     if (clamped > clampedStep) {
-      for (let i = clampedStep; i < clamped; i++) {
-        const issue = validateStep(wizardSteps[i]);
-        if (issue) {
-          setHighestUnlockedStep((current) => Math.max(current, i));
-          setActiveStep(i);
-          setPreviewView(previewViewForStep(wizardSteps[i]));
-          errors.showIssue(issue, true);
-          return;
-        }
-      }
+      if (openFirstIssue(clampedStep, clamped)) return;
       setHighestUnlockedStep((current) => Math.max(current, clamped));
     }
     errors.clear();
@@ -933,56 +955,7 @@ function AutomationBuilderV1({
     errors.clear();
     setSavedIntent(null);
     if (intent === "off") return turnOff();
-    if (!name.trim()) {
-      errors.fail("Give this automation a name first.");
-      return;
-    }
-    if (usesTextTrigger && triggerMatch === "keyword" && parseKeywords(keywords).length === 0) {
-      errors.fail("Add at least one keyword.");
-      return;
-    }
-    const startsAt = localInputToIso(scheduleStart);
-    const endsAt = localInputToIso(scheduleEnd);
-    if (scheduleStart && !startsAt) {
-      errors.fail("Enter a valid start date and time.");
-      return;
-    }
-    if (scheduleEnd && !endsAt) {
-      errors.fail("Enter a valid end date and time.");
-      return;
-    }
-    if (startsAt && endsAt && startsAt > endsAt) {
-      errors.fail("The start must come before the end of the schedule.");
-      return;
-    }
-    if (actions.some((action) => action.type !== "send_image" && !action.text.trim())) {
-      errors.fail("Every message needs text.");
-      return;
-    }
-    if (actions.some((action) => action.type === "send_image" && !action.imageUrl.trim())) {
-      errors.fail("Add a link to the photo.");
-      return;
-    }
-    if (actions.some((action) => (action.type === "send_link" || action.type === "send_button") && !action.url.trim())) {
-      errors.fail("Add the link to send.");
-      return;
-    }
-    if (actions.some((action) => action.type === "quick_replies" && !action.replies.some((reply) => reply.trim()))) {
-      errors.fail("Add at least one answer button.");
-      return;
-    }
-    if (followUps.some((followUp) => followUp.text.trim() && followUp.buttonLabel.trim() && !followUp.url.trim())) {
-      errors.fail("A reminder button needs a link.");
-      return;
-    }
-    if (emailCaptureEnabled && triggerType !== "comment" && (!emailPrompt.trim() || !emailConfirmation.trim())) {
-      errors.fail("Write the email question and the thank-you message.");
-      return;
-    }
-    if (emailCaptureEnabled && deliveryEnabled && (!deliverySubject.trim() || !deliveryMessage.trim())) {
-      errors.fail("The email needs a subject and a message.");
-      return;
-    }
+    if (openFirstIssue(0, wizardSteps.length)) return;
     setPendingIntent(intent);
     try {
       // Mutually exclusive: the API rejects dual-pinning, so the client only
@@ -1232,7 +1205,9 @@ function AutomationBuilderV1({
       : null;
 
   return (
-    <form ref={rootRef} className="builder-layout" onSubmit={(event) => { event.preventDefault(); void save(choices.primary.intent); }}>
+    // noValidate: the browser cannot show its own warning on a hidden step, so a
+    // press would do nothing. Every step checks its fields itself.
+    <form ref={rootRef} noValidate className="builder-layout" onSubmit={(event) => { event.preventDefault(); void save(choices.primary.intent); }}>
       <div className="builder-main">
         <BuilderHeader
           embedded={embedded}
@@ -1477,6 +1452,7 @@ function AutomationBuilderV1({
                   <Field
                     label="Wait before sending (minutes)"
                     className="is-short"
+                    error={fieldError(reminderDelayField(index))}
                     hint={describeDelay(Number.parseInt(followUp.delayMinutes, 10)) ? `Sends ${describeDelay(Number.parseInt(followUp.delayMinutes, 10))} later.` : "60 is an hour, 1440 is a day."}
                   >
                     <input
@@ -1735,9 +1711,10 @@ function AutomationBuilderV1({
           optional
           description="Most automations don’t need these. Leave them empty to run all the time."
         >
-          <Field label="Daily limit" optional className="is-short" hint="The most people it replies to in a day. After that it pauses until tomorrow.">
+          <Field label="Daily limit" optional className="is-short" hint="The most people it replies to in a day. After that it pauses until tomorrow." error={fieldError("dailyLimit")}>
             <input
               type="number"
+              name={DAILY_LIMIT_FIELD}
               min={1}
               max={1000}
               value={dailyLimit}
@@ -1763,8 +1740,8 @@ function AutomationBuilderV1({
           </div>
           <p className="builder-note">Anything outside these dates is ignored. Handy for launches and limited offers.</p>
           <FieldError message={fieldError("schedule")} />
-          <Disclosure summary="If another automation also matches" initiallyOpen={priority.trim() !== "" && priority.trim() !== "0"}>
-            <AutomationPriorityField value={priority} onChange={setPriority} />
+          <Disclosure summary="If another automation also matches" initiallyOpen={priority.trim() !== "" && priority.trim() !== "0"} hasError={fieldError("priority") !== null}>
+            <AutomationPriorityField value={priority} onChange={setPriority} error={fieldError("priority")} />
           </Disclosure>
         </WizardStep>
 
@@ -2063,38 +2040,7 @@ function AutomationBuilderV2({
       }
     }
     if (step === 4) {
-      const startsAt = localInputToIso(scheduleStart);
-      const endsAt = localInputToIso(scheduleEnd);
-      if (scheduleStart && !startsAt) return { field: "schedule", message: "Enter a valid start date and time." };
-      if (scheduleEnd && !endsAt) return { field: "schedule", message: "Enter a valid end date and time." };
-      if (startsAt && endsAt && startsAt > endsAt) return { field: "schedule", message: "The start must come before the end of the schedule." };
-    }
-    return null;
-  }
-
-  function validate(): string | null {
-    if (source === "specific_media" && mediaIds.length === 0) return "Select at least one post or Reel to watch.";
-    if (!name.trim()) return "Give this automation a name first.";
-    if (match === "keyword" && parseKeywords(keywords).length === 0) return "Add at least one keyword.";
-    if (publicReplies.map((reply) => reply.trim()).filter(Boolean).length > MAX_PUBLIC_REPLIES) {
-      return `Use up to ${MAX_PUBLIC_REPLIES} replies.`;
-    }
-    if (optInButtonLabel.trim().length > QUICK_REPLY_LABEL_MAX_LENGTH) return "Button text must be 20 characters or fewer.";
-    if (recheckButtonLabel.trim().length > QUICK_REPLY_LABEL_MAX_LENGTH) return "Button text must be 20 characters or fewer.";
-    if (followGateRequired && !notFollowingMessage.trim()) return "Write the message for people who don’t follow you yet, or turn off the follower check.";
-    if (!deliveryUrl.trim()) return "Add the link to send.";
-    const startsAt = localInputToIso(scheduleStart);
-    const endsAt = localInputToIso(scheduleEnd);
-    if (scheduleStart && !startsAt) return "Enter a valid start date and time.";
-    if (scheduleEnd && !endsAt) return "Enter a valid end date and time.";
-    if (startsAt && endsAt && startsAt > endsAt) return "The start must come before the end of the schedule.";
-    if (openingVariants.split("\n").filter((variant) => variant.trim()).length > 5) return "Use up to 5 other versions of the first message.";
-    if (deliveryVariants.split("\n").filter((variant) => variant.trim()).length > 5) return "Use up to 5 other versions of this message.";
-    try {
-      const url = new URL(deliveryUrl.trim());
-      if (url.protocol !== "https:" && !isLocalDeliveryUrl(url)) return "The link must start with https://";
-    } catch {
-      return "Enter a full link, starting with https://";
+      return limitsIssue(rootRef.current, { dailyLimit: campaignDailyLimit, scheduleStart, scheduleEnd, priority });
     }
     return null;
   }
@@ -2135,11 +2081,7 @@ function AutomationBuilderV2({
     errors.clear();
     setSavedIntent(null);
     if (intent === "off") return turnOff();
-    const validationError = validate();
-    if (validationError) {
-      errors.fail(validationError);
-      return;
-    }
+    if (openFirstIssue(0, WIZARD_STEPS.length)) return;
     setPendingIntent(intent);
     try {
       const parsedPriority = Number.parseInt(priority, 10);
@@ -2191,21 +2133,25 @@ function AutomationBuilderV2({
         ? "all of your posts"
         : keepsPost ? "the post it’s on now" : "the next post you publish";
 
+  function openFirstIssue(from: number, to: number): boolean {
+    for (let i = from; i < to; i++) {
+      const issue = validateStep(i);
+      if (!issue) continue;
+      setHighestUnlockedStep((current) => Math.max(current, i));
+      setActiveStep(i);
+      setPreviewView(STEP_PREVIEW_VIEW[i]);
+      errors.showIssue(issue, true);
+      return true;
+    }
+    return false;
+  }
+
   // Same rule as the classic builder: every step is reachable, and a jump
   // ahead stops at the first unfinished step with its problem shown inline.
   function goToStep(next: number) {
     const clamped = Math.max(0, Math.min(WIZARD_STEPS.length - 1, next));
     if (clamped > activeStep) {
-      for (let i = activeStep; i < clamped; i++) {
-        const issue = validateStep(i);
-        if (issue) {
-          setHighestUnlockedStep((current) => Math.max(current, i));
-          setActiveStep(i);
-          setPreviewView(STEP_PREVIEW_VIEW[i]);
-          errors.showIssue(issue, true);
-          return;
-        }
-      }
+      if (openFirstIssue(activeStep, clamped)) return;
       setHighestUnlockedStep((current) => Math.max(current, clamped));
     }
     errors.clear();
@@ -2435,7 +2381,7 @@ function AutomationBuilderV2({
               placeholder="Get it"
             />
           </Field>
-          <Disclosure summary="Other ways to say the first message" initiallyOpen={Boolean(openingVariants.trim())}>
+          <Disclosure summary="Other ways to say the first message" initiallyOpen={Boolean(openingVariants.trim())} hasError={fieldError("openingVariants") !== null}>
             <Field
               label="Other versions of the first message"
               optional
@@ -2511,7 +2457,7 @@ function AutomationBuilderV2({
               <span>This looks like two links pasted together. Double-check it before saving.</span>
             </p>
           )}
-          <Disclosure summary="Other ways to say this message" initiallyOpen={Boolean(deliveryVariants.trim())}>
+          <Disclosure summary="Other ways to say this message" initiallyOpen={Boolean(deliveryVariants.trim())} hasError={fieldError("deliveryVariants") !== null}>
             <Field
               label="Other versions of the link message"
               optional
@@ -2533,9 +2479,10 @@ function AutomationBuilderV2({
           optional
           description="Most automations don’t need these. Leave them empty to run all the time."
         >
-          <Field label="Daily limit" optional className="is-short" hint="The most links it sends in a day. After that it pauses until tomorrow.">
+          <Field label="Daily limit" optional className="is-short" hint="The most links it sends in a day. After that it pauses until tomorrow." error={fieldError("dailyLimit")}>
             <input
               type="number"
+              name={DAILY_LIMIT_FIELD}
               min={1}
               max={1000}
               value={campaignDailyLimit}
@@ -2561,8 +2508,8 @@ function AutomationBuilderV2({
           </div>
           <p className="builder-note">Comments outside these dates are ignored. Handy for launches and limited drops.</p>
           <FieldError message={fieldError("schedule")} />
-          <Disclosure summary="If another automation also matches" initiallyOpen={priority.trim() !== "" && priority.trim() !== "0"}>
-            <AutomationPriorityField value={priority} onChange={setPriority} />
+          <Disclosure summary="If another automation also matches" initiallyOpen={priority.trim() !== "" && priority.trim() !== "0"} hasError={fieldError("priority") !== null}>
+            <AutomationPriorityField value={priority} onChange={setPriority} error={fieldError("priority")} />
           </Disclosure>
         </WizardStep>
 

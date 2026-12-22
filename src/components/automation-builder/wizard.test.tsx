@@ -51,6 +51,43 @@ describe("KeywordInput", () => {
     expect(screen.queryByRole("button", { name: "+ link" })).toBeNull();
   });
 
+  it("keeps a word when the next one starts with it", () => {
+    render(<Keywords />);
+    const input = screen.getByLabelText("Words to look for");
+    const type = (word: string) => {
+      for (let length = 1; length <= word.length; length += 1) fireEvent.change(input, { target: { value: word.slice(0, length) } });
+    };
+
+    type("price");
+    fireEvent.keyDown(input, { key: "Enter" });
+    type("price list");
+    // "price" stays a word of its own while the longer one is being typed.
+    expect(screen.getByRole("button", { name: "Remove price" })).toBeTruthy();
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(screen.getByTestId("value").textContent).toBe("price, price list");
+    expect(screen.getByRole("button", { name: "Remove price list" })).toBeTruthy();
+    // Leaving the field with a word that is already there adds nothing.
+    type("Price");
+    fireEvent.blur(input);
+    expect(screen.getByTestId("value").textContent).toBe("price, price list");
+    expect((input as HTMLInputElement).value).toBe("");
+  });
+
+  it("starts again from a value that was changed elsewhere", () => {
+    function Replaceable() {
+      const [value, setValue] = useState("one, two");
+      return <><KeywordInput label="Words" value={value} onChange={setValue} /><button type="button" onClick={() => setValue("three")}>Replace</button></>;
+    }
+    render(<Replaceable />);
+    fireEvent.change(screen.getByLabelText("Words"), { target: { value: "half" } });
+    fireEvent.click(screen.getByRole("button", { name: "Replace" }));
+
+    expect(screen.getByRole("button", { name: "Remove three" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Remove one" })).toBeNull();
+    expect((screen.getByLabelText("Words") as HTMLInputElement).value).toBe("");
+  });
+
   it("removes the last chip with Backspace in an empty input", () => {
     render(<Keywords initial="one, two" />);
     fireEvent.keyDown(screen.getByLabelText("Words to look for"), { key: "Backspace" });
