@@ -32,6 +32,8 @@ type MediaPage = {
 };
 
 const REELS_FRESH_FOR_MS = 120_000;
+/** How many pages of 25 posts one look goes through. */
+const PAGES_PER_LOOK = 5;
 /** /api/meta/media answers 409 when no Instagram account is connected: a setup
  * step, not a failure, so it gets its own calm "connect" state. */
 const NOT_CONNECTED = "not_connected";
@@ -68,23 +70,32 @@ export function QuickAutomationScreen() {
   const { automations } = useAutomations();
   const refusal = usePlanRefusal("automations", automations.length);
 
-  const loadPage = useCallback(async (after?: string, signal?: AbortSignal): Promise<{ added: number; after?: string }> => {
-    const url = after ? `/api/meta/media?after=${encodeURIComponent(after)}` : "/api/meta/media";
-    const response = await fetch(url, { signal });
-    const payload = (await response.json().catch(() => ({}))) as MediaPage;
-    if (response.status === 409) throw new Error(NOT_CONNECTED);
-    if (!response.ok) throw new Error(toReadableApiError(payload.error, "Could not load your Reels"));
-    if (signal?.aborted) return { added: 0 };
-    const nextReels = (payload.data ?? []).filter((media) => media.mediaProductType === "REELS");
-    if (!after) reelsCache = { data: nextReels, after: payload.paging?.after, fetchedAt: Date.now(), fetcher: fetch };
+  /**
+   * Instagram mixes Reels with photos and carousels, and hands out a next-page
+   * cursor even when nothing is left. So one look goes on until a Reel turns up
+   * or the posts run out, a few pages at most.
+   */
+  const lookForReels = useCallback(async (from?: string, signal?: AbortSignal) => {
+    let after = from;
+    let found: QuickMedia[] = [];
+    for (let page = 0; page < PAGES_PER_LOOK && found.length === 0 && (page === 0 || after); page += 1) {
+      const response = await fetch(after ? `/api/meta/media?after=${encodeURIComponent(after)}` : "/api/meta/media", { signal });
+      const payload = (await response.json().catch(() => ({}))) as MediaPage;
+      if (response.status === 409) throw new Error(NOT_CONNECTED);
+      if (!response.ok) throw new Error(toReadableApiError(payload.error, "Could not load your Reels"));
+      if (signal?.aborted) return;
+      found = (payload.data ?? []).filter((media) => media.mediaProductType === "REELS");
+      after = payload.paging?.after;
+    }
+    if (!from) reelsCache = { data: found, after, fetchedAt: Date.now(), fetcher: fetch };
     setReels((current) => {
       const byId = new Map(current.map((item) => [item.id, item]));
-      for (const reel of nextReels) byId.set(reel.id, reel);
+      for (const reel of found) byId.set(reel.id, reel);
       return [...byId.values()];
     });
-    setCursor(payload.paging?.after);
+    setCursor(after);
+    setReachedEnd(found.length === 0 && !after);
     setError("");
-    return { added: nextReels.length, after: payload.paging?.after };
   }, []);
 
   useEffect(() => {
@@ -92,7 +103,7 @@ export function QuickAutomationScreen() {
     if (cached && Date.now() - cached.fetchedAt < REELS_FRESH_FOR_MS) return;
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
-      void loadPage(undefined, controller.signal)
+      void lookForReels(undefined, controller.signal)
         .catch((caught: unknown) => {
           if (!controller.signal.aborted) setError(requestErrorMessage(caught, "Could not load your Reels"));
         })
@@ -104,7 +115,7 @@ export function QuickAutomationScreen() {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [loadPage]);
+  }, [lookForReels]);
 
   const selectedReel = useMemo(() => reels.find((reel) => reel.id === selectedId), [reels, selectedId]);
 
@@ -118,7 +129,7 @@ export function QuickAutomationScreen() {
     setError("");
     setReels([]);
     try {
-      await loadPage();
+      await lookForReels();
     } catch (caught) {
       setError(requestErrorMessage(caught, "Could not load your Reels"));
     } finally {
@@ -130,16 +141,7 @@ export function QuickAutomationScreen() {
     if (!cursor || loadingMore) return;
     setLoadingMore(true);
     try {
-      // Instagram pages mix Reels with photos and carousels, and returns a
-      // next-page cursor even when nothing is left. Keep going (a few pages at
-      // most) until new Reels turn up, instead of a click that silently adds
-      // nothing and makes the button vanish.
-      let next: string | undefined = cursor;
-      let added = 0;
-      for (let page = 0; page < 5 && next && added === 0; page += 1) {
-        ({ added, after: next } = await loadPage(next));
-      }
-      if (added === 0 && !next) setReachedEnd(true);
+      await lookForReels(cursor);
     } catch (caught) {
       setError(requestErrorMessage(caught, "Could not load more Reels"));
     } finally {
@@ -188,6 +190,15 @@ export function QuickAutomationScreen() {
                 <button type="button" className="button button-primary" onClick={() => void retry()}><RefreshCw size={15} aria-hidden /> Try again</button>
                 <Link className="button button-secondary" href="/settings">Check Instagram connection</Link>
               </div>
+            </div>
+          ) : reels.length === 0 && cursor ? (
+            <div className="empty-state quick-empty">
+              <Film size={24} />
+              <h3>No Reels among your newest posts</h3>
+              <p>Your older posts may have some.</p>
+              <button type="button" className="button button-primary" disabled={loadingMore} onClick={() => void loadMore()}>
+                {loadingMore ? "Looking…" : "Look further back"}
+              </button>
             </div>
           ) : reels.length === 0 ? (
             <div className="empty-state quick-empty">
