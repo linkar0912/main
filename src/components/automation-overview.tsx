@@ -8,6 +8,8 @@ import { AutomationFunnel } from "./automation-funnel";
 import { useDeliveryProblems, useWorkspaceConnections } from "./automation-signals";
 import { attemptsLabel, DeliveryIssueRow, deliveryKindLabel } from "./delivery-issue-row";
 import { hasActivityLog } from "./automation-detail-frame";
+import { useSharedAutomation } from "./automation-record";
+import { NextPostBeat } from "./next-post-beat";
 import { PerformanceFigure, PeriodChangeNote } from "./performance-figures";
 import { RangeSwitch } from "./range-switch";
 import { SectionCard } from "./page-header";
@@ -31,6 +33,7 @@ import {
   type AutomationAnalyticsPayload,
   type AutomationFigures,
 } from "@/src/lib/automation-analytics";
+import { isNextPostCampaign } from "@/src/lib/automation/next-post";
 import type { AnalyticsRange } from "@/src/lib/analytics-range";
 import { formatDateTime } from "@/src/lib/format-date";
 
@@ -231,9 +234,11 @@ function FiguresRow({ figures, facebook }: { figures: AutomationFigures; faceboo
  * the app already has: /api/insights?include=automation, the deliveries list
  * and the Activity feed.
  */
-export function AutomationOverview({ automation, basePath = "/automations", initialRange }: {
+export function AutomationOverview({ automation, basePath = "/automations", initialRange, onChanged = () => undefined }: {
   automation: AutomationRecord;
   basePath?: string;
+  /** Hands back the automation after a change made here. */
+  onChanged?: (automation: AutomationRecord) => void;
   /** `?range=` as the server read it. */
   initialRange?: AnalyticsRange | null;
 }) {
@@ -267,7 +272,8 @@ export function AutomationOverview({ automation, basePath = "/automations", init
   const emailFunnel = shown && figures && !figures.empty ? captureFunnel(shown.data.capture) : null;
   const posts = shown && campaign && figures && !figures.empty ? shown.data.mediaPerformance : [];
   const ownAutomation = useMemo(() => [automation], [automation]);
-  const media = usePostMedia(ownAutomation, posts.length > 0);
+  const attachedPost = isNextPostCampaign(automation.definition) ? automation.boundMediaId : undefined;
+  const media = usePostMedia(ownAutomation, posts.length > 0 || Boolean(attachedPost));
   const empty = figures?.empty ? emptyExplanation(automation, campaign, shownDays) : null;
 
   return (
@@ -447,7 +453,12 @@ export function AutomationOverview({ automation, basePath = "/automations", init
             </div>
           </div>
           <div className="surface-body">
-            <AutomationSummary automation={automation} accountName={accountName} pageName={pageName} />
+            <AutomationSummary
+              automation={automation}
+              accountName={accountName}
+              pageName={pageName}
+              nextPost={<NextPostBeat automation={automation} post={attachedPost ? media.get(attachedPost) : undefined} onChanged={onChanged} />}
+            />
           </div>
         </section>
       </div>
@@ -465,7 +476,10 @@ export function AutomationOverviewScreen({ automationId, initialAutomation, base
   basePath?: string;
   initialRange?: AnalyticsRange | null;
 }) {
-  const [automation, setAutomation] = useState<AutomationRecord | null>(initialAutomation ?? null);
+  const shared = useSharedAutomation();
+  const adopt = shared?.adopt;
+  const [loaded, setLoaded] = useState<AutomationRecord | null>(initialAutomation ?? null);
+  const automation = shared?.automation ?? loaded;
   const [failed, setFailed] = useState<"missing" | "failed" | null>(null);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
@@ -479,15 +493,25 @@ export function AutomationOverviewScreen({ automationId, initialAutomation, base
         }
         const payload = (await response.json().catch(() => ({}))) as { data?: AutomationRecord };
         if (!response.ok || !payload.data) throw new Error("Could not load this automation");
-        setAutomation(payload.data);
+        setLoaded(payload.data);
+        adopt?.(payload.data);
       })
       .catch(() => {
         if (!controller.signal.aborted) setFailed("failed");
       });
     return () => controller.abort();
-  }, [automationId, initialAutomation, attempt]);
+  }, [automationId, initialAutomation, attempt, adopt]);
 
-  if (automation) return <AutomationOverview automation={automation} basePath={basePath} initialRange={initialRange} />;
+  if (automation) {
+    return (
+      <AutomationOverview
+        automation={automation}
+        basePath={basePath}
+        initialRange={initialRange}
+        onChanged={(next) => { setLoaded(next); adopt?.(next); }}
+      />
+    );
+  }
   if (failed === "missing") {
     return (
       <section className="surface auto-load-error" role="alert">

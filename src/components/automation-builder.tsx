@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { PageHeader } from "./page-header";
 import {
   AlertTriangle,
@@ -24,6 +24,7 @@ import { ChannelSelector } from "./automation-builder/channel-selector";
 import { CommentKeywordControls, type CommentKeywordMode } from "./automation-builder/trigger-section";
 import { CommentPostsField, ReplyOncePerPersonToggle } from "./automation-builder/comment-conditions-section";
 import { PublicPageReplyVariants, ReplyVarietyHint } from "./automation-builder/action-section";
+import { saveChoices, savedMessage, type SaveIntent } from "./automation-builder/saving";
 import { AutomationPriorityField } from "./automation-builder/delivery-controls-section";
 import {
   ReviewBeat,
@@ -51,6 +52,7 @@ import {
 } from "./automation-builder/wizard";
 import { ActionNotice } from "./action-notice";
 import { toReadableApiError } from "@/src/lib/api-error-message";
+import type { AutomationRecord, AutomationStatus } from "@/src/lib/repository";
 import { formatDateTime } from "@/src/lib/format-date";
 import { renderTemplate } from "@/src/lib/automation/send-limits";
 import { useFocusTrap } from "./use-focus-trap";
@@ -66,7 +68,13 @@ type AutomationBuilderProps = {
   initialFacebookPageId?: string;
   initialMediaIds?: string[];
   initialPriority?: number;
-  onSaved?: (automation: unknown) => void;
+  /** On, paused or draft when it was opened; a new one is a draft. */
+  initialStatus?: AutomationStatus;
+  /** Under an automation's own header, which already names it: no heading here. */
+  embedded?: boolean;
+  /** "My next post" has found its post: saving keeps it there. */
+  attachedToPost?: boolean;
+  onSaved?: (automation: AutomationRecord, intent: SaveIntent) => void;
 };
 
 type ConnectionSummary = { username: string; igUserId: string; avatarUrl?: string; status?: string };
@@ -154,7 +162,7 @@ function newCreateKey(): string {
     : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
 }
 
-type SavedAutomation = { id?: string };
+type SavedAutomation = Partial<AutomationRecord>;
 
 /** A saved-snapshot value no form state serializes to (snapshots are JSON objects). */
 const SERVER_HOLDS_EARLIER_TRY = "";
@@ -198,6 +206,16 @@ async function writeAutomation(
   if (!created.replayed || !created.data.id) return created.data;
   adopt(created.data.id);
   return (await sendAutomation(`/api/automations/${created.data.id}`, "PATCH", json)).data;
+}
+
+/** "Save changes" sends no status, so it can neither switch a live automation off nor a paused one on. */
+function statusToSave(intent: SaveIntent): { status?: "DRAFT" | "ACTIVE" } {
+  return intent === "keep" ? {} : { status: intent === "activate" ? "ACTIVE" : "DRAFT" };
+}
+
+/** What the automation is doing after a save: the server's word, or what was asked when it doesn't say. */
+function savedStatus(saved: SavedAutomation, intent: SaveIntent, before: AutomationStatus): AutomationStatus {
+  return saved.status ?? (intent === "activate" ? "ACTIVE" : intent === "off" ? "PAUSED" : intent === "draft" ? "DRAFT" : before);
 }
 
 const QUICK_REPLY_LABEL_MAX_LENGTH = 20;
@@ -336,6 +354,12 @@ function templateLede(lede: string, templateTitle?: string) {
   );
 }
 
+/** The builder's own title, or just its steps under an automation's header (one page, one h1). */
+function BuilderHeader({ embedded, title, description, stepper }: { embedded: boolean; title: string; description: ReactNode; stepper: ReactNode }) {
+  if (embedded) return <div className="page-header has-tabs builder-header">{stepper}</div>;
+  return <PageHeader className="builder-header" title={title} description={description} tabs={stepper} />;
+}
+
 /** A failed check: the message plus the field it belongs to, so it can be
  * shown (and focused) next to that field instead of in a distant banner. */
 type StepIssue = { field: string; message: string };
@@ -438,6 +462,8 @@ function AutomationBuilderV1({
   initialFacebookPageId = "",
   initialMediaIds = [],
   initialPriority = 0,
+  initialStatus = "DRAFT",
+  embedded = false,
   onSaved,
 }: {
   automationId?: string;
@@ -448,7 +474,9 @@ function AutomationBuilderV1({
   initialFacebookPageId?: string;
   initialMediaIds?: string[];
   initialPriority?: number;
-  onSaved?: (automation: unknown) => void;
+  initialStatus?: AutomationStatus;
+  embedded?: boolean;
+  onSaved?: AutomationBuilderProps["onSaved"];
 }) {
   const [name, setName] = useState(initialName);
   const [instagramAccountId, setInstagramAccountId] = useState(initialInstagramAccountId);
@@ -542,8 +570,10 @@ function AutomationBuilderV1({
   const [scheduleEnd, setScheduleEnd] = useState(isoToLocalInput(initialDefinition.schedule?.endsAt));
   const [dailyLimit, setDailyLimit] = useState(initialDefinition.dailySendLimit ? String(initialDefinition.dailySendLimit) : "");
   const [priority, setPriority] = useState(String(initialPriority));
-  const [pendingIntent, setPendingIntent] = useState<"draft" | "activate" | null>(null);
-  const [savedIntent, setSavedIntent] = useState<"draft" | "activate" | null>(null);
+  const [status, setStatus] = useState(initialStatus);
+  const choices = saveChoices(status);
+  const [pendingIntent, setPendingIntent] = useState<SaveIntent | null>(null);
+  const [savedIntent, setSavedIntent] = useState<SaveIntent | null>(null);
   const rootRef = useRef<HTMLFormElement>(null);
   const errors = useStepErrors(rootRef);
   const { error, fieldError } = errors;
@@ -883,9 +913,26 @@ function AutomationBuilderV1({
   const dirty = dirtySnapshot() !== savedSnapshot;
   useUnsavedChangesGuard(dirty);
 
-  async function save(intent: "draft" | "activate") {
+  /** Switches a live automation off and leaves what is being edited alone. */
+  async function turnOff() {
+    if (!savedAutomationId) return;
+    setPendingIntent("off");
+    try {
+      const { data } = await sendAutomation(`/api/automations/${savedAutomationId}`, "PATCH", JSON.stringify({ status: "PAUSED" }));
+      setStatus((current) => savedStatus(data, "off", current));
+      setSavedIntent("off");
+      if (data.id) onSaved?.(data as AutomationRecord, "off");
+    } catch (caught) {
+      errors.fail(toReadableApiError(caught instanceof Error ? caught.message : caught, "Could not turn this automation off"));
+    } finally {
+      setPendingIntent(null);
+    }
+  }
+
+  async function save(intent: SaveIntent) {
     errors.clear();
     setSavedIntent(null);
+    if (intent === "off") return turnOff();
     if (!name.trim()) {
       errors.fail("Give this automation a name first.");
       return;
@@ -942,12 +989,12 @@ function AutomationBuilderV1({
       // sends the field that the user actually selected. The channel choice
       // is explicit so the saved payload never carries a pair of pins.
       const parsedPriority = Number.parseInt(priority, 10);
-      const body: { provider: "INSTAGRAM" | "FACEBOOK"; name: string; definition: FlowDefinitionV1; priority?: number; status: "DRAFT" | "ACTIVE"; instagramAccountId?: string | null; facebookPageId?: string | null } = {
+      const body: { provider: "INSTAGRAM" | "FACEBOOK"; name: string; definition: FlowDefinitionV1; priority?: number; status?: "DRAFT" | "ACTIVE"; instagramAccountId?: string | null; facebookPageId?: string | null } = {
         provider: channel,
         name,
         definition: buildDefinition(),
         priority: Number.isFinite(parsedPriority) ? parsedPriority : 0,
-        status: intent === "activate" ? "ACTIVE" : "DRAFT",
+        ...statusToSave(intent),
       };
       if (channel === "FACEBOOK") {
         if (!facebookPageId) throw new Error(targetError() ?? "Select a connected Facebook Page before saving.");
@@ -980,8 +1027,9 @@ function AutomationBuilderV1({
         setSavedAutomationId(saved.id);
       }
       setSavedSnapshot(snapshot);
-      onSaved?.(saved);
+      setStatus((current) => savedStatus(saved, intent, current));
       setSavedIntent(intent);
+      if (saved.id) onSaved?.(saved as AutomationRecord, intent);
     } catch (caught) {
       errors.fail(toReadableApiError(caught instanceof Error ? caught.message : caught, "Could not save this automation"));
     } finally {
@@ -1177,20 +1225,20 @@ function AutomationBuilderV1({
       ? (
         <ActionNotice
           tone="success"
-          message={savedIntent === "activate" ? "Saved and turned on." : "Saved to your workspace as a draft."}
+          message={savedMessage(savedIntent, status, dirty)}
           onDismiss={() => setSavedIntent(null)}
         />
       )
       : null;
 
   return (
-    <form ref={rootRef} className="builder-layout" onSubmit={(event) => { event.preventDefault(); void save("activate"); }}>
+    <form ref={rootRef} className="builder-layout" onSubmit={(event) => { event.preventDefault(); void save(choices.primary.intent); }}>
       <div className="builder-main">
-        <PageHeader
-          className="builder-header"
+        <BuilderHeader
+          embedded={embedded}
           title={savedAutomationId ? "Edit automatic reply" : "New automatic reply"}
           description={templateLede("Choose when it runs and what it says. Nothing goes live until you turn it on.", templateTitle)}
-          tabs={(
+          stepper={(
             <BuilderStepper
               steps={wizardSteps.map((key) => ({ label: CLASSIC_STEP_LABELS[key] }))}
               active={clampedStep}
@@ -1722,7 +1770,7 @@ function AutomationBuilderV1({
 
         <WizardStep
           hidden={isStepHidden("review")}
-          title="Review and turn on"
+          title={choices.title}
           description="Here’s what will happen. Go back to any step to change it."
           className="review-step"
         >
@@ -1758,7 +1806,7 @@ function AutomationBuilderV1({
               <span>A link here still points at example.com. Swap in your own before this goes live, or the people who reply will get a dead link.</span>
             </p>
           )}
-          <p className="builder-note">Save draft keeps it off. Save and turn on starts replying straight away.</p>
+          <p className="builder-note">{choices.note}</p>
         </WizardStep>
 
         <BuilderFooter
@@ -1767,10 +1815,11 @@ function AutomationBuilderV1({
           isFirst={clampedStep === 0}
           isLast={clampedStep === wizardSteps.length - 1}
           pendingIntent={pendingIntent}
-          activateType="submit"
+          choices={choices}
+          submitsForm
           onBack={() => goToStep(clampedStep - 1)}
           onNext={goToNextStep}
-          onSaveDraft={() => void save("draft")}
+          onSave={(intent) => void save(intent)}
           onPreview={() => { errors.clear(); setMobilePreviewOpen(true); }}
           previewOpen={mobilePreviewOpen}
         />
@@ -1841,6 +1890,9 @@ function AutomationBuilderV2({
   initialInstagramAccountId = "",
   initialMediaIds = [],
   initialPriority = 0,
+  initialStatus = "DRAFT",
+  embedded = false,
+  attachedToPost = false,
   onSaved,
 }: {
   automationId?: string;
@@ -1850,7 +1902,10 @@ function AutomationBuilderV2({
   initialInstagramAccountId?: string;
   initialMediaIds?: string[];
   initialPriority?: number;
-  onSaved?: (automation: unknown) => void;
+  initialStatus?: AutomationStatus;
+  embedded?: boolean;
+  attachedToPost?: boolean;
+  onSaved?: AutomationBuilderProps["onSaved"];
 }) {
   const [name, setName] = useState(initialName);
   const [instagramAccountId, setInstagramAccountId] = useState(initialInstagramAccountId);
@@ -1881,8 +1936,10 @@ function AutomationBuilderV2({
   const [deliveryText, setDeliveryText] = useState(initialDefinition.delivery.text);
   const [deliveryUrl, setDeliveryUrl] = useState(initialDefinition.delivery.url);
   const [deliveryButtonLabel, setDeliveryButtonLabel] = useState(initialDefinition.delivery.buttonLabel ?? "");
-  const [pendingIntent, setPendingIntent] = useState<"draft" | "activate" | null>(null);
-  const [savedIntent, setSavedIntent] = useState<"draft" | "activate" | null>(null);
+  const [status, setStatus] = useState(initialStatus);
+  const choices = saveChoices(status);
+  const [pendingIntent, setPendingIntent] = useState<SaveIntent | null>(null);
+  const [savedIntent, setSavedIntent] = useState<SaveIntent | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const errors = useStepErrors(rootRef);
   const { error, fieldError } = errors;
@@ -2058,8 +2115,26 @@ function AutomationBuilderV2({
   const dirty = dirtySnapshot() !== savedSnapshot;
   useUnsavedChangesGuard(dirty);
 
-  async function save(intent: "draft" | "activate") {
+  /** Switches a live automation off and leaves what is being edited alone. */
+  async function turnOff() {
+    if (!savedAutomationId) return;
+    setPendingIntent("off");
+    try {
+      const { data } = await sendAutomation(`/api/automations/${savedAutomationId}`, "PATCH", JSON.stringify({ status: "PAUSED" }));
+      setStatus((current) => savedStatus(data, "off", current));
+      setSavedIntent("off");
+      if (data.id) onSaved?.(data as AutomationRecord, "off");
+    } catch (caught) {
+      errors.fail(toReadableApiError(caught instanceof Error ? caught.message : caught, "Could not turn this automation off"));
+    } finally {
+      setPendingIntent(null);
+    }
+  }
+
+  async function save(intent: SaveIntent) {
     errors.clear();
+    setSavedIntent(null);
+    if (intent === "off") return turnOff();
     const validationError = validate();
     if (validationError) {
       errors.fail(validationError);
@@ -2075,7 +2150,7 @@ function AutomationBuilderV2({
         {
           provider: "INSTAGRAM",
           name,
-          status: intent === "activate" ? "ACTIVE" : "DRAFT",
+          ...statusToSave(intent),
           definition: buildDefinition(),
           priority: Number.isFinite(parsedPriority) ? parsedPriority : 0,
           instagramAccountId: selectedInstagramAccountId || null,
@@ -2093,9 +2168,9 @@ function AutomationBuilderV2({
         setSavedAutomationId(saved.id);
       }
       setSavedSnapshot(snapshot);
-
-      onSaved?.(saved);
+      setStatus((current) => savedStatus(saved, intent, current));
       setSavedIntent(intent);
+      if (saved.id) onSaved?.(saved as AutomationRecord, intent);
     } catch (caught) {
       errors.fail(toReadableApiError(caught instanceof Error ? caught.message : caught, "Could not save this automation"));
     } finally {
@@ -2105,6 +2180,8 @@ function AutomationBuilderV2({
 
   const keywordList = parseKeywords(keywords);
   const nonEmptyReplies = publicReplies.map((reply) => reply.trim()).filter(Boolean);
+  // Another account means another "next post", so the server lets the old one go.
+  const keepsPost = attachedToPost && (!initialInstagramAccountId || selectedInstagramAccountId === initialInstagramAccountId);
   const sourceSummary =
     source === "specific_media"
       ? mediaIds.length > 0
@@ -2112,7 +2189,7 @@ function AutomationBuilderV2({
         : "no post selected yet"
       : source === "all_media"
         ? "all of your posts"
-        : "the next post you publish";
+        : keepsPost ? "the post it’s on now" : "the next post you publish";
 
   // Same rule as the classic builder: every step is reachable, and a jump
   // ahead stops at the first unfinished step with its problem shown inline.
@@ -2187,7 +2264,7 @@ function AutomationBuilderV2({
       ? (
         <ActionNotice
           tone="success"
-          message={savedIntent === "activate" ? "Saved and turned on." : "Saved to your workspace."}
+          message={savedMessage(savedIntent, status, dirty)}
           onDismiss={() => setSavedIntent(null)}
         />
       )
@@ -2196,8 +2273,8 @@ function AutomationBuilderV2({
   return (
     <div ref={rootRef} className="builder-layout">
       <div className="builder-main">
-        <PageHeader
-          className="builder-header"
+        <BuilderHeader
+          embedded={embedded}
           title={savedAutomationId
             ? "Edit comment reply"
             : followGateRequired ? "Send a link after someone follows you" : "Send a link when someone comments"}
@@ -2207,7 +2284,7 @@ function AutomationBuilderV2({
               : "Reply privately with a button, then send your link after they tap it.",
             templateTitle,
           )}
-          tabs={<BuilderStepper steps={WIZARD_STEPS.map((label) => ({ label }))} active={activeStep} unlocked={highestUnlockedStep} onSelect={goToStep} />}
+          stepper={<BuilderStepper steps={WIZARD_STEPS.map((label) => ({ label }))} active={activeStep} unlocked={highestUnlockedStep} onSelect={goToStep} />}
         />
 
         <WizardStep
@@ -2226,6 +2303,9 @@ function AutomationBuilderV2({
               { value: "next_media", label: "My next post", description: "Whatever you publish next" },
             ]}
           />
+          {source === "next_media" && keepsPost && (
+            <p className="builder-note">It’s already on the post you published after turning it on, and saving keeps it there. To move on to a newer post, use “Wait for my next post” on its Overview.</p>
+          )}
           {source === "specific_media" && (
             <div className="builder-field">
               <MediaPicker
@@ -2488,7 +2568,7 @@ function AutomationBuilderV2({
 
         <WizardStep
           hidden={activeStep !== 5}
-          title="Review and turn on"
+          title={choices.title}
           description="Here’s what will happen. Go back to any step to change it."
           className="review-step"
         >
@@ -2534,7 +2614,7 @@ function AutomationBuilderV2({
                 .map((sentence) => <p key={sentence}>{sentence}</p>)}
             </ReviewBeat>
           </ReviewStory>
-          <p className="builder-note">Save draft keeps it off. Save and turn on starts replying straight away.</p>
+          <p className="builder-note">{choices.note}</p>
         </WizardStep>
 
         <BuilderFooter
@@ -2543,11 +2623,10 @@ function AutomationBuilderV2({
           isFirst={activeStep === 0}
           isLast={activeStep === WIZARD_STEPS.length - 1}
           pendingIntent={pendingIntent}
-          activateType="button"
+          choices={choices}
           onBack={() => goToStep(activeStep - 1)}
           onNext={goToNextStep}
-          onSaveDraft={() => void save("draft")}
-          onActivate={() => void save("activate")}
+          onSave={(intent) => void save(intent)}
           onPreview={() => { errors.clear(); setMobilePreviewOpen(true); }}
           previewOpen={mobilePreviewOpen}
         />
@@ -2587,6 +2666,9 @@ export function AutomationBuilder({
   initialFacebookPageId,
   initialMediaIds,
   initialPriority,
+  initialStatus,
+  embedded,
+  attachedToPost,
   onSaved,
   variant,
 }: AutomationBuilderProps & { variant?: "campaign" | "classic" }) {
@@ -2601,6 +2683,8 @@ export function AutomationBuilder({
         initialFacebookPageId={initialFacebookPageId}
         initialMediaIds={initialMediaIds}
         initialPriority={initialPriority}
+        initialStatus={initialStatus}
+        embedded={embedded}
         onSaved={onSaved}
       />
     );
@@ -2615,6 +2699,8 @@ export function AutomationBuilder({
         initialFacebookPageId={initialFacebookPageId}
         initialMediaIds={initialMediaIds}
         initialPriority={initialPriority}
+        initialStatus={initialStatus}
+        embedded={embedded}
         onSaved={onSaved}
       />
     );
@@ -2628,6 +2714,9 @@ export function AutomationBuilder({
       initialInstagramAccountId={initialInstagramAccountId}
       initialMediaIds={initialMediaIds}
       initialPriority={initialPriority}
+      initialStatus={initialStatus}
+      embedded={embedded}
+      attachedToPost={attachedToPost}
       onSaved={onSaved}
     />
   );

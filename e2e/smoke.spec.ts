@@ -268,7 +268,7 @@ test("guided builder creates a follow-gated Reel campaign", async ({ owner }) =>
   );
 
   await page.getByRole("button", { name: "Save draft" }).click();
-  await expect(page.getByRole("status")).toContainText("Saved to your workspace.");
+  await expect(page.getByRole("status")).toContainText("Saved to your workspace as a draft.");
 
   await page.goto("/automations");
   const row = page.getByRole("article").filter({ hasText: automationName });

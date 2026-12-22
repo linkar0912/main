@@ -8785,7 +8785,6 @@ th[aria-sort="none"] .ins-sort svg { opacity: .5; }
 .auto-detail-body > * { animation: motion-fade-up var(--dur-3) var(--ease-emph) backwards; }
 /* Edit: the header above already names the automation, so the builder keeps
    only its step progress. */
-.automation-detail .builder-embedded .builder-header .page-header-row { display: none; }
 .automation-detail .builder-embedded .builder-header .builder-stepper,
 .automation-detail .builder-embedded .builder-header .builder-steps { margin-top: 0; }
 .automation-detail .auto-activity-tab { max-width: none; }

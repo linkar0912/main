@@ -13,6 +13,7 @@ import {
   type RefObject,
 } from "react";
 import { EXIT_MS, Presence, prefersReducedMotion, usePresence } from "@/src/components/ui/use-presence";
+import type { SaveChoices, SaveIntent } from "./saving";
 
 /**
  * Presentational pieces shared by both automation builders (classic and
@@ -389,11 +390,11 @@ export function BuilderFooter({
   isFirst,
   isLast,
   pendingIntent,
-  activateType,
+  choices,
+  submitsForm = false,
   onBack,
   onNext,
-  onSaveDraft,
-  onActivate,
+  onSave,
   onPreview,
   previewOpen,
 }: {
@@ -401,16 +402,18 @@ export function BuilderFooter({
   status?: ReactNode;
   isFirst: boolean;
   isLast: boolean;
-  pendingIntent: "draft" | "activate" | null;
-  /** The classic builder is a <form> that activates on submit. */
-  activateType: "submit" | "button";
+  pendingIntent: SaveIntent | null;
+  /** The two save buttons, by what the automation is doing now. */
+  choices: SaveChoices;
+  /** The classic builder is a <form>: its main button submits it. */
+  submitsForm?: boolean;
   onBack: () => void;
   onNext: () => void;
-  onSaveDraft: () => void;
-  onActivate?: () => void;
+  onSave: (intent: SaveIntent) => void;
   onPreview: () => void;
   previewOpen: boolean;
 }) {
+  const { secondary, primary } = choices;
   return (
     <div className={`builder-footer${isLast ? " is-last" : ""}`}>
       <Presence>{notice ? <div className="builder-footer-notice">{notice}</div> : null}</Presence>
@@ -431,16 +434,16 @@ export function BuilderFooter({
             </button>
           ) : (
             <>
-              <button type="button" className="button button-secondary" disabled={pendingIntent !== null} onClick={onSaveDraft}>
-                {pendingIntent === "draft" ? "Saving…" : "Save draft"}
+              <button type="button" className="button button-secondary" disabled={pendingIntent !== null} onClick={() => onSave(secondary.intent)}>
+                {pendingIntent === secondary.intent ? secondary.busyLabel : secondary.label}
               </button>
               <button
-                type={activateType}
+                type={submitsForm ? "submit" : "button"}
                 className="button button-primary"
                 disabled={pendingIntent !== null}
-                onClick={activateType === "button" ? onActivate : undefined}
+                onClick={submitsForm ? undefined : () => onSave(primary.intent)}
               >
-                {pendingIntent === "activate" ? "Turning on…" : "Save and turn on"}
+                {pendingIntent === primary.intent ? primary.busyLabel : primary.label}
               </button>
             </>
           )}

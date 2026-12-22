@@ -1073,7 +1073,7 @@ describe("AutomationBuilder", () => {
     const request = findRequest(fetchMock, (url) => url === "/api/automations");
     expect(request.method).toBe("POST");
     expect(await screen.findByRole("status")).toBeTruthy();
-    expect(onSaved).toHaveBeenCalledWith({ id: "automation_9" });
+    expect(onSaved).toHaveBeenCalledWith({ id: "automation_9" }, "draft");
   });
 
   it("pins a new campaign to its only connected Instagram account when saving", async () => {
@@ -1157,7 +1157,7 @@ describe("AutomationBuilder", () => {
     expect(writes[1].key).toBe(writes[0].key);
     expect(writes[2].key).toBeUndefined();
     expect(writes[2].body).toEqual(writes[1].body);
-    expect(onSaved).toHaveBeenCalledWith({ id: "automation_first", name: "Reel drop" });
+    expect(onSaved).toHaveBeenCalledWith({ id: "automation_first", name: "Reel drop" }, "draft");
   });
 
   it("saves an edited campaign as a draft in the same request as its definition", async () => {

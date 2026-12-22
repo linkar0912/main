@@ -4,7 +4,9 @@ import Link from "next/link";
 import { ArrowLeft, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { AutomationBuilder } from "./automation-builder";
+import { useSharedAutomation } from "./automation-record";
 import { InlineContentSkeleton } from "./skeleton";
+import { isNextPostCampaign } from "@/src/lib/automation/next-post";
 import type { AutomationRecord } from "@/src/lib/repository";
 
 /** Why the editor could not open: the automation is gone, or loading failed and may work on a retry. */
@@ -15,7 +17,13 @@ export function AutomationEditorScreen({ automationId, embedded = false }: {
   /** Inside the automation's header and tabs ([id] layout): no page frame or back link of its own. */
   embedded?: boolean;
 }) {
-  const [automation, setAutomation] = useState<AutomationRecord | null>(null);
+  const shared = useSharedAutomation();
+  const [loaded, setLoaded] = useState<AutomationRecord | null>(null);
+  // A version restored while the editor is open replaces what is being edited:
+  // the builder starts again from it. One restored earlier came with the load.
+  const [restoredBefore] = useState(shared?.restored?.count ?? 0);
+  const restored = shared?.restored && shared.restored.count > restoredBefore ? shared.restored : null;
+  const automation = restored?.automation ?? loaded;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<LoadError | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -30,7 +38,7 @@ export function AutomationEditorScreen({ automationId, embedded = false }: {
           return;
         }
         if (!response.ok || !payload.data) throw new Error(payload.error ?? "Could not load this automation");
-        if (active) setAutomation(payload.data);
+        if (active) setLoaded(payload.data);
       })
       .catch(() => {
         if (active) setError("failed");
@@ -74,12 +82,17 @@ export function AutomationEditorScreen({ automationId, embedded = false }: {
         )}
         {!loading && !error && automation && (
           <AutomationBuilder
+            key={restored?.count ?? 0}
             automationId={automation.id}
             initialName={automation.name}
             initialDefinition={automation.definition}
             initialInstagramAccountId={automation.instagramAccountId}
             initialFacebookPageId={automation.facebookPageId}
             initialPriority={automation.priority}
+            initialStatus={automation.status}
+            embedded={embedded}
+            attachedToPost={isNextPostCampaign(automation.definition) && Boolean(automation.boundMediaId)}
+            onSaved={(saved, intent) => (intent === "activate" ? shared?.showTurnedOn(saved) : shared?.adopt(saved))}
           />
         )}
       </div>
