@@ -1,4 +1,4 @@
-export function clientAddress(request: Request, trustedProxyHops: number): string {
+export function clientAddress(request: Pick<Request, "headers">, trustedProxyHops: number): string {
     // Cloudflare sets this on every request it proxies. The header is forgeable
     // on a direct (non-CF) connection, so only honor it when the operator has
     // told us a trusted reverse proxy sits in front of the app - the same gate
