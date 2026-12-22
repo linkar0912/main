@@ -8,7 +8,8 @@ import type { ReactNode } from "react";
  *                       not check, deliveries near the limit, every seat used
  *   ?variant=long       very long handles, Page names and emails
  *   ?variant=payment-failed | payment-pending | plan-change | plan-ending |
- *            plan-unconfirmed | plan-room | own-plan    (with ?section=billing)
+ *            plan-unconfirmed | plan-room | own-plan    (with ?section=billing;
+ *            plan-room also shows an account over the plan under connections)
  * Anything not listed here falls through to the shared fixture shim.
  */
 const INSTALLED = Symbol.for("linkar.devPreview.settingsVariants");
@@ -37,6 +38,12 @@ function variantBody(variant: string, path: string, body: unknown): unknown {
     const billing = data as { subscription: object | null };
     const { subscription, ...rest } = BILLING_VARIANTS[variant];
     return { data: { ...billing, ...rest, subscription: billing.subscription && { ...billing.subscription, ...subscription } } };
+  }
+  if (variant === "plan-room" && path === "/api/meta/connection") {
+    return { data: [
+      ...(data as unknown[]),
+      { id: "conn_ig_drops", igUserId: "17841400000000001", username: "kavya.drops", status: "CONNECTED", planLimited: true, connectedAt: ago(20 * DAY), profilePictureUrl: null },
+    ] };
   }
   if (variant === "attention") {
     if (path === "/api/meta/connection") {
