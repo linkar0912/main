@@ -1,4 +1,3 @@
-import { MetaApiError } from "./meta/client";
 import { META_ERROR_REASONS, parseAccountPauseReason } from "./meta/errors";
 import type { OutboundDeliveryRecord } from "./repository";
 
@@ -18,16 +17,6 @@ export function replyProblem(state: "FAILED" | "UNKNOWN", error: string | undefi
   if (!error || !(KNOWN_REASONS.has(error) || parseAccountPauseReason(error))) return REPLY_REFUSED;
   // True for automated messages; a reply by hand waits for a person.
   return error.replace(" It will be retried.", " Try again in a few minutes.");
-}
-
-/**
- * Meta's own "no" says the reply was not sent. A broken answer (5xx, or a
- * timeout) says nothing, so the ledger must not count it as refused.
- */
-export function doubtBrokenAnswers(error: unknown): unknown {
-  return error instanceof MetaApiError && (error.status >= 500 || error.status === 408)
-    ? new MetaApiError(error.message, error.status, false, false, error.code, error.subcode, error.usage)
-    : error;
 }
 
 export function manualReplyKey(workspaceId: string, contactId: string, clientKey: string): string {

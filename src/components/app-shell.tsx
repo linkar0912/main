@@ -39,6 +39,7 @@ import type { OnboardingSummary } from "@/src/lib/onboarding/status";
 import { WORKSPACE_RECENT_KEY, workspaceActions, workspacePages } from "./command-palette-items";
 import { workspaceSources } from "./command-palette-sources";
 import { SidebarAccountsSection } from "./sidebar-accounts";
+import { InboxBadge } from "./inbox/inbox-badge";
 import { DashboardSkeleton, ScreenSkeleton } from "./skeleton";
 import { AccountMenuButton, AccountMenuHead, MenuDivider, NewMenu, SearchTrigger, menuItemProps, usePaletteHotkey } from "./top-bar";
 import { Presence, usePresence } from "./ui/use-presence";
@@ -446,6 +447,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
               >
                 <Icon size={17} strokeWidth={1.9} />
                 {label}
+                {href === "/activity" ? <InboxBadge pathname={pathname} /> : null}
               </Link>
             </Fragment>
           ))}

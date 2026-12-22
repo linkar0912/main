@@ -55,7 +55,7 @@ function fieldsOf(contact: ContactDetail): Record<ContactField, string> {
 }
 
 /** Fields the Contacts table mirrors after an edit in the drawer. */
-export type ContactUpdate = Partial<Pick<ContactDetail, "leadStatus" | "assigneeUserId" | "tags" | "score">>;
+export type ContactUpdate = Partial<Pick<ContactDetail, "leadStatus" | "assigneeUserId" | "tags" | "score" | "pause">>;
 
 const LEAD_STATUS_LABELS: Record<LeadStatus, string> = {
   NEW: "New",
@@ -355,7 +355,7 @@ function ContactDetailWindow({ contactId, initial, onClose, onUpdated }: Contact
       if (notSaved) showRecord(next);
       else changes.saved(next);
       edit("handoffReason", "");
-      onUpdated?.({ assigneeUserId: record.assigneeUserId });
+      onUpdated?.({ assigneeUserId: record.assigneeUserId, pause });
       setShowHandoffForm(false);
       const owner = members.find((member) => member.userId === record.assigneeUserId)?.email;
       setNotice([
@@ -379,6 +379,7 @@ function ContactDetailWindow({ contactId, initial, onClose, onUpdated }: Contact
       const payload = (await response.json().catch(() => ({}))) as { error?: string };
       if (!response.ok) throw new Error(payload.error ?? "Could not resume automations");
       setContact((current) => (current ? { ...current, automationsPaused: false, pause: undefined } : current));
+      onUpdated?.({ pause: undefined });
       setNotice("Automations resumed");
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Could not resume automations");

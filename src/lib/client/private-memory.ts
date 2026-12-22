@@ -27,8 +27,30 @@ export function keepPrivateMemoryFor(email: string): void {
   account = email;
 }
 
-/** One value per person (contact id), readable from anywhere in the app. */
-export function createPrivateMemory<Value>(empty: Value) {
+/** Whether each memory holds something that a reload would lose. */
+const unsaved = new Set<() => boolean>();
+let asking = false;
+
+function askBeforeUnload(event: BeforeUnloadEvent): void {
+  event.preventDefault();
+  // Older browsers only ask when returnValue is set.
+  event.returnValue = "";
+}
+
+function askWhileUnsaved(): void {
+  const wanted = [...unsaved].some((holds) => holds());
+  if (wanted === asking) return;
+  asking = wanted;
+  if (wanted) window.addEventListener("beforeunload", askBeforeUnload);
+  else window.removeEventListener("beforeunload", askBeforeUnload);
+}
+
+/**
+ * One value per person (contact id), readable from anywhere in the app. While
+ * any of them is work that is not saved yet, the browser asks before it
+ * reloads or closes the tab.
+ */
+export function createPrivateMemory<Value>(empty: Value, isUnsaved: (value: Value) => boolean = () => true) {
   let values: ReadonlyMap<string, Value> = new Map();
   const listeners = new Set<() => void>();
   const subscribe = (listener: () => void) => {
@@ -37,8 +59,10 @@ export function createPrivateMemory<Value>(empty: Value) {
   };
   function replace(next: ReadonlyMap<string, Value>) {
     values = next;
+    askWhileUnsaved();
     for (const listener of listeners) listener();
   }
+  unsaved.add(() => [...values.values()].some(isUnsaved));
   onForget(() => replace(new Map()));
 
   const none: ReadonlyMap<string, Value> = new Map();

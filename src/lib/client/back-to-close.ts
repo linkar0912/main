@@ -22,7 +22,6 @@ let settling: ReturnType<typeof setTimeout> | undefined;
 let handedOver = false;
 /** The address the current page should show instead of the link that led to it. */
 let address: string | undefined;
-let listening = false;
 
 /** The depth mark of the current entry; 0 on every entry that is not ours. */
 function entryDepth(): number {
@@ -75,15 +74,15 @@ function onPopState(): void {
   settleSoon();
 }
 
+// Before every other listener for Back, whichever screen adds one later: a form
+// with steps or unsaved work must not take the press that closes a layer.
+if (typeof window !== "undefined") window.addEventListener("popstate", onPopState, true);
+
 /** While `active`, Back calls `close` instead of leaving the page. */
 export function useBackToClose(active: boolean, close: () => void): void {
   const closeLayer = useEffectEvent(close);
   useEffect(() => {
     if (!active) return;
-    if (!listening) {
-      listening = true;
-      window.addEventListener("popstate", onPopState);
-    }
     const layer: Layer = { close: () => closeLayer() };
     open.push(layer);
     handedOver = false;

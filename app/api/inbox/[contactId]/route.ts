@@ -13,9 +13,9 @@ import { tellNewOwner } from "@/src/lib/contact-assignment";
 import { decodeInboxCursor, encodeInboxCursor } from "@/src/lib/inbox-cursor";
 import { buildConversation } from "@/src/lib/inbox";
 import { answerableAfterOptOut, hasWrittenSinceOptOut, presentInboxContact, RECENT_EVENTS } from "@/src/lib/inbox-contact";
-import { doubtBrokenAnswers, manualReplyKey, replyProblem, type ReplyOutcome } from "@/src/lib/inbox-reply";
+import { manualReplyKey, replyProblem, type ReplyOutcome } from "@/src/lib/inbox-reply";
 import { isWithinMessagingWindow } from "@/src/lib/messaging-window";
-import { MetaClient } from "@/src/lib/meta/client";
+import { MetaApiError, MetaClient } from "@/src/lib/meta/client";
 import type { MetaMessage } from "@/src/lib/meta/types";
 import { cachedInstagramUsername } from "@/src/lib/meta/username-resolver";
 import { getRepository } from "@/src/lib/repository-provider";
@@ -178,6 +178,16 @@ export async function PATCH(request: Request, context: Context) {
 /** A 4xx means "not sent" by itself; `outcome` says it where the status does not. */
 function replyFailed(error: string, status: number, outcome?: ReplyOutcome) {
   return NextResponse.json({ error, ...(outcome ? { outcome } : {}) }, { status });
+}
+
+/**
+ * Meta's own "no" says the reply was not sent. A broken answer (5xx, or a
+ * timeout) says nothing, so the ledger must not count it as refused.
+ */
+function doubtBrokenAnswers(error: unknown): unknown {
+  return error instanceof MetaApiError && (error.status >= 500 || error.status === 408)
+    ? new MetaApiError(error.message, error.status, false, false, error.code, error.subcode, error.usage)
+    : error;
 }
 
 export async function POST(request: Request, context: Context) {
