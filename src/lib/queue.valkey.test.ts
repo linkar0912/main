@@ -10,7 +10,7 @@ const url = process.env.TEST_REDIS_URL;
 describe.skipIf(!url)("admin queue numbers on a real Valkey", async () => {
   if (!url) return;
   vi.stubEnv("REDIS_URL", url);
-  const { BULK_QUEUE_NAME, discardAdminQueueJobs, getAdminQueueSnapshot, listAdminFailedJobs } = await import("./queue");
+  const { BULK_QUEUE_NAME, discardAdminQueueJobs, forgetOldJobs, getAdminQueueSnapshot, listAdminFailedJobs } = await import("./queue");
   const redis = new Redis(url, { maxRetriesPerRequest: null });
   const queue = new Queue(BULK_QUEUE_NAME, { connection: redis });
   const MINUTE = 60_000;
@@ -53,6 +53,24 @@ describe.skipIf(!url)("admin queue numbers on a real Valkey", async () => {
     await queue.add("broadcast-send", {}, { jobId: "ok" });
     await runWith(async () => "sent", async () => await queue.getCompletedCount() === 1);
     await expect(getAdminQueueSnapshot("bulk")).resolves.toMatchObject({ configured: true, failed: 4, failedLastHour: 2, completedLastHour: 1, lastFailedCode: "PROVIDER_REJECTED" });
+  });
+
+  it("forgets old jobs, but not a request to delete somebody's data", async () => {
+    const DAY = 24 * 60 * MINUTE;
+    await fail(["old", "older", "recent"]);
+    await queue.add("data-deletion", {}, { jobId: "deletion" });
+    await runWith(async () => { throw new Error("PROVIDER_REJECTED"); }, async () => await queue.getFailedCount() === 4);
+    await queue.addBulk(["sent-long-ago", "sent"].map((id) => ({ name: "broadcast-send", data: {}, opts: { jobId: id } })));
+    await runWith(async () => "sent", async () => await queue.getCompletedCount() === 2);
+    for (const id of ["old", "deletion"]) await failedAgo(id, 91 * DAY);
+    await failedAgo("older", 200 * DAY);
+    await failedAgo("recent", 89 * DAY);
+    await redis.zadd(queue.toKey("completed"), "XX", Date.now() - 91 * DAY, "sent-long-ago");
+    await redis.hset(queue.toKey("sent-long-ago"), "finishedOn", Date.now() - 91 * DAY);
+
+    await expect(forgetOldJobs(90 * DAY)).resolves.toBe(3);
+    expect((await queue.getJobs(["failed", "completed"])).map((job) => job.id).sort()).toEqual(["deletion", "recent", "sent"]);
+    await expect(forgetOldJobs(90 * DAY)).resolves.toBe(0);
   });
 
   it("counts the wait from the planned start, not from when the job was made", async () => {

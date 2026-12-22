@@ -39,7 +39,7 @@ export default function DataProcessingPage() {
       <p>If someone asks you for access to, correction of, or deletion of their data, we will help you answer within a reasonable time. You can disconnect a channel or request deletion at <a href="/data-deletion">/data-deletion</a>.</p>
       <p>We will tell you without undue delay after becoming aware of a personal data breach affecting data we process for you, with the detail you need to meet your own notification duties.</p>
       <h2>Retention and return</h2>
-      <p>The comments and messages people send you are deleted after 90 days. The queue on our server keeps its most recent events until newer ones push them out. Comment campaign records are deleted 90 days after the campaign finishes with that person or their messaging window closes without a reply. Contacts and the history of what was sent stay until you ask us to delete them.</p>
+      <p>The comments and messages people send you are deleted after 90 days. Comment campaign records are deleted 90 days after the campaign finishes with that person or their messaging window closes without a reply. Contacts and the history of what was sent stay until you ask us to delete them.</p>
       <p>When you close your workspace, we delete its data {CLOSED_WORKSPACE_DAYS} days later, except where law requires us to keep it. If you want it returned, ask us before then.</p>
       <h2>Audits</h2>
       <p>On reasonable written request, and no more than once a year unless a regulator requires otherwise, we will provide the information needed to demonstrate compliance with this addendum.</p>
