@@ -3,6 +3,7 @@ import { BILLING_PLANS, FREE_BILLING_PLAN } from "@/src/lib/billing/catalog";
 import { findMatchedKeyword } from "@/src/lib/automation/match";
 import { MAX_KEYWORDS, MAX_MEDIA_IDS } from "@/src/lib/automation/definition";
 import { MANUAL_REPLY_PAUSE_MS } from "@/src/lib/automation/manual-reply";
+import { isPersonOpeningLink } from "@/src/lib/link-visitor";
 import { moreQuestions } from "./more-questions";
 import { getSeoPage, seoPagePath, seoPages, type SeoPage } from "./index";
 
@@ -62,5 +63,20 @@ describe("what the answers promise", () => {
     const shop = answerTo(getSeoPage("solutions", "small-businesses"), /cost/i);
     expect(shop).toContain(`${FREE_BILLING_PLAN.automationLimit} automations`);
     expect(shop).toContain(`₹${BILLING_PLANS.creator.monthlyPaise / 100} a month`);
+  });
+
+  it("says when a reminder is dropped, how far STOP reaches, and which visits are not counted", () => {
+    const followUps = getSeoPage("features", "instagram-dm-follow-ups")!;
+    expect(followUps.faq[1]).toMatch(/has answered in the meantime/);
+    expect(getSeoPage("templates", "offer-follow-up")!.benefits[1][1]).toMatch(/may have answered already/);
+
+    // Instagram gives the same person another id for every account they write to.
+    const stop = answerTo(getSeoPage("templates", "offer-follow-up"), /how many check-ins/i);
+    expect(stop).toMatch(/any other on that Instagram account/);
+    expect(stop).not.toMatch(/in your workspace/);
+
+    const preview = new Request("https://linkar.example/r/sale", { headers: { "user-agent": "WhatsApp/2.23.20.0" } });
+    expect(isPersonOpeningLink(preview)).toBe(false);
+    expect(getSeoPage("features", "instagram-link-tracking")!.steps[2][1]).toMatch(/leaves out link previews/);
   });
 });

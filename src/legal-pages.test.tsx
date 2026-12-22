@@ -171,6 +171,7 @@ describe("public legal and support pages", () => {
     render(<ServiceProvidersPage />);
     const text = article().textContent ?? "";
     expect(text).toMatch(/Resend\. The emails Linkar itself sends/);
+    expect(text).toMatch(/notices to you and your team, such as a new lead or a chat assigned to someone/);
     expect(text).toMatch(/Supabase\..*sign-up and password reset emails/);
     expect(text).toMatch(/Zoho\. Our support mailbox/);
     expect(text).toMatch(/netcup\./);

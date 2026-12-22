@@ -259,7 +259,7 @@ export const moreQuestions: Readonly<Record<string, readonly ContentBlock[]>> = 
   ],
   "/templates/offer-follow-up": [
     ["When should the check-in go out?", "Within 24 hours of the person’s last message, or Linkar skips it. A delay of a few hours leaves room, while 23 hours leaves almost none. Think of the clock as well: a question at 10 pm and a delay of four hours makes a phone buzz at 2 am, unless you have set quiet hours."],
-    ["How many check-ins can I add?", "Two at most, and one is usually plenty. Each has its own delay and text, and a button if you like. Anyone who answers STOP gets no more of them, from this automation or any other in your workspace. Make the second one different from the first, or leave it out."],
+    ["How many check-ins can I add?", "Two at most, and one is usually plenty. Each has its own delay and text, and a button if you like. Anyone who answers STOP gets no more of them, from this automation or any other on that Instagram account. Make the second one different from the first, or leave it out."],
   ],
   "/templates/support-handoff": [
     ["How long do automatic replies stay paused?", "For 12 hours after somebody on your team writes by hand, in Linkar’s inbox or in the Instagram app. If they choose Hand off to team instead, the pause lasts until somebody resumes it. Use the second for a complaint that will take days, such as a refund or a replacement."],
