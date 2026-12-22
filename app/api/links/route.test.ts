@@ -67,6 +67,24 @@ describe("POST /api/links", () => {
     expect(mocks.createTrackedLink).not.toHaveBeenCalled();
   });
 
+  it("refuses an expiry that has passed, and keeps one still to come", async () => {
+    mocks.createTrackedLink.mockResolvedValue({ id: "link_1" });
+    const create = (expiresAt: string) => POST(new Request("https://app.linkar.in/api/links", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ slug: "guide", destination: "https://example.com/guide", expiresAt }),
+    }));
+
+    const late = await create(new Date(Date.now() - 60_000).toISOString());
+    expect(late.status).toBe(400);
+    await expect(late.json()).resolves.toEqual({ error: "Choose an expiry time in the future." });
+    expect(mocks.createTrackedLink).not.toHaveBeenCalled();
+
+    const expiresAt = new Date(Date.now() + 60_000).toISOString();
+    expect((await create(expiresAt)).status).toBe(200);
+    expect(mocks.createTrackedLink).toHaveBeenCalledWith("w1", expect.objectContaining({ expiresAt }));
+  });
+
   it("maps a slug taken by any workspace to 409", async () => {
     mocks.createTrackedLink.mockRejectedValue(new Error('Slug "guide" is already used'));
 

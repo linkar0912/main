@@ -202,12 +202,21 @@ function newSendKey(): string {
     : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
 }
 
+/** GET /api/broadcasts lists this many unless asked for more. */
+const PAGE_SIZE = 20;
+
 /** One-off DM blasts to a contact segment - its own tab, not a footnote on My Automations. */
 export function BroadcastsScreen() {
   const canManage = useCanManage();
   const refusal = usePlanRefusal("broadcasts");
   const [broadcasts, setBroadcasts] = useState<BroadcastRow[]>([]);
   const [loading, setLoading] = useState(true);
+  // How many are listed. Each refresh asks for as many, so a scheduled one
+  // further down is followed too.
+  const listedRef = useRef(PAGE_SIZE);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [olderError, setOlderError] = useState("");
   useHashSection(!loading);
   const [name, setName] = useState("");
   const [text, setText] = useState("");
@@ -317,13 +326,34 @@ export function BroadcastsScreen() {
     return () => window.clearTimeout(timer);
   }, [notice]);
 
+  async function load(limit: number, signal?: AbortSignal) {
+    const response = await fetch(limit > PAGE_SIZE ? `/api/broadcasts?limit=${limit}` : "/api/broadcasts", { signal: timeLimit(signal) });
+    const payload = (await response.json().catch(() => ({}))) as { data?: BroadcastRow[]; hasMore?: boolean; error?: string };
+    if (signal?.aborted) return;
+    if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload.error, "Could not load broadcasts."));
+    // Asked for before the older ones were: it would take them off the screen again.
+    if (limit < listedRef.current) return;
+    listedRef.current = limit;
+    setBroadcasts(payload.data);
+    setHasMore(payload.hasMore === true);
+  }
+
+  async function loadOlder() {
+    setLoadingOlder(true);
+    setOlderError("");
+    try {
+      await load(listedRef.current + PAGE_SIZE);
+    } catch (caught) {
+      setOlderError(requestErrorMessage(caught, "Could not load older broadcasts."));
+    } finally {
+      setLoadingOlder(false);
+    }
+  }
+
   async function refresh(signal?: AbortSignal) {
     try {
-      const response = await fetch("/api/broadcasts", { signal: timeLimit(signal) });
-      const payload = (await response.json().catch(() => ({}))) as { data?: BroadcastRow[]; error?: string };
+      await load(listedRef.current, signal);
       if (signal?.aborted) return;
-      if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload.error, "Could not load broadcasts."));
-      setBroadcasts(payload.data);
       setLoadError("");
     } catch (caught) {
       if (signal?.aborted) return;
@@ -494,7 +524,7 @@ export function BroadcastsScreen() {
         <div className="split-layout">
             <section className="surface is-flush" aria-label="Broadcast history">
               <div className="surface-head">
-                <div className="surface-head-copy"><h2>Your broadcasts</h2><p>{loading || broadcasts.length === 0 ? "Everything you’ve sent or scheduled." : `${broadcasts.length} sent or scheduled.`}</p></div>
+                <div className="surface-head-copy"><h2>Your broadcasts</h2><p>{loading || broadcasts.length === 0 ? "Everything you’ve sent or scheduled." : `${hasMore ? `Your newest ${broadcasts.length}` : `${broadcasts.length} sent or scheduled`}.`}</p></div>
               </div>
               <div className="surface-body">
               {loadError ? <p className="form-error" role="alert">{loadError} <button className="text-link" type="button" onClick={() => void refresh()}>Try again</button></p> : null}
@@ -559,6 +589,12 @@ export function BroadcastsScreen() {
                   ))}
                 </div>
               )}
+              {olderError ? <p className="form-error" role="alert">{olderError}</p> : null}
+              {hasMore ? (
+                <button className="list-toggle" type="button" disabled={loadingOlder} onClick={() => void loadOlder()}>
+                  {loadingOlder ? "Loading…" : "Show older broadcasts"}
+                </button>
+              ) : null}
               </div>
             </section>
             {!canManage || refusal ? (

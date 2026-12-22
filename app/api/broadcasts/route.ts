@@ -65,12 +65,18 @@ const broadcastSchema = z.object({
   scheduleStart: z.string().datetime({ offset: true }).optional(),
 });
 
-// GET /api/broadcasts - recent blasts with progress.
+const LIST_SIZE = 20;
+const LIST_MOST = 1_000;
+
+// GET /api/broadcasts - blasts with progress, newest first. `limit` asks for
+// more than the newest 20; `hasMore` says there are older ones.
 export async function GET(request: Request) {
   const session = await getValidatedSession(request);
   if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  const broadcasts = await getRepository().listBroadcasts(session.workspaceId, 20);
-  return NextResponse.json({ data: broadcasts });
+  const asked = Math.trunc(Number(new URL(request.url).searchParams.get("limit"))) || LIST_SIZE;
+  const limit = Math.min(LIST_MOST, Math.max(LIST_SIZE, asked));
+  const broadcasts = await getRepository().listBroadcasts(session.workspaceId, limit + 1);
+  return NextResponse.json({ data: broadcasts.slice(0, limit), hasMore: broadcasts.length > limit });
 }
 
 // POST /api/broadcasts - start a DM blast now, or save it for a later start.

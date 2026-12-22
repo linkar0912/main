@@ -59,6 +59,47 @@ describe("BroadcastsScreen", () => {
     expect(screen.queryByRole("button", { name: "Cancel Weekend offer" })).toBeNull();
   });
 
+  it("shows older broadcasts on request, and keeps them on the page when the list refreshes", async () => {
+    let failing = false;
+    const all = Array.from({ length: 45 }, (_, index) => ({ ...running, id: `broadcast_${index}`, name: `Offer ${index}`, status: index === 0 ? "RUNNING" : "COMPLETED" }));
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method) return Response.json({ data: {} });
+      if (failing) throw new TypeError("Failed to fetch");
+      const limit = Number(new URL(String(input), "http://localhost").searchParams.get("limit") ?? 20);
+      return Response.json({ data: all.slice(0, limit), hasMore: all.length > limit });
+    }));
+    render(<BroadcastsScreen />);
+    const rows = () => screen.getAllByText(/^Offer \d+$/).length;
+    const older = () => screen.getByRole("button", { name: "Show older broadcasts" });
+
+    await screen.findByText("Offer 19");
+    expect(rows()).toBe(20);
+    expect(screen.getByText("Your newest 20.")).toBeTruthy();
+
+    // It stays on what it had when they do not load, and says so next to the button.
+    failing = true;
+    fireEvent.click(older());
+    expect((await screen.findByRole("alert")).textContent).toMatch(/connection/i);
+    expect(rows()).toBe(20);
+
+    failing = false;
+    fireEvent.click(older());
+    await screen.findByText("Offer 39");
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    // Cancelling one reads the list again.
+    fireEvent.click(screen.getByRole("button", { name: "Cancel Offer 0" }));
+    all[0] = { ...all[0], status: "CANCELLED" };
+    fireEvent.click(screen.getByRole("button", { name: "Cancel broadcast" }));
+    await screen.findByText("Cancelled");
+    expect(rows()).toBe(40);
+
+    fireEvent.click(older());
+    await screen.findByText("Offer 44");
+    expect(screen.queryByRole("button", { name: "Show older broadcasts" })).toBeNull();
+    expect(screen.getByText("45 sent or scheduled.")).toBeTruthy();
+  });
+
   it("says how many eligible people the per-broadcast cap left out", async () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input) === "/api/broadcasts" && init?.method === "POST") {
