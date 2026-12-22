@@ -14,6 +14,7 @@ const LOCAL_ENV = {
   authSessionSecret: SECRET,
   supabaseUrl: "https://testref.supabase.co",
   platformOwnerUserIds: [] as string[],
+  trustedProxyHops: 1,
 };
 
 const PRODUCTION_ENV = {
@@ -132,6 +133,22 @@ describe("GET /auth/oauth/callback", () => {
     mocks.exchangeCodeForSession.mockResolvedValue({ data: { user: null }, error: { message: "bad code" } });
     const response = await GET(callbackRequest("?code=abc&next=/automations&invite=raw-token"));
     expect(location(response)).toBe("http://localhost:3000/login?error=oauth&next=%2Fautomations&invite=raw-token");
+  });
+
+  it("says to try again in a minute when Supabase limits this server or does not answer", async () => {
+    mocks.exchangeCodeForSession.mockResolvedValue({ data: { user: null }, error: { status: 429, code: "over_request_rate_limit", message: "Request rate limit reached" } });
+    expect(location(await GET(callbackRequest("?code=abc&next=/automations")))).toBe("http://localhost:3000/login?error=oauth-unavailable&next=%2Fautomations");
+  });
+
+  it("asks Supabase about 15 codes a minute from one visitor, and says so after that", async () => {
+    mocks.exchangeCodeForSession.mockResolvedValue({ data: { user: null }, error: { status: 400, code: "bad_code_verifier", message: "bad code" } });
+    const answers: (string | null)[] = [];
+    for (let i = 0; i < 20; i += 1) {
+      const request = new Request(`http://localhost:3000/auth/oauth/callback?code=made-up-${i}`, { headers: { "cf-connecting-ip": "203.0.113.77" } });
+      answers.push(new URL(location(await GET(request))).searchParams.get("error"));
+    }
+    expect(answers).toEqual([...Array(15).fill("oauth"), ...Array(5).fill("busy")]);
+    expect(mocks.exchangeCodeForSession).toHaveBeenCalledTimes(15);
   });
 
   it("logs in (no provisioning) when the email already belongs to a workspace", async () => {

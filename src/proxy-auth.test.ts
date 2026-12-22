@@ -34,6 +34,10 @@ vi.mock("@/src/lib/logger", () => ({
 }));
 
 import { proxy } from "../proxy";
+import { forgetRefreshes } from "@/src/lib/supabase/token-refresh";
+
+// Each test is a minute of its own: no answer kept from the one before.
+beforeEach(() => forgetRefreshes());
 
 describe("proxy authentication boundaries", () => {
   beforeEach(() => {
@@ -160,7 +164,7 @@ describe("proxy session gate when a dependency fails", () => {
     expect(mocks.createServerClient).toHaveBeenCalledWith(
       "https://example.supabase.co",
       "publishable-key",
-      expect.objectContaining({ global: { fetch: expect.any(Function) } }),
+      expect.objectContaining({ global: { fetch: expect.any(Function), headers: {} } }),
     );
   });
 
@@ -337,7 +341,8 @@ describe("proxy session gate when a dependency fails", () => {
 
     expect(result.status).toBe(503);
     expect(result.headers.get("location")).toBeNull();
-    expect(result.headers.get("retry-after")).toBe("5");
+    expect(result.headers.get("retry-after")).toBe("60");
+    expect(await result.text()).toContain("Please try again in a minute.");
     expect(result.headers.getSetCookie()).toEqual([]);
     expect(mocks.logError).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ stage: "claims", code: "over_request_rate_limit" }));
   });

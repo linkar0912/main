@@ -3,6 +3,7 @@ import type { AddressInfo, Socket } from "node:net";
 import { AuthApiError, AuthRetryableFetchError } from "@supabase/supabase-js";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { SESSION_CHECK_DEADLINE_MS } from "@/src/lib/supabase/session-check";
+import { forgetRefreshes } from "@/src/lib/supabase/token-refresh";
 import { cookieHeader, fakeSession, nextRequestCookies, sessionCookies, sessionStorageKey, staleAndFreshSessions, startFakeSupabaseAuth, type FakeSupabaseAuth } from "./session-cookie-fixtures";
 
 const mocks = vi.hoisted(() => ({
@@ -64,6 +65,7 @@ const ACTIVE_MEMBER = {
 };
 
 beforeEach(() => {
+  forgetRefreshes();
   mocks.createServerClient.mockReset().mockReturnValue({ auth: { getClaims: mocks.getClaims } });
   mocks.requestCookies = [];
   mocks.cookieHeader = null;
@@ -216,7 +218,7 @@ describe("session checks while Supabase Auth is failing", () => {
       "publishable-key",
       expect.objectContaining({
         cookieOptions: expect.objectContaining({ path: "/", httpOnly: true, sameSite: "lax", secure: false }),
-        global: { fetch: expect.any(Function) },
+        global: { fetch: expect.any(Function), headers: {} },
       }),
     );
   });

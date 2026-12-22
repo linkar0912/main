@@ -6,7 +6,8 @@ import { noteAuthEmailFailure, refusesEveryone } from "@/src/lib/auth/auth-email
 import { safeNextPath } from "@/src/lib/auth/session";
 import { authPageUrl, sanitizeInvite } from "@/src/lib/auth/auth-redirect";
 import { clientAddress } from "@/src/lib/auth/client-address";
-import { LoginRateLimitStore, loginRateLimitKey, networkRateLimitKey } from "@/src/lib/auth/rate-limit";
+import { LoginRateLimitStore, loginRateLimitKey } from "@/src/lib/auth/rate-limit";
+import { visitorMayAsk } from "@/src/lib/auth/visitor-limits";
 import { rejectCrossSiteRequest } from "@/src/lib/security/same-origin";
 import { createSupabaseServerClient } from "@/src/lib/supabase/server";
 import { planIntentFromRequest } from "@/src/lib/billing/plan-intent-cookie";
@@ -17,10 +18,9 @@ export const runtime = "nodejs";
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 // Signed-out counterpart of /api/account's resend-verification: three sends
-// per address per network per hour, and a per-network cap so the endpoint
-// cannot be used to mail-bomb arbitrary addresses.
+// per address per network per hour, and a per-network cap (visitor-limits.ts)
+// so the endpoint cannot be used to mail-bomb arbitrary addresses.
 let resendLimiter: LoginRateLimitStore | undefined;
-let networkLimiter: LoginRateLimitStore | undefined;
 
 /** Whether somebody already signs in with this address, as far as Linkar knows. */
 async function hasAccount(email: string): Promise<boolean> {
@@ -41,7 +41,6 @@ export async function POST(request: Request) {
 
     const env = getServerEnv();
     resendLimiter ??= new LoginRateLimitStore(env.redisUrl, 3, 60 * 60 * 1_000, "resend-confirmation");
-    networkLimiter ??= new LoginRateLimitStore(env.redisUrl, 20, 60 * 60 * 1_000, "resend-confirmation");
     const address = clientAddress(request, env.trustedProxyHops);
     const form = await request.formData();
     const email = String(form.get("email") ?? "").trim().toLowerCase();
@@ -56,8 +55,7 @@ export async function POST(request: Request) {
     );
 
     if (!EMAIL_PATTERN.test(email)) return done({ error: "resend-email" });
-    const networkKey = networkRateLimitKey(env.authSessionSecret, "resend-confirmation", address);
-    if (networkKey && !(await networkLimiter.consume(networkKey))) return done({ error: "resend-locked" });
+    if (!(await visitorMayAsk("email", request, env))) return done({ error: "resend-locked" });
     if (!(await resendLimiter.consume(loginRateLimitKey(env.authSessionSecret, email, address)))) {
         return done({ error: "resend-locked" });
     }

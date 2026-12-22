@@ -11,11 +11,12 @@ import { parseEmailOtpType } from "@/src/lib/auth/email-otp";
 import { pendingInviteFromUser } from "@/src/lib/auth/invitations";
 import { unknownPassword } from "@/src/lib/auth/password-rules";
 import { createRecoveryProof, RECOVERY_PROOF_COOKIE, recoveryProofCookieOptions } from "@/src/lib/auth/recovery-proof";
+import { replacePassword } from "@/src/lib/auth/replace-password";
 import { parseCookieHeader } from "@/src/lib/auth/session-cookie-cleanup";
 import { hasSignupProof, SIGNUP_PROOF_COOKIE, signupProofCookieOptions } from "@/src/lib/auth/signup-proof";
+import { visitorMayAsk } from "@/src/lib/auth/visitor-limits";
 import { rejectCrossSiteRequest } from "@/src/lib/security/same-origin";
 import { WORKSPACES_PATH, applicationOriginForPath } from "@/src/lib/site-routing";
-import { createSupabaseAdminClient } from "@/src/lib/supabase/admin";
 import { createSupabaseServerClient } from "@/src/lib/supabase/server";
 import { parsePlanIntent } from "@/src/lib/billing/plan-intent";
 import { clearPlanIntentCookie, planIntentFromRequest, setPlanIntentCookie } from "@/src/lib/billing/plan-intent-cookie";
@@ -40,19 +41,13 @@ function confirmedAccount(type: EmailOtpType, user: User): boolean {
  * nothing says that the person who opened the link typed it. Returns whether
  * that worked and the person is still signed in.
  */
-async function replacePassword(supabase: SupabaseServerClient, user: User): Promise<boolean> {
+async function forgetSignupPassword(supabase: SupabaseServerClient, user: User): Promise<boolean> {
     const password = unknownPassword();
     const { error } = await supabase.auth.updateUser({ password });
     if (!error) return true;
     logger.warn("A confirmed account's password is replaced with the secret key instead", { status: error.status, code: error.code });
-    // Not limited per address, but it ends every session, the new one included.
-    const { error: adminError } = await createSupabaseAdminClient().auth.admin.updateUserById(user.id, { password });
-    if (adminError) {
-        logger.error("A confirmed account still has the password from its sign-up", { userId: user.id, status: adminError.status, code: adminError.code });
-        return false;
-    }
-    const { error: signInError } = await supabase.auth.signInWithPassword({ email: user.email ?? "", password });
-    return !signInError;
+    // Not limited per address.
+    return replacePassword(supabase, user, password);
 }
 
 // POST from the /auth/confirm interstitial. Uses verifyOtp(token_hash) rather
@@ -86,6 +81,7 @@ export async function POST(request: Request) {
         303,
     );
 
+    if (!(await visitorMayAsk("email-link", request, env))) return tryAgain("locked");
     const supabase = await createSupabaseServerClient();
     const { data, error } = await supabase.auth.verifyOtp({ token_hash: tokenHash, type });
     if (error && authUnavailable(error)) {
@@ -114,7 +110,7 @@ export async function POST(request: Request) {
     const signupProof = parseCookieHeader(request.headers.get("cookie") ?? "").find(({ name }) => name === SIGNUP_PROOF_COOKIE)?.value;
     const signedUpHere = hasSignupProof(signupProof, user.id, env.authSessionSecret);
     const choosePassword = confirmedAccount(type, user) && !signedUpHere;
-    if (choosePassword && !(await replacePassword(supabase, user))) {
+    if (choosePassword && !(await forgetSignupPassword(supabase, user))) {
         await supabase.auth.signOut({ scope: "local" });
         return NextResponse.redirect(authPageUrl("/login", { notice: "confirmed", next, invite }, env.appUrl), 303);
     }

@@ -1,9 +1,10 @@
 import { NextResponse } from "next/server";
-import { isAuthRetryableFetchError } from "@supabase/supabase-js";
 import { safeNextPath } from "@/src/lib/auth/session";
 import { LoginRateLimitStore, loginRateLimitKey, networkRateLimitKey } from "@/src/lib/auth/rate-limit";
 import { clientAddress } from "@/src/lib/auth/client-address";
+import { visitorMayAsk } from "@/src/lib/auth/visitor-limits";
 import { authPageUrl, sanitizeInvite } from "@/src/lib/auth/auth-redirect";
+import { authUnavailable } from "@/src/lib/auth/auth-unavailable";
 import { completeOAuthSignInResult, type OAuthSignInResult } from "@/src/lib/auth/complete-oauth-signin";
 import { pendingInviteFromUser } from "@/src/lib/auth/invitations";
 import { getServerEnv } from "@/src/lib/env";
@@ -42,6 +43,7 @@ export async function POST(request: Request) {
 
   // Both limits count the attempt atomically before the password is checked,
   // so concurrent guesses cannot all pass a stale read of the counter.
+  if (!(await visitorMayAsk("sign-in", request, env))) return backToLogin("busy");
   const networkKey = networkRateLimitKey(env.authSessionSecret, "login", address);
   if (networkKey && !(await networkLimiter.consume(networkKey))) return backToLogin("locked");
   const limitKey = loginRateLimitKey(env.authSessionSecret, email || "-", address);
@@ -53,16 +55,11 @@ export async function POST(request: Request) {
     // Supabase only reports this after the password matched, so naming it
     // reveals nothing a correct password does not already prove.
     if (error.code === "email_not_confirmed") return backToLogin("unconfirmed", { email });
-    // Neither of these checked the password, so do not call it wrong. The
-    // attempt still counts toward the limits above: an outage must not hand
-    // out free guesses. Supabase's rate limit counts this server's address,
-    // which every visitor shares.
-    if (error.code === "over_request_rate_limit" || error.status === 429) {
-      logger.warn("Supabase Auth rate limited sign-in", { status: error.status, code: error.code });
-      return backToLogin("unavailable");
-    }
-    if (isAuthRetryableFetchError(error) || (error.status ?? 0) >= 500) {
-      logger.warn("Supabase Auth unavailable at sign-in", { status: error.status });
+    // That did not check the password, so do not call it wrong. The attempt
+    // still counts toward the limits above: an outage must not hand out free
+    // guesses.
+    if (authUnavailable(error)) {
+      logger.warn("Supabase Auth unavailable at sign-in", { status: error.status, code: error.code });
       return backToLogin("unavailable");
     }
     return backToLogin("invalid");

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import type { SetAllCookies } from "@supabase/ssr";
 import { safeNextPath } from "@/src/lib/auth/session";
-import { LoginRateLimitStore, loginRateLimitKey, networkRateLimitKey } from "@/src/lib/auth/rate-limit";
+import { LoginRateLimitStore, loginRateLimitKey } from "@/src/lib/auth/rate-limit";
 import { clientAddress } from "@/src/lib/auth/client-address";
 import { authPageUrl, sanitizeInvite } from "@/src/lib/auth/auth-redirect";
 import { getServerEnv } from "@/src/lib/env";
@@ -12,6 +12,7 @@ import { completeOAuthSignInResult } from "@/src/lib/auth/complete-oauth-signin"
 import { askedAgainTooSoon, noteAuthEmailFailure } from "@/src/lib/auth/auth-email-failures";
 import { authUnavailable } from "@/src/lib/auth/auth-unavailable";
 import { passwordProblem } from "@/src/lib/auth/password-rules";
+import { visitorMayAsk } from "@/src/lib/auth/visitor-limits";
 import { SIGNUP_ID_METADATA_KEY, SIGNUP_PROOF_COOKIE, createSignupProof, newSignupId, signupMadeAccount, signupProofCookieOptions } from "@/src/lib/auth/signup-proof";
 import { logger } from "@/src/lib/logger";
 import { rejectCrossSiteRequest } from "@/src/lib/security/same-origin";
@@ -24,11 +25,9 @@ export const runtime = "nodejs";
 
 // Signup attempts per identity (email+IP) per 15 minutes. consume() counts
 // each attempt atomically and reports whether it is within the cap. The
-// per-network cap stops one address from creating accounts (and sending
-// confirmation emails) for an unbounded list of emails.
+// per-network cap (visitor-limits.ts) stops one address from creating accounts
+// (and sending confirmation emails) for an unbounded list of emails.
 let signupLimiter: LoginRateLimitStore | undefined;
-let networkLimiter: LoginRateLimitStore | undefined;
-const NETWORK_SIGNUPS_PER_HOUR = 20;
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -39,7 +38,6 @@ export async function POST(request: Request) {
     const env = getServerEnv();
     const repository = getRepository();
     signupLimiter ??= new LoginRateLimitStore(env.redisUrl, 5, 15 * 60 * 1_000, "signup");
-    networkLimiter ??= new LoginRateLimitStore(env.redisUrl, NETWORK_SIGNUPS_PER_HOUR, 60 * 60 * 1_000, "signup");
     const address = clientAddress(request, env.trustedProxyHops);
     const form = await request.formData();
     const email = String(form.get("email") ?? "").trim().toLowerCase();
@@ -53,8 +51,7 @@ export async function POST(request: Request) {
     const problem = passwordProblem(password);
     if (problem) return page("/signup", { error: problem, email });
 
-    const networkKey = networkRateLimitKey(env.authSessionSecret, "signup", address);
-    if (networkKey && !(await networkLimiter.consume(networkKey))) return page("/signup", { error: "locked" });
+    if (!(await visitorMayAsk("email", request, env))) return page("/signup", { error: "locked" });
     const limitKey = loginRateLimitKey(env.authSessionSecret, email || "-", address);
     if (!(await signupLimiter.consume(limitKey))) return page("/signup", { error: "locked" });
 

@@ -1,11 +1,13 @@
 import { createServerClient, type SetAllCookies } from "@supabase/ssr";
 import { isAuthApiError, isAuthRetryableFetchError } from "@supabase/supabase-js";
 import { personFromClaims, resolveApplicationAccess, type ApplicationAccess, type SignedInPerson } from "@/src/lib/auth/application-access";
+import { clientAddress } from "@/src/lib/auth/client-address";
 import { supabaseAuthCookieOptions } from "@/src/lib/auth/cookie-domain";
 import { requestSessionCookies } from "@/src/lib/auth/request-session-cookies";
 import { readWorkspaceChoice } from "@/src/lib/auth/workspace-choice";
 import { getServerEnv } from "@/src/lib/env";
 import { SessionCheckDeadlineError, createSessionCheck } from "@/src/lib/supabase/session-check";
+import { visitorCredentials } from "@/src/lib/supabase/visitor-credentials";
 import { cache } from "react";
 
 export type AppSession = {
@@ -57,7 +59,7 @@ type ClaimsCheck =
  */
 async function checkSessionClaims(): Promise<ClaimsCheck> {
   const env = getServerEnv();
-  const { cookieStore, getAll, replacedFor } = await requestSessionCookies(env.supabaseUrl);
+  const { cookieStore, getAll, replacedFor, requestHeaders } = await requestSessionCookies(env.supabaseUrl);
   const writeCookies = (cookiesToSet: CookiesToSet) => {
     try {
       for (const { name, value, options } of cookiesToSet) cookieStore.set(name, value, options);
@@ -68,10 +70,12 @@ async function checkSessionClaims(): Promise<ClaimsCheck> {
   };
   const pending: CookiesToSet = [];
   let settled = false;
-  const sessionCheck = createSessionCheck();
-  const supabase = createServerClient(env.supabaseUrl, env.supabasePublishableKey, {
+  const visitor = clientAddress({ headers: requestHeaders }, env.trustedProxyHops);
+  const { key, headers } = visitorCredentials(env, visitor);
+  const sessionCheck = createSessionCheck({ visitor });
+  const supabase = createServerClient(env.supabaseUrl, key, {
     cookieOptions: supabaseAuthCookieOptions(env),
-    global: { fetch: sessionCheck.fetch },
+    global: { fetch: sessionCheck.fetch, headers },
     cookies: {
       getAll,
       setAll: (cookiesToSet) => {

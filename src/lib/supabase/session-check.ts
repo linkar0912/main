@@ -1,6 +1,7 @@
 // This module must not import next/headers, directly or through
 // server.ts, so proxy.ts can use it as well as route handlers.
 import { AuthRetryableFetchError } from "@supabase/supabase-js";
+import { visitorFetch } from "@/src/lib/supabase/token-refresh";
 
 /**
  * Each Supabase request in the check gives up after this long, the same cap
@@ -46,8 +47,11 @@ function requestUrl(input: RequestInfo | URL): string {
   return input instanceof URL ? input.href : input.url;
 }
 
-/** One Supabase session check (getClaims) with an overall deadline and a fail-fast on a failing Auth service. */
-export function createSessionCheck(options: { deadlineMs?: number; fetchTimeoutMs?: number } = {}): SessionCheck {
+/**
+ * One Supabase session check (getClaims) with an overall deadline and a fail-fast on a failing Auth service.
+ * `visitor` is whose session it is (clientAddress), see token-refresh.ts.
+ */
+export function createSessionCheck(options: { visitor?: string; deadlineMs?: number; fetchTimeoutMs?: number } = {}): SessionCheck {
   const deadlineMs = options.deadlineMs ?? SESSION_CHECK_DEADLINE_MS;
   const controller = new AbortController();
 
@@ -59,13 +63,14 @@ export function createSessionCheck(options: { deadlineMs?: number; fetchTimeoutM
   authUnavailable.catch(() => {});
 
   const fetchTimeoutMs = options.fetchTimeoutMs ?? SESSION_CHECK_FETCH_TIMEOUT_MS;
+  const send = visitorFetch(options.visitor ?? "unknown");
   let refreshFailuresInARow = 0;
   const checkFetch: typeof fetch = async (input, init) => {
     // The per-request timeout, the check's own abort, and any signal auth-js
     // passes: whichever fires first cancels the request.
     const signals = [AbortSignal.timeout(fetchTimeoutMs), controller.signal];
     if (init?.signal) signals.push(init.signal);
-    const response = await fetch(input, { ...init, signal: AbortSignal.any(signals) });
+    const response = await send(input, { ...init, signal: AbortSignal.any(signals) });
     if (requestUrl(input).includes("grant_type=refresh_token")) {
       refreshFailuresInARow = response.status >= 500 ? refreshFailuresInARow + 1 : 0;
       if (refreshFailuresInARow >= REFRESH_FAILURES_BEFORE_GIVING_UP) {

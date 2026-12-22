@@ -24,6 +24,8 @@ type Account = {
   invitedAt: string | null;
   lastSignInAt: string | null;
   metadata: Json;
+  /** How the person signs in: "email" (with a password), "google", "facebook". */
+  providers: string[];
   confirmationToken: string | null;
   recoveryToken: string | null;
   authenticator: { id: string; code: string; status: "verified" | "unverified" } | null;
@@ -39,22 +41,40 @@ export async function startAccountsFixture() {
   const sessions = new Map<string, Session>();
   const emails: SentEmail[] = [];
   const requests: { method: string; path: string; headers: http.IncomingHttpHeaders }[] = [];
-  /** Answers the next request whose path starts with `path` with this instead. */
-  let refusals: { path: string; status: number; body: Json; times: number }[] = [];
+  /** Refresh tokens and the session each one opens; a used one opens the same session again for 10 seconds. */
+  const refreshTokens = new Map<string, { accountId: string; methods: Session["methods"]; aal: Session["aal"]; usedAt: number; next: Json | null }>();
+  /** Supabase's default limits, per calling address: 30 at once, then so many per 5 minutes. Null: no limits. */
+  let allowances: Map<string, { left: number; at: number }> | null = null;
+  const PER_FIVE_MINUTES: Record<string, number> = { "/token": 150, "/verify": 30, "/signup": 30, "/recover": 30, "/resend": 30 };
+  const overLimit = (path: string, caller: string) => {
+    const refill = PER_FIVE_MINUTES[path];
+    if (!allowances || !refill) return false;
+    const key = `${path} ${caller}`;
+    const now = Date.now();
+    const allowance = allowances.get(key) ?? { left: 30, at: now };
+    allowance.left = Math.min(30, allowance.left + ((now - allowance.at) / 300_000) * refill);
+    allowance.at = now;
+    allowances.set(key, allowance);
+    if (allowance.left < 1) return true;
+    allowance.left -= 1;
+    return false;
+  };
+  /** Answers the next request that fits with this instead. */
+  let refusals: { when: (request: { method: string; path: string }) => boolean; status: number; body: Json; times: number }[] = [];
 
   const now = () => new Date().toISOString();
   const userOf = (account: Account): Json => ({
     id: account.id, aud: "authenticated", role: "authenticated", email: account.email,
     email_confirmed_at: account.confirmedAt ?? undefined, confirmation_sent_at: account.confirmationSentAt ?? undefined,
     invited_at: account.invitedAt ?? undefined, last_sign_in_at: account.lastSignInAt ?? undefined, created_at: account.createdAt,
-    app_metadata: { provider: "email", providers: ["email"] }, user_metadata: account.metadata,
-    identities: [{ id: `identity-${account.id}`, provider: "email" }],
+    app_metadata: { provider: account.providers[0], providers: account.providers }, user_metadata: account.metadata,
+    identities: account.providers.map((provider) => ({ id: `${provider}-${account.id}`, provider })),
     factors: account.authenticator ? [{ id: account.authenticator.id, status: account.authenticator.status, factor_type: "totp" }] : undefined,
   });
   const newAccount = (input: Partial<Account> & { email: string }): Account => {
     const account: Account = {
       id: randomUUID(), password: null, createdAt: now(), confirmedAt: null, confirmationSentAt: null, invitedAt: null, lastSignInAt: null,
-      metadata: {}, confirmationToken: null, recoveryToken: null, authenticator: null, ...input,
+      metadata: {}, providers: ["email"], confirmationToken: null, recoveryToken: null, authenticator: null, ...input,
     };
     accounts.push(account);
     return account;
@@ -65,6 +85,7 @@ export async function startAccountsFixture() {
     const accessToken = `${b64url({ alg: "HS256", typ: "JWT" })}.${b64url({ sub: account.id, email: account.email, aud: "authenticated", role: "authenticated", aal, amr: methods, session_id: id, iat: issuedAt, exp: issuedAt + 3_600 })}.c2ln`;
     sessions.set(accessToken, { accountId: account.id, aal, methods });
     account.lastSignInAt = now();
+    refreshTokens.set(`refresh-${id}`, { accountId: account.id, methods, aal, usedAt: 0, next: null });
     return { access_token: accessToken, token_type: "bearer", expires_in: 3_600, expires_at: issuedAt + 3_600, refresh_token: `refresh-${id}`, user: userOf(account) };
   };
   const endSessions = (accountId: string, except?: string) => {
@@ -75,7 +96,7 @@ export async function startAccountsFixture() {
   function handle(method: string, url: URL, body: Json, bearer: string): [number, Json | null] {
     const path = url.pathname.replace("/auth/v1", "");
     const refuse = (status: number, code: string, msg: string): [number, Json] => [status, { code: status, error_code: code, msg }];
-    const refusal = refusals.find((candidate) => path.startsWith(candidate.path) && candidate.times > 0);
+    const refusal = refusals.find((candidate) => candidate.times > 0 && candidate.when({ method, path }));
     if (refusal) {
       refusal.times -= 1;
       return [refusal.status, refusal.body];
@@ -126,6 +147,14 @@ export async function startAccountsFixture() {
       if (!found.confirmedAt) return refuse(400, "email_not_confirmed", "Email not confirmed");
       return [200, openSession(found, byMethod("password"))];
     }
+    if (method === "POST" && path === "/token" && url.searchParams.get("grant_type") === "refresh_token") {
+      const token = refreshTokens.get(String(body.refresh_token));
+      const owner = token && accounts.find((account) => account.id === token.accountId);
+      if (!token || !owner) return refuse(400, "refresh_token_not_found", "Invalid Refresh Token: Refresh Token Not Found");
+      if (token.next && Date.now() - token.usedAt > 10_000) return refuse(400, "refresh_token_already_used", "Invalid Refresh Token: Already Used");
+      if (!token.next) Object.assign(token, { usedAt: Date.now(), next: openSession(owner, token.methods, token.aal) });
+      return [200, token.next];
+    }
     if (path === "/user") {
       if (!me || !session) return refuse(403, "session_not_found", "Session from session_id claim in JWT does not exist");
       if (method === "PUT" && typeof body.password === "string") {
@@ -133,12 +162,15 @@ export async function startAccountsFixture() {
         if (Buffer.byteLength(body.password) > 72) return refuse(400, "validation_failed", "Password cannot be longer than 72 characters");
         if (me.password === body.password) return refuse(422, "same_password", "New password should be different from the old password.");
         me.password = body.password;
+        if (!me.providers.includes("email")) me.providers.push("email");
         endSessions(me.id, bearer);
       }
       return [200, userOf(me)];
     }
     if (method === "POST" && path === "/logout") {
-      if (me) endSessions(me.id, url.searchParams.get("scope") === "others" ? bearer : undefined);
+      const scope = url.searchParams.get("scope");
+      if (scope === "local") sessions.delete(bearer);
+      else if (me) endSessions(me.id, scope === "others" ? bearer : undefined);
       return [204, null];
     }
     const factor = /^\/factors\/([^/]+)\/(challenge|verify)$/.exec(path);
@@ -168,10 +200,12 @@ export async function startAccountsFixture() {
     req.on("data", (chunk: string) => { text += chunk; });
     req.on("end", () => {
       requests.push({ method: req.method ?? "", path: (req.url ?? "").replace("/auth/v1", ""), headers: req.headers });
-      const [status, json] = handle(
-        req.method ?? "", new URL(req.url ?? "", "http://127.0.0.1"),
-        text ? JSON.parse(text) as Json : {}, String(req.headers.authorization ?? "").replace(/^Bearer /, ""),
-      );
+      const url = new URL(req.url ?? "", "http://127.0.0.1");
+      // Only a secret key can say who the call is for.
+      const caller = String(req.headers.apikey).startsWith("sb_secret_") ? String(req.headers["sb-forwarded-for"] ?? "server") : "server";
+      const [status, json] = overLimit(url.pathname.replace("/auth/v1", ""), caller)
+        ? [429, { code: 429, error_code: "over_request_rate_limit", msg: "Request rate limit reached" }]
+        : handle(req.method ?? "", url, text ? JSON.parse(text) as Json : {}, String(req.headers.authorization ?? "").replace(/^Bearer /, ""));
       res.writeHead(status, { "content-type": "application/json" });
       res.end(json === null ? "" : JSON.stringify(json));
     });
@@ -184,11 +218,21 @@ export async function startAccountsFixture() {
     emails,
     requests,
     newAccount,
+    /** The session of someone who signed in with their password a while ago, as Supabase returns it. */
+    openSession: (account: Account, { expired = false } = {}) => {
+      const session = openSession(account, byMethod("password"));
+      return expired ? { ...session, expires_at: Math.floor(Date.now() / 1_000) - 5, expires_in: 0 } : session;
+    },
+    /** Enforces Supabase's default limits per calling address from now on. */
+    limitCalls: () => { allowances = new Map(); },
     /** Whether anybody can sign in with this password right now. */
     opensWith: (email: string, password: string) => accounts.some((account) => account.email === email && account.password === password && account.confirmedAt !== null),
     liveSessions: (accountId: string) => [...sessions.values()].filter((session) => session.accountId === accountId).length,
     refuse(path: string, status: number, code: string, times = 1) {
-      refusals.push({ path, status, body: { code: status, error_code: code, msg: code }, times });
+      this.refuseWhen((request) => request.path.startsWith(path), status, code, times);
+    },
+    refuseWhen(when: (request: { method: string; path: string }) => boolean, status: number, code: string, times = 1) {
+      refusals.push({ when, status, body: { code: status, error_code: code, msg: code }, times });
     },
     reset() {
       accounts.length = 0;
@@ -196,6 +240,8 @@ export async function startAccountsFixture() {
       requests.length = 0;
       refusals = [];
       sessions.clear();
+      refreshTokens.clear();
+      allowances = null;
     },
     close: () => new Promise<void>((resolve) => {
       server.closeAllConnections();
@@ -236,24 +282,39 @@ export class FakeBrowser {
       set: (name: string, value: string, options?: { path?: string; maxAge?: number }) => this.keep(name, value, options),
     };
   }
+  private extra: Record<string, string> = {};
   headers() {
-    return new Headers({ cookie: this.header(this.path), host: new URL(this.origin).host });
+    return new Headers({ ...this.extra, cookie: this.header(this.path), host: new URL(this.origin).host });
+  }
+  private receive(response: Response) {
+    for (const line of response.headers.getSetCookie()) {
+      const [pair, ...attributes] = line.split("; ");
+      const options = Object.fromEntries(attributes.map((attribute) => attribute.split("=")).map(([name, value]) => [name.toLowerCase(), value]));
+      this.keep(pair.slice(0, pair.indexOf("=")), decodeURIComponent(pair.slice(pair.indexOf("=") + 1)), { path: options.path, maxAge: options["max-age"] === undefined ? undefined : Number(options["max-age"]) });
+    }
+  }
+
+  /** Opens a page or asks an API route, and returns the answer. */
+  async open<R extends Request>(handler: (request: R) => Promise<Response>, request: (url: string, init: RequestInit) => R, path: string, headers: Record<string, string> = {}): Promise<Response> {
+    FakeBrowser.current = this;
+    this.path = path;
+    this.extra = headers;
+    const response = await handler(request(`${this.origin}${path}`, { headers: { cookie: this.header(path), ...headers } }));
+    this.receive(response);
+    return response;
   }
 
   /** Posts a form the way the auth pages do, and returns where the answer sends the browser. */
   async post<R extends Request>(handler: (request: R) => Promise<Response>, request: (url: string, init: RequestInit) => R, path: string, fields: Record<string, string>, headers: Record<string, string> = {}): Promise<URL> {
     FakeBrowser.current = this;
     this.path = path;
+    this.extra = headers;
     const response = await handler(request(`${this.origin}${path}`, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded", origin: this.origin, cookie: this.header(path), ...headers },
       body: new URLSearchParams(fields).toString(),
     }));
-    for (const line of response.headers.getSetCookie()) {
-      const [pair, ...attributes] = line.split("; ");
-      const options = Object.fromEntries(attributes.map((attribute) => attribute.split("=")).map(([name, value]) => [name.toLowerCase(), value]));
-      this.keep(pair.slice(0, pair.indexOf("=")), decodeURIComponent(pair.slice(pair.indexOf("=") + 1)), { path: options.path, maxAge: options["max-age"] === undefined ? undefined : Number(options["max-age"]) });
-    }
+    this.receive(response);
     return new URL(response.headers.get("location") ?? "about:blank");
   }
 }

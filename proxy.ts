@@ -3,11 +3,13 @@ import { NextResponse } from "next/server";
 import { createServerClient } from "@supabase/ssr";
 import { isAuthApiError, isAuthRetryableFetchError } from "@supabase/supabase-js";
 import { personFromClaims, resolveApplicationAccess, type ApplicationAccess } from "@/src/lib/auth/application-access";
+import { clientAddress } from "@/src/lib/auth/client-address";
 import { safeNextPath } from "@/src/lib/auth/session";
 import { WORKSPACE_CHOICE_COOKIE, readWorkspaceChoice, workspaceChoiceCookieOptions } from "@/src/lib/auth/workspace-choice";
 import { getServerEnv } from "@/src/lib/env";
 import { logger } from "@/src/lib/logger";
 import { SessionCheckDeadlineError, createSessionCheck } from "@/src/lib/supabase/session-check";
+import { visitorCredentials } from "@/src/lib/supabase/visitor-credentials";
 import { ADMIN_HOST, WORKSPACES_PATH, isAdminRoutePath, isProtectedAppPath, isWorkspacesPath, resolveHostRedirect, resolveRequestHostname } from "@/src/lib/site-routing";
 import { supabaseAuthCookieOptions } from "@/src/lib/auth/cookie-domain";
 import { leftoverSessionCookieDeletions, sessionCookieSelector, supabaseSessionStorageKey } from "@/src/lib/auth/session-cookie-cleanup";
@@ -33,6 +35,8 @@ function isProviderCallbackPath(pathname: string): boolean {
 }
 
 const SESSION_CHECK_RETRY_AFTER_SECONDS = "5";
+/** After a 429, which refills over a minute (visitor-limits.ts, token-refresh.ts). */
+const RATE_LIMIT_RETRY_AFTER_SECONDS = "60";
 
 function errorDetails(error: unknown): Record<string, unknown> {
   const code = typeof error === "object" && error !== null && "code" in error && typeof error.code === "string" ? error.code : undefined;
@@ -52,7 +56,7 @@ function isDocumentRequest(request: NextRequest): boolean {
   return request.headers.get("sec-fetch-mode") === "navigate" || (request.headers.get("accept") ?? "").includes("text/html");
 }
 
-const SESSION_CHECK_UNAVAILABLE_PAGE = `<!doctype html>
+const sessionCheckUnavailablePage = (again: string) => `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -71,7 +75,7 @@ a{display:inline-block;padding:10px 18px;border-radius:8px;background:CanvasText
 <body>
 <main>
 <h1>We could not check your sign-in</h1>
-<p>This is a brief problem on our side, and you have not been signed out. Please try again in a few seconds.</p>
+<p>This is a brief problem on our side, and you have not been signed out. Please try again in ${again}.</p>
 <a href="">Try again</a>
 </main>
 </body>
@@ -90,11 +94,12 @@ function sessionCheckUnavailable(request: NextRequest, checked: NextResponse, st
     path: request.nextUrl.pathname,
     ...errorDetails(error),
   });
-  const headers = { "Retry-After": SESSION_CHECK_RETRY_AFTER_SECONDS, "Cache-Control": "no-store" };
+  const rateLimited = isAuthApiError(error) && error.status === 429;
+  const headers = { "Retry-After": rateLimited ? RATE_LIMIT_RETRY_AFTER_SECONDS : SESSION_CHECK_RETRY_AFTER_SECONDS, "Cache-Control": "no-store" };
   const unavailable = request.nextUrl.pathname.startsWith("/api/")
     ? NextResponse.json({ error: "session_check_unavailable", retryable: true }, { status: 503, headers })
     : isDocumentRequest(request)
-      ? new NextResponse(SESSION_CHECK_UNAVAILABLE_PAGE, { status: 503, headers: { ...headers, "Content-Type": "text/html; charset=utf-8" } })
+      ? new NextResponse(sessionCheckUnavailablePage(rateLimited ? "a minute" : "a few seconds"), { status: 503, headers: { ...headers, "Content-Type": "text/html; charset=utf-8" } })
       // RSC fetches: on a non-OK answer a client-side navigation falls back
       // to a full page load, which gets the page above, and a prefetch is
       // simply dropped.
@@ -177,10 +182,12 @@ export async function proxy(request: NextRequest) {
   const isAdminRoute = isAdminRoutePath(request.nextUrl.pathname);
   // Caps the check at 10 s and gives up after two 5xx answers in a row to a
   // token refresh, instead of waiting out auth-js's retries (session-check.ts).
-  const sessionCheck = createSessionCheck();
-  const supabase = createServerClient(env.supabaseUrl, env.supabasePublishableKey, {
+  const visitor = clientAddress(request, env.trustedProxyHops);
+  const { key, headers } = visitorCredentials(env, visitor);
+  const sessionCheck = createSessionCheck({ visitor });
+  const supabase = createServerClient(env.supabaseUrl, key, {
     cookieOptions: supabaseAuthCookieOptions(env),
-    global: { fetch: sessionCheck.fetch },
+    global: { fetch: sessionCheck.fetch, headers },
     cookies: {
       getAll: () => selectSession(request.cookies.getAll()).cookies,
       setAll: (cookiesToSet) => {

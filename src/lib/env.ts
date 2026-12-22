@@ -74,6 +74,10 @@ export type ServerEnv = {
   supabaseUrl: string;
   supabasePublishableKey: string;
   supabaseServiceRoleKey: string;
+  // A secret key (sb_secret_...) with which sign-in calls name the visitor's
+  // address, so Supabase's limits count each visitor and not this server. See
+  // supabase/visitor-credentials.ts for what else has to be switched on.
+  supabaseIpForwardingKey?: string;
   razorpay: RazorpayEnv;
 };
 
@@ -214,6 +218,17 @@ function positiveIntegerEnv(name: string, value: string | undefined, fallback: n
   const parsed = integerEnv(name, value, fallback);
   if (parsed === 0) throw new Error(`${name} must be a positive integer`);
   return parsed;
+}
+
+let warnedAboutForwardingKey = false;
+
+/** Supabase accepts a visitor's address with a secret key only, so any other key is left unused instead of breaking sign-in. */
+function ipForwardingKey(value: string | undefined): string | undefined {
+  const key = value?.trim();
+  if (!key || key.startsWith("sb_secret_")) return key || undefined;
+  if (!warnedAboutForwardingKey) console.error("SUPABASE_IP_FORWARDING_KEY is not a secret key (sb_secret_...) and is not used");
+  warnedAboutForwardingKey = true;
+  return undefined;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -479,6 +494,7 @@ export function getServerEnv(): ServerEnv {
     supabaseUrl,
     supabasePublishableKey,
     supabaseServiceRoleKey,
+    supabaseIpForwardingKey: ipForwardingKey(process.env.SUPABASE_IP_FORWARDING_KEY),
     razorpay,
   };
 }

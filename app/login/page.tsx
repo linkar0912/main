@@ -26,6 +26,7 @@ type LoginPageProps = {
 const ERRORS: Record<string, string> = {
   invalid: "That email or password is incorrect.",
   locked: "Too many attempts. Wait fifteen minutes before trying again.",
+  busy: "Too many sign-ins from your network just now. Try again in a minute.",
   oauth: "Signing in with Google or Facebook did not finish. Try again, or use your email and password.",
   cancelled: "Sign-in was cancelled. Choose a way to continue when you are ready.",
   unconfirmed: "Confirm your email address before signing in. Open the link we sent, or send a new one below.",

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { isAuthRetryableFetchError, type AuthError } from "@supabase/supabase-js";
+import type { AuthError } from "@supabase/supabase-js";
 import { getServerEnv } from "@/src/lib/env";
 import { getRepository } from "@/src/lib/repository-provider";
 import { exchangeGoogleCode } from "@/src/lib/auth/google-oauth";
@@ -15,6 +15,8 @@ import { logger } from "@/src/lib/logger";
 import { sharedAuthCookieDomain } from "@/src/lib/auth/cookie-domain";
 import { WORKSPACES_PATH, applicationOriginForPath } from "@/src/lib/site-routing";
 import { authPageUrl } from "@/src/lib/auth/auth-redirect";
+import { authUnavailable } from "@/src/lib/auth/auth-unavailable";
+import { visitorMayAsk } from "@/src/lib/auth/visitor-limits";
 
 export const runtime = "nodejs";
 
@@ -34,9 +36,7 @@ function withoutStateCookie(response: NextResponse, env: ReturnType<typeof getSe
  * nothing about the account, so it is "try again in a minute".
  */
 function idTokenErrorCode(error: AuthError): string {
-  if (isAuthRetryableFetchError(error) || error.status === 429 || (error.status ?? 0) >= 500 || error.code === "over_request_rate_limit") {
-    return "oauth-unavailable";
-  }
+  if (authUnavailable(error)) return "oauth-unavailable";
   if (error.code === "provider_email_needs_verification") return "oauth-confirm";
   if (error.code === "user_banned") return "oauth-blocked";
   if (error.code === "signup_disabled") return "oauth-signup-disabled";
@@ -107,6 +107,7 @@ export async function GET(request: NextRequest) {
     return oauthErrorRedirect();
   }
 
+  if (!(await visitorMayAsk("sign-in", request, env))) return oauthErrorRedirect("busy");
   let idToken: string;
   try {
     ({ idToken } = await exchangeGoogleCode(code, env));

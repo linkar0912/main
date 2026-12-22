@@ -11,6 +11,8 @@ import { parseCookieHeader, supabaseSessionStorageKey } from "@/src/lib/auth/ses
 import { createSupabaseServerClient } from "@/src/lib/supabase/server";
 import { WORKSPACES_PATH, applicationOriginForPath } from "@/src/lib/site-routing";
 import { authPageUrl, sanitizeInvite } from "@/src/lib/auth/auth-redirect";
+import { authUnavailable } from "@/src/lib/auth/auth-unavailable";
+import { visitorMayAsk } from "@/src/lib/auth/visitor-limits";
 
 export const runtime = "nodejs";
 
@@ -100,13 +102,14 @@ export async function GET(request: Request) {
   // to a sign-in in progress and stays.
   if (!code) return backToLogin(providerErrorCode(url.searchParams));
 
+  if (!(await visitorMayAsk("sign-in", request, env))) return backToLogin("busy");
   const supabase = await createSupabaseServerClient();
   const { data, error } = await supabase.auth.exchangeCodeForSession(code);
   // The code is spent whether or not that worked.
   const spent = (response: NextResponse) => withoutPkceVerifiers(response, cookieHeader, env);
   if (error) {
     logger.warn("Facebook sign-in code exchange failed", { status: error.status, code: error.code });
-    return spent(backToLogin("oauth"));
+    return spent(backToLogin(authUnavailable(error) ? "oauth-unavailable" : "oauth"));
   }
   if (!data.user?.email) {
     // Never leave a session behind for an account this app cannot name.

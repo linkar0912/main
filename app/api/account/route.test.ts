@@ -9,7 +9,11 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/src/lib/auth/session", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/src/lib/auth/session")>();
-  return { ...actual, getValidatedSession: mocks.getValidatedSession };
+  return {
+    ...actual,
+    getValidatedSession: mocks.getValidatedSession,
+    checkValidatedSession: async (request: Request) => ({ session: await mocks.getValidatedSession(request), authUnavailable: false }),
+  };
 });
 
 vi.mock("@/src/lib/supabase/server", () => ({
@@ -119,6 +123,21 @@ describe("POST /api/account logout-all", () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("did not end"), expect.objectContaining({ userId: "user_1", status: 503 }));
     const now = Math.floor(Date.now() / 1_000);
     expect(await resolveApplicationAccess({ userId: "user_1", email: "owner@example.com", issuedAt: now + 60, signedInAt: now - 60 }, { repository })).toEqual({ denied: "session-ended" });
+  });
+
+  it("says so, and signs nobody out, when the database does not answer", async () => {
+    await repository.ensureWorkspace("workspace_1", "owner@example.com", "user_1");
+    vi.spyOn(repository, "revokeUserSessions").mockRejectedValue(new Error("connection refused"));
+    const error = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+    const response = await POST(new Request("http://localhost/api/account", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: "action=logout-all",
+    }));
+    expect(response.status).toBe(303);
+    expect(new URL(response.headers.get("location")!).searchParams.get("accountError")).toBe("logout-all");
+    expect(mocks.signOut).not.toHaveBeenCalled();
+    expect(error).toHaveBeenCalled();
   });
 
   it("refuses a cross-site form post", async () => {

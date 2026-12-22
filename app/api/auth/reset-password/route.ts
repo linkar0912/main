@@ -4,8 +4,9 @@ import { logger } from "@/src/lib/logger";
 import { getRepository } from "@/src/lib/repository-provider";
 import { authPageUrl } from "@/src/lib/auth/auth-redirect";
 import { authUnavailable } from "@/src/lib/auth/auth-unavailable";
-import { passwordProblem } from "@/src/lib/auth/password-rules";
+import { passwordNotSaved, passwordProblem } from "@/src/lib/auth/password-rules";
 import { LoginRateLimitStore } from "@/src/lib/auth/rate-limit";
+import { replacePassword } from "@/src/lib/auth/replace-password";
 import { proveSecondStep } from "@/src/lib/auth/second-step";
 import { safeNextPath, sessionRevocationInstant } from "@/src/lib/auth/session";
 import { RECOVERY_PROOF_COOKIE, readRecoveryProof, recoveryProofCookieOptions } from "@/src/lib/auth/recovery-proof";
@@ -63,13 +64,11 @@ export async function POST(request: NextRequest) {
     if (secondStep !== "proven") return resetPage(secondStep);
 
     const { error } = await supabase.auth.updateUser({ password });
-    if (error) {
-        if (error.code === "same_password") return resetPage("same");
-        if (error.code === "weak_password") return resetPage("weak");
-        if (error.code === "insufficient_aal") return resetPage("code");
-        logger.warn("Password reset updateUser failed", { status: error.status, code: error.code ?? "unknown" });
-        return resetPage(authUnavailable(error) ? "unavailable" : "failed");
-    }
+    // A project can be set to ask for the current password outside a reset;
+    // the one on a new account is not known to anybody.
+    const replaced = proof.setup && error?.code === "current_password_required"
+        && await replacePassword(supabase, { id: userId, email: String(claimsData?.claims?.email ?? "") }, password);
+    if (error && !replaced) return resetPage(passwordNotSaved(error));
 
     // Someone who just confirmed a new account goes on to where they were going.
     if (proof.setup) return withoutProof(NextResponse.redirect(new URL(next, applicationOriginForPath(next, env)), 303), env.appUrl);
