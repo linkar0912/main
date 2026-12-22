@@ -1,12 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-const mocks = vi.hoisted(() => ({ lookup: vi.fn(), update: vi.fn(), upsert: vi.fn(), transaction: vi.fn(), findWorkspace: vi.fn(), findMember: vi.fn(), createMember: vi.fn() }));
+const mocks = vi.hoisted(() => ({ createUser: vi.fn(), resetPasswordForEmail: vi.fn(), noteAuthEmailFailure: vi.fn(), lookup: vi.fn(), update: vi.fn(), upsert: vi.fn(), transaction: vi.fn(), findWorkspace: vi.fn(), findMember: vi.fn(), createMember: vi.fn() }));
 vi.mock("server-only", () => ({}));
-vi.mock("@/src/lib/env", () => ({ getServerEnv: () => ({ platformOwnerUserIds: ["owner"] }) }));
-vi.mock("@/src/lib/supabase/admin", () => ({ createSupabaseAdminClient: () => ({ auth: { admin: { getUserById: mocks.lookup, updateUserById: mocks.update } } }) }));
+vi.mock("@/src/lib/env", () => ({ getServerEnv: () => ({ platformOwnerUserIds: ["owner"], appUrl: "https://app.linkar.in" }) }));
+vi.mock("@/src/lib/auth/auth-email-failures", () => ({ noteAuthEmailFailure: mocks.noteAuthEmailFailure }));
+vi.mock("@/src/lib/supabase/admin", () => ({ createSupabaseAdminClient: () => ({ auth: { resetPasswordForEmail: mocks.resetPasswordForEmail, admin: { createUser: mocks.createUser, getUserById: mocks.lookup, updateUserById: mocks.update } } }) }));
 vi.mock("@/src/lib/prisma", () => ({ prisma: { platformUserControl: { upsert: mocks.upsert }, $transaction: mocks.transaction } }));
-const { changeAdminUserMembership, setAdminUserAccess } = await import("./user-service");
+const { changeAdminUserMembership, createAdminUser, sendAdminPasswordReset, setAdminUserAccess } = await import("./user-service");
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.createUser.mockResolvedValue({ data: { user: { id: "user" } }, error: null });
+  mocks.resetPasswordForEmail.mockResolvedValue({ error: null });
   mocks.update.mockResolvedValue({ data: { user: { id: "user" } }, error: null });
   mocks.upsert.mockResolvedValue({});
   mocks.lookup.mockResolvedValue({ data: { user: { id: "user", email: "user@acme.test" } }, error: null });
@@ -14,6 +17,20 @@ beforeEach(() => {
     workspace: { findUnique: mocks.findWorkspace },
     workspaceMember: { findFirst: mocks.findMember, create: mocks.createMember },
   }));
+});
+describe("an account made by the owner", () => {
+  it("is told how to choose a password, the way Forgot password does", async () => {
+    await expect(createAdminUser({ email: " New@Acme.test ", mode: "CREATE", confirmed: true })).resolves.toMatchObject({ id: "user", email: "new@acme.test", confirmed: true, passwordLinkSent: true });
+    expect(mocks.resetPasswordForEmail).toHaveBeenCalledWith("new@acme.test", { redirectTo: "https://app.linkar.in/auth/confirm?type=recovery" });
+    await sendAdminPasswordReset("user");
+    expect(mocks.resetPasswordForEmail).toHaveBeenLastCalledWith("user@acme.test", { redirectTo: "https://app.linkar.in/auth/confirm?type=recovery" });
+  });
+  it("is still made when the email cannot be sent, and the owner is told", async () => {
+    const error = { status: 429, code: "over_email_send_rate_limit" };
+    mocks.resetPasswordForEmail.mockResolvedValue({ error });
+    await expect(createAdminUser({ email: "new@acme.test", mode: "CREATE" })).resolves.toMatchObject({ passwordLinkSent: false });
+    expect(mocks.noteAuthEmailFailure).toHaveBeenCalledWith("password reset", error);
+  });
 });
 describe("admin user access", () => {
   it("unbans Auth login without touching a separately recorded Linkar suspension", async () => {

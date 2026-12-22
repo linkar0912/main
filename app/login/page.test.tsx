@@ -249,6 +249,33 @@ describe("auth pages", () => {
     expect(document.getElementById("signup-password-rules")?.textContent).toMatch(/12 characters/);
   });
 
+  it("opens for an address that repeats a value or names something that is no message", async () => {
+    for (const params of [{ error: ["locked", "invalid"] }, { next: ["/automations", "/admin"] }, { error: "constructor" }, { error: "toString", notice: "valueOf" }, { invite: ["a", "b"], email: ["x", "y"] }]) {
+      for (const [page, form] of [[LoginPage, "Sign in to Linkar"], [SignupPage, "Create your account"]] as const) {
+        render(await page({ searchParams: Promise.resolve(params) }));
+        expect(screen.getByRole("form", { name: form }), JSON.stringify(params)).toBeTruthy();
+        // The first value counts, and a made-up code shows no message.
+        if (Array.isArray(params.error)) expect(screen.getByRole("alert").textContent).toMatch(/^Too many/);
+        else expect(screen.queryByRole("alert"), JSON.stringify(params)).toBeNull();
+        if (Array.isArray(params.next)) expect(document.querySelector<HTMLInputElement>('input[name="next"]')?.value).toBe("/automations");
+        cleanup();
+      }
+    }
+  });
+
+  it("tells somebody who had an account already what the email is for", async () => {
+    render(await SignupPage({ searchParams: Promise.resolve({ sent: "1", email: "known@example.com" }) }));
+    expect(screen.getByRole("heading", { name: "Check your email" })).toBeTruthy();
+    expect(screen.getByText(/Did you already have an account with this address\?/).textContent).toContain("the link lets you choose a new password");
+    expect(screen.getByRole("link", { name: "sign in" }).getAttribute("href")).toBe("/login?next=%2Fautomations");
+  });
+
+  it("keeps a confirmation link usable when it could not be checked", async () => {
+    render(await ConfirmPage({ searchParams: Promise.resolve({ token_hash: "hash", type: "signup", next: "/automations", error: "unavailable" }) }));
+    expect(screen.getByRole("alert").textContent).toBe("We could not check your link just now. It still works: try again in a minute.");
+    expect(document.querySelector<HTMLInputElement>('input[name="token_hash"]')?.value).toBe("hash");
+  });
+
   it("offers resend and start over on the signup confirmation screen", async () => {
     render(await SignupPage({ searchParams: Promise.resolve({ sent: "1", email: "new@example.com", invite: "raw-token" }) }));
     const form = screen.getByRole("form", { name: "Resend confirmation email" });

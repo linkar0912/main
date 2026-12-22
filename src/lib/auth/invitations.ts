@@ -38,10 +38,11 @@ export async function resolveInvitation(params: {
 
 /**
  * Password signup stores the invite token in the new user's metadata, so the
- * invitation can still be accepted after email confirmation even if the
+ * invitation is still offered after email confirmation even if the
  * confirmation link (or the device it is opened on) lost the `invite` query
- * parameter. Metadata is user-editable, which is fine: resolveInvitation still
- * requires the token hash to match an invitation issued for this exact email.
+ * parameter. Metadata is user-editable, which is fine: the person is asked
+ * before joining, and resolveInvitation still requires the token hash to match
+ * an invitation issued for this exact email.
  */
 export const PENDING_INVITE_METADATA_KEY = "pending_invite";
 

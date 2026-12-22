@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { AuthApiError, AuthRetryableFetchError } from "@supabase/supabase-js";
 import { createGoogleOAuthState, GOOGLE_OAUTH_STATE_COOKIE } from "@/src/lib/auth/google-oauth-state";
-import { hashToken } from "@/src/lib/auth/tokens";
 
 const SECRET = "test-secret-at-least-32-characters";
 const OWNER_ID = "0b6f5f7e-6d1e-4c39-9d43-3a8f3e2b9a10";
@@ -233,7 +232,7 @@ describe("GET /api/auth/oauth/google/callback", () => {
     expect(mocks.signOut).toHaveBeenCalledWith({ scope: "local" });
   });
 
-  it("accepts an invitation kept in the account's metadata by an earlier password signup", async () => {
+  it("asks about an invitation kept in the account's metadata by an earlier password signup", async () => {
     mocks.signInWithIdToken.mockResolvedValue({
       data: { user: { id: "user-google", email: "person@example.com", user_metadata: { pending_invite: "pending-token" } } },
       error: null,
@@ -241,9 +240,9 @@ describe("GET /api/auth/oauth/google/callback", () => {
     mocks.findInvitationByTokenHash.mockResolvedValue(invitation("person@example.com"));
     const { state } = validState({ next: "/automations" });
     const response = await GET(callbackRequest(`?code=abc&state=${state}`, state));
-    expect(mocks.findInvitationByTokenHash).toHaveBeenCalledWith(hashToken("pending-token"));
-    expect(mocks.acceptInvitation).toHaveBeenCalledWith("inv_1", expect.any(String), "user-google", 5);
-    expect(location(response)).toBe("http://localhost:3000/automations");
+    expect(location(response)).toBe("http://localhost:3000/workspaces?invite=pending-token&next=%2Fautomations");
+    expect(mocks.acceptInvitation).not.toHaveBeenCalled();
+    expect(mocks.startWorkspace).not.toHaveBeenCalled();
   });
 
   it("does not refuse sign-in over a stale invitation in the metadata alone, but says what became of it", async () => {

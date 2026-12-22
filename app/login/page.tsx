@@ -3,6 +3,7 @@ import { headers } from "next/headers";
 import { redirect, unstable_rethrow } from "next/navigation";
 import { LoginScreen } from "@/src/components/auth/login-screen";
 import { sanitizeInvite } from "@/src/lib/auth/auth-redirect";
+import { messageFor, queryText, type QueryValue } from "@/src/lib/auth/page-params";
 import { checkSignedInPerson, safeNextPath } from "@/src/lib/auth/session";
 import { PRODUCT_NAME } from "@/src/lib/branding";
 import { describePlanIntent, parsePlanIntent } from "@/src/lib/billing/plan-intent";
@@ -16,29 +17,21 @@ export const metadata: Metadata = {
 };
 
 type LoginPageProps = {
-  searchParams: Promise<{
-    error?: string;
-    next?: string;
-    reset?: string;
-    verify?: string;
-    invite?: string;
-    email?: string;
-    notice?: string;
-    loggedOut?: string;
-    plan?: string;
-    interval?: string;
-  }>;
+  searchParams: Promise<Partial<Record<
+    "error" | "next" | "reset" | "verify" | "invite" | "email" | "notice" | "loggedOut" | "plan" | "interval",
+    QueryValue
+  >>>;
 };
 
 const ERRORS: Record<string, string> = {
   invalid: "That email or password is incorrect.",
-  exists: "An account with that email already exists. Sign in instead.",
   locked: "Too many attempts. Wait fifteen minutes before trying again.",
   oauth: "Signing in with Google or Facebook did not finish. Try again, or use your email and password.",
   cancelled: "Sign-in was cancelled. Choose a way to continue when you are ready.",
   unconfirmed: "Confirm your email address before signing in. Open the link we sent, or send a new one below.",
   "resend-email": "Enter a valid email address to resend the confirmation link.",
   "resend-locked": "Too many confirmation emails requested. Try again in an hour.",
+  "resend-unavailable": "We could not send a new link just now. Try again in a minute.",
   unavailable: "We could not reach the sign-in service, so your password was not checked. Try again in a minute.",
   // Google and Facebook sign-in (app/api/auth/oauth/google/callback,
   // app/auth/oauth/callback). No password was involved, so not "unavailable".
@@ -72,7 +65,8 @@ async function onOwnerConsoleHost(): Promise<boolean> {
 }
 
 export default async function LoginPage({ searchParams }: LoginPageProps) {
-  const params = await searchParams;
+  const query = await searchParams;
+  const params = Object.fromEntries(Object.entries(query).map(([name, value]) => [name, queryText(value)])) as Partial<Record<keyof typeof query, string>>;
   // admin.linkar.in/login only signs in to the owner console. Any other next
   // would make the login route answer with a 303 to app.linkar.in, which the
   // console's CSP form-action used to block, and could provision a workspace
@@ -103,7 +97,7 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
   const verifyInvalid = params.verify === "invalid";
   const requestedError = verifyInvalid
     ? "That confirmation link is invalid or has expired. Send yourself a new one below."
-    : ERRORS[params.error ?? ""] ?? "";
+    : messageFor(ERRORS, params.error ?? "");
   // An error from the last attempt (a lockout, say) says more than the notice.
   const error = requestedError || (sessionCheck.failed ? SESSION_CHECK_UNAVAILABLE : "");
   // A paid plan picked on /pricing (remembered by the proxy): checkout opens
@@ -113,12 +107,14 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
     ? "Your password has been reset. Sign in with your new password."
     : params.notice === "resent"
       ? "If that address still needs confirming, a new link is on its way."
-      : params.loggedOut === "all"
-        ? "You have been signed out on every device."
-        : planIntent
-          ? `You picked the ${describePlanIntent(planIntent)}. Sign in and we will take you to checkout.`
-          : "";
-  const unconfirmedEmail = params.error === "unconfirmed" && typeof params.email === "string" && params.email.length <= 320
+      : params.notice === "confirmed"
+        ? "Your email address is confirmed. Use “Forgot your password?” below to choose the password you will sign in with."
+        : params.loggedOut === "all"
+          ? "You have been signed out on every device."
+          : planIntent
+            ? `You picked the ${describePlanIntent(planIntent)}. Sign in and we will take you to checkout.`
+            : "";
+  const unconfirmedEmail = params.error === "unconfirmed" && params.email && params.email.length <= 320
     ? params.email
     : undefined;
   const resend = unconfirmedEmail ?? (verifyInvalid || params.error === "unconfirmed" || params.error?.startsWith("resend-") ? true : undefined);

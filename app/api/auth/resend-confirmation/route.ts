@@ -1,5 +1,8 @@
 import { NextResponse } from "next/server";
 import { getServerEnv } from "@/src/lib/env";
+import { logger } from "@/src/lib/logger";
+import { getRepository } from "@/src/lib/repository-provider";
+import { noteAuthEmailFailure, refusesEveryone } from "@/src/lib/auth/auth-email-failures";
 import { safeNextPath } from "@/src/lib/auth/session";
 import { authPageUrl, sanitizeInvite } from "@/src/lib/auth/auth-redirect";
 import { clientAddress } from "@/src/lib/auth/client-address";
@@ -18,6 +21,16 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 // cannot be used to mail-bomb arbitrary addresses.
 let resendLimiter: LoginRateLimitStore | undefined;
 let networkLimiter: LoginRateLimitStore | undefined;
+
+/** Whether somebody already signs in with this address, as far as Linkar knows. */
+async function hasAccount(email: string): Promise<boolean> {
+    try {
+        return await getRepository().findWorkspaceIdByMemberEmail(email) !== null;
+    } catch (error) {
+        logger.warn("Resend could not look for an account", { error: error instanceof Error ? error.message : String(error) });
+        return false;
+    }
+}
 
 // POST /api/auth/resend-confirmation - re-sends the signup confirmation email.
 // The response never says whether the address has an account or still needs
@@ -50,17 +63,25 @@ export async function POST(request: Request) {
     }
 
     const confirmUrl = new URL("/auth/confirm", env.appUrl);
-    confirmUrl.searchParams.set("type", "signup");
-    confirmUrl.searchParams.set("next", next);
-    if (invite) confirmUrl.searchParams.set("invite", invite);
-    withPlanIntentParams(confirmUrl, invite ? null : planIntentFromRequest(request));
     const supabase = await createSupabaseServerClient();
-    // Errors (unknown or already-confirmed address, provider throttling) are
-    // swallowed: the response is identical either way.
-    await supabase.auth.resend({
-        type: "signup",
-        email,
-        options: { emailRedirectTo: confirmUrl.toString() },
-    }).catch(() => undefined);
+    // From "Check your email" after signing up: an address that had an account
+    // was sent a link to choose a new password (see /api/auth/signup), and
+    // Supabase would not send it a confirmation.
+    const reset = fromSignup && await hasAccount(email);
+    confirmUrl.searchParams.set("type", reset ? "recovery" : "signup");
+    if (!reset) {
+        confirmUrl.searchParams.set("next", next);
+        if (invite) confirmUrl.searchParams.set("invite", invite);
+        withPlanIntentParams(confirmUrl, invite ? null : planIntentFromRequest(request));
+    }
+    const { error } = reset
+        ? await supabase.auth.resetPasswordForEmail(email, { redirectTo: confirmUrl.toString() })
+        : await supabase.auth.resend({ type: "signup", email, options: { emailRedirectTo: confirmUrl.toString() } });
+    if (error) {
+        await noteAuthEmailFailure(reset ? "password reset" : "confirmation", error);
+        // Any other error (an unknown or already confirmed address, an email
+        // that could not be sent) would say whether there is an account.
+        if (refusesEveryone(error)) return done({ error: "resend-unavailable" });
+    }
     return done({ notice: "resent" });
 }

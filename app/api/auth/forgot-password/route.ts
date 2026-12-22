@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getServerEnv } from "@/src/lib/env";
+import { noteAuthEmailFailure, refusesEveryone } from "@/src/lib/auth/auth-email-failures";
 import { LoginRateLimitStore, loginRateLimitKey, networkRateLimitKey } from "@/src/lib/auth/rate-limit";
 import { clientAddress } from "@/src/lib/auth/client-address";
 import { rejectCrossSiteRequest } from "@/src/lib/security/same-origin";
@@ -26,17 +27,21 @@ export async function POST(request: Request) {
     const limitKey = loginRateLimitKey(env.authSessionSecret, email || "-", address);
     const networkKey = networkRateLimitKey(env.authSessionSecret, "forgot-password", address);
     if ((networkKey && !(await networkLimiter.consume(networkKey))) || !(await limiter.consume(limitKey))) {
-        return NextResponse.redirect(new URL("/forgot-password?sent=1", env.appUrl), 303);
+        // Counted by what was typed, so it says nothing about an account.
+        return NextResponse.redirect(new URL("/forgot-password?error=locked", env.appUrl), 303);
     }
 
     if (email) {
         const confirmUrl = new URL("/auth/confirm", env.appUrl);
         confirmUrl.searchParams.set("type", "recovery");
         const supabase = await createSupabaseServerClient();
-        // Errors are swallowed deliberately: the response below never signals
-        // whether the account exists (no enumeration).
-        await supabase.auth.resetPasswordForEmail(email, { redirectTo: confirmUrl.toString() });
+        const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo: confirmUrl.toString() });
+        if (error) {
+            await noteAuthEmailFailure("password reset", error);
+            if (refusesEveryone(error)) return NextResponse.redirect(new URL("/forgot-password?error=unavailable", env.appUrl), 303);
+        }
     }
-    // Always the same response whether or not the account exists (no enumeration).
+    // The same response whether or not the account exists (no enumeration),
+    // also when Supabase could not send an email that it should have.
     return NextResponse.redirect(new URL("/forgot-password?sent=1", env.appUrl), 303);
 }

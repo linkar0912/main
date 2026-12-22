@@ -75,7 +75,7 @@ export async function POST(request: Request) {
   if (userId && !ownerConsoleOnly) {
     // Workspaces are provisioned once the email is verified (here, at the
     // first successful password sign-in, or at /auth/confirm), never at
-    // signup. This also accepts a pending invitation for the account.
+    // signup. An invitation kept since the signup is offered, not accepted.
     try {
       result = await completeOAuthSignInResult({
         email,

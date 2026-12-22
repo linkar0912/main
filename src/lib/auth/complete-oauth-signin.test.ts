@@ -35,12 +35,20 @@ describe("a first sign-in", () => {
     expect(await repository.listWorkspaceAccess("user-1")).toEqual([expect.objectContaining({ role: "OWNER", email: "person@example.com" })]);
   });
 
-  it("joins the team it was invited to instead, from the link or from the sign-up", async () => {
+  it("joins the team whose invitation the person opened instead", async () => {
     await invite("person@example.com");
     expect(await signIn({ email: "Person@Example.com", inviteRaw: "raw-token" })).toEqual({ status: "signed-in", workspaceId: "ws_team" });
-    await invite("other@example.com", { raw: "kept-since-sign-up" });
-    expect(await signIn({ email: "other@example.com", userId: "user-2", pendingInvite: "kept-since-sign-up" })).toEqual({ status: "signed-in", workspaceId: "ws_team" });
-    expect(await repository.listMembers("ws_team")).toHaveLength(3);
+    expect(await repository.listMembers("ws_team")).toHaveLength(2);
+  });
+
+  it.each([
+    ["was kept in the account since its sign-up", { pendingInvite: "raw-token" }],
+    ["came with a link they may not have asked for", { inviteRaw: "raw-token", askBeforeJoining: true }],
+  ])("asks before joining when the invitation %s", async (_why, overrides) => {
+    await invite("person@example.com");
+    expect(await signIn(overrides)).toEqual({ status: "invite-waiting", inviteRaw: "raw-token" });
+    expect(await workspacesOf("user-1")).toEqual([]);
+    expect(await repository.listInvitations("ws_team")).toHaveLength(1);
   });
 
   it.each([

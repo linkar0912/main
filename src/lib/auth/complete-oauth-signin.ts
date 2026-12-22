@@ -9,8 +9,14 @@ type CompleteOAuthSignInParams = {
   userId: string;
   /** The invitation this sign-in was opened with; "" for none. */
   inviteRaw: string;
-  /** One kept in the account since its sign-up (pendingInviteFromUser). It only counts for a first sign-in. */
+  /**
+   * One kept in the account since its sign-up (pendingInviteFromUser). It only
+   * counts for a first sign-in, and the person is asked before they join:
+   * nothing says that they are the one who signed up with it.
+   */
   pendingInvite?: string;
+  /** Ask before joining with `inviteRaw` too, for the same reason. */
+  askBeforeJoining?: boolean;
   /**
    * For the OAuth callbacks: turns away a brand-new account that arrived with
    * an invite that does not resolve for its email (sent to another address,
@@ -62,11 +68,11 @@ async function accept(invitation: InvitationRecord, { userId, repository }: Comp
 
 /**
  * Shared by every sign-in path once the email is verified. A returning person
- * just signs in. A first sign-in joins the team it was invited to, or gets a
- * workspace of its own. An invitation is never ignored without a word: when it
- * cannot simply be accepted (the person already has a workspace, or it has
- * expired) the caller sends them to the workspaces page, before anything is
- * created.
+ * just signs in. A first sign-in joins the team whose invitation the person
+ * opened, or gets a workspace of its own. An invitation is never ignored
+ * without a word: when it cannot simply be accepted (the person already has a
+ * workspace, it has expired, or they have not opened it themselves) the caller
+ * sends them to the workspaces page, before anything is created.
  */
 export async function completeOAuthSignInResult(params: CompleteOAuthSignInParams): Promise<OAuthSignInResult> {
   const { userId, inviteRaw, repository } = params;
@@ -82,6 +88,7 @@ export async function completeOAuthSignInResult(params: CompleteOAuthSignInParam
   }
 
   const invite = inviteRaw || params.pendingInvite || "";
+  if (invite && (!inviteRaw || params.askBeforeJoining)) return { status: "invite-waiting", inviteRaw: invite };
   const resolution = await resolveInvitation({ inviteRaw: invite, email, repository });
   if (resolution.status === "none") {
     const started = await repository.startWorkspace({ workspaceId: createId("workspace"), email, userId, unless: "member" });

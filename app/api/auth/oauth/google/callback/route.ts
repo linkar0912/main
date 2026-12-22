@@ -144,9 +144,9 @@ export async function GET(request: NextRequest) {
         email: data.user.email,
         userId: data.user.id,
         inviteRaw: decoded.invite ?? "",
-        // One kept in the account's metadata by an earlier password signup is
-        // accepted too, as password sign-in and email confirmation do. Only
-        // an invite this sign-in brought along is refused.
+        // The person is asked about one kept in the account's metadata by an
+        // earlier password signup. Only an invite this sign-in brought along
+        // is refused.
         pendingInvite: pendingInviteFromUser(data.user),
         repository,
         refuseInvalidInvite: Boolean(decoded.invite),
