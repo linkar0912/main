@@ -1,8 +1,11 @@
 name: Production health
 
+# The thorough check, a few times a day. GitHub starts scheduled runs late and
+# may skip them, so the check that raises the alarm within minutes is an
+# outside uptime service: docs/owner-setup.md, "Know when Linkar is down".
 on:
   schedule:
-    - cron: "*/5 * * * *"
+    - cron: "23 */4 * * *"
   workflow_dispatch:
 
 permissions:

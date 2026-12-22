@@ -43,7 +43,7 @@ function avatar(initials: string, hue: number): string {
 }
 
 const MEMBERS = [
-  { userId: "user_owner_tejas", email: "tejastelkar9@gmail.com", role: "OWNER" },
+  { userId: "user_owner_tejas", email: "kavya@studiokavya.in", role: "OWNER" },
   { userId: "user_long", email: "priyadarshini.venkataraman.operations.lead@studiokavyaboutique.co.in", role: "ADMIN" },
   { userId: "user_kunal_dm", email: "kunal@studiokavya.in", role: "MEMBER" },
 ];
