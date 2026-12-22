@@ -43,6 +43,7 @@ import { AccountMenuButton, AccountMenuHead, MenuDivider, NewMenu, SearchTrigger
 import { Presence, usePresence } from "./ui/use-presence";
 import { slidingThumbRef } from "./ui/use-sliding-thumb";
 import { ThemeMenuSwitch } from "./theme-toggle";
+import { WorkspaceMenuRows, WorkspaceTabGuard, workspaceName } from "./workspace-switcher";
 
 const TemplatePickerModal = dynamic(() => import("./template-picker-modal").then((module) => module.TemplatePickerModal));
 // Only rendered once someone opens search (button or the keyboard shortcut),
@@ -183,6 +184,8 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
   const [igAvatarUrl, setIgAvatarUrl] = useState("");
   const [platformOwner, setPlatformOwner] = useState(false);
   const [identityError, setIdentityError] = useState("");
+  const [workspaceId, setWorkspaceId] = useState("");
+  const [workspaces, setWorkspaces] = useState<NonNullable<WorkspaceBootstrap["workspaces"]>>([]);
   const [onboarding, setOnboarding] = useState<OnboardingSummary | null>(null);
   const [toOnboarding, setToOnboarding] = useState(false);
   // True only while hydrating server HTML. Server-rendered content always
@@ -290,6 +293,8 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
         setMode(data.mode ?? "");
         setIgAvatarUrl(data.igAvatarUrl ?? "");
         setPlatformOwner(data.platformOwner ?? false);
+        setWorkspaceId(data.workspaceId ?? "");
+        setWorkspaces(data.workspaces ?? []);
         setIdentityError("");
         routeOnboarding(data, true);
       })
@@ -325,6 +330,8 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
           setMode(data.mode ?? "");
           setIgAvatarUrl(data.igAvatarUrl ?? "");
           setPlatformOwner(data.platformOwner ?? false);
+          setWorkspaceId(data.workspaceId ?? "");
+          setWorkspaces(data.workspaces ?? []);
           setIdentityError("");
           // Never a redirect from here (see routeOnboarding).
           routeOnboarding(data, false);
@@ -423,6 +430,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
             </button>
           ) : null}
         </div>
+        {workspaces.length > 1 ? <p className="sidebar-workspace" title={workspaceName(workspaces, workspaceId) ?? undefined}>{workspaceName(workspaces, workspaceId)}</p> : null}
 
         <nav ref={slidingThumbRef} className="sidebar-nav" aria-label="Workspace sections">
           {[...workspaceNavigation, ...automateNavigation].map(({ href, label, icon: Icon }, index) => (
@@ -508,6 +516,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
                       meta={`${displayRole(role)} · ${planLabel(plan)} plan`}
                     />
                     <MenuDivider />
+                    <WorkspaceMenuRows currentId={workspaceId} workspaces={workspaces} onClose={close} />
                     {accountMenuLinks.map(({ href, label, icon: Icon }) => (
                       <Fragment key={href}>
                         {/* The theme switch sits between Billing and Help. */}
@@ -562,6 +571,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
           />
         ) : null}
       </Presence>
+      <WorkspaceTabGuard currentId={workspaceId} workspaces={workspaces} />
       <Presence>{templateOpen ? <TemplatePickerModal goals={onboarding?.goals} onClose={() => setTemplateOpen(false)} /> : null}</Presence>
     </AccountIdentityContext.Provider>
   );

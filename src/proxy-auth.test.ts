@@ -305,6 +305,26 @@ describe("proxy session gate when a dependency fails", () => {
     );
   });
 
+  it("remembers the workspace a page load opens, and leaves it alone for the page's own requests", async () => {
+    mocks.getClaims.mockResolvedValue(VALID_CLAIMS);
+    mocks.resolveApplicationAccess.mockResolvedValue({ workspaceId: "workspace-1", email: "person@example.com" });
+    const withChoice = (request: NextRequest, workspaceId: string) => {
+      request.cookies.set("linkar_workspace", workspaceId);
+      return request;
+    };
+
+    const firstLoad = await proxy(documentRequest("https://app.linkar.in/dashboard"));
+    expect(firstLoad.cookies.get("linkar_workspace")).toMatchObject({ value: "workspace-1", httpOnly: true, secure: true, sameSite: "lax", path: "/" });
+    const lostTheirOther = await proxy(withChoice(documentRequest("https://app.linkar.in/dashboard"), "workspace-2"));
+    expect(lostTheirOther.cookies.get("linkar_workspace")?.value).toBe("workspace-1");
+
+    const unchanged = await proxy(withChoice(documentRequest("https://app.linkar.in/dashboard"), "workspace-1"));
+    expect(unchanged.cookies.get("linkar_workspace")).toBeUndefined();
+    const insideThePage = await proxy(withChoice(routerRequest("https://app.linkar.in/contacts"), "workspace-2"));
+    expect(insideThePage.status).toBe(200);
+    expect(insideThePage.cookies.get("linkar_workspace")).toBeUndefined();
+  });
+
   it("answers a 429 on the token refresh with 503 and does not pass on auth-js's cookie deletion", async () => {
     const rateLimited = new AuthApiError("Request rate limit reached", 429, "over_request_rate_limit");
     mocks.getClaims.mockImplementation(async () => {

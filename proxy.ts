@@ -4,7 +4,7 @@ import { createServerClient } from "@supabase/ssr";
 import { isAuthApiError, isAuthRetryableFetchError } from "@supabase/supabase-js";
 import { personFromClaims, resolveApplicationAccess, type ApplicationAccess } from "@/src/lib/auth/application-access";
 import { safeNextPath } from "@/src/lib/auth/session";
-import { readWorkspaceChoice } from "@/src/lib/auth/workspace-choice";
+import { WORKSPACE_CHOICE_COOKIE, readWorkspaceChoice, workspaceChoiceCookieOptions } from "@/src/lib/auth/workspace-choice";
 import { getServerEnv } from "@/src/lib/env";
 import { logger } from "@/src/lib/logger";
 import { SessionCheckDeadlineError, createSessionCheck } from "@/src/lib/supabase/session-check";
@@ -239,17 +239,24 @@ export async function proxy(request: NextRequest) {
     // The workspaces page is for people who cannot open the app.
     if (isAdminRoute || isWorkspacesPath(request.nextUrl.pathname)) return respond(response);
 
+    const workspaceChoice = readWorkspaceChoice(request.cookies.getAll());
     let access: ApplicationAccess;
     try {
-      access = await resolveApplicationAccess(personFromClaims(data.claims), {
-        workspaceChoice: readWorkspaceChoice(request.cookies.getAll()),
-      });
+      access = await resolveApplicationAccess(personFromClaims(data.claims), { workspaceChoice });
     } catch (accessError) {
       // A database error (a pool timeout, an outage) is "could not check".
       // A denial is a definite answer.
       return respond(sessionCheckUnavailable(request, response, "access", accessError));
     }
-    if (!access.denied) return respond(response);
+    if (!access.denied) {
+      // The page being loaded shows this workspace, so its requests name it too:
+      // once the person loses it they stop, instead of going on in another one
+      // (checkValidatedSession in session.ts).
+      if (workspaceChoice !== access.workspaceId && isDocumentRequest(request)) {
+        response.cookies.set(WORKSPACE_CHOICE_COOKIE, access.workspaceId, workspaceChoiceCookieOptions(env.appUrl));
+      }
+      return respond(response);
+    }
     // Signing in again cannot help someone whose session is fine, so the
     // workspaces page tells them why the app is closed to them. They stay
     // signed in, so a refreshed session goes along.

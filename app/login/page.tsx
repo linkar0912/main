@@ -3,10 +3,10 @@ import { headers } from "next/headers";
 import { redirect, unstable_rethrow } from "next/navigation";
 import { LoginScreen } from "@/src/components/auth/login-screen";
 import { sanitizeInvite } from "@/src/lib/auth/auth-redirect";
-import { checkRequestSession, safeNextPath } from "@/src/lib/auth/session";
+import { checkSignedInPerson, safeNextPath } from "@/src/lib/auth/session";
 import { PRODUCT_NAME } from "@/src/lib/branding";
 import { describePlanIntent, parsePlanIntent } from "@/src/lib/billing/plan-intent";
-import { ADMIN_HOST, resolveRequestHostname } from "@/src/lib/site-routing";
+import { ADMIN_HOST, WORKSPACES_PATH, resolveRequestHostname } from "@/src/lib/site-routing";
 
 export const dynamic = "force-dynamic";
 
@@ -82,18 +82,23 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
   const nextPath = adminHost && !isOwnerConsolePath(requestedNext) ? "/admin" : requestedNext;
   const invite = sanitizeInvite(params.invite);
 
-  // Already signed in (with a workspace): there is nothing to do here. A
-  // session check that could not finish (Supabase Auth not answering, or the
-  // database failing) still shows the form, with a notice that sign-in may
-  // not work yet.
-  const sessionCheck = await checkRequestSession().then(
-    ({ session, authUnavailable }) => ({ session, failed: authUnavailable }),
+  // Already signed in: there is nothing to do here. Someone who came with an
+  // invitation, or cannot open the app, goes on to the workspaces page, which
+  // says what they can do. A session check that could not finish (Supabase
+  // Auth not answering, or the database failing) still shows the form, with a
+  // notice that sign-in may not work yet.
+  const sessionCheck = await checkSignedInPerson().then(
+    ({ person, access, authUnavailable }) => ({ signedIn: person !== null, denied: access?.denied !== undefined, failed: authUnavailable }),
     (sessionError: unknown) => {
       unstable_rethrow(sessionError);
-      return { session: null, failed: true };
+      return { signedIn: false, denied: false, failed: true };
     },
   );
-  if (sessionCheck.session) redirect(nextPath);
+  if (sessionCheck.signedIn && !adminHost && (invite || sessionCheck.denied)) {
+    redirect(`${WORKSPACES_PATH}?${new URLSearchParams({ ...(invite ? { invite } : {}), next: nextPath })}`);
+  }
+  // On the owner console's host the form stays for an account without access.
+  if (sessionCheck.signedIn && !sessionCheck.denied) redirect(nextPath);
 
   const verifyInvalid = params.verify === "invalid";
   const requestedError = verifyInvalid

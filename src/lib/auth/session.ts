@@ -135,6 +135,9 @@ export async function checkValidatedSession(
   const person = personFromClaims(check.claims);
   const access = await resolveApplicationAccess(person, { workspaceChoice: check.workspaceChoice });
   if (access.denied) return { session: null, authUnavailable: false };
+  // A page still open on a workspace this person has lost since must not go on
+  // working in their next one. proxy.ts opens that one with the next page load.
+  if (check.workspaceChoice && check.workspaceChoice !== access.workspaceId) return { session: null, authUnavailable: false };
 
   const session = { userId: person.userId, email: access.email, workspaceId: access.workspaceId };
   const allowed = await (options.validateApplicationSession?.({
@@ -169,39 +172,20 @@ export type RequestSessionCheck = {
  * React render pass and offers no dedupe guarantees outside one, and the
  * options hook (validateApplicationSession) is a route-handler concern.
  */
-const resolveRequestSession = cache(async (): Promise<RequestSessionCheck> => {
-  const check = await checkSessionClaims();
-  if (!check.claims) return { session: null, authUnavailable: check.authUnavailable };
-
-  const person = personFromClaims(check.claims);
-  const access = await resolveApplicationAccess(person, { workspaceChoice: check.workspaceChoice });
-  return {
-    session: access.denied ? null : { userId: person.userId, email: access.email, workspaceId: access.workspaceId },
-    authUnavailable: false,
-  };
+export const getRequestSession = cache(async (): Promise<AppSession | null> => {
+  const { person, access } = await checkSignedInPerson();
+  return !person || access.denied ? null : { userId: person.userId, email: access.email, workspaceId: access.workspaceId };
 });
-
-export async function getRequestSession(): Promise<AppSession | null> {
-  return (await resolveRequestSession()).session;
-}
-
-/**
- * getRequestSession, plus whether Supabase Auth could not answer. For the
- * sign-in page, which tells the person that signing in may not work yet.
- */
-export function checkRequestSession(): Promise<RequestSessionCheck> {
-  return resolveRequestSession();
-}
 
 /** A null person: nobody is signed in, or (authUnavailable) Supabase Auth could not say. */
 export type SignedInPersonCheck =
   | { person: SignedInPerson; access: ApplicationAccess; authUnavailable: false }
-  | { person: null; authUnavailable: boolean };
+  | { person: null; access?: undefined; authUnavailable: boolean };
 
 /**
  * Who is signed in and whether they can open the app. For the few places that
- * must also work for someone who cannot: the workspaces page and its actions.
- * Everything else uses the session, which is null for them.
+ * must also work for someone who cannot: the sign-in page, the workspaces page
+ * and its actions. Everything else uses the session, which is null for them.
  */
 export async function checkSignedInPerson(): Promise<SignedInPersonCheck> {
   const check = await checkSessionClaims();
@@ -231,8 +215,9 @@ function hasBackslashOrControlChar(value: string): boolean {
   return false;
 }
 
-export function safeNextPath(value: string | null | undefined): string {
-  return value?.startsWith("/") && !value.startsWith("//") && !hasBackslashOrControlChar(value)
+/** Anything but a path on this site becomes /dashboard, a repeated `?next=` (an array) included. */
+export function safeNextPath(value: unknown): string {
+  return typeof value === "string" && value.startsWith("/") && !value.startsWith("//") && !hasBackslashOrControlChar(value)
     ? value
     : "/dashboard";
 }

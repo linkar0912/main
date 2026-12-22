@@ -31,6 +31,10 @@ export type WorkspaceBootstrap = {
   onboarding?: OnboardingSummary | null;
   /** A paid plan picked on /pricing that is still waiting for checkout (owners only). */
   planIntent?: PlanIntent | null;
+  /** The workspace this answer is about; absent from older payloads. */
+  workspaceId?: string;
+  /** Every workspace the person is in. `open` is false for one that is suspended or closing. */
+  workspaces?: Array<{ id: string; name: string; open: boolean }>;
 };
 
 /**

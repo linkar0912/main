@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { cookies } from "next/headers";
 import Link from "next/link";
+import { redirect, unstable_rethrow } from "next/navigation";
 import { MarketingHeader } from "@/src/components/marketing/marketing-header";
 import { getServerEnv } from "@/src/lib/env";
 import { MarketingFooter } from "@/src/components/marketing/marketing-footer";
@@ -9,9 +10,10 @@ import { AuthLegalNotice } from "@/src/components/auth/legal-notice";
 import { SubmitButton } from "@/src/components/auth/submit-button";
 import { ClearOnboardingFlags } from "@/src/components/auth/clear-onboarding-flags";
 import { sanitizeInvite } from "@/src/lib/auth/auth-redirect";
-import { safeNextPath } from "@/src/lib/auth/session";
+import { checkSignedInPerson, safeNextPath } from "@/src/lib/auth/session";
 import { describePlanIntent, parsePlanIntent, PLAN_INTENT_COOKIE, readPlanIntent } from "@/src/lib/billing/plan-intent";
 import { PRODUCT_NAME } from "@/src/lib/branding";
+import { WORKSPACES_PATH } from "@/src/lib/site-routing";
 
 export const dynamic = "force-dynamic";
 
@@ -74,6 +76,19 @@ export default async function SignupPage({ searchParams }: SignupPageProps) {
                 <MarketingFooter siteOrigin={publicSiteUrl} />
             </div>
         );
+    }
+
+    // Invitation links lead here. Someone who is signed in needs no second
+    // account: they accept it on the workspaces page.
+    if (invite) {
+        const signedIn = await checkSignedInPerson().then(
+            ({ person }) => person !== null,
+            (sessionError: unknown) => {
+                unstable_rethrow(sessionError);
+                return false;
+            },
+        );
+        if (signedIn) redirect(`${WORKSPACES_PATH}?${new URLSearchParams({ invite, next: nextPath })}`);
     }
 
     const error = params.error === "email"
