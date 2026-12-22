@@ -260,6 +260,21 @@ const defaultDefinitionV1: FlowDefinitionV1 = {
 };
 
 type ClassicTriggerType = FlowDefinitionV1["trigger"]["type"];
+
+/**
+ * The part of the classic form that belongs to one channel. Trying the other
+ * channel puts it aside until the form is saved or left, so going back finds
+ * it as it was.
+ */
+type ChannelPart = {
+  triggerType: ClassicTriggerType;
+  actions: FlowAction[];
+  otherActions: FlowAction[] | null;
+  limitPosts: boolean;
+  mediaIds: string;
+  conditionType: "" | FlowCondition["type"];
+  conditionValue: string;
+};
 const MAX_CLASSIC_ACTIONS = 3;
 
 /**
@@ -539,6 +554,8 @@ function AutomationBuilderV1({
       ? commaSeparated([...new Set([...initialDefinition.trigger.mediaIds, ...initialMediaIds])])
       : "",
   );
+  // "Any post" keeps the chosen ones for when someone goes back to them.
+  const [limitPosts, setLimitPosts] = useState(mediaIds !== "");
   const [conditionType, setConditionType] = useState<"" | FlowCondition["type"]>(
     initialDefinition.conditions[0]?.type ?? "",
   );
@@ -552,6 +569,10 @@ function AutomationBuilderV1({
   const [actions, setActions] = useState<FlowAction[]>(() =>
     initialDefinition.actions.length > 0 ? initialDefinition.actions : [newClassicAction("private_reply")],
   );
+  // A comment starts one private reply, every other trigger up to three
+  // messages. The set not in use waits here while the other one is tried.
+  const [otherActions, setOtherActions] = useState<FlowAction[] | null>(null);
+  const [otherChannel, setOtherChannel] = useState<ChannelPart | null>(null);
   const [emailCaptureEnabled, setEmailCaptureEnabled] = useState(Boolean(initialDefinition.emailCapture));
   const [emailPrompt, setEmailPrompt] = useState(initialDefinition.emailCapture?.promptText ?? "");
   const [emailRetry, setEmailRetry] = useState(initialDefinition.emailCapture?.retryText ?? "");
@@ -624,6 +645,7 @@ function AutomationBuilderV1({
   );
 
   const usesTextTrigger = triggerType === "comment" || triggerType === "message" || triggerType === "story_reply";
+  const chosenPosts = triggerType === "comment" && limitPosts ? parseCommaSeparated(mediaIds) : [];
   const isFacebook = channel === "FACEBOOK";
   const allowedActionTypes = classicActionOptions(triggerType, isFacebook);
   const hasEmailStep = triggerType !== "comment";
@@ -685,6 +707,9 @@ function AutomationBuilderV1({
       if (usesTextTrigger && triggerMatch === "keyword" && parseKeywords(keywords).length === 0) {
         return { field: "keywords", message: "Add at least one keyword." };
       }
+      if (triggerType === "comment" && limitPosts && chosenPosts.length === 0) {
+        return { field: "posts", message: "Choose at least one post, or pick Any post." };
+      }
     }
     if (key === "condition" && conditionType !== "" && parseCommaSeparated(conditionValue).length === 0) {
       return { field: "condition", message: "Add at least one word or post, or choose No extra check." };
@@ -698,6 +723,7 @@ function AutomationBuilderV1({
       if (actions.some((action) => action.type === "quick_replies" && !action.replies.some((reply) => reply.trim()))) {
         return { field: "actions", message: "Add at least one answer button." };
       }
+      if (triggerType === "comment") return null;
       if (followUps.some((followUp) => followUp.text.trim() && followUp.buttonLabel.trim() && !followUp.url.trim())) {
         return { field: "followUps", message: "A reminder button needs a link." };
       }
@@ -786,24 +812,46 @@ function AutomationBuilderV1({
     }));
   }
 
-  function changeTriggerType(value: ClassicTriggerType) {
-    setTriggerType(value);
+  function startAtFirstStep(trigger: ClassicTriggerType) {
     setActiveStep(0);
     setHighestUnlockedStep(0);
-    setPreviewView(value === "comment" ? "post" : "dm");
-    if (value === "comment") {
-      setActions((current) => (current.every((action) => action.type === "private_reply") ? current : [newClassicAction("private_reply")]));
-      setTriggerMatch((current) => current);
-    }
-    if (value === "message" || value === "referral" || value === "optin" || value === "first_contact" || value === "story_mention" || value === "story_reply") {
-      setActions((current) => current.filter((action) => action.type !== "private_reply").length > 0
-        ? current.filter((action) => action.type !== "private_reply")
-        : [newClassicAction("send_text")]);
-    }
-    // Comment flows only support their channel's single immediate reply action.
-    if (value === "comment") {
-      setEmailCaptureEnabled(false);
-      setFollowUps([]);
+    setPreviewView(trigger === "comment" ? "post" : "dm");
+  }
+
+  function changeTriggerType(value: ClassicTriggerType) {
+    setTriggerType(value);
+    startAtFirstStep(value);
+    if ((value === "comment") === (triggerType === "comment")) return;
+    setOtherActions(actions);
+    setActions(otherActions ?? [newClassicAction(value === "comment" ? "private_reply" : "send_text")]);
+  }
+
+  function changeChannel(next: "INSTAGRAM" | "FACEBOOK") {
+    if (next === channel) return;
+    setOtherChannel({ triggerType, actions, otherActions, limitPosts, mediaIds, conditionType, conditionValue });
+    // The first time, only the reply's text and the words carry over: the
+    // posts are the other channel's, and so are a Page reply's versions.
+    const reply = actions[0]?.type === "private_reply" ? actions[0].text : "";
+    const part: ChannelPart = otherChannel ?? {
+      triggerType: "comment",
+      actions: [{ type: "private_reply", text: reply }],
+      otherActions: null,
+      limitPosts: false,
+      mediaIds: "",
+      ...(conditionType === "media_is" ? { conditionType: "", conditionValue: "" } : { conditionType, conditionValue }),
+    };
+    setChannel(next);
+    setTriggerType(part.triggerType);
+    setActions(part.actions);
+    setOtherActions(part.otherActions);
+    setLimitPosts(part.limitPosts);
+    setMediaIds(part.mediaIds);
+    setConditionType(part.conditionType);
+    setConditionValue(part.conditionValue);
+    startAtFirstStep(part.triggerType);
+    // One connected Page is the only possible answer - pick it.
+    if (next === "FACEBOOK" && !facebookPageId && connectedFacebookPageIds.size === 1) {
+      setFacebookPageId([...connectedFacebookPageIds][0]);
     }
   }
 
@@ -814,7 +862,7 @@ function AutomationBuilderV1({
             type: "comment",
             match: triggerMatch,
             keywords: triggerMatch === "keyword" ? parseKeywords(keywords) : [],
-            mediaIds: parseCommaSeparated(mediaIds),
+            mediaIds: chosenPosts,
             ...(triggerMatch === "keyword" && keywordMode !== "any" ? { mode: keywordMode } : {}),
             ...(parseKeywords(negativeKeywords).length > 0
               ? { negativeKeywords: parseKeywords(negativeKeywords) }
@@ -929,7 +977,7 @@ function AutomationBuilderV1({
    * account pick rather than the defaulted one, so connections arriving after
    * mount don't read as an edit. */
   function dirtySnapshot(): string {
-    return JSON.stringify({ name, channel, instagramAccountId, facebookPageId, priority, definition: buildDefinition() });
+    return JSON.stringify({ name, channel, account: isFacebook ? facebookPageId : instagramAccountId, priority, definition: buildDefinition() });
   }
   const [savedSnapshot, setSavedSnapshot] = useState(dirtySnapshot);
   const dirty = dirtySnapshot() !== savedSnapshot;
@@ -1034,10 +1082,12 @@ function AutomationBuilderV1({
   const hasPlaceholderLinks =
     actions.some((action) =>
       isPlaceholderUrl(action.type === "send_image" ? action.imageUrl : "url" in action ? action.url : undefined))
-    || (deliveryEnabled && isPlaceholderUrl(deliveryLinkUrl))
-    || followUps.some((followUp) => isPlaceholderUrl(followUp.url));
+    || (triggerType !== "comment" && (
+      (emailCaptureEnabled && deliveryEnabled && isPlaceholderUrl(deliveryLinkUrl))
+      || followUps.some((followUp) => isPlaceholderUrl(followUp.url))
+    ));
 
-  const previewMediaId = triggerType === "comment" ? parseCommaSeparated(mediaIds)[0] : undefined;
+  const previewMediaId = chosenPosts[0];
   const previewThumb = previewMediaId ? mediaThumbs[previewMediaId] : undefined;
   // First non-empty reply text from the v1 action list. v2 stores replies in
   // `publicReplies`; v1 uses the `actions` array with a `private_reply` or
@@ -1049,9 +1099,9 @@ function AutomationBuilderV1({
 
   const keywordList = parseKeywords(keywords);
   const textNoun = triggerType === "comment" ? "comment" : triggerType === "story_reply" ? "Story reply" : "message";
-  const postCount = parseCommaSeparated(mediaIds).length;
-  const activeFollowUps = followUps.filter((followUp) => followUp.text.trim());
+  const postCount = chosenPosts.length;
   const multiMessage = triggerType !== "comment";
+  const activeFollowUps = multiMessage ? followUps.filter((followUp) => followUp.text.trim()) : [];
 
   function messageFields(action: FlowAction, index: number) {
     const replyLabel = isFacebook ? "Reply 1" : "Message text";
@@ -1238,38 +1288,9 @@ function AutomationBuilderV1({
               facebookPages={facebookPages}
               facebookLoaded={facebookPagesLoaded}
               error={fieldError("target")}
-              onChannelChange={(next) => {
-                if (next === channel) return;
-                if (channel === "FACEBOOK") {
-                  const confirmed = window.confirm(
-                    "Changing channel will remove the selected Facebook Page and any Page-only reply settings. Continue?",
-                  );
-                  if (!confirmed) return;
-                }
-                setChannel(next);
-                if (next === "INSTAGRAM") setFacebookPageId("");
-                if (next === "FACEBOOK") {
-                  changeTriggerType("comment");
-                  setActions((current) => current[0]?.type === "private_reply" ? [current[0]] : [newClassicAction("private_reply")]);
-                  // One connected Page is the only possible answer - pick it.
-                  if (!facebookPageId && connectedFacebookPageIds.size === 1) {
-                    setFacebookPageId([...connectedFacebookPageIds][0]);
-                    setInstagramAccountId("");
-                  }
-                }
-              }}
-              onInstagramAccountChange={(accountId) => {
-                setInstagramAccountId(accountId);
-                if (accountId) setFacebookPageId("");
-              }}
-              onFacebookPageChange={(pageId) => {
-                setFacebookPageId(pageId);
-                if (pageId) {
-                  setChannel("FACEBOOK");
-                  setInstagramAccountId("");
-                  changeTriggerType("comment");
-                }
-              }}
+              onChannelChange={changeChannel}
+              onInstagramAccountChange={setInstagramAccountId}
+              onFacebookPageChange={setFacebookPageId}
             />
           </StepGroup>
 
@@ -1308,8 +1329,11 @@ function AutomationBuilderV1({
             )}
             {triggerType === "comment" && (
               <CommentPostsField
+                limited={limitPosts}
+                onLimitedChange={setLimitPosts}
                 mediaIds={mediaIds}
                 provider={channel}
+                error={fieldError("posts")}
                 onMediaIdsChange={setMediaIds}
                 onMediaIndexChange={onMediaIndexChange}
               />
@@ -1809,7 +1833,7 @@ function AutomationBuilderV1({
         closeRef={previewCloseRef}
         hint="Updates as you type. Nothing is sent."
       >
-        {facebookPageId ? (
+        {isFacebook ? (
           <FacebookPagePreview
             pageName={selectedPage?.pageName ?? "Your Page"}
             pageAvatarUrl={selectedPage?.avatarUrl}
@@ -1941,14 +1965,6 @@ function AutomationBuilderV2({
     (index: Record<string, { thumbnailUrl?: string; isReel?: boolean }>) => setMediaIndex(index),
     [],
   );
-
-  function changeSource(value: MediaSource) {
-    setSource(value);
-    if (value !== "specific_media") {
-      setMediaIds([]);
-      setMediaSnapshots([]);
-    }
-  }
 
   function updateReply(index: number, value: string) {
     setPublicReplies((current) => current.map((reply, replyIndex) => (replyIndex === index ? value : reply)));
@@ -2122,6 +2138,8 @@ function AutomationBuilderV2({
 
   const keywordList = parseKeywords(keywords);
   const nonEmptyReplies = publicReplies.map((reply) => reply.trim()).filter(Boolean);
+  // The chosen posts are kept while another source is tried, but only count for their own.
+  const previewPost = source === "specific_media" ? mediaSnapshots[0] : undefined;
   // Another account means another "next post", so the server lets the old one go.
   const keepsPost = attachedToPost && (!initialInstagramAccountId || selectedInstagramAccountId === initialInstagramAccountId);
   const sourceSummary =
@@ -2242,7 +2260,7 @@ function AutomationBuilderV2({
             legend="Posts to watch"
             name="campaign-source"
             value={source}
-            onChange={changeSource}
+            onChange={setSource}
             options={[
               { value: "specific_media", label: "Posts I choose", description: "Pick posts or Reels below" },
               { value: "all_media", label: "All my posts", description: "Every post, old and new" },
@@ -2591,9 +2609,9 @@ function AutomationBuilderV2({
           onViewChange={setPreviewView}
           username={connection?.username ?? "yourbrand"}
           avatarUrl={connection?.avatarUrl}
-          postCaption={mediaSnapshots[0]?.caption}
-          postImageUrl={mediaSnapshots[0] ? mediaIndex[mediaSnapshots[0].id]?.thumbnailUrl : undefined}
-          postIsReel={mediaSnapshots[0]?.mediaProductType === "REELS"}
+          postCaption={previewPost?.caption}
+          postImageUrl={previewPost ? mediaIndex[previewPost.id]?.thumbnailUrl : undefined}
+          postIsReel={previewPost?.mediaProductType === "REELS"}
           commenter={PREVIEW_HANDLE}
           triggerComment={match === "keyword" ? (keywordList[0] ? `“${keywordList[0]}”` : undefined) : "any comment"}
           commentReply={nonEmptyReplies[0] ? renderTemplate(nonEmptyReplies[0], previewVars) : undefined}

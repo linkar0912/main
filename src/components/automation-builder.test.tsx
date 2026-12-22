@@ -466,7 +466,7 @@ describe("AutomationBuilder", () => {
     });
   });
 
-  it("asks before leaving a configured Facebook target and preserves it when cancelled", async () => {
+  it("puts a Facebook Page's reply aside while Instagram is tried, without asking", async () => {
     stubFetch({
       facebookPages: { data: [
         { id: "fb_rec_1", pageId: "12345", pageName: "Acme Co", status: "CONNECTED", connectedAt: "2026-08-29T10:00:00.000Z" },
@@ -476,13 +476,14 @@ describe("AutomationBuilder", () => {
 
     render(
       <AutomationBuilder
+        automationId="automation_page"
         initialName="Page replies"
         initialFacebookPageId="12345"
         initialDefinition={{
           version: 1,
           trigger: { type: "comment", match: "keyword", keywords: ["help"], mediaIds: [] },
           conditions: [],
-          actions: [{ type: "private_reply", text: "We can help." }],
+          actions: [{ type: "private_reply", text: "We can help.", textVariants: ["Happy to help."] }],
         }}
       />,
     );
@@ -490,10 +491,17 @@ describe("AutomationBuilder", () => {
     const facebook = await screen.findByRole("radio", { name: /facebook page/i }) as HTMLInputElement;
     expect(facebook.checked).toBe(true);
     fireEvent.click(screen.getByRole("radio", { name: /instagram/i }));
+    expect(facebook.checked).toBe(false);
+    // The text carries over to try it out; what only a Page has waits.
+    expect(screen.getByDisplayValue("We can help.")).toBeTruthy();
+    expect(screen.queryByDisplayValue("Happy to help.")).toBeNull();
 
-    expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/selected Facebook Page/i));
+    fireEvent.click(facebook);
     expect(facebook.checked).toBe(true);
     expect((screen.getByLabelText("Facebook Page") as HTMLSelectElement).value).toBe("12345");
+    expect(screen.getByDisplayValue("We can help.")).toBeTruthy();
+    expect(screen.getByDisplayValue("Happy to help.")).toBeTruthy();
+    expect(confirm).not.toHaveBeenCalled();
   });
 
   it("shows lead webhook and custom-question controls without fulfillment email", () => {
@@ -656,7 +664,7 @@ describe("AutomationBuilder", () => {
     expect(name.getAttribute("aria-invalid")).toBeNull();
   });
 
-  it("only shows the media picker for the specific-media source and clears selections when switching away", async () => {
+  it("only shows the media picker for the specific-media source, and keeps the selection for when someone comes back to it", async () => {
     stubFetch({ media: { data: [reel], paging: {} } });
     render(<AutomationBuilder />);
 
@@ -669,7 +677,7 @@ describe("AutomationBuilder", () => {
 
     fireEvent.click(screen.getByRole("radio", { name: /posts i choose/i }));
     await waitFor(() => expect(screen.getAllByRole("checkbox").length).toBeGreaterThan(0));
-    expect(screen.getByRole("checkbox").getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByRole("checkbox").getAttribute("aria-checked")).toBe("true");
   });
 
   it("preselects a Reel passed in from Quick Automation", async () => {
