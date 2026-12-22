@@ -1,3 +1,4 @@
+import { premiumInviteAuditSnapshot } from "@/src/lib/admin/audit-snapshots";
 import { adminJson, adminRouteError, runAuditedAdminMutation } from "@/src/lib/admin/http";
 import { endAdminPremiumAccess } from "@/src/lib/admin/plan-service";
 import { requireAdminWrite } from "@/src/lib/admin/request-guard";
@@ -7,7 +8,8 @@ export async function DELETE(request: Request, context: RouteContext<"/api/admin
   try {
     const { id } = await context.params;
     const guard = await requireAdminWrite(request, { action: "premium_invite.end_access", targetType: "premium_invite", targetId: id });
-    return adminJson({ data: await runAuditedAdminMutation(guard, () => endAdminPremiumAccess(id)) });
+    const before = await premiumInviteAuditSnapshot(id);
+    return adminJson({ data: await runAuditedAdminMutation({ ...guard, workspaceId: before?.workspaceId }, () => endAdminPremiumAccess(id), { before: before?.record }) });
   } catch (error) {
     return adminRouteError(error, "premium_access_end_failed");
   }

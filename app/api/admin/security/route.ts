@@ -2,17 +2,16 @@ import { prisma } from "@/src/lib/prisma";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 
-import { appendAdminAuditEvent } from "@/src/lib/admin/audit";
 import {
   consumeAdminChallenge,
   createAdminChallenge,
 } from "@/src/lib/admin/challenges";
 import { getPlatformOwnerIdentity } from "@/src/lib/admin/authorization";
+import { adminRouteError, runAuditedAdminMutation } from "@/src/lib/admin/http";
 import { currentAdminKeyPrincipal } from "@/src/lib/admin/mcp/principal";
 import {
   requireAdminIdentityWrite,
   requireAdminWrite,
-  type AdminWriteContext,
 } from "@/src/lib/admin/request-guard";
 import { createSupabaseServerClient } from "@/src/lib/supabase/server";
 import {
@@ -49,62 +48,8 @@ function noStoreJson(body: unknown, init: ResponseInit = {}): NextResponse {
   return response;
 }
 
-async function audit(
-  context: AdminWriteContext,
-  phase: "ATTEMPT" | "SUCCESS" | "FAILURE",
-  after?: unknown,
-  errorCode?: string,
-): Promise<void> {
-  await appendAdminAuditEvent({
-    requestId: context.requestId,
-    phase,
-    actorUserId: context.owner.userId,
-    actorEmail: context.owner.email,
-    sessionId: context.owner.sessionId,
-    action: context.action,
-    targetType: context.targetType,
-    targetId: context.targetId,
-    reason: context.reason,
-    after,
-    errorCode,
-    ipHash: context.ipHash,
-    userAgent: context.userAgent,
-    origin: context.origin,
-  });
-}
-
-async function audited<T>(
-  context: AdminWriteContext,
-  operation: () => Promise<T>,
-  summary: (result: T) => unknown,
-): Promise<T> {
-  await audit(context, "ATTEMPT");
-  try {
-    const result = await operation();
-    await audit(context, "SUCCESS", summary(result));
-    return result;
-  } catch (error) {
-    const errorCode = error instanceof SecurityRouteError ? error.code : "mfa_operation_failed";
-    await audit(context, "FAILURE", undefined, errorCode);
-    throw error;
-  }
-}
-
 function routeError(error: unknown): NextResponse {
-  if (error instanceof z.ZodError || error instanceof SyntaxError) {
-    return noStoreJson({ error: "invalid_request" }, { status: 422 });
-  }
-  if (
-    typeof error === "object" &&
-    error !== null &&
-    "status" in error &&
-    typeof error.status === "number" &&
-    "code" in error &&
-    typeof error.code === "string"
-  ) {
-    return noStoreJson({ error: error.code }, { status: error.status });
-  }
-  return noStoreJson({ error: "security_operation_failed" }, { status: 500 });
+  return adminRouteError(error, "security_operation_failed");
 }
 
 function removableFactor(factors: AdminSecurityFactor[], factorId: string): AdminSecurityFactor {
@@ -169,7 +114,7 @@ export async function POST(request: Request): Promise<NextResponse> {
         ? await requireAdminWrite(request, guard)
         : await requireAdminIdentityWrite(request, guard);
       const friendlyName = uniqueFriendlyName(factors);
-      const data = await audited(context, async () => {
+      const data = await runAuditedAdminMutation(context, async () => {
         const result = await supabase.auth.mfa.enroll({
           factorType: "totp",
           friendlyName,
@@ -179,7 +124,7 @@ export async function POST(request: Request): Promise<NextResponse> {
           throw new SecurityRouteError(502, "mfa_provider_error");
         }
         return result.data;
-      }, (result) => ({ factorId: result.id, friendlyName, status: "unverified" }));
+      }, { summarize: (result) => ({ factorId: result.id, friendlyName, status: "unverified" }) });
 
       return noStoreJson({
         data: {
@@ -200,14 +145,14 @@ export async function POST(request: Request): Promise<NextResponse> {
         targetId: input.factorId,
       });
       const supabase = await createSupabaseServerClient();
-      await audited(context, async () => {
+      await runAuditedAdminMutation(context, async () => {
         const result = await supabase.auth.mfa.challengeAndVerify({
           factorId: input.factorId,
           code: input.code,
         });
         if (result.error || !result.data) throw new SecurityRouteError(422, "invalid_mfa_code");
         return { verified: true };
-      }, (result) => ({ factorId: input.factorId, ...result }));
+      }, { summarize: (result) => ({ factorId: input.factorId, ...result }) });
 
       return noStoreJson({ data: { verified: true, redirectTo: "/admin" } });
     }
@@ -221,7 +166,7 @@ export async function POST(request: Request): Promise<NextResponse> {
       const { factors } = await loadAdminSecurityFactors();
       const factor = removableFactor(factors, input.factorId);
       const confirmation = confirmationPhrase(factor);
-      const challenge = await audited(context, () => createAdminChallenge({
+      const challenge = await runAuditedAdminMutation(context, () => createAdminChallenge({
         userId: context.owner.userId,
         sessionId: context.owner.sessionId,
         action: "security.factor.unenroll",
@@ -229,7 +174,7 @@ export async function POST(request: Request): Promise<NextResponse> {
         targetId: factor.id,
         expectedVersion: factor.updatedAt,
         confirmation,
-      }), () => ({ factorId: factor.id, challengeCreated: true }));
+      }), { summarize: () => ({ factorId: factor.id, challengeCreated: true }) });
 
       return noStoreJson({ data: { ...challenge, confirmationPhrase: confirmation } });
     }
@@ -239,7 +184,7 @@ export async function POST(request: Request): Promise<NextResponse> {
       targetType: "mfa_factor",
       targetId: input.factorId,
     });
-    await audited(context, () => prisma.$transaction(async (transaction) => {
+    await runAuditedAdminMutation(context, () => prisma.$transaction(async (transaction) => {
       // Serialize removals across app instances, then count fresh factors.
       await transaction.$executeRaw`SELECT set_config('lock_timeout', '5000', true)`;
       await transaction.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${context.owner.userId}, 0))`;
@@ -258,7 +203,7 @@ export async function POST(request: Request): Promise<NextResponse> {
       const result = await supabase.auth.mfa.unenroll({ factorId: factor.id });
       if (result.error || !result.data) throw new SecurityRouteError(502, "mfa_provider_error");
       return { factorId: factor.id, removed: true };
-    }, { maxWait: 5_000, timeout: 30_000 }), (result) => result);
+    }, { maxWait: 5_000, timeout: 30_000 }));
 
     return noStoreJson({ data: { removed: true } });
   } catch (error) {

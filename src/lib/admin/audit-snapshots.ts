@@ -53,3 +53,16 @@ export async function userAuditSnapshot(userId: string) {
     suspendedReason: user.suspendedReason ?? null,
   };
 }
+
+/** An invite code with the workspace it gave access to, when somebody used it. */
+export async function premiumInviteAuditSnapshot(codeId: string) {
+  const code = await prisma.premiumInviteCode.findUnique({
+    where: { id: codeId },
+    select: { label: true, expiresAt: true, revokedAt: true, redemption: { select: { workspaceId: true, expiresAt: true } } },
+  });
+  if (!code) return null;
+  return {
+    workspaceId: code.redemption?.workspaceId,
+    record: { label: code.label, codeExpiresAt: code.expiresAt, revokedAt: code.revokedAt, accessEndsAt: code.redemption?.expiresAt ?? null },
+  };
+}

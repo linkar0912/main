@@ -77,7 +77,7 @@ const PROBLEM_LINKS: Record<string, string> = {
   "#jobs": "View background jobs",
   "#setup": "View setup checklist",
   "/admin/deletions": "Open Delete data",
-  "/admin/audit?phase=ATTEMPT": "Open audit log",
+  "/admin/audit?phase=UNFINISHED": "Open audit log",
 };
 
 export function SystemConsole({ snapshot }: { snapshot: AdminSystemSnapshot }) {

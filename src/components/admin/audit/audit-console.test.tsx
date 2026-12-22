@@ -84,5 +84,26 @@ describe("AuditConsole", () => {
     expect(within(action).getByRole("option", { name: "Revoked a Claude MCP key" })).toBeTruthy();
     expect(screen.getAllByText("Claude MCP key").length).toBeGreaterThan(0);
   });
-});
 
+  it("narrows the log and the export to chosen days", async () => {
+    render(<AuditConsole events={[event]} nextCursor={null} filters={{ actor: "", action: "", phase: "", from: "", to: "" }} />);
+    await userEvent.type(screen.getByLabelText("From"), "2026-12-01");
+    await userEvent.type(screen.getByLabelText("To"), "2026-12-22");
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Outcome" }), "Started, no result");
+    await userEvent.click(screen.getByRole("button", { name: "Apply filters" }));
+    expect(push).toHaveBeenCalledWith("/admin/audit?phase=UNFINISHED&from=2026-12-01&to=2026-12-22");
+  });
+
+  it("says so when the download breaks off, and saves nothing", async () => {
+    const createObjectURL = vi.fn();
+    vi.stubGlobal("URL", Object.assign(URL, { createObjectURL, revokeObjectURL: () => undefined }));
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, blob: async () => { throw new TypeError("network error"); } }));
+    render(<AuditConsole events={[event]} nextCursor={null} filters={{ actor: "", action: "", phase: "" }} />);
+    await userEvent.click(screen.getByRole("button", { name: "Export CSV" }));
+    const dialog = screen.getByRole("dialog", { name: "Export the audit log" });
+    await userEvent.type(within(dialog).getByRole("textbox", { name: /^Reason/ }), "Quarterly review");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Download CSV" }));
+    expect((await within(dialog).findByRole("alert")).textContent).toContain("The download broke off before the end, so nothing was saved.");
+    expect(createObjectURL).not.toHaveBeenCalled();
+  });
+});

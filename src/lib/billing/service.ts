@@ -8,6 +8,7 @@ import { BILLING_PLANS, resolveRazorpayPlanId } from "./catalog";
 import type { ServerEnv } from "@/src/lib/env";
 import { getServerEnv } from "@/src/lib/env";
 import { getEntitlementService } from "@/src/lib/entitlements/service";
+import { logger } from "@/src/lib/logger";
 import { verifyCheckoutSignature } from "./signatures";
 import { createPrismaBillingRepository, type BillingRepository } from "./repository";
 import { RazorpayClient } from "./razorpay-client";
@@ -71,6 +72,17 @@ function missingRazorpayConfig(razorpay: ServerEnv["razorpay"]): string[] {
 export function createBillingService(dependencies: BillingServiceDependencies) {
   const now = dependencies.now ?? (() => new Date());
 
+  // Razorpay has already done, or refused, what the customer asked for. A log
+  // that can't be written changes nothing about that, so it never reaches them;
+  // Service health lists the gap (see the audit check in admin/system).
+  async function finish(outcome: AdminAuditInput): Promise<void> {
+    try {
+      await dependencies.audit?.(outcome);
+    } catch (error) {
+      logger.error("A billing action's result could not be written to the audit log", { requestId: outcome.requestId, action: outcome.action, phase: outcome.phase, workspaceId: outcome.workspaceId, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
   async function audited<T>(
     context: BillingMutationContext | undefined,
     action: string,
@@ -94,12 +106,11 @@ export function createBillingService(dependencies: BillingServiceDependencies) {
       origin: context.origin,
     };
     await dependencies.audit({ ...base, phase: AdminAuditPhase.ATTEMPT, before });
+    let result: T;
     try {
-      const result = await operation();
-      await dependencies.audit({ ...base, phase: AdminAuditPhase.SUCCESS, before, after: summarize(result) });
-      return result;
+      result = await operation();
     } catch (error) {
-      await dependencies.audit({
+      await finish({
         ...base,
         phase: AdminAuditPhase.FAILURE,
         before,
@@ -107,6 +118,8 @@ export function createBillingService(dependencies: BillingServiceDependencies) {
       });
       throw error;
     }
+    await finish({ ...base, phase: AdminAuditPhase.SUCCESS, before, after: summarize(result) });
+    return result;
   }
 
   function configuredCredentials(): { keyId: string; keySecret: string } {

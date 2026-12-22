@@ -91,7 +91,7 @@ export function serviceProblems(snapshot: AdminSystemSnapshot): ServiceProblem[]
     rest.push({ tone: "danger", title: `${plural(snapshot.deletionJobs.failed ?? 0, "permanent deletion", "permanent deletions")} failed`, fix: "Open Delete data to see why and retry.", href: "/admin/deletions", covers: ["deletions:failed"] });
   }
   if ((snapshot.unrecordedActions?.missing ?? 0) > 0) {
-    rest.push({ tone: "warning", title: `${plural(snapshot.unrecordedActions?.missing ?? 0, "admin action has", "admin actions have")} no result in the audit log`, fix: "It may have been made all the same. Find it under Started in the audit log and check.", href: "/admin/audit?phase=ATTEMPT", covers: ["audit:unrecorded"] });
+    rest.push({ tone: "warning", title: `${plural(snapshot.unrecordedActions?.missing ?? 0, "admin action has", "admin actions have")} no result in the audit log`, fix: "It may have been made all the same. Open the log to see which, then check the record.", href: "/admin/audit?phase=UNFINISHED", covers: ["audit:unrecorded"] });
   }
 
   const active = snapshot.incidents.filter((incident) => incident.status !== "RESOLVED");

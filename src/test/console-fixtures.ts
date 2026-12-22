@@ -28,3 +28,30 @@ export async function createTestInstagramAccount(prisma: PrismaClient, workspace
 export async function createTestAutomation(prisma: PrismaClient, workspaceId: string, input: Partial<Prisma.AutomationUncheckedCreateInput> = {}) {
   return prisma.automation.create({ data: { id: `automation_${randomUUID()}`, workspaceId, name: "Guide", provider: "INSTAGRAM", status: "ACTIVE", definition: TEST_DEFINITION, ...input } });
 }
+
+const TEST_OWNER = { userId: "11111111-1111-4111-8111-111111111111", email: "owner@example.test", sessionId: "mcp_key:test", aal: "aal2" as const };
+
+/** Calls an admin route handler as the platform owner, through the real write guard. */
+export async function callAsOwner(
+  handler: (request: Request, context: { params: Promise<never> }) => Promise<Response>,
+  input: { method?: string; params?: Record<string, string>; body?: unknown; query?: string; idempotencyKey?: string } = {},
+): Promise<{ status: number; body: { data?: unknown; error?: string; message?: string }; text: string }> {
+  const { runWithAdminKeyPrincipal } = await import("@/src/lib/admin/mcp/principal");
+  const method = input.method ?? "PATCH";
+  const request = new Request(`https://admin.example.test/api/admin/test${input.query ? `?${input.query}` : ""}`, {
+    method,
+    headers: { "content-type": "application/json", "x-admin-reason": "Test%20run", "idempotency-key": input.idempotencyKey ?? `test-${randomUUID()}` },
+    ...(method === "GET" ? {} : { body: JSON.stringify(input.body ?? {}) }),
+  });
+  const principal = { keyId: "test", label: "test", scope: "WRITE" as const, expiresAt: new Date(Date.now() + 60_000).toISOString(), owner: TEST_OWNER };
+  const response = await runWithAdminKeyPrincipal(principal, () => handler(request, { params: Promise.resolve(input.params ?? {}) as Promise<never> }));
+  const text = await response.text();
+  let body: { data?: unknown; error?: string; message?: string } = {};
+  try { body = JSON.parse(text); } catch { /* a CSV */ }
+  return { status: response.status, body, text };
+}
+
+/** What the audit log holds for one record, oldest first. */
+export function auditRows(prisma: PrismaClient, targetId: string) {
+  return prisma.adminAuditEvent.findMany({ where: { targetId }, orderBy: { createdAt: "asc" }, select: { action: true, phase: true, workspaceId: true, before: true, after: true, errorCode: true } });
+}

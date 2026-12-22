@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { ZodError } from "zod";
 
 import { appendAdminAuditEvent } from "./audit";
+import { recordAuditOutcome } from "./audit-outcome";
 import type { AdminWriteContext } from "./request-guard";
 
 export function adminJson(body: unknown, init: ResponseInit = {}): NextResponse {
@@ -54,27 +55,51 @@ function auditInput(context: AdminWriteContext, phase: "ATTEMPT" | "SUCCESS" | "
   };
 }
 
+const NOT_LOGGED = "This was done, but the result could not be written to the audit log. Don't do it again: open the record to see the change. Service health lists the gap.";
+
+export type AuditedMutationOptions<T> = {
+  before?: unknown;
+  summarize?: (result: T) => unknown;
+  allowReplay?: boolean;
+  /** For a change that makes the record itself: its id, and its workspace, are known only afterwards. */
+  created?: (result: T) => { targetId: string; workspaceId?: string };
+};
+
 export async function runAuditedAdminMutation<T>(
   context: AdminWriteContext,
   operation: () => Promise<T>,
-  options: { before?: unknown; summarize?: (result: T) => unknown; allowReplay?: boolean } = {},
+  options: AuditedMutationOptions<T> = {},
 ): Promise<T> {
   if (options.allowReplay) await appendAdminAuditEvent(auditInput(context, "ATTEMPT", { before: options.before }), { allowReplay: true });
   else await appendAdminAuditEvent(auditInput(context, "ATTEMPT", { before: options.before }));
+  let result: T;
   try {
-    const result = await operation();
-    await appendAdminAuditEvent(auditInput(context, "SUCCESS", {
-      before: options.before,
-      after: options.summarize?.(result) ?? result,
-    }));
-    return result;
+    result = await operation();
   } catch (error) {
-    await appendAdminAuditEvent(auditInput(context, "FAILURE", {
+    await recordAuditOutcome(auditInput(context, "FAILURE", {
       before: options.before,
       errorCode: typeof error === "object" && error !== null && "code" in error
         && typeof error.code === "string" && /^[a-zA-Z][a-zA-Z0-9_]{1,79}$/.test(error.code)
         ? error.code : "operation_failed",
     }));
     throw error;
+  }
+  // The change is made. Whatever goes wrong from here is about the log only,
+  // and the answer has to say so.
+  const logged = await recordAuditOutcome({
+    ...auditInput(context, "SUCCESS", { before: options.before, after: await summary(result, options) }),
+    ...options.created?.(result),
+  });
+  if (!logged) throw Object.assign(new Error("change_not_logged"), { status: 500, code: "change_not_logged", publicMessage: NOT_LOGGED });
+  return result;
+}
+
+/** `summarize` may read the changed record back; the change stands even when that read fails. */
+async function summary<T>(result: T, options: AuditedMutationOptions<T>): Promise<unknown> {
+  if (!options.summarize) return result;
+  try {
+    return await options.summarize(result) ?? result;
+  } catch {
+    return { summary: "unavailable" };
   }
 }

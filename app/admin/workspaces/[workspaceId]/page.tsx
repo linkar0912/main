@@ -4,6 +4,7 @@ import { notFound } from "next/navigation";
 import { AdminRouteGuard } from "@/src/components/admin/admin-route-guard";
 import { WorkspaceDetailScreen } from "@/src/components/admin/workspace-detail-screen";
 import { getAdminAccountsRepository } from "@/src/lib/admin/accounts-provider";
+import { onePerAction } from "@/src/lib/admin/audit/one-per-action";
 import { listAdminAuditEvents } from "@/src/lib/admin/audit/repository";
 import { listAdminPlans, loadAdminWorkspaceEntitlement } from "@/src/lib/admin/plan-service";
 import { describeOnboarding } from "@/src/lib/onboarding/about";
@@ -20,7 +21,7 @@ async function WorkspaceData({ workspaceId, tab }: { workspaceId: string; tab?: 
     listAdminPlans(),
     // The Activity tab is optional: if the audit log can't be read, the page
     // still loads and simply leaves that tab out.
-    listAdminAuditEvents({ workspaceId, limit: 20 }).then((page) => page.items).catch((error: unknown) => {
+    listAdminAuditEvents({ workspaceId, limit: 40 }).then((page) => onePerAction(page.items).slice(0, 20)).catch((error: unknown) => {
       console.error("admin_workspace_activity_unavailable", error instanceof Error ? error.message : error);
       return undefined;
     }),

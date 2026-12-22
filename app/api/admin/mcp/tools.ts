@@ -5,6 +5,7 @@ import { z } from "zod";
 import { DeletionTargetSchema } from "@/src/lib/admin/deletion/target-schema";
 import type { AdminKeyPrincipal } from "@/src/lib/admin/mcp/principal";
 import type { McpTool, McpToolResult } from "@/src/lib/admin/mcp/protocol";
+import { AUDIT_PHASES } from "@/src/lib/admin/audit/query-schema";
 import { adminOperationActions, adminOperationKinds, adminOperationStatuses } from "@/src/lib/admin/operations/types";
 import { PlanValuesSchema } from "@/src/lib/admin/plan-service";
 import { EntitlementOverridesSchema } from "@/src/lib/entitlements/types";
@@ -88,14 +89,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function text(body: unknown, isError = false): McpToolResult {
+function text(body: unknown, isError = false, cut = false): McpToolResult {
   const full = typeof body === "string" ? body : JSON.stringify(body, null, 2);
   if (isError) return { isError: true, content: [{ type: "text", text: full }] };
-  if (full.length <= MAX_RESULT_CHARACTERS) return { content: [{ type: "text", text: full }] };
+  if (full.length <= MAX_RESULT_CHARACTERS && !cut) return { content: [{ type: "text", text: full }] };
   return {
     content: [
       { type: "text", text: full.slice(0, MAX_RESULT_CHARACTERS) },
-      { type: "text", text: `[Cut short: showing the first ${MAX_RESULT_CHARACTERS.toLocaleString("en-US")} of ${full.length.toLocaleString("en-US")} characters. Narrow the request, or download the full file from the owner console.]` },
+      { type: "text", text: `[Cut short: showing the first ${MAX_RESULT_CHARACTERS.toLocaleString("en-US")}${cut ? "" : ` of ${full.length.toLocaleString("en-US")}`} characters. Narrow the request, or download the full file from the owner console.]` },
     ],
   };
 }
@@ -107,7 +108,7 @@ function invalidArguments(issues: Issue[]): McpToolResult {
 }
 
 function routeResult(result: AdminRouteResult): McpToolResult {
-  if (result.ok) return text(result.body);
+  if (result.ok) return text(result.body, false, result.cut);
   const body = isRecord(result.body) ? result.body : {};
   return text({
     status: result.status,
@@ -192,8 +193,9 @@ const Provider = z.enum(["instagram", "facebook"]);
 const IntegrationId = z.string().min(1).max(128).describe("Connection id from list_integrations.");
 const Queue = z.enum(ADMIN_QUEUE_NAMES).describe("webhooks: realtime events and follow-ups. bulk: broadcasts and lead delivery.");
 const AuditText = z.string().trim().min(1).max(500).optional();
+const AuditDate = z.union([IsoDate, z.iso.date()]).optional().describe("A time (2026-12-22T09:00:00+05:30) or a day (2026-12-22, that whole day in India).");
 const AUDIT_FILTERS = {
-  actor: AuditText.describe("Owner email or user id."),
+  actor: AuditText.describe("Who did it: their email, part of it, or their full user id."),
   action: AuditText.describe("Audit action, e.g. workspace.suspend."),
   targetType: AuditText,
   targetId: AuditText,
@@ -201,9 +203,9 @@ const AUDIT_FILTERS = {
   requestId: AuditText,
   origin: AuditText.describe("Where the change came from; MCP calls are recorded as \"mcp\"."),
   mcpKeyId: AuditText.describe("Only changes made with this MCP key (keyId from whoami)."),
-  phase: z.enum(["ATTEMPT", "SUCCESS", "FAILURE"]).optional(),
-  from: IsoDate.optional(),
-  to: IsoDate.optional(),
+  phase: z.enum(AUDIT_PHASES).optional().describe("UNFINISHED: started, but no result ever reached the log; the change may have been made."),
+  from: AuditDate,
+  to: AuditDate,
 };
 
 const OPERATION_ACTIONS = [...new Set(Object.values(adminOperationActions).flat())] as [string, ...string[]];
@@ -320,7 +322,7 @@ export const adminMcpToolCatalog: readonly AdminMcpToolSpec[] = [
 
   // Audit
   routeTool({ name: "search_audit_log", title: "Search audit log", description: "Privileged admin events, newest first, with actor, action, target, reason, phase and before/after snapshots.", access: "read", method: "GET", route: "/api/admin/audit", handler: auditRoute.GET, input: { ...AUDIT_FILTERS, cursor: Cursor } }),
-  routeTool({ name: "export_audit_log", title: "Export audit log", description: "Exports matching audit events as CSV (at most 10,000 rows). The export itself is audited.", access: "write", method: "POST", route: "/api/admin/audit/export", handler: auditExportRoute.POST, input: AUDIT_FILTERS }),
+  routeTool({ name: "export_audit_log", title: "Export audit log", description: "Exports matching audit events as CSV, newest first. A long file is cut off here with a note: use from and to to fetch it in parts, or download the whole file from the owner console. The export itself is audited.", access: "write", method: "POST", route: "/api/admin/audit/export", handler: auditExportRoute.POST, input: AUDIT_FILTERS }),
 ];
 
 /** The tools for one MCP request; a read-only key is listed only the read tools. */

@@ -188,7 +188,7 @@ describe("service health banner", () => {
 
   it("points at admin actions that have no result in the audit log", () => {
     expect(serviceProblems({ ...normal, unrecordedActions: { missing: 1, inProgress: 0 } })).toEqual([
-      expect.objectContaining({ title: "1 admin action has no result in the audit log", href: "/admin/audit?phase=ATTEMPT" }),
+      expect.objectContaining({ title: "1 admin action has no result in the audit log", href: "/admin/audit?phase=UNFINISHED" }),
     ]);
   });
 

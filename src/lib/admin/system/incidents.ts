@@ -54,10 +54,10 @@ type IncidentSnapshot = {
 
 const severityRank: Record<IncidentSeverity, number> = { WARNING: 1, CRITICAL: 2 };
 
-/** Also opened by http.ts at the moment a log write fails. */
-export const UNRECORDED_ACTIONS_FINGERPRINT = "audit:unrecorded";
-export function unrecordedActionsDetail(count: number): string {
-  return `${plural(count, "admin action", "admin actions")} of the last day ${count === 1 ? "has" : "have"} no result in the audit log. Look for "Started" entries, and check whether the change was made.`;
+const UNRECORDED_ACTIONS_FINGERPRINT = "audit:unrecorded";
+/** Also opened by audit-outcome.ts at the moment a log write fails. */
+export function unrecordedActionsIncident(count: number): SystemIncidentCandidate {
+  return candidate(UNRECORDED_ACTIONS_FINGERPRINT, "audit", "Admin actions missing from the audit log", `${plural(count, "admin action", "admin actions")} of the last day ${count === 1 ? "has" : "have"} no result in the audit log. Filter the log by "Started, no result", and check whether the change was made.`, "WARNING");
 }
 
 function candidate(
@@ -188,7 +188,7 @@ export function evaluateSystemIncidents(
     incidents.push(candidate("billing:subscriptions:drift", "billing", "Customer payments need attention", `${plural(snapshot.billing.driftedSubscriptions ?? 0, "payment failed or was", "payments failed or were")} never confirmed in the last 7 days.`, "WARNING"));
   }
   if ((snapshot.unrecordedActions?.missing ?? 0) > 0) {
-    incidents.push(candidate(UNRECORDED_ACTIONS_FINGERPRINT, "audit", "Admin actions missing from the audit log", unrecordedActionsDetail(snapshot.unrecordedActions?.missing ?? 0), "WARNING"));
+    incidents.push(unrecordedActionsIncident(snapshot.unrecordedActions?.missing ?? 0));
   }
 
   return incidents.sort((left, right) => left.fingerprint.localeCompare(right.fingerprint));
