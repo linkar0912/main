@@ -75,6 +75,21 @@ describe("POST /api/automations/[id]/duplicate", () => {
     });
   });
 
+  it("asks for a Page first when the automation has none any more", async () => {
+    mocks.getValidatedSession.mockResolvedValue({ userId: "user_1", workspaceId: "workspace_1" });
+    mocks.getAutomation.mockResolvedValue({
+      id: "automation_1", workspaceId: "workspace_1", provider: "FACEBOOK", status: "PAUSED",
+      name: "Page reply", definition: { version: 1 }, priority: 0,
+    });
+
+    const response = await duplicate();
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({ error: "This automation has no Facebook Page. Connect a Page and choose it for this automation, then duplicate it." });
+    expect(mocks.assertEntitled).not.toHaveBeenCalled();
+    expect(mocks.createAutomation).not.toHaveBeenCalled();
+  });
+
   it("enforces the automation plan limit like creating does", async () => {
     const { EntitlementError } = await import("@/src/lib/entitlements/service");
     mocks.getValidatedSession.mockResolvedValue({ userId: "user_1", workspaceId: "workspace_1" });
