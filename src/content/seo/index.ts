@@ -51,7 +51,7 @@ export const seoCollections: Record<SeoCollection, {
   solutions: {
     label: "Solutions", title: "Instagram Workflows for Creators & Businesses · Linkar",
     headline: "More time for the work you came here to do.",
-    description: "Find practical Instagram automation workflows for creators, shops, coaches, and service businesses. Explore audience-specific examples and setup guides in Linkar.",
+    description: "Practical Instagram automation workflows for creators, shops, coaches, and service businesses, with examples and setup guides for each audience.",
     intro: "An automation should fit the way your business actually works. A creator delivering a preset needs a different journey from a restaurant sharing a menu or a coach preparing an enquiry. These solution guides focus on the requests each audience receives, the information worth collecting, and the point where a person should take over. Use them to plan a useful first workflow, then adapt the copy and destinations to your own offer.",
     guidance: [
       ["Start with a real recurring question", "Look at recent conversations before choosing a campaign. Find the answer you already send repeatedly and prepare it clearly. A maintained price page, a resource link, or a programme overview is often a better first automation than an elaborate journey built around a hypothetical customer."],
