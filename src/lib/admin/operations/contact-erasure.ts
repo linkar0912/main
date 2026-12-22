@@ -159,12 +159,24 @@ export async function deleteContactAndData(contact: Contact & { version: number 
         "state" = CASE WHEN "state"::text IN (${Prisma.join([...OPEN_CONVERSATION])}) THEN 'EXPIRED' ELSE "state" END
       WHERE "workspaceId" = ${workspaceId} AND "instagramAccountId" = ${instagramAccountId} AND "igScopedUserId" = ${igScopedUserId}
     `);
+    // A welcome is filed under the person (replyId in automation/turn-order.ts).
     await transaction.$executeRaw(Prisma.sql`
       UPDATE "AutomationExecution" SET
+        "dedupeKey" = CASE
+          WHEN strpos("dedupeKey", ${igScopedUserId}) > 0 OR strpos("dedupeKey", ${contact.id}) > 0 THEN 'deleted:' || gen_random_uuid()
+          ELSE "dedupeKey"
+        END,
         "providerRecipientId" = CASE WHEN "providerRecipientId" IS NOT NULL THEN ${nobody} END,
         "providerMessageId" = NULL
-      WHERE "workspaceId" = ${workspaceId}
-        AND ("providerRecipientId" = ${igScopedUserId} OR "externalEventId" = ANY(${events.map((event) => event.providerEventId)}::text[]))
+      WHERE "workspaceId" = ${workspaceId} AND (
+        "providerRecipientId" = ${igScopedUserId}
+        OR "externalEventId" = ANY(${events.map((event) => event.providerEventId)}::text[])
+        OR "dedupeKey" IN (
+          SELECT automation."id" || ':first-contact:' || person."id"
+          FROM "Automation" automation, unnest(ARRAY[${contact.id}, ${igScopedUserId}]::text[]) AS person("id")
+          WHERE automation."workspaceId" = ${workspaceId}
+        )
+      )
     `);
     return { eventsRemoved: events.length, messagesEmptied: messages, optOutKept: optedOut };
   }, { maxWait: 5_000, timeout: 60_000 });

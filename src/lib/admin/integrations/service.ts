@@ -1,6 +1,7 @@
 import "server-only";
 
 import { z } from "zod";
+import { answerAfterDisconnect } from "@/src/lib/billing/freed-accounts";
 import { applyChannelDisconnect } from "@/src/lib/meta/channel-link";
 import { MetaClient } from "@/src/lib/meta/client";
 import { refreshInstagramToken } from "@/src/lib/meta/oauth";
@@ -125,5 +126,7 @@ export async function executeAdminIntegration(provider: AdminIntegrationProvider
     return { id, provider, action, repairedFields: missing, version: version + 1 };
   }
   const metaConfirmed = await unsubscribeAtMeta(record);
-  return { id, provider, action, disconnected: true, metaConfirmed, pausedAutomations: await disconnect(record, version) };
+  const pausedAutomations = await disconnect(record, version);
+  await answerAfterDisconnect(record.workspace.id);
+  return { id, provider, action, disconnected: true, metaConfirmed, pausedAutomations };
 }

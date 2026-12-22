@@ -281,14 +281,16 @@ async function pausedWithoutReason(workspaceId: string) {
 /**
  * Switches on again what was paused from the console, however often Pause was
  * pressed, and nothing the customer switched off. One whose account is gone
- * waits for that account, and one the plan has no room for waits for the plan
- * (src/lib/automation/pause-reason.ts), oldest first.
+ * waits for that account, and one the plan has no room for, or whose account it
+ * has no room for, waits for the plan (src/lib/automation/pause-reason.ts),
+ * oldest first.
  */
 export async function resumeAdminWorkspaceAutomations(workspaceId: string, version: number) {
   const protectedMember = await prisma.workspaceMember.findFirst({ where: { workspaceId, userId: { in: getServerEnv().platformOwnerUserIds } }, select: { userId: true } });
   protectPlatformOwner(protectedMember?.userId);
   if (!await prisma.workspace.count({ where: { id: workspaceId } })) throw new AdminWorkspaceError(404, "workspace_not_found");
   const older = await pausedWithoutReason(workspaceId);
+  getEntitlementService().invalidateWorkspace(workspaceId);
   const { automationLimit } = await getEntitlementService().getEffectiveEntitlements(workspaceId);
   return prisma.$transaction(async (transaction) => {
     const workspace = await transaction.workspace.updateMany({
@@ -300,24 +302,23 @@ export async function resumeAdminWorkspaceAutomations(workspaceId: string, versi
     const room = automationLimit === null ? Number.MAX_SAFE_INTEGER : Math.max(0, automationLimit - live);
     const rows = (await transaction.$queryRaw<Array<{ id: string; pausedReason: PauseReason | null }>>`
       WITH paused AS (
-        SELECT automation."id", automation."version", automation."createdAt", CASE automation."provider"
-          WHEN 'FACEBOOK' THEN EXISTS (
-            SELECT 1 FROM "FacebookPageConnection" AS page
-            WHERE page."workspaceId" = automation."workspaceId" AND page."pageId" = automation."facebookPageId" AND page."status" <> 'DISCONNECTED'
-          )
-          ELSE automation."instagramAccountId" IS NULL OR EXISTS (
-            SELECT 1 FROM "InstagramConnection" AS account
-            WHERE account."workspaceId" = automation."workspaceId" AND account."igUserId" = automation."instagramAccountId" AND account."status" <> 'DISCONNECTED'
-          )
-        END AS "connected"
+        SELECT automation."id", automation."version", automation."createdAt",
+          CASE automation."provider" WHEN 'FACEBOOK' THEN page."id" IS NOT NULL ELSE automation."instagramAccountId" IS NULL OR account."id" IS NOT NULL END AS "connected",
+          page."planLimitedAt" IS NULL AND account."planLimitedAt" IS NULL AS "answers"
         FROM "Automation" AS automation
+        LEFT JOIN "FacebookPageConnection" AS page ON automation."provider" = 'FACEBOOK'
+          AND page."workspaceId" = automation."workspaceId" AND page."pageId" = automation."facebookPageId" AND page."status" <> 'DISCONNECTED'
+        LEFT JOIN "InstagramConnection" AS account ON automation."provider" <> 'FACEBOOK'
+          AND account."workspaceId" = automation."workspaceId" AND account."igUserId" = automation."instagramAccountId" AND account."status" <> 'DISCONNECTED'
         WHERE automation."workspaceId" = ${workspaceId} AND automation."status" = 'PAUSED' AND automation."archivedAt" IS NULL
           AND (automation."pausedReason" = ${PAUSED_FROM_CONSOLE} OR (automation."pausedReason" IS NULL AND EXISTS (
             SELECT 1 FROM unnest(${older.map((entry) => entry.id)}::text[], ${older.map((entry) => entry.version)}::integer[]) AS entry("id", "version")
             WHERE entry."id" = automation."id" AND entry."version" = automation."version"
           )))
       ), placed AS (
-        SELECT "id", "version", "connected", ROW_NUMBER() OVER (PARTITION BY "connected" ORDER BY "createdAt", "id") <= ${room} AS "fits" FROM paused
+        SELECT "id", "version", "connected",
+          "answers" AND ROW_NUMBER() OVER (PARTITION BY "connected" AND "answers" ORDER BY "createdAt", "id") <= ${room} AS "fits"
+        FROM paused
       )
       UPDATE "Automation" AS automation SET
         "status" = CASE WHEN placed."connected" AND placed."fits" THEN 'ACTIVE' ELSE automation."status" END,
