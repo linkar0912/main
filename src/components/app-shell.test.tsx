@@ -10,6 +10,7 @@ const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
 vi.mock("next/navigation", () => ({ usePathname: () => navigation.pathname, useRouter: () => router }));
 
 const { AppShell } = await import("./app-shell");
+const { watchSession } = await import("@/src/lib/client/session");
 const { invalidateWorkspaceResource, notifyWorkspaceChanged } = await import("@/src/lib/client/workspace-data");
 const { OnboardingScreen } = await import("./onboarding/onboarding-screen");
 const {
@@ -491,6 +492,25 @@ describe("AppShell", () => {
     expect(await screen.findByText("Home content")).toBeTruthy();
     expect(await screen.findByText("Account unavailable")).toBeTruthy();
     expect(router.replace).not.toHaveBeenCalled();
+  });
+
+  it("offers a way to sign in when a screen finds the session ended, and takes it back once signed in", async () => {
+    window.history.replaceState(null, "", "/contacts?status=NEW");
+    let signedIn = false;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => signedIn
+      ? Response.json({ data: String(input).includes("bootstrap") ? { email: "alex.rivera@example.com", role: "OWNER", plan: "free" } : [] })
+      : Response.json({ error: "Unauthorized" }, { status: 401 })));
+    // The shell started listening when its module loaded; this test's fetch came later.
+    watchSession();
+    render(<AppShell><p>Contacts</p></AppShell>);
+
+    const link = await screen.findByRole("link", { name: "Sign in" });
+    expect(link.getAttribute("href")).toBe("/login?next=%2Fcontacts%3Fstatus%3DNEW");
+
+    signedIn = true;
+    act(() => { window.dispatchEvent(new Event("focus")); });
+    expect(await screen.findByRole("button", { name: "Account menu" })).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole("link", { name: "Sign in" })).toBeNull());
   });
 
   it("hydrates server-rendered page content as it is", async () => {

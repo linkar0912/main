@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { InlineConfirm } from "./inline-confirm";
 import type { MediaInfo } from "./top-posts";
-import { toReadableApiError } from "@/src/lib/api-error-message";
+import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
 import type { AutomationRecord } from "@/src/lib/repository";
 
 /**
@@ -43,7 +43,7 @@ export function NextPostBeat({ automation, post, onChanged }: {
       setAsking(false);
       onChanged(payload.data);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "That didn’t work. Try again.");
+      setError(requestErrorMessage(caught, "That didn’t work. Try again."));
     } finally {
       setBusy(false);
     }

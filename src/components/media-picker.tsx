@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Check, Film, ImageOff, Layers } from "lucide-react";
 import { InstagramGlyph } from "./instagram-glyph";
+import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
 import type { MediaSnapshot } from "@/src/lib/automation/types";
 
 type PickerMedia = {
@@ -89,7 +90,7 @@ export function MediaPicker({ selectedIds, onChange, initialSnapshots = [], onIn
     // 409 means no Instagram account is connected: retrying cannot help, so it
     // becomes a "connect one" state instead of an error.
     if (response.status === 409) throw new NotConnectedError();
-    if (!response.ok) throw new Error(payload.error ?? "Could not load your Instagram media");
+    if (!response.ok) throw new Error(toReadableApiError(payload.error, "Could not load your Instagram media"));
     if (!isActive()) return 0;
     for (const media of payload.data ?? []) {
       itemsById.current.set(media.id, media);
@@ -119,7 +120,7 @@ export function MediaPicker({ selectedIds, onChange, initialSnapshots = [], onIn
     mountedRef.current = true;
     loadPage(undefined, () => active && mountedRef.current)
       .catch((caught: unknown) => {
-        if (active) setError(caught instanceof NotConnectedError ? NOT_CONNECTED : caught instanceof Error ? caught.message : "Could not load your Instagram media");
+        if (active) setError(caught instanceof NotConnectedError ? NOT_CONNECTED : requestErrorMessage(caught, "Could not load your Instagram media"));
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -157,7 +158,7 @@ export function MediaPicker({ selectedIds, onChange, initialSnapshots = [], onIn
     try {
       await loadPage(cursor, () => mountedRef.current);
     } catch (caught) {
-      if (mountedRef.current) setError(caught instanceof NotConnectedError ? NOT_CONNECTED : caught instanceof Error ? caught.message : "Could not load more media");
+      if (mountedRef.current) setError(caught instanceof NotConnectedError ? NOT_CONNECTED : requestErrorMessage(caught, "Could not load more media"));
     } finally {
       if (mountedRef.current) setLoadingMore(false);
     }
@@ -169,7 +170,7 @@ export function MediaPicker({ selectedIds, onChange, initialSnapshots = [], onIn
     try {
       await loadPage(undefined, () => mountedRef.current);
     } catch (caught) {
-      if (mountedRef.current) setError(caught instanceof NotConnectedError ? NOT_CONNECTED : caught instanceof Error ? caught.message : "Could not load your Instagram media");
+      if (mountedRef.current) setError(caught instanceof NotConnectedError ? NOT_CONNECTED : requestErrorMessage(caught, "Could not load your Instagram media"));
     } finally {
       if (mountedRef.current) setLoading(false);
     }

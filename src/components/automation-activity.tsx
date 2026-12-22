@@ -19,6 +19,7 @@ import { SectionCard } from "./page-header";
 import { StatusBadge, type StatusTone } from "./ui/status-badge";
 import { AutomationFunnel } from "./automation-funnel";
 import { PerformanceFigure } from "./performance-figures";
+import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
 import { funnelSteps } from "@/src/lib/automation-analytics";
 import type { ParticipantState } from "@/src/lib/repository";
 import { formatDateTime, formatRelativeTime } from "@/src/lib/format-date";
@@ -490,10 +491,10 @@ export function AutomationActivity({ automationId, aside }: { automationId: stri
         body: JSON.stringify({ participantId }),
       });
       const payload = (await response.json().catch(() => ({}))) as { error?: string };
-      if (!response.ok) throw new Error(payload.error ?? "Could not retry the delivery");
+      if (!response.ok) throw new Error(toReadableApiError(payload.error, "Could not retry the delivery"));
       setReloadKey((key) => key + 1);
     } catch (caught: unknown) {
-      setError(caught instanceof Error ? caught.message : "Could not retry the delivery");
+      setError(requestErrorMessage(caught, "Could not retry the delivery"));
     } finally {
       setRetryingId("");
     }
@@ -511,7 +512,7 @@ export function AutomationActivity({ automationId, aside }: { automationId: stri
           needsProfileEnrichment?: boolean;
           error?: string;
         };
-        if (!response.ok || !payload.data) throw new Error(payload.error ?? "Could not load activity");
+        if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload.error, "Could not load activity"));
         if (active) {
           if (payload.channel?.provider === "FACEBOOK") {
             setFacebookActivity(payload.data as FacebookPageActivitySummary[]);
@@ -539,7 +540,7 @@ export function AutomationActivity({ automationId, aside }: { automationId: stri
         }
       })
       .catch((caught: unknown) => {
-        if (active) setError(caught instanceof Error ? caught.message : "Could not load activity");
+        if (active) setError(requestErrorMessage(caught, "Could not load activity"));
       })
       .finally(() => {
         if (active) setRefreshing(false);
@@ -601,7 +602,7 @@ export function AutomationActivity({ automationId, aside }: { automationId: stri
     return (
       <div className="empty-state" role="alert">
         <h3>Activity didn’t load</h3>
-        <p>{error}. Check your connection and try again.</p>
+        <p>{error}</p>
         <button className="button button-secondary button-small" type="button" onClick={() => { setError(""); setReloadKey((key) => key + 1); }}>
           <RefreshCw size={15} aria-hidden /> Try again
         </button>

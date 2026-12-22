@@ -7,6 +7,7 @@ import { InlineContentSkeleton } from "./skeleton";
 import { prefersReducedMotion } from "./ui/use-presence";
 import { mayLeave, useUnsavedChangesGuard } from "./unsaved-changes";
 import { LocalStatusBadge, lifecycleStatus } from "./workspace-primitives";
+import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
 
 type SequenceStepView = { id: string; delayHours: number | string; text: string };
 type SequenceRow = {
@@ -91,8 +92,8 @@ export function SequencesScreen() {
         automationResponse.json().catch(() => ({})) as Promise<{ data?: { id: string; name: string; definition?: { version?: number } }[]; error?: string }>,
       ]);
       if (signal?.aborted) return;
-      if (!sequenceResponse.ok) throw new Error(sequencePayload.error ?? "Could not load sequences.");
-      if (!automationResponse.ok) throw new Error(automationPayload.error ?? "Could not load automations.");
+      if (!sequenceResponse.ok) throw new Error(toReadableApiError(sequencePayload.error, "Could not load sequences."));
+      if (!automationResponse.ok) throw new Error(toReadableApiError(automationPayload.error, "Could not load automations."));
       setSequences(sequencePayload.data ?? []);
       setAutomations(
         (automationPayload.data ?? [])
@@ -103,7 +104,7 @@ export function SequencesScreen() {
       );
     } catch (error) {
       if (signal?.aborted) return;
-      setPageError(error instanceof Error ? error.message : "Could not load sequences.");
+      setPageError(requestErrorMessage(error, "Could not load sequences."));
     } finally {
       if (!signal?.aborted) setLoading(false);
     }
@@ -202,13 +203,13 @@ export function SequencesScreen() {
       });
       if (!response.ok) {
         const result = (await response.json().catch(() => ({}))) as { error?: string };
-        throw new Error(result.error ?? "Could not save this sequence.");
+        throw new Error(toReadableApiError(result.error, "Could not save this sequence."));
       }
       setJustSaved(true);
       resetForm();
       await refresh();
     } catch (error) {
-      setFormError(error instanceof Error ? error.message : "Could not save this sequence.");
+      setFormError(requestErrorMessage(error, "Could not save this sequence."));
     } finally {
       setSaving(false);
     }
@@ -228,7 +229,7 @@ export function SequencesScreen() {
       if (!response.ok) throw new Error("Could not update this sequence.");
       setSequences((current) => current.map((s) => (s.id === row.id ? { ...s, status } : s)));
     } catch (error) {
-      setPageError(error instanceof Error ? error.message : "Could not update this sequence.");
+      setPageError(requestErrorMessage(error, "Could not update this sequence."));
     }
   }
 
@@ -242,7 +243,7 @@ export function SequencesScreen() {
       setConfirmDeleteId("");
       if (editingId === row.id) resetForm();
     } catch (error) {
-      setPageError(error instanceof Error ? error.message : "Could not delete this sequence.");
+      setPageError(requestErrorMessage(error, "Could not delete this sequence."));
     } finally {
       setDeletingId("");
     }

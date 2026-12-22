@@ -5,7 +5,7 @@ import { Megaphone } from "lucide-react";
 import { InlineConfirm } from "./inline-confirm";
 import { InlineContentSkeleton } from "./skeleton";
 import { LocalStatusBadge, type StatusTone } from "./workspace-primitives";
-import { toReadableApiError } from "@/src/lib/api-error-message";
+import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
 
 type BroadcastRow = {
   id: string;
@@ -252,13 +252,13 @@ export function BroadcastsScreen() {
       const response = await fetch("/api/broadcasts", { signal });
       const payload = (await response.json().catch(() => ({}))) as { data?: BroadcastRow[]; error?: string };
       if (signal?.aborted) return;
-      if (!response.ok) throw new Error(payload.error ?? "Could not load broadcasts.");
+      if (!response.ok) throw new Error(toReadableApiError(payload.error, "Could not load broadcasts."));
       setBroadcasts(payload.data ?? []);
       setLoadError("");
     } catch (caught) {
       if (signal?.aborted) return;
       // A rejected fetch (TypeError) carries the browser's own words, such as "Failed to fetch".
-      setLoadError(caught instanceof Error && !(caught instanceof TypeError) ? caught.message : "Could not load broadcasts.");
+      setLoadError(requestErrorMessage(caught, "Could not load broadcasts."));
     } finally {
       if (!signal?.aborted) setLoading(false);
     }
@@ -279,7 +279,7 @@ export function BroadcastsScreen() {
       setNotice("Broadcast cancelled. Messages already sent stay sent.");
       await refresh();
     } catch (caught) {
-      setLoadError(caught instanceof Error && !(caught instanceof TypeError) ? caught.message : "Could not cancel this broadcast.");
+      setLoadError(requestErrorMessage(caught, "Could not cancel this broadcast."));
     } finally {
       setCancellingId("");
     }
@@ -407,7 +407,7 @@ export function BroadcastsScreen() {
       setNotice(message);
       await refresh();
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not start this broadcast.");
+      setError(requestErrorMessage(caught, "Could not start this broadcast."));
     } finally {
       setSending(false);
     }

@@ -16,6 +16,7 @@ import { TrackedLinksPanel } from "./tracked-links-panel";
 import { TrendChart } from "./trend-chart";
 import { TopPosts, usePostMedia } from "./top-posts";
 import { LocalStatusBadge, lifecycleStatus } from "./workspace-primitives";
+import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
 import { chartLabelCount } from "@/src/lib/analytics-range";
 import type { MediaPerformance } from "@/src/lib/automation-analytics";
 import {
@@ -215,7 +216,7 @@ export function InsightsScreen() {
     try {
       const response = await fetch(insightsUrl(nextRange, nextAutomation), { signal });
       const payload = (await response.json().catch(() => ({}))) as Partial<InsightsPayload> & { funnel?: Record<string, number>; error?: string };
-      if (!response.ok) throw new Error(payload.error ?? "Could not load insights");
+      if (!response.ok) throw new Error(toReadableApiError(payload.error, "Could not load insights"));
       const next: InsightsPayload = {
         journey: payload.journey ?? journeyFromStates(payload.funnel),
         timeseries: {
@@ -234,7 +235,7 @@ export function InsightsScreen() {
       setShownKey(nextKey);
     } catch (caught: unknown) {
       if (signal?.aborted) return;
-      setError(caught instanceof Error ? caught.message : "Could not load insights");
+      setError(requestErrorMessage(caught, "Could not load insights"));
       setShownKey(nextKey);
     }
   }, []);
@@ -337,7 +338,7 @@ export function InsightsScreen() {
       {error && !refreshing ? (
         <section className="surface insights-error" role="alert">
           <h2>Insights didn’t load</h2>
-          <p>{error}. Check your connection and try again.</p>
+          <p>{error}</p>
           <button className="button button-secondary" type="button" onClick={() => void load(range, automationId)}><RefreshCw size={15} aria-hidden /> Try again</button>
         </section>
       ) : null}

@@ -18,7 +18,7 @@ import { slidingThumbRef } from "./ui/use-sliding-thumb";
 import { mayLeave } from "./unsaved-changes";
 import type { AutomationRecord, AutomationStatus } from "@/src/lib/repository";
 import { isFacebookAutomation } from "@/src/lib/automation-attention";
-import { toReadableApiError } from "@/src/lib/api-error-message";
+import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
 
 export type AutomationDetailTab = "overview" | "activity" | "edit";
 
@@ -121,7 +121,7 @@ export function AutomationDetailFrame({ automationId, initialAutomation, basePat
       adopt(payload.data);
       router.refresh();
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : "That didn’t work. Try again.");
+      setActionError(requestErrorMessage(error, "That didn’t work. Try again."));
     } finally {
       setBusy(false);
     }
@@ -134,11 +134,11 @@ export function AutomationDetailFrame({ automationId, initialAutomation, basePat
     try {
       const response = await fetch(`/api/automations/${encodeURIComponent(automationId)}/duplicate`, { method: "POST" });
       const payload = (await response.json().catch(() => ({}))) as { data?: AutomationRecord; error?: string };
-      if (!response.ok || !payload.data) throw new Error(payload.error ?? "Could not duplicate this automation.");
+      if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload.error, "Could not duplicate this automation."));
       clearAutomationsCache();
       router.push(`${basePath}/${payload.data.id}/edit`);
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : "Could not duplicate this automation.");
+      setActionError(requestErrorMessage(error, "Could not duplicate this automation."));
     }
   }
 
@@ -153,7 +153,7 @@ export function AutomationDetailFrame({ automationId, initialAutomation, basePat
       removeAutomationFromCache(automationId);
       router.push(basePath);
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : "Could not delete this automation.");
+      setActionError(requestErrorMessage(error, "Could not delete this automation."));
     }
   }
 

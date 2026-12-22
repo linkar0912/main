@@ -17,7 +17,7 @@ import type { AutomationRecord, AutomationStatus } from "@/src/lib/repository";
 import type { FacebookPageSummary, InstagramConnectionSummary } from "@/src/lib/client/workspace-data";
 import { isFacebookAutomation, type AutomationAttention } from "@/src/lib/automation-attention";
 import { groupAutomations, type AutomationGroupKey, type AutomationView } from "@/src/lib/automation-groups";
-import { toReadableApiError } from "@/src/lib/api-error-message";
+import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
 
 async function requestAutomations(signal?: AbortSignal): Promise<AutomationRecord[]> {
   const response = await fetch("/api/automations", { signal });
@@ -109,7 +109,7 @@ export function useAutomations(initialData?: AutomationRecord[]) {
       })
       .catch((caught: unknown) => {
         if (controller.signal.aborted) return;
-        if (mounted) setError(caught instanceof Error ? caught.message : "Could not load automations");
+        if (mounted) setError(requestErrorMessage(caught, "Could not load automations"));
       })
       .finally(() => {
         if (mounted) setLoading(false);
@@ -128,7 +128,7 @@ export function useAutomations(initialData?: AutomationRecord[]) {
       setAutomations(data);
       setError("");
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not load automations");
+      setError(requestErrorMessage(caught, "Could not load automations"));
     } finally {
       setLoading(false);
     }
@@ -251,7 +251,7 @@ export function AutomationList({
     try {
       await action();
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : "That action failed.");
+      setActionError(requestErrorMessage(error, "That action failed."));
     } finally {
       setPendingId("");
     }

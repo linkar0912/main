@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { answerConfirm } from "@/src/test/answer-confirm";
-import { hasUnsavedChanges, mayLeave, mayOpen, useUnsavedChangesGuard } from "./unsaved-changes";
+import { mayLeave, mayOpen, useUnsavedChangesGuard } from "./unsaved-changes";
 
 /** Stands in for Next's own listener, which would swap the page. */
 const next = vi.fn();
@@ -63,7 +63,6 @@ describe("unsaved changes", () => {
     expect(next).toHaveBeenCalledTimes(1);
     expect(confirm).not.toHaveBeenCalled();
     expect(mayLeave()).toBe(true);
-    expect(hasUnsavedChanges()).toBe(false);
   });
 
   it("never locks the page: a browser that shows no dialog and answers no lets people through", async () => {

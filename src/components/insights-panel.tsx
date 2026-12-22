@@ -4,6 +4,7 @@ import { Download } from "lucide-react";
 import { useEffect, useState } from "react";
 import { SectionCard } from "./page-header";
 import { InlineContentSkeleton } from "./skeleton";
+import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
 
 type InsightsPayload = {
   /** Workspace-wide: messages sent this month against the plan's allowance (null = unlimited). */
@@ -20,11 +21,11 @@ export function InsightsPanel({ automationId, showExport = true }: { automationI
     fetch(`/api/insights${query}${query ? "&" : "?"}include=usage`)
       .then(async (response) => {
         const payload = (await response.json().catch(() => ({}))) as InsightsPayload & { error?: string };
-        if (!response.ok) throw new Error(payload.error ?? "Could not load insights");
+        if (!response.ok) throw new Error(toReadableApiError(payload.error, "Could not load insights"));
         if (active) setInsights(payload);
       })
       .catch((caught: unknown) => {
-        if (active) setError(caught instanceof Error ? caught.message : "Could not load insights");
+        if (active) setError(requestErrorMessage(caught, "Could not load insights"));
       });
     return () => {
       active = false;

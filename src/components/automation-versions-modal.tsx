@@ -5,13 +5,13 @@ import { createPortal } from "react-dom";
 import { History, X } from "lucide-react";
 import { InlineConfirm } from "./inline-confirm";
 import { RelativeTime } from "./ui/relative-time";
-import { hasUnsavedChanges } from "./unsaved-changes";
+import { useHasUnsavedChanges } from "./unsaved-changes";
 import { useFocusTrap } from "./use-focus-trap";
 import { presenceProps, usePresenceState } from "./ui/use-presence";
 import { InlineContentSkeleton } from "./skeleton";
 import type { AutomationRecord } from "@/src/lib/repository";
 import type { FlowDefinition } from "@/src/lib/automation/types";
-import { toReadableApiError } from "@/src/lib/api-error-message";
+import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
 
 type Version = {
   id: string;
@@ -51,6 +51,7 @@ export function AutomationVersionsPanel({ automationId, onRestored }: { automati
   // Restoring replaces the live flow, so it asks first - in place, not in a
   // browser confirm box that looks like a different app.
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
+  const unsaved = useHasUnsavedChanges();
 
   useEffect(() => {
     let active = true;
@@ -65,7 +66,7 @@ export function AutomationVersionsPanel({ automationId, onRestored }: { automati
         if (!active) return;
         setVersions(payload.data);
       } catch (caught: unknown) {
-        if (!cancelled) setError(caught instanceof Error ? caught.message : "Could not load history");
+        if (!cancelled) setError(requestErrorMessage(caught, "Could not load history"));
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -92,7 +93,7 @@ export function AutomationVersionsPanel({ automationId, onRestored }: { automati
         if (data.data) setVersions(data.data);
       }
     } catch (caught) {
-      setRestoreError(caught instanceof Error ? caught.message : "Could not restore this version");
+      setRestoreError(requestErrorMessage(caught, "Could not restore this version"));
     } finally {
       setRestoringId(null);
     }
@@ -131,7 +132,7 @@ export function AutomationVersionsPanel({ automationId, onRestored }: { automati
             {confirmingId === version.id ? (
               <InlineConfirm
                 label={`Restore v${version.version}`}
-                message={`This replaces the current flow, and the automation will be ${state}, as it was in v${version.version}.${hasUnsavedChanges() ? " Your unsaved changes will be lost." : ""}`}
+                message={`This replaces the current flow, and the automation will be ${state}, as it was in v${version.version}.${unsaved ? " Your unsaved changes will be lost." : ""}`}
                 confirmLabel="Restore"
                 busyLabel="Restoring…"
                 busy={restoringId === version.id}

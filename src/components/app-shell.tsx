@@ -23,6 +23,7 @@ import {
 import { PRODUCT_NAME } from "@/src/lib/branding";
 import { friendlyFirstName } from "@/src/lib/display-name";
 import { LinkarMark } from "@/src/components/linkar-mark";
+import { useSessionEnded, watchSession } from "@/src/lib/client/session";
 import { getWorkspaceBootstrap, peekWorkspaceBootstrap, refreshWorkspaceBootstrap, WORKSPACE_CHANGE_EVENT, type WorkspaceBootstrap } from "@/src/lib/client/workspace-data";
 import {
   adoptOnboardingIdentity,
@@ -38,6 +39,7 @@ import type { OnboardingSummary } from "@/src/lib/onboarding/status";
 import { WORKSPACE_RECENT_KEY, workspaceActions, workspacePages } from "./command-palette-items";
 import { workspaceSources } from "./command-palette-sources";
 import { SidebarAccountsSection } from "./sidebar-accounts";
+import { SignedOutNotice } from "./signed-out-notice";
 import { DashboardSkeleton, ScreenSkeleton } from "./skeleton";
 import { AccountMenuButton, AccountMenuHead, MenuDivider, NewMenu, SearchTrigger, menuItemProps, usePaletteHotkey } from "./top-bar";
 import { Presence, usePresence } from "./ui/use-presence";
@@ -48,6 +50,8 @@ const TemplatePickerModal = dynamic(() => import("./template-picker-modal").then
 // Only rendered once someone opens search (button or the keyboard shortcut),
 // so it stays out of every screen's first load.
 const CommandPalette = dynamic(() => import("./command-palette").then((module) => module.CommandPalette));
+
+if (typeof window !== "undefined") watchSession();
 
 /** Workspace destinations in the sidebar, grouped by job. */
 const workspaceNavigation = [
@@ -183,6 +187,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
   const [igAvatarUrl, setIgAvatarUrl] = useState("");
   const [platformOwner, setPlatformOwner] = useState(false);
   const [identityError, setIdentityError] = useState("");
+  const sessionEnded = useSessionEnded();
   const [onboarding, setOnboarding] = useState<OnboardingSummary | null>(null);
   const [toOnboarding, setToOnboarding] = useState(false);
   // True only while hydrating server HTML. Server-rendered content always
@@ -546,6 +551,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
         </div>
       </div>
 
+      <Presence>{sessionEnded ? <SignedOutNotice /> : null}</Presence>
       <Presence>
         {paletteOpen ? (
           <CommandPalette

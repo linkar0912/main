@@ -456,6 +456,8 @@ h3 { font-size: var(--type-card-title); font-weight: 700; margin-bottom: var(--s
 .action-notice button { align-items: center; background: transparent; border: 0; border-radius: 7px; color: inherit; display: flex; justify-content: center; padding: 5px; }
 .action-notice button:hover { background: transparent; opacity: .72; }
 .action-notice-error > svg { color: #ff8f87; }
+.signed-out-notice a { border: 1px solid currentColor; border-radius: 999px; color: inherit; font-size: .82rem; font-weight: 700; padding: 6px 14px; text-decoration: none; white-space: nowrap; }
+.signed-out-notice a:hover { opacity: .82; }
 [data-theme="dark"] .action-notice { background: #f4f4f1; border-color: #f4f4f1; color: #151518; }
 [data-theme="dark"] .action-notice-error > svg { color: #c63d35; }
 

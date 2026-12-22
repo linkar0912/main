@@ -7,6 +7,7 @@ import { AlertCircle, X } from "lucide-react";
 import { InlineContentSkeleton } from "./skeleton";
 import { SocialAvatar } from "./social-avatar";
 import { loadTeamMembers, type TeamMember } from "@/src/lib/client/team-members";
+import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
 import { RelativeTime } from "./ui/relative-time";
 import { presenceProps, usePresenceState } from "./ui/use-presence";
 import { mayLeave, useUnsavedChangesGuard } from "./unsaved-changes";
@@ -122,7 +123,7 @@ export function ContactDetailModal({ contactId, initial, onClose, onUpdated }: {
           data?: { contact: ContactDetail; timeline: TimelineEntry[] };
           error?: string;
         };
-        if (!response.ok || !payload.data) throw new Error(payload.error ?? "Could not load this contact");
+        if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload.error, "Could not load this contact"));
         if (!active) return;
         // Keep the table's handle when the drawer skipped the lookup.
         setContact({ ...payload.data.contact, instagramUsername: payload.data.contact.instagramUsername ?? initial?.instagramUsername });
@@ -136,7 +137,7 @@ export function ContactDetailModal({ contactId, initial, onClose, onUpdated }: {
         setLoadError("");
       })
       .catch((caught: unknown) => {
-        if (active) setLoadError(caught instanceof Error ? caught.message : "Could not load this contact");
+        if (active) setLoadError(requestErrorMessage(caught, "Could not load this contact"));
       });
     return () => {
       active = false;
@@ -198,13 +199,13 @@ export function ContactDetailModal({ contactId, initial, onClose, onUpdated }: {
         body: JSON.stringify({ tags }),
       });
       const payload = (await response.json().catch(() => ({}))) as { data?: ContactDetail; error?: string };
-      if (!response.ok || !payload.data) throw new Error(payload.error ?? "Could not save tags");
+      if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload.error, "Could not save tags"));
       setContact((current) => (current ? { ...current, tags: payload.data!.tags } : current));
       setTagDraft(payload.data.tags.join(", "));
       onUpdated?.({ tags: payload.data.tags });
       setNotice("Tags saved");
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not save tags");
+      setError(requestErrorMessage(caught, "Could not save tags"));
     } finally {
       setSaving("");
     }
@@ -229,7 +230,7 @@ export function ContactDetailModal({ contactId, initial, onClose, onUpdated }: {
         data?: { leadStatus: LeadStatus; assigneeUserId?: string; notes?: string; score: number };
         error?: string;
       };
-      if (!response.ok || !payload.data) throw new Error(payload.error ?? "Could not save profile");
+      if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload.error, "Could not save profile"));
       setContact((current) => (
         current
           ? {
@@ -248,7 +249,7 @@ export function ContactDetailModal({ contactId, initial, onClose, onUpdated }: {
       onUpdated?.({ leadStatus: payload.data.leadStatus, assigneeUserId: payload.data.assigneeUserId, score: payload.data.score });
       setNotice("Profile saved");
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not save profile");
+      setError(requestErrorMessage(caught, "Could not save profile"));
     } finally {
       setSaving("");
     }
@@ -278,7 +279,7 @@ export function ContactDetailModal({ contactId, initial, onClose, onUpdated }: {
         data?: { pausedCount: number; contact: ContactDetail };
         error?: string;
       };
-      if (!response.ok || !payload.data) throw new Error(payload.error ?? "Could not hand off this contact");
+      if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload.error, "Could not hand off this contact"));
       const paused = handoffPause || Boolean(contact.automationsPaused);
       setContact((current) => (current ? { ...current, ...payload.data!.contact, automationsPaused: paused } : current));
       onUpdated?.({ assigneeUserId: payload.data.contact.assigneeUserId });
@@ -287,7 +288,7 @@ export function ContactDetailModal({ contactId, initial, onClose, onUpdated }: {
       setProfileDirty(false);
       setNotice(handoffPause ? "Handed off - automations paused" : "Handed off");
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not hand off this contact");
+      setError(requestErrorMessage(caught, "Could not hand off this contact"));
     } finally {
       setSaving("");
     }
@@ -300,11 +301,11 @@ export function ContactDetailModal({ contactId, initial, onClose, onUpdated }: {
     try {
       const response = await fetch(`/api/contacts/${contact.id}/handoff`, { method: "DELETE" });
       const payload = (await response.json().catch(() => ({}))) as { error?: string };
-      if (!response.ok) throw new Error(payload.error ?? "Could not resume automations");
+      if (!response.ok) throw new Error(toReadableApiError(payload.error, "Could not resume automations"));
       setContact((current) => (current ? { ...current, automationsPaused: false } : current));
       setNotice("Automations resumed");
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not resume automations");
+      setError(requestErrorMessage(caught, "Could not resume automations"));
     } finally {
       setSaving("");
     }

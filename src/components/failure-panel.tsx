@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { attemptsLabel, DeliveryIssueRow, deliveryKindLabel } from "./delivery-issue-row";
 import { InlineContentSkeleton } from "./skeleton";
 import { relativeTimeLabel } from "./workspace-primitives";
+import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
 import { formatDateTime } from "@/src/lib/format-date";
 
 export type DeliveryFailure = {
@@ -21,7 +22,7 @@ export type DeliveryFailure = {
 export async function fetchRecentFailures(): Promise<DeliveryFailure[]> {
   const response = await fetch("/api/insights/failures");
   const payload = (await response.json().catch(() => ({}))) as { data?: DeliveryFailure[]; error?: string };
-  if (!response.ok || !payload.data) throw new Error(payload.error ?? "Could not load failures");
+  if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload.error, "Could not load failures"));
   return payload.data;
 }
 
@@ -75,7 +76,7 @@ export function FailurePanel({ limit }: { limit?: number } = {}) {
         const data = await fetchRecentFailures();
         if (!cancelled) setFailures(data);
       } catch (caught: unknown) {
-        if (!cancelled) setError(caught instanceof Error ? caught.message : "Could not load failures");
+        if (!cancelled) setError(requestErrorMessage(caught, "Could not load failures"));
       } finally {
         if (!cancelled) setLoading(false);
       }

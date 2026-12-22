@@ -5,6 +5,7 @@ import { InstagramGlyph } from "./instagram-glyph";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
 import { basicAutomationTemplates } from "@/src/lib/automation/templates";
 import { QuickReelsContentSkeleton } from "./skeleton";
 import { PageHeader } from "./page-header";
@@ -68,7 +69,7 @@ export function QuickAutomationScreen() {
     const response = await fetch(url, { signal });
     const payload = (await response.json().catch(() => ({}))) as MediaPage;
     if (response.status === 409) throw new Error(NOT_CONNECTED);
-    if (!response.ok) throw new Error(payload.error ?? "Could not load your Reels");
+    if (!response.ok) throw new Error(toReadableApiError(payload.error, "Could not load your Reels"));
     if (signal?.aborted) return { added: 0 };
     const nextReels = (payload.data ?? []).filter((media) => media.mediaProductType === "REELS");
     if (!after) reelsCache = { data: nextReels, after: payload.paging?.after, fetchedAt: Date.now(), fetcher: fetch };
@@ -89,7 +90,7 @@ export function QuickAutomationScreen() {
     const timer = window.setTimeout(() => {
       void loadPage(undefined, controller.signal)
         .catch((caught: unknown) => {
-          if (!controller.signal.aborted) setError(caught instanceof Error ? caught.message : "Could not load your Reels");
+          if (!controller.signal.aborted) setError(requestErrorMessage(caught, "Could not load your Reels"));
         })
         .finally(() => {
           if (!controller.signal.aborted) setLoading(false);
@@ -115,7 +116,7 @@ export function QuickAutomationScreen() {
     try {
       await loadPage();
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not load your Reels");
+      setError(requestErrorMessage(caught, "Could not load your Reels"));
     } finally {
       setLoading(false);
     }
@@ -136,7 +137,7 @@ export function QuickAutomationScreen() {
       }
       if (added === 0 && !next) setReachedEnd(true);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not load more Reels");
+      setError(requestErrorMessage(caught, "Could not load more Reels"));
     } finally {
       setLoadingMore(false);
     }

@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 
 export const UNSAVED_AUTOMATION_MESSAGE = "You have unsaved changes to this automation. Leave without saving?";
 
 /** What is unsaved right now, newest last. */
 const unsaved: { message: string }[] = [];
+const onChange = new Set<() => void>();
 
 /** The history entry on screen, to put back when someone decides to stay. */
 let here: { url: string; state: unknown } | null = null;
@@ -27,8 +28,17 @@ function ask(message: string): boolean {
   return performance.now() - asked < UNSEEN_MS;
 }
 
-export function hasUnsavedChanges(): boolean {
+function hasUnsavedChanges(): boolean {
   return unsaved.length > 0;
+}
+
+function subscribe(listener: () => void): () => void {
+  onChange.add(listener);
+  return () => onChange.delete(listener);
+}
+
+export function useHasUnsavedChanges(): boolean {
+  return useSyncExternalStore(subscribe, hasUnsavedChanges, () => false);
 }
 
 /**
@@ -135,10 +145,12 @@ export function useUnsavedChangesGuard(dirty: boolean, message: string) {
       document.addEventListener("click", onClick, true);
     }
     unsaved.push(entry);
+    onChange.forEach((listener) => listener());
     const unwatch = watchHistory();
     return () => {
       unwatch();
       unsaved.splice(unsaved.indexOf(entry), 1);
+      onChange.forEach((listener) => listener());
       if (unsaved.length > 0) return;
       window.removeEventListener("beforeunload", onBeforeUnload);
       document.removeEventListener("click", onClick, true);

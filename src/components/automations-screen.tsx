@@ -109,7 +109,7 @@ export function AutomationsScreen({ initialAutomations, basePath = "/automations
     const response = await fetch(`/api/automations/${id}/duplicate`, { method: "POST" });
     if (!response.ok) {
       const payload = (await response.json().catch(() => ({}))) as { error?: string };
-      throw new Error(payload.error ?? "Could not duplicate this automation.");
+      throw new Error(toReadableApiError(payload.error, "Could not duplicate this automation."));
     }
     const payload = (await response.json()) as { data: AutomationRecord };
     addAutomation(payload.data);

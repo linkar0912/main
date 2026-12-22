@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import { InlineConfirm } from "./inline-confirm";
 import { InlineContentSkeleton } from "./skeleton";
 import { LocalRelativeTime, relativeTimeLabel } from "./workspace-primitives";
+import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
 
 type Link = {
   id: string;
@@ -106,11 +107,11 @@ export function TrackedLinksPanel() {
         const response = await fetch("/api/links?limit=50");
         const payload = (await response.json().catch(() => ({}))) as { data?: Link[]; error?: string };
         if (cancelled) return;
-        if (!response.ok || !payload.data) throw new Error(payload.error ?? "Could not load tracked links");
+        if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload.error, "Could not load tracked links"));
         if (!active) return;
         setLinks(payload.data);
       } catch (caught: unknown) {
-        if (!cancelled) setLoadError(caught instanceof Error ? caught.message : "Could not load tracked links");
+        if (!cancelled) setLoadError(requestErrorMessage(caught, "Could not load tracked links"));
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -149,13 +150,13 @@ export function TrackedLinksPanel() {
         }),
       });
       const payload = (await response.json().catch(() => ({}))) as { data?: Link; error?: string };
-      if (!response.ok || !payload.data) throw new Error(payload.error ?? "Could not create the link");
+      if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload.error, "Could not create the link"));
       setLinks((current) => [payload.data!, ...current]);
       setForm(EMPTY_FORM);
       setFieldErrors({});
       setShowForm(false);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not create the link");
+      setError(requestErrorMessage(caught, "Could not create the link"));
     } finally {
       setSaving(false);
     }
@@ -166,11 +167,11 @@ export function TrackedLinksPanel() {
     try {
       const response = await fetch(`/api/links/${encodeURIComponent(slug)}/stats`);
       const payload = (await response.json().catch(() => ({}))) as { data?: Stats; error?: string };
-      if (!response.ok || !payload.data) throw new Error(payload.error ?? "Could not load stats");
+      if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload.error, "Could not load stats"));
       setStats((current) => ({ ...current, [slug]: payload.data! }));
       setStatsFor(slug);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not load stats");
+      setError(requestErrorMessage(caught, "Could not load stats"));
     }
   }
 
@@ -183,12 +184,12 @@ export function TrackedLinksPanel() {
       const response = await fetch(`/api/links/${encodeURIComponent(slug)}`, { method: "DELETE" });
       if (!response.ok) {
         const payload = (await response.json().catch(() => ({}))) as { error?: string };
-        throw new Error(payload.error ?? "Could not delete the link");
+        throw new Error(toReadableApiError(payload.error, "Could not delete the link"));
       }
       setLinks((current) => current.filter((link) => link.id !== id));
       setConfirmDeleteId("");
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not delete the link");
+      setError(requestErrorMessage(caught, "Could not delete the link"));
     } finally {
       setDeletingId("");
     }
