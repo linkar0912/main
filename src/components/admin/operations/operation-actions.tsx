@@ -9,7 +9,7 @@ import { ReasonDialog } from "../shared/reason-dialog";
 import { actionLabel } from "./labels";
 
 const warning: Record<string, string> = {
-  archive: "This takes it out of use without deleting its history.",
+  archive: "This takes it out of use without deleting its history. The customer can turn it on again.",
   delete: "This only works when nothing else depends on it.",
   retry: "Retry is blocked if Meta already confirmed this message.",
   reprocess: "The original event and its time are kept. Only complete stored events can be replayed, and replays are capped.",

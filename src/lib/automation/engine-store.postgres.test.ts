@@ -286,4 +286,19 @@ describe.skipIf(!url)("on Postgres", async () => {
   const repository = createPrismaRepository(prisma);
   afterAll(async () => { await prisma.$disconnect(); });
   describeEngineStore("the engine's store", () => repository);
+
+  it("takes an archived automation out of the archive when the customer switches it on", async () => {
+    const workspaceId = `workspace_${randomUUID()}`;
+    await repository.ensureWorkspace(workspaceId, "owner@example.test", randomUUID());
+    const { id } = await repository.createAutomation(workspaceId, {
+      name: "Prices",
+      definition: { version: 1, trigger: { type: "message", match: "keyword", keywords: ["price"] }, conditions: [], actions: [{ type: "send_text", text: "Rs 499" }] },
+    });
+    const archived = () => prisma.automation.findUniqueOrThrow({ where: { id }, select: { status: true, archivedAt: true } });
+    await prisma.automation.update({ where: { id }, data: { status: "PAUSED", archivedAt: new Date() } });
+    await repository.updateAutomation(workspaceId, id, { name: "Price list" });
+    expect((await archived()).archivedAt).not.toBeNull();
+    await repository.updateAutomation(workspaceId, id, { status: "ACTIVE" });
+    expect(await archived()).toEqual({ status: "ACTIVE", archivedAt: null });
+  });
 });

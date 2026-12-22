@@ -2206,7 +2206,7 @@ describe("campaign kill switch on the comment paths", () => {
   it("skips an archived campaign's participant when the comment path asks for a live campaign", async () => {
     const harness = await createHarness();
     const participant = await pendingParticipant(harness);
-    const archived = { ...automation, archivedAt: "2026-08-21T09:45:00.000Z" } as AutomationRecord;
+    const archived = { ...automation, status: "PAUSED", archivedAt: "2026-08-21T09:45:00.000Z" } as AutomationRecord;
 
     const result = await processExistingCampaignParticipant(
       participant,

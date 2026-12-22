@@ -174,14 +174,9 @@ async function loadParticipantAutomation(
     ?? await repository.getAutomation(participant.workspaceId, participant.automationId);
 }
 
-/**
- * Whether the owner still has this campaign switched on. Archiving also sets
- * PAUSED; archivedAt is read as well because the database row carries it even
- * though AutomationRecord does not declare it.
- */
+/** Whether the owner still has this campaign switched on. Archiving switches it off too. */
 export function automationIsLive(automation: AutomationRecord): boolean {
-  const archivedAt = (automation as AutomationRecord & { archivedAt?: unknown }).archivedAt;
-  return automation.status === "ACTIVE" && (archivedAt === undefined || archivedAt === null);
+  return automation.status === "ACTIVE";
 }
 
 export type CampaignMapping = {

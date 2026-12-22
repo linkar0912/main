@@ -14,6 +14,10 @@
  *
  * A paused row without a reason is older than this column: treat it as
  * `customer`. Switching something on always clears the reason.
+ *
+ * "Archive" in the console pauses too, and leaves the choice with the customer:
+ * once they switch it on again it is no longer archived, so "Pause live
+ * automations" and "Resume" treat it like the others.
  */
 export const PAUSE_REASONS = ["customer", "plan_limit", "channel_disconnected", "workspace_paused"] as const;
 
@@ -28,8 +32,8 @@ export function pauseColumnsFor(
   status: "DRAFT" | "ACTIVE" | "PAUSED" | undefined,
   reason: PauseReason | undefined,
   at: Date,
-): { pausedAt: Date | null; pausedReason: PauseReason | null } | Record<string, never> {
+): { pausedAt: Date | null; pausedReason: PauseReason | null; archivedAt?: null } | Record<string, never> {
   if (status === undefined) return {};
   if (status === "PAUSED") return { pausedAt: at, pausedReason: reason ?? "customer" };
-  return { pausedAt: null, pausedReason: null };
+  return { pausedAt: null, pausedReason: null, ...(status === "ACTIVE" ? { archivedAt: null } : {}) };
 }
