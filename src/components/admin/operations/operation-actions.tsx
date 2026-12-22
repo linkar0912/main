@@ -10,12 +10,19 @@ import { actionLabel } from "./labels";
 
 const warning: Record<string, string> = {
   archive: "This takes it out of use without deleting its history.",
+  restore_version: "This brings back everything as it was then, also whether it was on. What is there now is saved as a new version first.",
   delete: "This only works when nothing else depends on it.",
   retry: "Retry is blocked if Meta already confirmed this message.",
   reprocess: "The original event and its time are kept. Only complete stored events can be replayed, and replays are capped.",
   release_stale_claim: "This send stopped without a result from Meta. Releasing it marks the outcome unknown so it is never sent twice.",
   cancel_pending: "Only messages that have not been sent yet are cancelled.",
 };
+
+const versionState: Record<string, string> = { ACTIVE: "On", PAUSED: "Off", DRAFT: "Draft" };
+const savedAt = new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" });
+function savedAtLabel(value: string): string {
+  return savedAt.format(new Date(value));
+}
 
 const destructiveActions = new Set(["delete", "archive", "cancel_pending", "suppress", "disable"]);
 
@@ -34,7 +41,8 @@ export function OperationActions({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [destination, setDestination] = useState(String(detail.attributes.destination ?? ""));
-  const [versionNumber, setVersionNumber] = useState("");
+  const versions = detail.versions ?? [];
+  const [versionNumber, setVersionNumber] = useState(versions[0]?.number ?? 0);
 
   useLayoutEffect(() => {
     onPendingChange?.(action !== null);
@@ -43,7 +51,6 @@ export function OperationActions({
 
   // "update" has no operator form here; editing happens in the workspace itself.
   const actions = detail.allowedActions.filter((item) => item !== "update");
-  const restoreVersionInvalid = !Number.isInteger(Number(versionNumber)) || Number(versionNumber) < 1;
 
   async function execute(reason: string) {
     if (!action || busy) return;
@@ -52,7 +59,7 @@ export function OperationActions({
     try {
       const input = action === "update_destination"
         ? { destination }
-        : action === "restore_version" ? { versionNumber: Number(versionNumber) } : {};
+        : action === "restore_version" ? { versionNumber } : {};
       const url = `/api/admin/operations/${detail.kind}/${detail.id}`;
       const command = { method: "PATCH" as const, body: { action, version: detail.version, input }, reason, fallback: "operation_failed" };
       let data: CommandResult | undefined;
@@ -95,7 +102,6 @@ export function OperationActions({
           danger={destructiveActions.has(action)}
           onCancel={() => { setAction(null); setError(null); }}
           onConfirm={execute}
-          confirmDisabled={action === "restore_version" && restoreVersionInvalid}
         >
           {action === "update_destination" ? (
             <label className="field">
@@ -106,7 +112,9 @@ export function OperationActions({
           {action === "restore_version" ? (
             <label className="field">
               <span>Version to restore</span>
-              <input required type="number" min={1} step={1} value={versionNumber} onChange={(event) => setVersionNumber(event.target.value)} />
+              <select value={versionNumber} onChange={(event) => setVersionNumber(Number(event.target.value))}>
+                {versions.map((item) => <option key={item.number} value={item.number}>{`${savedAtLabel(item.savedAt)} · ${versionState[item.status] ?? item.status} · ${item.name}`}</option>)}
+              </select>
             </label>
           ) : null}
         </ReasonDialog>

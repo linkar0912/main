@@ -32,6 +32,7 @@ it("offers only the commands the record's state accepts", async () => {
   const workspace = { id: "w", name: "Workspace" };
   const repository = createAdminOperationsRepository({
     automation: { findUnique: vi.fn().mockResolvedValue({ id: "a", name: "Live", status: "ACTIVE", version: 2, priority: 0, archivedAt: null, createdAt: at, updatedAt: at, provider: "INSTAGRAM", instagramAccountId: "ig", facebookPageId: null, workspace }) },
+    automationVersion: { findMany: vi.fn().mockResolvedValue([{ version: 1, name: "Live", status: "DRAFT", snapshotAt: at }]) },
     automationContact: { findUnique: vi.fn().mockResolvedValue({ id: "c", email: null, igScopedUserId: "1789", leadStatus: "NEW", score: 0, suppressedAt: at, version: 1, createdAt: at, updatedAt: at, workspace, _count: { enrollments: 2 } }) },
     outboundDelivery: { findUnique: vi.fn().mockResolvedValue({ id: "d", kind: "AUTOMATION_DM", state: "SENT", version: 1, resultCode: null, lastError: null, retryable: false, attemptCount: 1, providerMessageId: "m1", claimExpiresAt: null, broadcastId: null, recipientId: "r", createdAt: at, updatedAt: at, instagramAccountId: "ig", workspace }) },
     webhookEvent: { findUnique: vi.fn().mockResolvedValue({ id: "h", providerEventId: "e", eventType: "comment.created", receivedAt: at, processedAt: at, version: 1, adminReprocessCount: 3, workspace }) },

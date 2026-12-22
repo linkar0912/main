@@ -6,13 +6,16 @@ import type { AdminOperationDetail } from "@/src/lib/admin/operations/types";
 import { OperationActions } from "./operation-actions";
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 const detail: AdminOperationDetail = { id: "item", kind: "automation", title: "Welcome", workspace: { id: "w", name: "Workspace" }, status: "PAUSED", version: 4, createdAt: "", updatedAt: "", attributes: {}, allowedActions: ["restore_version"] };
-it("requires a positive version and submits it with the displayed optimistic version", async () => {
+it("offers the saved versions with their dates, and says that nothing is lost", async () => {
   const fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ data: {} }) }); vi.stubGlobal("fetch", fetch);
-  const complete = vi.fn(); render(<OperationActions detail={detail} onComplete={complete} />);
+  const versions = [{ number: 3, name: "Welcome", status: "PAUSED", savedAt: "2026-12-20T10:00:00.000Z" }, { number: 2, name: "Hello", status: "ACTIVE", savedAt: "2026-12-01T10:00:00.000Z" }];
+  const complete = vi.fn(); render(<OperationActions detail={{ ...detail, versions }} onComplete={complete} />);
   await userEvent.click(screen.getByRole("button", { name: "Restore a version" }));
+  expect(screen.getByRole("dialog").textContent).toContain("What is there now is saved as a new version first.");
+  const choice = screen.getByRole("combobox", { name: "Version to restore" }) as HTMLSelectElement;
+  expect(choice.value).toBe("3");
+  await userEvent.selectOptions(choice, screen.getByRole("option", { name: /1 Dec 2026.* · On · Hello$/ }));
   await userEvent.type(screen.getByRole("textbox", { name: /^Reason/ }), "restore reviewed version");
-  expect((screen.getByRole("button", { name: "Confirm" }) as HTMLButtonElement).disabled).toBe(true);
-  await userEvent.type(screen.getByRole("spinbutton", { name: "Version to restore" }), "2");
   await userEvent.click(screen.getByRole("button", { name: "Confirm" }));
   expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ action: "restore_version", version: 4, input: { versionNumber: 2 } });
   expect(complete).toHaveBeenCalledWith("Done: Restore a version.");

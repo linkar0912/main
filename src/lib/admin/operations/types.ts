@@ -46,9 +46,14 @@ export type AdminOperationItem = {
   safeErrorCode?: string;
 };
 
+/** A saved version of an automation; `number` is what restore_version takes. */
+export type AdminAutomationVersion = { number: number; name: string; status: string; savedAt: string };
+
 export type AdminOperationDetail = AdminOperationItem & {
   attributes: Record<string, string | number | boolean | null>;
   allowedActions: string[];
+  /** Automations only, newest first. */
+  versions?: AdminAutomationVersion[];
 };
 
 export type AdminOperationPage<T = AdminOperationItem> = { items: T[]; nextCursor: string | null };

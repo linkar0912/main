@@ -5,6 +5,8 @@ const client = { automation: { findUnique: mocks.automation, findFirst: mocks.au
 vi.mock("@/src/lib/env", () => ({ getServerEnv: () => ({ platformOwnerUserIds: [] }) }));
 vi.mock("@/src/lib/prisma", () => ({ prisma: { ...client, $transaction: mocks.transaction } }));
 vi.mock("@/src/lib/queue", () => ({ enqueueBroadcastSends: mocks.broadcastQueue, enqueueLeadDelivery: mocks.leadQueue, enqueueWebhookEvents: mocks.webhookQueue, enqueueFacebookEvents: vi.fn() }));
+vi.mock("@/src/lib/repository-provider", () => ({ getRepository: () => ({ listConnections: async () => [{ igUserId: "ig", status: "CONNECTED" }] }) }));
+vi.mock("@/src/lib/entitlements/service", () => ({ getEntitlementService: () => ({ getEffectiveEntitlements: async () => ({ automationLimit: null }) }) }));
 const { executeAdminOperation } = await import("./service");
 const delivery = { id: "d1", version: 4, workspaceId: "w1", deliveryKey: "delivery-1", kind: "LEAD_EMAIL", state: "FAILED", retryable: true, providerMessageId: null };
 // Stands in for one UPDATE ... RETURNING: every matching row, one version up.
@@ -98,12 +100,12 @@ it("numbers admin edit snapshots after the highest existing snapshot, not the au
 });
 
 const shortLinkAutomation = { id: "a2", workspaceId: "w1", version: 5, provider: "INSTAGRAM", name: "Shop", status: "PAUSED", priority: 0, activatedAt: null, boundMediaId: null, instagramAccountId: "ig", facebookPageId: null, archivedAt: null, definition: { version: 1, trigger: { type: "message", match: "keyword", keywords: ["shop"] }, conditions: [], actions: [{ type: "send_button", text: "Here you go", buttonLabel: "Shop now", url: "https://bit.ly/shop" }] } };
-it("refuses to switch on a paused automation holding a short link with a plain 422, not a 500", async () => {
+it("refuses to switch on a paused automation holding a short link with the reason the customer gets, not a 500", async () => {
   mocks.automation.mockResolvedValue(shortLinkAutomation);
   mocks.automationUpdate.mockResolvedValue({ count: 1 });
   const failure = await executeAdminOperation("automation", "a2", { action: "activate", version: 5, input: {} }, "owner").catch((error: unknown) => error);
-  expect(failure).toMatchObject({ status: 422, code: "invalid_definition" });
-  expect((failure as { publicMessage?: string }).publicMessage).toMatch(/^actions 1 url: Short links from bit\.ly are not allowed\. Paste the full link instead/);
+  expect(failure).toMatchObject({ status: 409, code: "activation_blocked" });
+  expect((failure as { publicMessage?: string }).publicMessage).toMatch(/^This automation's setup is incomplete \(actions 1 url: Short links from bit\.ly are not allowed\. Paste the full link instead/);
   expect(mocks.automationUpdate).not.toHaveBeenCalled();
 });
 it("still renames a paused automation holding a short link, and refuses a new definition with one", async () => {
@@ -135,13 +137,13 @@ describe("restoring a saved version from the owner console", () => {
   });
 
   const refused: Array<[string, unknown, RegExp]> = [
-    ["a regex keyword with a lookbehind", { version: 1, trigger: { type: "comment", match: "keyword", mode: "regex", keywords: ["(?<!not )interested"], mediaIds: [] }, conditions: [], actions: [{ type: "private_reply", text: "hello" }] }, /^trigger keywords 1: This pattern uses a lookaround/],
-    ["a bit.ly button link", shortLinkAutomation.definition, /^actions 1 url: Short links from bit\.ly are not allowed/],
+    ["a regex keyword with a lookbehind", { version: 1, trigger: { type: "comment", match: "keyword", mode: "regex", keywords: ["(?<!not )interested"], mediaIds: [] }, conditions: [], actions: [{ type: "private_reply", text: "hello" }] }, /^This version can't be restored\. .*trigger keywords 1: This pattern uses a lookaround/],
+    ["a bit.ly button link", shortLinkAutomation.definition, /^This version can't be restored\. .*actions 1 url: Short links from bit\.ly are not allowed/],
   ];
-  it.each(refused)("refuses an ACTIVE snapshot holding %s with a 422 and writes nothing", async (_label, definition, message) => {
+  it.each(refused)("refuses an ACTIVE snapshot holding %s with the reason and writes nothing", async (_label, definition, message) => {
     mocks.versionFind.mockResolvedValue(snapshot(definition));
     const failure = await restore().catch((error: unknown) => error);
-    expect(failure).toMatchObject({ status: 422, code: "invalid_definition" });
+    expect(failure).toMatchObject({ status: 409, code: "restore_blocked" });
     expect((failure as { publicMessage?: string }).publicMessage).toMatch(message);
     expect(mocks.transaction).not.toHaveBeenCalled();
     expect(mocks.versionCreate).not.toHaveBeenCalled();
