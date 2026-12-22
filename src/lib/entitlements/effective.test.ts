@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { bestOfPlans, customExtras, withCustomLimits } from "./effective";
+import { bestOfPlans, customExtras, customRestrictions, withCustomLimits } from "./effective";
 import type { PlanEntitlements } from "./types";
 
 const free: PlanEntitlements = {
@@ -45,5 +45,15 @@ describe("custom limits", () => {
 
   it("keep replacing the plan's value on rows saved before extras were marked", () => {
     expect(withCustomLimits(growth, gift, null)).toMatchObject({ monthlyDeliveryLimit: 2_000, automationLimit: 8 });
+  });
+
+  it("are named as holding a customer back only when the customer really gets less", () => {
+    expect(customRestrictions(growth, gift, null)).toEqual(["automationLimit", "monthlyDeliveryLimit"]);
+    // The same numbers as extras on a smaller plan: nothing is lost.
+    expect(customRestrictions(growth, gift, customExtras(free, gift))).toEqual([]);
+    expect(customRestrictions({ ...growth, automationLimit: null }, { automationLimit: 500, memberLimit: null }, null)).toEqual(["automationLimit"]);
+    // Switching off what the plan doesn't have changes nothing.
+    expect(customRestrictions(free, { broadcastsEnabled: false }, null)).toEqual([]);
+    expect(customRestrictions(growth, { broadcastsEnabled: false }, [])).toEqual(["broadcastsEnabled"]);
   });
 });

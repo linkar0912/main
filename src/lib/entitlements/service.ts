@@ -4,7 +4,7 @@ import { getServerEnv } from "@/src/lib/env";
 import { parseCustomExtras, withCustomLimits } from "./effective";
 import { assertRoom, EntitlementError } from "./error";
 import {
-  EntitlementOverridesSchema,
+  parseStoredOverrides,
   type EffectiveEntitlements,
   type EntitlementCapability,
 } from "./types";
@@ -29,7 +29,7 @@ const capabilityRules: Record<EntitlementCapability, {
 
 /** What a stored plan and its custom limits add up to; the one place that decides it. */
 export function effectiveEntitlements(config: WorkspaceEntitlementConfig): EffectiveEntitlements {
-  const parsed = EntitlementOverridesSchema.safeParse(config.overrides);
+  const parsed = parseStoredOverrides(config.overrides);
   if (!parsed.success) throw new Error("invalid_entitlement_overrides");
   const { key, name, ...defaults } = config.plan;
   return { planKey: key, planName: name, ...withCustomLimits(defaults, parsed.data, parseCustomExtras(config.overrideFloors)) };

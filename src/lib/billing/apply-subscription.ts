@@ -81,13 +81,13 @@ async function settleCheckout(transaction: Prisma.TransactionClient, attempt: Bi
 async function applyAccess(
   transaction: Prisma.TransactionClient,
   subscription: Pick<BillingSubscription, "workspaceId" | "planId" | "status" | "paidThroughAt" | "currentPeriodEnd" | "cancelAtPeriodEnd">,
-  hadSubscription: boolean,
+  history: { hadSubscription: boolean; newSubscription?: boolean },
   now: Date,
 ) {
   const access = planAccess(subscription, now);
   if (access === "unchanged") return undefined;
   return setBilledPlan(transaction, {
-    workspaceId: subscription.workspaceId, planId: access === "paid" ? subscription.planId : FREE_PLAN_ID, hadSubscription, now,
+    workspaceId: subscription.workspaceId, planId: access === "paid" ? subscription.planId : FREE_PLAN_ID, ...history, now,
   });
 }
 
@@ -170,8 +170,11 @@ async function applyToStored(
   });
   await settleCheckout(transaction, attempt, BillingCheckoutState.VERIFIED, now);
   if (stale && !changed) return { outcome: "stale", workspaceId };
-  const plan = await applyAccess(transaction, stored, true, now);
+  const plan = await applyAccess(transaction, stored, { hadSubscription: true }, now);
   const chargedAfterCancel = !stale && current.cancelAtPeriodEnd && paidAnotherCycle && isLiveSubscriptionStatus(stored.status);
+  if (chargedAfterCancel && attempt) {
+    await transaction.billingCheckoutAttempt.update({ where: { id: attempt.id }, data: { failureCode: "charged_after_cancel" satisfies BillingProblem } });
+  }
   return {
     outcome: "applied", workspaceId, plan, changed: changed || (plan !== undefined && plan.before !== plan.after),
     ...(chargedAfterCancel ? { problem: "charged_after_cancel" as const } : {}),
@@ -251,7 +254,7 @@ async function applyToNew(
   } else {
     await settleCheckout(transaction, attempt, BillingCheckoutState.VERIFIED, now);
   }
-  const plan = await applyAccess(transaction, stored, Boolean(occupant), now)
+  const plan = await applyAccess(transaction, stored, { hadSubscription: Boolean(occupant), newSubscription: true }, now)
     // The old subscription is over and the new one has not been charged yet.
     ?? (occupant ? await setBilledPlan(transaction, { workspaceId, planId: FREE_PLAN_ID, hadSubscription: true, now }) : undefined);
   return { outcome: "applied", workspaceId, plan, changed: true };

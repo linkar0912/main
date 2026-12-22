@@ -4,6 +4,8 @@ import type { User } from "@supabase/supabase-js";
 
 import { createSupabaseAdminClient } from "@/src/lib/supabase/admin";
 import { getServerEnv } from "@/src/lib/env";
+import { bestOfPlans, customRestrictions, parseCustomExtras } from "@/src/lib/entitlements/effective";
+import { parseStoredOverrides, type PlanEntitlements } from "@/src/lib/entitlements/types";
 import { prisma } from "@/src/lib/prisma";
 import type { PlatformUserStatus, WorkspaceStatus } from "@/src/lib/repository";
 import {
@@ -15,6 +17,23 @@ import {
 } from "./accounts-repository";
 import { AdminCursorError, decodeAdminCursor, encodeAdminCursor } from "./cursor";
 
+const withPlans = { include: { plan: true, grantPlan: true } } as const;
+
+/** The plan's name as the customer sees it, and what the owner should know about their payments. */
+function planInList(record: { entitlement: { plan: PlanEntitlements; grantPlan: PlanEntitlements | null; overrides: unknown; overrideFloors: unknown } | null; billingSubscription?: { status: string } | null }) {
+  const { entitlement } = record;
+  if (!entitlement) return { planKey: "unassigned", planName: "Unassigned" };
+  const plan = bestOfPlans(entitlement.plan, [entitlement.grantPlan]);
+  const status = record.billingSubscription?.status ?? "";
+  const custom = parseStoredOverrides(entitlement.overrides).data ?? {};
+  return {
+    planKey: plan.key,
+    planName: plan.name,
+    ...(["PENDING", "HALTED"].includes(status) ? { paymentFailed: true } : {}),
+    ...(status === "ACTIVE" && customRestrictions(plan, custom, parseCustomExtras(entitlement.overrideFloors)).length ? { heldBack: true } : {}),
+  };
+}
+
 function workspaceSummary(record: {
   id: string;
   name: string;
@@ -23,7 +42,8 @@ function workspaceSummary(record: {
   createdAt: Date;
   updatedAt: Date;
   version: number;
-  entitlement: { plan: { key: string; name: string } } | null;
+  entitlement: Parameters<typeof planInList>[0]["entitlement"];
+  billingSubscription?: { status: string } | null;
   _count: { members: number; automations: number; connections: number; facebookPages: number };
 }): AdminWorkspaceSummary {
   return {
@@ -34,8 +54,7 @@ function workspaceSummary(record: {
     createdAt: record.createdAt.toISOString(),
     updatedAt: record.updatedAt.toISOString(),
     version: record.version,
-    planKey: record.entitlement?.plan.key ?? "unassigned",
-    planName: record.entitlement?.plan.name ?? "Unassigned",
+    ...planInList(record),
     memberCount: record._count.members,
     automationCount: record._count.automations,
     instagramConnectionCount: record._count.connections,
@@ -132,6 +151,9 @@ export function createPrismaAdminAccountsRepository(
               { name: { contains: search, mode: "insensitive" as const } },
               { slug: { contains: search, mode: "insensitive" as const } },
               { id: { contains: search, mode: "insensitive" as const } },
+              // From a payment in the Razorpay dashboard to the customer.
+              { billingSubscription: { is: { providerSubscriptionId: search } } },
+              { billingCheckoutAttempts: { some: { providerSubscriptionId: search } } },
             ] }] : []),
             ...(cursor ? [{ OR: [
               { createdAt: { lt: new Date(cursor.createdAt) } },
@@ -142,7 +164,8 @@ export function createPrismaAdminAccountsRepository(
         orderBy: [{ createdAt: "desc" }, { id: "asc" }],
         take: limit + 1,
         include: {
-          entitlement: { select: { plan: { select: { key: true, name: true } } } },
+          entitlement: withPlans,
+          billingSubscription: { select: { status: true } },
           _count: { select: { members: true, automations: true, connections: true, facebookPages: true } },
         },
       });
@@ -156,7 +179,7 @@ export function createPrismaAdminAccountsRepository(
       const record = await client.workspace.findUnique({
         where: { id },
         include: {
-          entitlement: { include: { plan: { select: { key: true, name: true } } } },
+          entitlement: withPlans,
           members: { orderBy: [{ role: "asc" }, { email: "asc" }], select: { userId: true, email: true, role: true } },
           connections: { orderBy: { connectedAt: "desc" }, select: { id: true, igUserId: true, username: true, status: true, connectedAt: true, tokenExpiresAt: true } },
           facebookPages: { orderBy: { connectedAt: "desc" }, select: { id: true, pageId: true, pageName: true, status: true, connectedAt: true, tokenExpiresAt: true } },

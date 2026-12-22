@@ -23,7 +23,7 @@ export async function planAuditSnapshot(planId: string) {
 export async function entitlementAuditSnapshot(workspaceId: string) {
   return prisma.workspaceEntitlement.findUnique({
     where: { workspaceId },
-    select: { planId: true, overrides: true, version: true },
+    select: { planId: true, grantPlanId: true, overrides: true, version: true },
   });
 }
 

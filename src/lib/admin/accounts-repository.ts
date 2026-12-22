@@ -23,6 +23,10 @@ export type AdminWorkspaceSummary = {
   version: number;
   planKey: string;
   planName: string;
+  /** Razorpay could not charge the customer the last time. */
+  paymentFailed?: boolean;
+  /** A paying customer whose custom limits give less than the plan. */
+  heldBack?: boolean;
   memberCount: number;
   automationCount: number;
   instagramConnectionCount: number;

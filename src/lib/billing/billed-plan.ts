@@ -1,8 +1,7 @@
 import { Prisma } from "@prisma/client";
 
-import { customExtras } from "@/src/lib/entitlements/effective";
-import { readWorkspaceEntitlement } from "@/src/lib/entitlements/repository";
-import { EntitlementOverridesSchema } from "@/src/lib/entitlements/types";
+import { bestOfPlans, customExtras } from "@/src/lib/entitlements/effective";
+import { parseStoredOverrides } from "@/src/lib/entitlements/types";
 import { BILLING_PLANS } from "./catalog";
 import { withPlanLimits } from "./plan-limits";
 import { FREE_PLAN_ID } from "./subscription-state";
@@ -34,10 +33,10 @@ async function ownerChosePlan(transaction: Prisma.TransactionClient, workspaceId
  */
 export async function setBilledPlan(
   transaction: Prisma.TransactionClient,
-  input: { workspaceId: string; planId: string; hadSubscription: boolean; now: Date },
+  input: { workspaceId: string; planId: string; hadSubscription: boolean; newSubscription?: boolean; now: Date },
 ): Promise<{ before: string; after: string }> {
   const { workspaceId, planId, now } = input;
-  const entitlement = await transaction.workspaceEntitlement.findUnique({ where: { workspaceId } });
+  const entitlement = await transaction.workspaceEntitlement.findUnique({ where: { workspaceId }, include: { plan: true, grantPlan: true } });
   if (!entitlement) {
     await transaction.workspaceEntitlement.create({ data: { workspaceId, planId } });
     return { before: FREE_PLAN_ID, after: planId };
@@ -46,21 +45,19 @@ export async function setBilledPlan(
   const given = before !== FREE_PLAN_ID && !entitlement.grantPlanId && (
     !BILLED_PLAN_IDS.has(before)
     || !input.hadSubscription
-    || (before !== planId && await ownerChosePlan(transaction, workspaceId, before))
+    || ((before !== planId || input.newSubscription === true) && await ownerChosePlan(transaction, workspaceId, before))
   );
   if (before === planId && !given) return { before, after: planId };
 
-  const overrides = EntitlementOverridesSchema.safeParse(entitlement.overrides);
+  const overrides = parseStoredOverrides(entitlement.overrides);
   const custom = overrides.success ? overrides.data : {};
-  const current = Object.keys(custom).length && entitlement.overrideFloors === null && before !== planId
-    ? await readWorkspaceEntitlement(transaction, workspaceId, now)
-    : null;
+  const setApart = Object.keys(custom).length > 0 && entitlement.overrideFloors === null && before !== planId;
   await withPlanLimits(transaction, workspaceId, now, () => transaction.workspaceEntitlement.update({
     where: { workspaceId },
     data: {
       planId,
       ...(given ? { grantPlanId: before } : {}),
-      ...(current ? { overrideFloors: customExtras(current.plan, custom) } : {}),
+      ...(setApart ? { overrideFloors: customExtras(bestOfPlans(entitlement.plan, [entitlement.grantPlan]), custom) } : {}),
       version: { increment: 1 },
     },
   }));

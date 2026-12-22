@@ -78,3 +78,10 @@ export function withCustomLimits<T extends PlanValues>(plan: T, overrides: Entit
   }
   return { ...plan, ...values };
 }
+
+/** The custom limits that leave a workspace with less than its plan gives. */
+export function customRestrictions(plan: PlanValues, overrides: EntitlementOverrides, extras: readonly string[] | null): CustomKey[] {
+  const limited = withCustomLimits(plan, overrides, extras);
+  return customKeys.filter((key) => typeof plan[key] === "boolean" ? plan[key] && !limited[key]
+    : higherLimit(plan[key] as number | null, limited[key] as number | null) !== limited[key]);
+}

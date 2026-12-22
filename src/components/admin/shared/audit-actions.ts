@@ -27,6 +27,7 @@ const SENTENCES: Record<string, string> = {
   "plan.create": "Created a plan",
   "plan.update": "Edited a plan",
   "plan.retire": "Retired a plan",
+  "plan.bring_back": "Brought back a retired plan",
   "premium_invite.create": "Created an invite code",
   "premium_invite.revoke": "Revoked an invite code",
   "premium_invite.end_access": "Ended access from an invite code",
