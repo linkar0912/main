@@ -100,6 +100,8 @@ type AccountIdentityState = Omit<AccountIdentity, "role"> & {
   role: AccountIdentity["role"] | "";
   /** Runtime SUPPORT_EMAIL from the shell bootstrap; "" until it resolves. */
   supportEmail: string;
+  /** Whether the server can send emails (useCanSendEmail reads it); null until known. */
+  emailReady: boolean | null;
   /** "" until the bootstrap resolves, so callers can tell "unknown" from "live". */
   mode: "demo" | "configured" | "";
   /** First-time onboarding from the bootstrap (Home cards, saved goals, name); null until known. */
@@ -108,7 +110,7 @@ type AccountIdentityState = Omit<AccountIdentity, "role"> & {
   limits: WorkspaceLimits | null;
 };
 
-const AccountIdentityContext = createContext<AccountIdentityState>({ email: "", plan: "free", role: "", supportEmail: "", mode: "", onboarding: null, limits: null });
+const AccountIdentityContext = createContext<AccountIdentityState>({ email: "", plan: "free", role: "", supportEmail: "", emailReady: null, mode: "", onboarding: null, limits: null });
 
 export function useAccountIdentity(): AccountIdentityState {
   return useContext(AccountIdentityContext);
@@ -192,6 +194,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
   const [plan, setPlan] = useState("free");
   const [limits, setLimits] = useState<WorkspaceLimits | null>(null);
   const [supportEmail, setSupportEmail] = useState("");
+  const [emailReady, setEmailReady] = useState<boolean | null>(null);
   const [mode, setMode] = useState<AccountIdentityState["mode"]>("");
   const [igAvatarUrl, setIgAvatarUrl] = useState("");
   const [platformOwner, setPlatformOwner] = useState(false);
@@ -321,6 +324,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
         setPlan(data.plan ?? "free");
         setLimits(data.limits ?? null);
         setSupportEmail(data.supportEmail ?? "");
+        setEmailReady(data.emailReady ?? null);
         setMode(data.mode ?? "");
         setIgAvatarUrl(data.igAvatarUrl ?? "");
         setPlatformOwner(data.platformOwner ?? false);
@@ -359,6 +363,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
           setPlan(data.plan ?? "free");
           setLimits(data.limits ?? null);
           setSupportEmail(data.supportEmail ?? "");
+          setEmailReady(data.emailReady ?? null);
           setMode(data.mode ?? "");
           setIgAvatarUrl(data.igAvatarUrl ?? "");
           setPlatformOwner(data.platformOwner ?? false);
@@ -431,7 +436,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
   );
 
   return (
-    <AccountIdentityContext.Provider value={{ email, role, plan, supportEmail, mode, onboarding, limits }}>
+    <AccountIdentityContext.Provider value={{ email, role, plan, supportEmail, emailReady, mode, onboarding, limits }}>
       <a className="skip-link" href="#main-content">Skip to content</a>
       <div className="app-frame">
       {drawer.mounted && (

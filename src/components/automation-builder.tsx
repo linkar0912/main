@@ -24,6 +24,7 @@ import { AccountsFailed, ChannelSelector } from "./automation-builder/channel-se
 import { CommentKeywordControls, type CommentKeywordMode } from "./automation-builder/trigger-section";
 import { CommentPostsField, ReplyOncePerPersonToggle } from "./automation-builder/comment-conditions-section";
 import { PublicPageReplyVariants, ReplyVarietyHint } from "./automation-builder/action-section";
+import { EmailNotReadyNote, useCanSendEmail } from "./automation-builder/email-not-ready";
 import { DAILY_LIMIT_FIELD, dailyLimitProblem, priorityProblem, reminderDelayField, reminderDelayProblem } from "./automation-builder/numbers";
 import { saveChoices, savedMessage, type SaveIntent } from "./automation-builder/saving";
 import { AutomationPriorityField } from "./automation-builder/delivery-controls-section";
@@ -52,6 +53,7 @@ import {
   appendToken,
 } from "./automation-builder/wizard";
 import { ActionNotice } from "./action-notice";
+import { useCanManage, usePlanRefusal } from "./plan-notice";
 import { toReadableApiError } from "@/src/lib/api-error-message";
 import type { AutomationRecord, AutomationStatus } from "@/src/lib/repository";
 import { formatDateTime } from "@/src/lib/format-date";
@@ -599,6 +601,9 @@ function AutomationBuilderV1({
   const [emailRetry, setEmailRetry] = useState(initialDefinition.emailCapture?.retryText ?? "");
   const [emailConfirmation, setEmailConfirmation] = useState(initialDefinition.emailCapture?.confirmationText ?? "");
   const [deliveryEnabled, setDeliveryEnabled] = useState(Boolean(initialDefinition.emailCapture?.delivery));
+  const canSendEmail = useCanSendEmail();
+  const canManage = useCanManage();
+  const canExport = usePlanRefusal("exports") === null && canManage;
   const [deliverySubject, setDeliverySubject] = useState(initialDefinition.emailCapture?.delivery?.subject ?? "");
   const [deliveryMessage, setDeliveryMessage] = useState(initialDefinition.emailCapture?.delivery?.message ?? "");
   const [deliveryLinkUrl, setDeliveryLinkUrl] = useState(initialDefinition.emailCapture?.delivery?.linkUrl ?? "");
@@ -1595,7 +1600,7 @@ function AutomationBuilderV1({
                     placeholder="What’s the best email to send it to?"
                   />
                 </Field>
-                <Field label="Thank-you message" hint="Emails are saved to Contacts. You can export them as a CSV from there any time.">
+                <Field label="Thank-you message" hint={`Emails are saved to Contacts.${canExport ? " You can export them as a CSV from there any time." : ""}`}>
                   <textarea
                     value={emailConfirmation}
                     onChange={(event) => setEmailConfirmation(event.target.value)}
@@ -1622,6 +1627,7 @@ function AutomationBuilderV1({
                     checked={deliveryEnabled}
                     onChange={setDeliveryEnabled}
                   />
+                  {deliveryEnabled && !canSendEmail ? <EmailNotReadyNote /> : null}
                   {deliveryEnabled && (
                     <>
                       <Field label="Email subject">
@@ -1815,8 +1821,9 @@ function AutomationBuilderV1({
               <ReviewBeat icon={<Mail size={17} />}>
                 <p>
                   Then it asks for their email and saves it to Contacts.
-                  {deliveryEnabled && deliverySubject.trim() ? ` It emails them “${deliverySubject.trim()}” straight away.` : ""}
+                  {deliveryEnabled && canSendEmail && deliverySubject.trim() ? ` It emails them “${deliverySubject.trim()}” straight away.` : ""}
                 </p>
+                {deliveryEnabled && !canSendEmail ? <EmailNotReadyNote /> : null}
               </ReviewBeat>
             )}
             {reminderBeat && (

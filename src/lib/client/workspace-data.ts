@@ -23,6 +23,8 @@ export type WorkspaceBootstrap = {
    * blocks every navigation on a fresh server round trip.
    */
   supportEmail?: string;
+  /** False while this server cannot send emails; absent from older payloads. */
+  emailReady?: boolean;
   /**
    * "demo" when the deployment has no database or Redis configured. Config-only
    * on the server, so reading it here costs nothing - unlike /api/health, which

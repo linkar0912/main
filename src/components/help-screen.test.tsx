@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -147,5 +149,81 @@ describe("HelpScreen search", () => {
     fireEvent.click(screen.getByText("Someone followed, but the link never came."));
     expect(screen.getByText(/tap the button in your message again/).textContent).toMatch(/Another comment gets no new message while Reply once per person is on/);
     expect(screen.queryByText(/fresh participant record/)).toBeNull();
+  });
+});
+
+describe("what Help says about the app", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  function answer(question: string): string {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ data: {} }), { status: 200 })));
+    const { container } = render(<HelpScreen supportEmail="support@example.com" />);
+    fireEvent.click(screen.getByText(question));
+    const text = container.querySelector(".faq-answer")?.textContent ?? "";
+    cleanup();
+    return text.replace(/\s+/g, " ");
+  }
+
+  it("says who gets a broadcast and how fast it goes out", () => {
+    const text = answer("Who receives a broadcast?");
+    expect(text).toContain("messaged you in the last 24 hours, 500 at most, chosen when the broadcast starts");
+    expect(text).toContain("about one every 20 seconds");
+    expect(text).not.toMatch(/win-back|quiet for|a second/);
+    expect(answer("Why does my broadcast reach so few people?")).toContain("can't bring back");
+  });
+
+  it("says that only an automation that asks for an email brings people into a sequence", () => {
+    expect(answer("How do sequences enroll people?")).toContain("That is the only way in");
+    expect(answer("When do sequence messages actually send?")).toContain("only people who write to you again get the next step");
+  });
+
+  it("does not credit a tracked link's clicks to an automation", () => {
+    const text = answer("How do tracked links work?");
+    expect(text).toContain("for the link as a whole and not per automation");
+    expect(text).not.toContain("attributes them back");
+  });
+
+  it("says that the Inbox holds conversations, not everything an automation did", () => {
+    const text = answer("What does the Inbox show?");
+    expect(text).toContain("Your Instagram conversations, one per person");
+    expect(text).toContain("Comments are not in it");
+    expect(answer("Can I test before going live?")).not.toContain("Inbox");
+    expect(answer("My automation didn't reply. What do I check first?")).not.toContain("Inbox");
+  });
+
+  it("does not send anyone looking for a Facebook Page they do not need", () => {
+    expect(answer("Which Instagram accounts work?")).toContain("You don't need a Facebook Page");
+  });
+
+  it("tells members what they can and cannot do", () => {
+    const text = answer("Who can do what in a workspace?");
+    expect(text).toContain("Owners and admins also connect accounts, invite people, send broadcasts, export, set quiet hours and delete automations");
+    expect(text).toContain("Only the owner chooses and pays for the plan");
+  });
+
+  it("names only buttons, choices and templates that are in the app", () => {
+    const read = (path: string) => readFileSync(join(process.cwd(), path), "utf8");
+    const app = ["src/components", "src/components/automation-builder", "src/components/inbox", "src/components/settings"]
+      .flatMap((folder) => readdirSync(join(process.cwd(), folder))
+        .filter((file) => file.endsWith(".tsx") && !file.includes(".test.") && file !== "help-screen.tsx")
+        .map((file) => read(join(folder, file))))
+      .concat(read("src/lib/automation/templates.ts"), read("src/components/automation-builder/saving.ts"))
+      .join("\n")
+      .replace(/\s+/g, " ");
+    const help = read("src/components/help-screen.tsx");
+
+    const names = [...help.matchAll(/<strong>([\s\S]*?)<\/strong>/g)]
+      .map((match) => match[1].replace(/&[lr]dquo;/g, "").replace(/\s+/g, " ").trim());
+    // The builder puts this one together from "Every" and what was sent.
+    const inPieces = new Set(["Every message"]);
+    expect(names.length).toBeGreaterThan(15);
+    expect(names.filter((name) => !inPieces.has(name) && !app.includes(name))).toEqual([]);
+
+    const settings = read("src/components/settings-screen.tsx");
+    const sections = [...help.matchAll(/\/settings\?section=([a-z]+)/g)].map((match) => match[1]);
+    expect(sections.filter((section) => !settings.includes(`"${section}"`))).toEqual([]);
   });
 });
