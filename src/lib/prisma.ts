@@ -1311,6 +1311,16 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       return record ? mapParticipant(record) : null;
     },
 
+    async getPersonHolds(workspaceId, instagramAccountId, igScopedUserId) {
+      // One statement: it stands in front of every reply.
+      const person = Prisma.sql`"workspaceId" = ${workspaceId} AND "instagramAccountId" = ${instagramAccountId} AND "igScopedUserId" = ${igScopedUserId}`;
+      const [holds] = await client.$queryRaw<Array<{ paused: boolean; optedOut: boolean }>>(Prisma.sql`
+        SELECT EXISTS (SELECT 1 FROM "AutomationParticipant" WHERE ${person} AND "pausedAt" IS NOT NULL) AS "paused",
+               EXISTS (SELECT 1 FROM "MessagingOptOut" WHERE ${person}) AS "optedOut"
+      `);
+      return holds;
+    },
+
     async pauseContactAutomations(workspaceId, instagramAccountId, igScopedUserId, untilIso, reason, by) {
       const until = new Date(untilIso);
       const result = await client.automationContact.updateMany({
@@ -1879,6 +1889,23 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       await client.automationExecution.deleteMany({
         where: { workspaceId, dedupeKey, status: "PROCESSING" },
       });
+    },
+
+    async deleteUnmatchedExecutions(beforeIso, limit) {
+      // Literals, not parameters: the partial index 20261223030200 serves this
+      // only when the planner can see that they are the same. Rows another
+      // worker is deleting are left to it.
+      return client.$executeRaw(Prisma.sql`
+        DELETE FROM "AutomationExecution"
+        WHERE "id" IN (
+          SELECT "id" FROM "AutomationExecution"
+          WHERE "status" = 'SKIPPED' AND "reason" = 'trigger did not match'
+            AND "createdAt" < (${beforeIso}::timestamptz AT TIME ZONE 'UTC')
+          ORDER BY "createdAt"
+          LIMIT ${Math.max(0, limit)}
+          FOR UPDATE SKIP LOCKED
+        )
+      `);
     },
 
     async releaseOwnedExecutionClaim(workspaceId, dedupeKey, dispatchOwner) {
@@ -2727,6 +2754,9 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
     },
 
     async suppressContact(workspaceId, instagramAccountId, igScopedUserId, atIso) {
+      // Apart from the contact, which may be deleted one day, and before it: a
+      // retry looks at the contact to see whether this was done.
+      await this.recordMessagingOptOut({ workspaceId, instagramAccountId, igScopedUserId, source: "stop", optedOutAt: atIso });
       const current = await client.automationContact.findUniqueOrThrow({
         where: {
           workspaceId_instagramAccountId_igScopedUserId: { workspaceId, instagramAccountId, igScopedUserId },
