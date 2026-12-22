@@ -117,6 +117,22 @@ describe("/api/broadcasts", () => {
     expect(mocks.listBroadcasts).not.toHaveBeenCalled();
   });
 
+  it("lists the newest 20, more when asked, and says when there are older ones", async () => {
+    mocks.getValidatedSession.mockResolvedValue({ workspaceId: "workspace_a", userId: "user_1" });
+    mocks.listBroadcasts.mockImplementation(async (_workspaceId: string, limit: number) =>
+      Array.from({ length: 45 }, (_, index) => ({ id: `broadcast_${index}` })).slice(0, limit));
+    const list = async (query = "") => {
+      const body = await (await GET(new Request(`http://localhost/api/broadcasts${query}`))).json() as { data: { id: string }[]; hasMore: boolean };
+      return [body.data.length, body.data.at(-1)?.id, body.hasMore];
+    };
+    expect(await list()).toEqual([20, "broadcast_19", true]);
+    expect(await list("?limit=40")).toEqual([40, "broadcast_39", true]);
+    expect(await list("?limit=60")).toEqual([45, "broadcast_44", false]);
+    for (const odd of ["?limit=abc", "?limit=-3", "?limit=0"]) expect(await list(odd)).toEqual([20, "broadcast_19", true]);
+    await list("?limit=1e12");
+    expect(mocks.listBroadcasts).toHaveBeenLastCalledWith("workspace_a", 1_001);
+  });
+
   it("rejects a revoked session before fan-out", async () => {
     const response = await create();
     expect(response.status).toBe(401);

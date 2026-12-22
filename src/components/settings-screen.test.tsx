@@ -426,6 +426,25 @@ describe("SettingsScreen webhook health panel", () => {
     expect(screen.getByText(/Reconnect the Page/)).toBeTruthy();
   });
 
+  it("says that a check did not get through instead of naming fields nobody looked at", async () => {
+    stubFetch({
+      "/api/meta/connection/health": { data: [] },
+      "/api/meta/connection": { data: [] },
+      "/api/facebook/connection": { data: [{ id: "fb_rec_1", pageId: "12345", pageName: "Acme Co", status: "CONNECTED", connectedAt: "2026-08-29T10:00:00.000Z" }] },
+      "/api/facebook/connection/health": { data: [{
+        id: "fb_rec_1", pageId: "12345", pageName: "Acme Co", status: "CONNECTED",
+        requiredFields: ["feed"], subscribedFields: [], missingFields: ["feed"], checkError: "The check did not get through",
+      }] },
+      "/api/workspace/bootstrap": { data: { email: "owner@example.com", role: "OWNER", plan: "free", mode: "configured" } },
+    });
+
+    await act(async () => { render(<SettingsScreen />); });
+
+    expect(await screen.findByText("Could not check right now")).toBeTruthy();
+    expect(screen.getByText("The check did not get through. Reconnect the Page to refresh the subscription.")).toBeTruthy();
+    expect(screen.queryByText("Some fields need a reconnect")).toBeNull();
+  });
+
   it("shows a retry-able error instead of blanking the section when the initial load fails, and recovers on retry", async () => {
     let shouldFail = true;
     vi.stubGlobal(

@@ -51,11 +51,11 @@ export type AdminUserSummary = {
   createdAt: string;
   lastSignInAt: string | null;
   workspaceCount: number;
+  /** Supabase Auth ban end, independent of the Linkar access status above. */
+  authBannedUntil?: string | null;
 };
 
 export type AdminUserDetail = AdminUserSummary & {
-  /** Supabase Auth ban end, independent of the Linkar access status above. */
-  authBannedUntil?: string | null;
   sessionInvalidBefore?: string;
   suspendedAt?: string;
   suspendedReason?: string;

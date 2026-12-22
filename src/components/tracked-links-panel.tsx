@@ -56,7 +56,7 @@ function plural(count: number, one: string, many: string): string {
 /** Slugs end up in a URL: letters, numbers and dashes read best. */
 const SLUG_PATTERN = /^[a-z0-9][a-z0-9-]*$/i;
 
-type FieldErrors = Partial<Record<"slug" | "destination", string>>;
+type FieldErrors = Partial<Record<"slug" | "destination" | "expiresAt", string>>;
 
 function lowerFirst(text: string): string {
   return text.charAt(0).toLowerCase() + text.slice(1);
@@ -189,7 +189,7 @@ export function TrackedLinksPanel() {
   // On a phone the field is far above the button. Going to it once its error is
   // on screen brings it into view, and a screen reader says what is wrong.
   useEffect(() => {
-    const field = fieldErrors.slug ? "tracked-link-slug" : fieldErrors.destination ? "tracked-link-destination" : "";
+    const field = fieldErrors.slug ? "tracked-link-slug" : fieldErrors.destination ? "tracked-link-destination" : fieldErrors.expiresAt ? "tracked-link-expires" : "";
     if (field) document.getElementById(field)?.focus();
   }, [fieldErrors]);
 
@@ -230,9 +230,11 @@ export function TrackedLinksPanel() {
     else if (!SLUG_PATTERN.test(slug)) nextErrors.slug = "Use only letters, numbers and dashes.";
     if (!form.destination.trim()) nextErrors.destination = "Add the page this link should open.";
     else if (!/^https?:\/\//i.test(form.destination.trim())) nextErrors.destination = "Start the address with https://, like https://example.com/sale.";
+    // Written this way round, a date that cannot be read counts as wrong too.
+    if (form.expiresAt && !(Date.parse(form.expiresAt) > Date.now())) nextErrors.expiresAt = "Choose a time in the future, or leave this empty.";
     setFormError("");
     setFieldErrors(nextErrors);
-    if (nextErrors.slug || nextErrors.destination) return;
+    if (Object.keys(nextErrors).length > 0) return;
     setSaving(true);
     try {
       const response = await fetch("/api/links", {
@@ -397,14 +399,18 @@ export function TrackedLinksPanel() {
             </label>
           </div>
           <div className="field-grid">
-            <label className="field">
-              <span>Expires at (optional)</span>
+            <div className="field">
+              <label htmlFor="tracked-link-expires">Expires at (optional)</label>
               <input
+                id="tracked-link-expires"
                 value={form.expiresAt}
                 onChange={(event) => setForm((current) => ({ ...current, expiresAt: event.target.value }))}
+                aria-invalid={fieldErrors.expiresAt ? true : undefined}
+                aria-describedby={fieldErrors.expiresAt ? "tracked-link-expires-error" : undefined}
                 type="datetime-local"
               />
-            </label>
+              {fieldErrors.expiresAt ? <small className="field-error" id="tracked-link-expires-error">{fieldErrors.expiresAt}</small> : null}
+            </div>
             <label className="field">
               <span>Conversion URL (optional)</span>
               <input

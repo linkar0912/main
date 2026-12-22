@@ -51,6 +51,7 @@ vi.mock("@/src/lib/repository-provider", () => ({
     findWorkspaceIdByMemberUserId: mocks.findWorkspaceIdByMemberUserId,
     bindMemberUserId: mocks.bindMemberUserId,
     findInvitationByTokenHash: mocks.findInvitationByTokenHash,
+    getWorkspaceStatus: async () => "ACTIVE",
     listWorkspaceMembershipsByUserId: mocks.listWorkspaceMembershipsByUserId,
     startWorkspace: mocks.startWorkspace,
     acceptInvitation: mocks.acceptInvitation,

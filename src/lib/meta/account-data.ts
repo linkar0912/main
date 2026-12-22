@@ -217,6 +217,14 @@ async function deleteSharedInstagramData(client: PrismaClient, workspaceId: stri
   ]);
   if (others.some((count) => count > 0)) return;
   await deleteAutomations(client, { workspaceId, provider: "INSTAGRAM" });
+  // Automations the customer deleted earlier left their versions, which the
+  // links in delivered messages need. Old versions name no channel.
+  await client.$executeRaw(Prisma.sql`
+    DELETE FROM "AutomationVersion" AS version
+    WHERE version."workspaceId" = ${workspaceId} AND version."facebookPageId" IS NULL
+      AND (version."provider" = 'INSTAGRAM' OR version."provider" IS NULL)
+      AND NOT EXISTS (SELECT 1 FROM "Automation" automation WHERE automation."id" = version."automationId")
+  `);
   await client.webhookEvent.deleteMany({ where: { workspaceId, NOT: { eventType: { startsWith: "facebook." } } } });
   await client.automationSequence.deleteMany({ where: { workspaceId } });
   await client.broadcast.deleteMany({ where: { workspaceId } });

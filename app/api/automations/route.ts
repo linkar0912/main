@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
 import { validateFlowDefinition } from "@/src/lib/automation/definition";
+import { lengthIssues } from "@/src/lib/meta/message-limits";
 import { getRepository } from "@/src/lib/repository-provider";
 import { getValidatedSession } from "@/src/lib/auth/session";
 import { resolveInstagramAccountId } from "@/src/lib/automation/account-pin";
@@ -50,7 +51,7 @@ export async function POST(request: Request) {
   try {
     let body: { provider?: unknown; name?: unknown; status?: unknown; definition?: unknown; priority?: unknown; instagramAccountId?: unknown; facebookPageId?: unknown };
     try {
-      body = (await request.json()) as typeof body;
+      body = (await request.json() ?? {}) as typeof body;
     } catch {
       return NextResponse.json({ error: "Request body must be valid JSON" }, { status: 400 });
     }
@@ -80,6 +81,8 @@ export async function POST(request: Request) {
     if (channelIssues.length > 0) {
       return NextResponse.json({ error: "invalid_channel_definition", issues: channelIssues }, { status: 400 });
     }
+    const [tooLong] = target.provider === "INSTAGRAM" ? lengthIssues(definition) : [];
+    if (tooLong) return NextResponse.json({ error: tooLong.message }, { status: 400 });
     const instagramAccountId = target.provider === "INSTAGRAM"
       ? await resolveInstagramAccountId(session.workspaceId, target.instagramAccountId)
       : undefined;

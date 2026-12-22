@@ -61,6 +61,7 @@ import { formatDateTime } from "@/src/lib/format-date";
 import { keywordPhrases } from "@/src/lib/automation/keyword-phrases";
 import { DEFAULT_REMINDER_MINUTES, reminderReachProblem } from "@/src/lib/automation/reminder";
 import { renderTemplate } from "@/src/lib/automation/send-limits";
+import { lengthIssues } from "@/src/lib/meta/message-limits";
 import { useFocusTrap } from "./use-focus-trap";
 import { adoptEditUrl, useStepHistory } from "./automation-builder/step-history";
 import { UNSAVED_AUTOMATION_MESSAGE, useUnsavedChangesGuard } from "./unsaved-changes";
@@ -439,6 +440,13 @@ function useStepErrors(rootRef: RefObject<HTMLElement | null>) {
     if (target.matches("input, textarea, select")) target.focus({ preventScroll: true });
     const reduceMotion = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     target.scrollIntoView?.({ block: "center", behavior: reduceMotion ? "auto" : "smooth" });
+    // It is about what was there; once they type, it may no longer be true.
+    const forget = () => {
+      setError("");
+      setErrorField(null);
+    };
+    target.addEventListener("input", forget, { once: true });
+    return () => target.removeEventListener("input", forget);
   }, [error, errorField, rootRef]);
 
   return {
@@ -773,7 +781,13 @@ function AutomationBuilderV1({
     if (key === "guardrails") {
       return limitsIssue(rootRef.current, { dailyLimit, scheduleStart, scheduleEnd, priority });
     }
-    return null;
+    return key === "action" || key === "email" ? tooLongOn(key) : null;
+  }
+
+  /** A text on this step that Instagram would refuse. The field itself says so, so this only stops the step. */
+  function tooLongOn(key: "action" | "email"): StepIssue | null {
+    const issue = isFacebook ? undefined : lengthIssues(buildDefinition()).find(({ field }) => (field === "email") === (key === "email"));
+    return issue ? { field: "length", message: issue.message } : null;
   }
 
   /** Opens the first of these steps with something missing, its problem shown on the field. False when all are fine. */
@@ -1149,7 +1163,7 @@ function AutomationBuilderV1({
           </Field>
         )}
         {action.type !== "send_image" && (
-          <Field label={replyLabel} hint={<PersonalizeButtons onInsert={(token) => updateAction(index, { text: appendToken(action.text, token) })} />}>
+          <Field label={replyLabel} limit={isFacebook ? undefined : action.type === "send_link" || action.type === "send_button" ? "withButton" : "message"} hint={<PersonalizeButtons onInsert={(token) => updateAction(index, { text: appendToken(action.text, token) })} />}>
             <textarea
               value={action.text}
               onChange={(event) => updateAction(index, { text: event.target.value })}
@@ -1172,7 +1186,7 @@ function AutomationBuilderV1({
                 inputMode="url"
               />
             </Field>
-            <Field label="Caption" optional hint="Sent as its own message right after the photo.">
+            <Field label="Caption" optional limit="message" hint="Sent as its own message right after the photo.">
               <textarea
                 value={action.caption ?? ""}
                 onChange={(event) => updateAction(index, { caption: event.target.value } as Partial<FlowAction>)}
@@ -1188,7 +1202,7 @@ function AutomationBuilderV1({
               <input value={action.url} onChange={(event) => updateAction(index, { url: event.target.value } as Partial<FlowAction>)} placeholder="https://your-site.com/guide" inputMode="url" />
             </Field>
             {action.type === "send_button" && (
-              <Field label="Button text" className="is-short">
+              <Field label="Button text" className="is-short" limit="button">
                 <input value={action.buttonLabel} onChange={(event) => updateAction(index, { buttonLabel: event.target.value } as Partial<FlowAction>)} placeholder="Open guide" />
               </Field>
             )}
@@ -1530,6 +1544,7 @@ function AutomationBuilderV1({
                   )}
                   <Field
                     label="Reminder message"
+                    limit={followUp.buttonLabel.trim() && followUp.url.trim() ? "withButton" : "message"}
                     hint={<PersonalizeButtons onInsert={(token) => setFollowUps((current) => current.map((f, i) => (i === index ? { ...f, text: appendToken(f.text, token) } : f)))} />}
                   >
                     <textarea
@@ -1542,7 +1557,7 @@ function AutomationBuilderV1({
                     />
                   </Field>
                   <div className="builder-field-row">
-                    <Field label="Reminder button text" optional>
+                    <Field label="Reminder button text" optional limit="button">
                       <input
                         value={followUp.buttonLabel}
                         onChange={(event) =>
@@ -1598,7 +1613,7 @@ function AutomationBuilderV1({
                   Linkar checks the reply looks like a real address and asks again up to two times. If someone already
                   sent an email in their first message, it’s saved straight away.
                 </p>
-                <Field label="Question asking for their email">
+                <Field label="Question asking for their email" limit="message">
                   <textarea
                     value={emailPrompt}
                     onChange={(event) => setEmailPrompt(event.target.value)}
@@ -1607,7 +1622,7 @@ function AutomationBuilderV1({
                     placeholder="What’s the best email to send it to?"
                   />
                 </Field>
-                <Field label="Thank-you message" hint={`Emails are saved to Contacts.${canExport ? " You can export them as a CSV from there any time." : ""}`}>
+                <Field label="Thank-you message" limit="message" hint={`Emails are saved to Contacts.${canExport ? " You can export them as a CSV from there any time." : ""}`}>
                   <textarea
                     value={emailConfirmation}
                     onChange={(event) => setEmailConfirmation(event.target.value)}
@@ -1617,7 +1632,7 @@ function AutomationBuilderV1({
                   />
                 </Field>
                 <FieldError message={fieldError("email")} />
-                <Field label="If their reply isn’t an email" optional>
+                <Field label="If their reply isn’t an email" optional limit="message">
                   <textarea
                     value={emailRetry}
                     onChange={(event) => setEmailRetry(event.target.value)}
@@ -1697,7 +1712,7 @@ function AutomationBuilderV1({
                         >
                           <Trash2 size={16} />
                         </button>
-                        <Field label="Question">
+                        <Field label="Question" limit="message">
                           <input
                             value={field.question}
                             onChange={(event) =>
@@ -1742,7 +1757,7 @@ function AutomationBuilderV1({
                       </div>
                     )}
                     {captureFields.some((field) => parseKeywords(field.exitKeywords).length > 0) && (
-                      <Field label="Message when they stop" hint="The rest of the questions are skipped. Anything they already answered is kept.">
+                      <Field label="Message when they stop" limit="message" hint="The rest of the questions are skipped. Anything they already answered is kept.">
                         <textarea
                           value={exitText}
                           onChange={(event) => setExitText(event.target.value)}
@@ -2090,6 +2105,8 @@ function AutomationBuilderV2({
       if (followGateRequired && !notFollowingMessage.trim()) return { field: "notFollowing", message: "Write the message for people who don’t follow you yet, or turn off the follower check." };
       if (followGateRequired && !recheckButtonLabel.trim()) return { field: "recheck", message: "Add the text for the button they tap after following." };
       if (openingVariants.split("\n").filter((variant) => variant.trim()).length > 5) return { field: "openingVariants", message: "Use up to 5 other versions of the first message." };
+      const tooLong = lengthIssues(buildDefinition()).find((issue) => !issue.field.startsWith("delivery"));
+      if (tooLong) return tooLong;
     }
     if (step === 3) {
       if (!deliveryText.trim()) return { field: "deliveryText", message: "Write the message to send with the link." };
@@ -2101,6 +2118,8 @@ function AutomationBuilderV2({
       } catch {
         return { field: "deliveryUrl", message: "Enter a full link, starting with https://" };
       }
+      const tooLong = lengthIssues(buildDefinition()).find((issue) => issue.field.startsWith("delivery"));
+      if (tooLong) return tooLong;
     }
     if (step === 4) {
       return limitsIssue(rootRef.current, { dailyLimit: campaignDailyLimit, scheduleStart, scheduleEnd, priority });
@@ -2427,7 +2446,7 @@ function AutomationBuilderV2({
           title="What should the first DM say?"
           description="Instagram only lets you send a link after they tap a button, so this message asks them to."
         >
-          <Field label="First message" error={fieldError("opening")}>
+          <Field label="First message" error={fieldError("opening")} limit="withButton">
             <textarea
               value={openingText}
               onChange={(event) => setOpeningText(event.target.value)}
@@ -2492,7 +2511,7 @@ function AutomationBuilderV2({
           title="What link should it send?"
           description={followGateRequired ? "Sent once they tap the button and follow you." : "Sent as soon as they tap the button."}
         >
-          <Field label="Message to send with the link" error={fieldError("deliveryText")}>
+          <Field label="Message to send with the link" error={fieldError("deliveryText")} limit="withButton">
             <textarea
               value={deliveryText}
               onChange={(event) => setDeliveryText(event.target.value)}
@@ -2510,7 +2529,7 @@ function AutomationBuilderV2({
                 inputMode="url"
               />
             </Field>
-            <Field label="Link button text" optional className="is-short">
+            <Field label="Link button text" optional className="is-short" error={fieldError("deliveryButton")} limit="button">
               <input
                 value={deliveryButtonLabel}
                 onChange={(event) => setDeliveryButtonLabel(event.target.value)}

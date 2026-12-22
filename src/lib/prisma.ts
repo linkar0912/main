@@ -2761,6 +2761,8 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       // Apart from the contact, which may be deleted one day, and before it: a
       // retry looks at the contact to see whether this was done.
       await this.recordMessagingOptOut({ workspaceId, instagramAccountId, igScopedUserId, source: "stop", optedOutAt: atIso });
+      const at = new Date(atIso);
+      await client.messagingOptOut.updateMany({ where: { workspaceId, instagramAccountId, igScopedUserId, optedOutAt: { lt: at } }, data: { optedOutAt: at } });
       const current = await client.automationContact.findUniqueOrThrow({
         where: {
           workspaceId_instagramAccountId_igScopedUserId: { workspaceId, instagramAccountId, igScopedUserId },
@@ -2769,13 +2771,13 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       const updated = await client.automationContact.update({
         where: { id: current.id },
         data: {
-          suppressedAt: current.suppressedAt ?? new Date(atIso),
+          suppressedAt: current.suppressedAt && current.suppressedAt > at ? current.suppressedAt : at,
           state: current.email ? "CAPTURED" : "NONE",
           awaitingAutomationId: null,
           awaitingSince: null,
           awaitingFields: Prisma.DbNull,
           tags: current.tags.includes("opted_out") ? undefined : { push: "opted_out" },
-          lastSeenAt: new Date(Math.max(new Date(atIso).getTime(), current.lastSeenAt.getTime())),
+          lastSeenAt: new Date(Math.max(at.getTime(), current.lastSeenAt.getTime())),
         },
       });
       await client.sequenceEnrollment.updateMany({
@@ -3921,6 +3923,10 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
               AND p."instagramAccountId" = c."instagramAccountId"
               AND p."igScopedUserId" = c."igScopedUserId"
               AND p."pausedAt" IS NOT NULL
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM "InstagramConnection" account
+            WHERE account."workspaceId" = c."workspaceId" AND account."igUserId" = c."instagramAccountId" AND account."planLimitedAt" IS NOT NULL
           )
           ${cutoff ? Prisma.sql`AND c."lastSeenAt" < ${utc(cutoff)}` : Prisma.empty}
           ${segment === "captured_email" ? Prisma.sql`AND c."state"::text IN (${Prisma.join(CAPTURED_STATES)}) AND c."email" IS NOT NULL` : Prisma.empty}

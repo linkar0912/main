@@ -76,6 +76,7 @@ const PROBLEM_LINKS: Record<string, string> = {
   "#incidents": "View incidents",
   "#jobs": "View background jobs",
   "#setup": "View setup checklist",
+  "/admin/workspaces": "Open Workspaces",
   "/admin/deletions": "Open Delete data",
   "/admin/audit?phase=UNFINISHED": "Open audit log",
 };

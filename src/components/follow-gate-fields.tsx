@@ -36,6 +36,7 @@ export function FollowGateFields({
         label="Message for people who don’t follow you yet"
         hint="They follow you, then tap the button below to get the link."
         error={notFollowingError}
+        limit="withButton"
       >
         <textarea
           value={notFollowingMessage}

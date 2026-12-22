@@ -45,7 +45,7 @@ export async function DELETE(request: Request) {
   const { session } = guard;
   const env = getServerEnv();
   if (!env.metaTokenEncryptionKey) return Response.json({ error: "Token encryption is not configured" }, { status: 503 });
-  const body = await request.json().catch(() => ({})) as { id?: unknown };
+  const body = (await request.json().catch(() => null) ?? {}) as { id?: unknown };
   if (typeof body.id !== "string") return Response.json({ error: "Connection ID is required" }, { status: 400 });
   const connection = (await getRepository().listConnections(session.workspaceId)).find((item) => item.id === body.id);
   if (!connection) return Response.json({ error: "Connection not found" }, { status: 404 });

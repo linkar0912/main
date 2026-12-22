@@ -143,6 +143,31 @@ describe("TrackedLinksPanel", () => {
     expect(alert.nextElementSibling?.contains(screen.getByRole("button", { name: "Create link" }))).toBe(true);
   });
 
+  it("does not make a link that has already expired", async () => {
+    const posted: { expiresAt?: string }[] = [];
+    global.fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method !== "POST") return jsonResponse({ data: [] });
+      posted.push(JSON.parse(String(init.body)));
+      return jsonResponse({ data: { id: "link_1", slug: "sale", destination: "https://example.com/sale", createdAt: new Date().toISOString() } });
+    }) as unknown as typeof fetch;
+    render(<TrackedLinksPanel />);
+    await screen.findByText(/No tracked links yet/);
+    fireEvent.click(screen.getByRole("button", { name: /New link/ }));
+    fireEvent.change(screen.getByLabelText("Short link"), { target: { value: "sale" } });
+    fireEvent.change(screen.getByLabelText("Opens this page"), { target: { value: "https://example.com/sale" } });
+    fireEvent.change(screen.getByLabelText("Expires at (optional)"), { target: { value: "2026-01-31T18:00" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Create link" }));
+    expect(screen.getByText("Choose a time in the future, or leave this empty.").id).toBe("tracked-link-expires-error");
+    expect(document.activeElement).toBe(screen.getByLabelText("Expires at (optional)"));
+    expect(posted).toEqual([]);
+
+    fireEvent.change(screen.getByLabelText("Expires at (optional)"), { target: { value: "2199-01-31T18:00" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create link" }));
+    await screen.findByText("/r/sale");
+    expect(posted).toEqual([expect.objectContaining({ expiresAt: new Date("2199-01-31T18:00").toISOString() })]);
+  });
+
   it("loads the links beyond the first page, and keeps the clicks of deleted ones readable", async () => {
     const link = (id: number, more: object = {}) => ({ id: `link_${id}`, slug: `sale-${id}`, destination: "https://example.com/", createdAt: "2026-08-20T10:00:00.000Z", ...more });
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {

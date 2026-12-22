@@ -16,13 +16,13 @@ import { answerableAfterOptOut, hasWrittenSinceOptOut, presentInboxContact, RECE
 import { manualReplyKey, replyProblem, type ReplyOutcome } from "@/src/lib/inbox-reply";
 import { isWithinMessagingWindow } from "@/src/lib/messaging-window";
 import { MetaApiError, MetaClient } from "@/src/lib/meta/client";
+import { tooLong } from "@/src/lib/meta/message-limits";
 import type { MetaMessage } from "@/src/lib/meta/types";
 import { cachedInstagramUsername } from "@/src/lib/meta/username-resolver";
 import { getRepository } from "@/src/lib/repository-provider";
 import { unsealSecret } from "@/src/lib/security/secrets";
 
 export const runtime = "nodejs";
-const MAX_MESSAGE_LENGTH = 1_000;
 const getQuerySchema = z.object({ cursor: z.string().min(1).optional(), limit: z.coerce.number().int().min(1).max(100).default(50) }).strict();
 const patchSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("mark_read") }).strict(),
@@ -197,7 +197,8 @@ export async function POST(request: Request, context: Context) {
   const body = await request.json().catch(() => null);
   const text = typeof (body as { text?: unknown } | null)?.text === "string" ? (body as { text: string }).text.trim() : "";
   if (!text) return NextResponse.json({ error: "Message text is required" }, { status: 400 });
-  if (text.length > MAX_MESSAGE_LENGTH) return NextResponse.json({ error: `Message must be ${MAX_MESSAGE_LENGTH} characters or fewer` }, { status: 400 });
+  const problem = tooLong(text);
+  if (problem) return NextResponse.json({ error: problem }, { status: 400 });
 
   const env = getServerEnv();
   if (!env.metaTokenEncryptionKey) return NextResponse.json({ error: "Instagram messaging is not configured" }, { status: 503 });

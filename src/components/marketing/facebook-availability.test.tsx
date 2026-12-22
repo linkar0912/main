@@ -124,7 +124,7 @@ describe("Facebook Pages on the public site", () => {
     expect(both.getByText("Commented on your Page post")).toBeTruthy();
     expect(both.queryByText(/inbox/i)).toBeNull();
     fireEvent.click(both.getByRole("button", { name: /Next step/ }));
-    expect(both.getByText(/as many Facebook Pages as Instagram accounts/)).toBeTruthy();
+    expect(both.getByRole("heading", { name: "How many Facebook Pages do you run?" })).toBeTruthy();
     for (const answer of [/^Two\b/, /Under 1,000/, /Just me/]) {
       fireEvent.click(both.getByRole("button", { name: answer }));
       fireEvent.click(both.getByRole("button", { name: /Next step|See my plan/ }));

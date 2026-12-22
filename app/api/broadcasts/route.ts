@@ -5,6 +5,7 @@ import { getValidatedSession } from "@/src/lib/auth/session";
 import { requireManager } from "@/src/lib/auth/require-role";
 import { isQueueConfigured } from "@/src/lib/queue";
 import { z } from "zod";
+import { fullBroadcastText } from "@/src/lib/automation/broadcast-opt-out";
 import {
   broadcastDeliveries,
   broadcastStartTime,
@@ -13,6 +14,7 @@ import {
   MAX_BROADCAST_PEOPLE,
   queueBroadcastPeople,
 } from "@/src/lib/automation/broadcast-start";
+import { tooLong } from "@/src/lib/meta/message-limits";
 import { createId } from "@/src/lib/id";
 import { EntitlementError, getEntitlementService } from "@/src/lib/entitlements/service";
 import { entitlementErrorResponse } from "@/src/lib/entitlements/http";
@@ -47,7 +49,10 @@ function isUniqueViolation(error: unknown): boolean {
 
 const broadcastSchema = z.object({
   name: z.string().trim().min(1).max(120),
-  text: z.string().trim().min(1).max(1_000),
+  text: z.string().trim().min(1).superRefine((text, context) => {
+    const message = tooLong(fullBroadcastText(text));
+    if (message) context.addIssue({ code: "custom", message });
+  }),
   // inactive_7d / inactive_30d are intentionally NOT creatable: they select
   // contacts whose last inbound message is 7+ or 30+ days old, which is exactly
   // the set Meta's 24-hour messaging window forbids DMing. Every recipient would
@@ -60,12 +65,18 @@ const broadcastSchema = z.object({
   scheduleStart: z.string().datetime({ offset: true }).optional(),
 });
 
-// GET /api/broadcasts - recent blasts with progress.
+const LIST_SIZE = 20;
+const LIST_MOST = 1_000;
+
+// GET /api/broadcasts - blasts with progress, newest first. `limit` asks for
+// more than the newest 20; `hasMore` says there are older ones.
 export async function GET(request: Request) {
   const session = await getValidatedSession(request);
   if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  const broadcasts = await getRepository().listBroadcasts(session.workspaceId, 20);
-  return NextResponse.json({ data: broadcasts });
+  const asked = Math.trunc(Number(new URL(request.url).searchParams.get("limit"))) || LIST_SIZE;
+  const limit = Math.min(LIST_MOST, Math.max(LIST_SIZE, asked));
+  const broadcasts = await getRepository().listBroadcasts(session.workspaceId, limit + 1);
+  return NextResponse.json({ data: broadcasts.slice(0, limit), hasMore: broadcasts.length > limit });
 }
 
 // POST /api/broadcasts - start a DM blast now, or save it for a later start.

@@ -89,6 +89,23 @@ function rules(open: () => Promise<Store>) {
     await expect(store.repository.updateAutomation(store.workspaceId, draft.id, { status: "ACTIVE", instagramAccountId: answering.igUserId }, { activeLimit: 5 })).resolves.toMatchObject({ status: "ACTIVE" });
   });
 
+  it("chooses nobody for a broadcast who wrote to an account that waits for a bigger plan", async () => {
+    const answering = await account();
+    const waiting = await account();
+    for (const [person, { igUserId }] of [["fan", answering], ["other_fan", waiting]] as const) {
+      const at = new Date().toISOString();
+      await store.repository.touchContact(store.workspaceId, igUserId, person, at);
+      await store.repository.recordWebhookEvent(store.workspaceId, { providerEventId: id(), eventType: "message.received", receivedAt: at, payload: { accountId: igUserId, recipientId: person, text: "hi" } });
+    }
+    const chosen = async () => {
+      const { recipients, totalEligible } = await store.repository.listBroadcastRecipients(store.workspaceId, "all_contacts", 10);
+      return { people: recipients.map(({ igScopedUserId }) => igScopedUserId).sort(), totalEligible };
+    };
+    expect(await chosen()).toEqual({ people: ["fan", "other_fan"], totalEligible: 2 });
+    await store.limitAccount(waiting.igUserId);
+    expect(await chosen()).toEqual({ people: ["fan"], totalEligible: 1 });
+  });
+
   it("brings a version back live only while the plan has room", async () => {
     const wasLive = await automation("ACTIVE");
     await store.repository.updateAutomation(store.workspaceId, wasLive.id, { status: "PAUSED", pausedReason: "plan_limit" }, { snapshotBy: "user_1" });

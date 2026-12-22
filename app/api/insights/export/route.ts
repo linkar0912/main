@@ -1,4 +1,7 @@
+import { NextResponse } from "next/server";
 import { requireManager } from "@/src/lib/auth/require-role";
+import { entitlementErrorResponse } from "@/src/lib/entitlements/http";
+import { getEntitlementService } from "@/src/lib/entitlements/service";
 import { getRepository } from "@/src/lib/repository-provider";
 import { csvCell } from "@/src/lib/format/csv";
 import { csvDownload, csvId } from "@/src/lib/format/csv-stream";
@@ -31,6 +34,13 @@ export async function GET(request: Request) {
     const guard = await requireManager(request);
     if (!guard.ok) return guard.error;
     const { workspaceId } = guard.session;
+
+    try {
+        await getEntitlementService().assertEntitled(workspaceId, "exports", 0);
+    } catch (error) {
+        return entitlementErrorResponse(error)
+            ?? NextResponse.json({ error: "entitlement_check_failed" }, { status: 500 });
+    }
     if (!(await consumeWorkspaceExport(workspaceId))) return exportRateLimitedResponse();
 
     const repository = getRepository();

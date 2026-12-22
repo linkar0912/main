@@ -10,7 +10,8 @@ import { checkSendRateLimit } from "./send-rate-limiter";
 import { findSendDeferral, SendDeferredError } from "./send-deferral";
 import { lastInboundDmAt } from "./last-inbound-dm";
 import { contactAutomationsPaused } from "./manual-reply";
-import { MAX_BROADCAST_TEXT_WITH_OPT_OUT, withBroadcastOptOutLine } from "./broadcast-opt-out";
+import { tooLong } from "../meta/message-limits";
+import { fullBroadcastText, withBroadcastOptOutLine } from "./broadcast-opt-out";
 import { personalize } from "./personalize";
 import { ACCOUNT_OVER_LIMIT } from "../entitlements/error";
 
@@ -225,7 +226,7 @@ async function deliverBroadcastRecipient(
   // echo check has to recognise it as Linkar's own.
   let { payload } = persisted;
   if (typeof payload.text === "string") {
-    const text = personalize(payload.text, { username: contact.instagramUsername ?? "there" }, MAX_BROADCAST_TEXT_WITH_OPT_OUT);
+    const text = personalize(payload.text, { username: contact.instagramUsername ?? "there" }, (filled) => tooLong(fullBroadcastText(filled)));
     if (text !== payload.text) {
       payload = { ...payload, text };
       await repository.setUnsentDeliveryPayload(persisted.deliveryKey, payload);

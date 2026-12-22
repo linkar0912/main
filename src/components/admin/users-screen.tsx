@@ -13,7 +13,7 @@ import { AdminPagination } from "./shared/admin-pagination";
 import { adminCommand, adminErrorMessage } from "./shared/admin-request";
 import { AdminDialog } from "./shared/admin-dialog";
 import { ReasonField } from "./shared/reason-dialog";
-import { StatusPill } from "./shared/status-pill";
+import { UserStatusPill } from "./shared/status-pill";
 
 type Mode = "INVITE" | "CREATE";
 
@@ -158,7 +158,7 @@ export function UsersScreen({ page, search = "", cursor = null, history = [] }: 
                           <span className="cell-meta"><span>Joined <RelativeTime inline value={user.createdAt} /></span></span>
                         </span>
                       </td>
-                      <td data-label="Status"><StatusPill status={user.status} /></td>
+                      <td data-label="Status"><UserStatusPill user={user} /></td>
                       <td data-label="Workspaces" className="is-numeric">{user.workspaceCount}</td>
                       <td data-label="Last signed in"><RelativeTime value={user.lastSignInAt} fallback="Never" /></td>
                       <td className="is-action"><Link className="button button-ghost button-small" href={`/admin/users/${user.id}`} aria-label={`Open ${user.email}`}>Open</Link></td>

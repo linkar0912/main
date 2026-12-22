@@ -1427,7 +1427,7 @@ export interface AutomationRepository extends WorkspaceMembershipStore, Broadcas
   /** Forgets an opt-out, when the person asks to hear from the account again. */
   clearMessagingOptOut(workspaceId: string, instagramAccountId: string, igScopedUserId: string): Promise<boolean>;
   findMessagingOptOut(workspaceId: string, instagramAccountId: string, igScopedUserId: string): Promise<MessagingOptOutRecord | null>;
-  /** Marks the person as opted out; idempotent. All automated sends skip them afterwards. */
+  /** Marks the person as opted out, since their latest STOP. All automated sends skip them afterwards. */
   suppressContact(workspaceId: string, instagramAccountId: string, igScopedUserId: string, atIso: string): Promise<AutomationContactRecord>;
   /**
    * Undoes an opt-out made before `atIso`, on the contact and in the lasting

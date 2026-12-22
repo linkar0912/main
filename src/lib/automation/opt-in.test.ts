@@ -140,6 +140,16 @@ describe("the way back in after a STOP", () => {
     expect((await contact())?.suppressedAt).toBeTruthy();
   });
 
+  it("does not undo a second STOP that was written after it", async () => {
+    await says("STOP");
+    minute += 1;
+    // Told once is enough.
+    expect((await says("STOP")).answers).toEqual([]);
+    expect((await says("START", { timestamp: Date.parse("2026-12-22T10:02:00.000Z") })).answers).toEqual([]);
+    expect((await says("price")).answers).toEqual([]);
+    expect((await says("START")).answers).toEqual([expect.stringContaining(BACK)]);
+  });
+
   it("does not count a comment", async () => {
     await says("STOP");
     expect((await says("START", { type: "comment.created", commentId: "comment_1", mediaId: "media_1" })).answers).toEqual([]);

@@ -166,7 +166,8 @@ async function applyToStored(
     : { lastProviderEventAt: seen.providerCreatedAt, ...(eventId ? { lastProviderEventId: eventId } : {}) };
   const stored = await transaction.billingSubscription.update({
     where: { id: current.id },
-    data: { ...next, ...seenAt, ...(seen.eventType === FETCHED ? { lastCheckedAt: now } : {}) },
+    // Hearing the same again is no change: `updatedAt` tells how long a payment has been failing.
+    data: { ...next, ...seenAt, ...(seen.eventType === FETCHED ? { lastCheckedAt: now } : {}), ...(changed ? {} : { updatedAt: current.updatedAt }) },
   });
   await settleCheckout(transaction, attempt, BillingCheckoutState.VERIFIED, now);
   if (stale && !changed) return { outcome: "stale", workspaceId };

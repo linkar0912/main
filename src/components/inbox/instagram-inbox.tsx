@@ -22,6 +22,7 @@ import type { InboxAccount, InboxContact, InboxFiltersValue, InboxMember, InboxM
 import { markAssignedChatSeen, refreshAssignedChats, useAssignedChats, type AssignedChat } from "@/src/lib/client/assigned-chats";
 import { replaceAddress, useBackToClose, useNarrowScreen } from "@/src/lib/client/back-to-close";
 import { backoffDelay } from "@/src/lib/client/workspace-data";
+import { lengthNote } from "@/src/lib/meta/message-limits";
 
 const DEFAULT_FILTERS: InboxFiltersValue = {
   query: "",
@@ -34,7 +35,6 @@ const DEFAULT_FILTERS: InboxFiltersValue = {
   account: "",
   sort: "newest",
 };
-const MAX_MESSAGE_LENGTH = 1_000;
 /** Messages this close together from the same side read as one burst. */
 const GROUP_GAP_MS = 5 * 60_000;
 
@@ -442,7 +442,8 @@ function AssignedNotice({ chats, onOpen }: { chats: AssignedChat[]; onOpen: (con
 function Composer({ contactId, name, focus, onSend }: { contactId: string; name: string; focus: number; onSend: (text: string) => void }) {
   const draft = drafts.use(contactId);
   const composerRef = useRef<HTMLTextAreaElement>(null);
-  const tooLong = draft.trim().length > MAX_MESSAGE_LENGTH;
+  const room = lengthNote(draft);
+  const tooLong = room?.over === true;
 
   // After "Reply", the composer for the newly opened thread takes focus.
   useEffect(() => {
@@ -459,7 +460,7 @@ function Composer({ contactId, name, focus, onSend }: { contactId: string; name:
 
   function sendMessage() {
     const text = draft.trim();
-    if (!text || text.length > MAX_MESSAGE_LENGTH) return;
+    if (!text || tooLong) return;
     drafts.change(contactId, () => "");
     onSend(text);
   }
@@ -471,7 +472,7 @@ function Composer({ contactId, name, focus, onSend }: { contactId: string; name:
       }} />
       <button type="submit" aria-label="Send message" disabled={!draft.trim() || tooLong}><ArrowUp size={18} strokeWidth={2.4} /></button>
     </div>
-    <small className="ibx-composer-hint">{draft.length > MAX_MESSAGE_LENGTH * 0.8 ? <span className={tooLong ? "is-over" : ""}>{draft.trim().length}/{MAX_MESSAGE_LENGTH} characters</span> : <span>Enter to send, Shift+Enter for a new line</span>}</small>
+    <small className={`ibx-composer-hint ${room ? "is-length" : ""}`}>{room ? <span className={tooLong ? "is-over" : ""}>{room.text}</span> : <span>Enter to send, Shift+Enter for a new line</span>}</small>
   </form>;
 }
 

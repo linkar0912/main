@@ -54,7 +54,11 @@ async function previewUser(id: string): Promise<DeletionImpact> {
   const auth = await createSupabaseAdminClient().auth.admin.getUserById(id);
   if (auth.error && auth.error.status !== 404) throw new AdminWorkspaceError(502, "auth_lookup_failed");
   if (auth.error || !auth.data.user) throw new AdminWorkspaceError(404, "user_not_found");
-  const memberships = await prisma.workspaceMember.findMany({ where: { userId: id }, select: { workspaceId: true, role: true } });
+  // A seat that was never linked to an account is theirs by its address.
+  const memberships = await prisma.workspaceMember.findMany({
+    where: { OR: [{ userId: id }, { userId: null, email: auth.data.user.email?.toLowerCase() ?? "" }] },
+    select: { workspaceId: true, role: true },
+  });
   if (memberships.some((membership) => membership.role === "OWNER")) throw new AdminWorkspaceError(409, "owner_transfer_required");
   const structure: DeletionStructure = {
     target: { kind: "USER", id },
