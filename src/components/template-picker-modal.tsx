@@ -23,6 +23,7 @@ import {
 import { FacebookGlyph } from "./facebook-glyph";
 import { useFocusTrap } from "./use-focus-trap";
 import { InstagramGlyph } from "./instagram-glyph";
+import { navigateFromLayer, useBackToClose, useNarrowScreen } from "@/src/lib/client/back-to-close";
 import { basicAutomationTemplates, getCompatibleTemplates, triggerLabel, type PremadeTemplate, type TemplateTriggerType } from "@/src/lib/automation/templates";
 import type { Goal } from "@/src/lib/onboarding/answers";
 import { CAMPAIGN_START, FOLLOW_GATE_ID, rankTemplates } from "@/src/lib/onboarding/recommendations";
@@ -144,6 +145,7 @@ export function TemplatePickerModal({ onClose, goals = [] }: {
   const resultsRef = useRef<HTMLDivElement>(null);
 
   useFocusTrap(panelRef, { onEscape: onClose, initialFocusRef: searchRef });
+  useBackToClose(useNarrowScreen() && presence === "open", onClose);
 
   useEffect(() => {
     if (provider !== "FACEBOOK") return;
@@ -177,7 +179,7 @@ export function TemplatePickerModal({ onClose, goals = [] }: {
 
   function go(href: string) {
     onClose();
-    router.push(href);
+    navigateFromLayer(router, href);
   }
 
   function chooseProvider(next: Provider) {
@@ -279,7 +281,18 @@ export function TemplatePickerModal({ onClose, goals = [] }: {
           <>
             <p className="template-picker-empty-title">No Page connected yet</p>
             <p>Connect a Facebook Page to reply to comments on its posts.</p>
-            <Link className="button button-secondary button-small" href="/settings" onClick={onClose}>Connect one in Settings</Link>
+            <Link
+              className="button button-secondary button-small"
+              href="/settings"
+              onClick={(event) => {
+                // A new tab leaves the picker as it is.
+                if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                event.preventDefault();
+                go("/settings");
+              }}
+            >
+              Connect one in Settings
+            </Link>
           </>
         );
       }
