@@ -6,6 +6,7 @@ import { useMemo, useState, type CSSProperties } from "react";
 import { BILLING_PLANS, FREE_BILLING_PLAN } from "@/src/lib/billing/catalog";
 import { FacebookGlyph } from "../facebook-glyph";
 import { InstagramGlyph } from "../instagram-glyph";
+import { facebookPagesWaiting } from "./facebook-availability";
 import { formatRupees, signupHref } from "./pricing-format";
 import { usePricingInterval } from "./pricing-interval";
 import { Reveal } from "./reveal";
@@ -25,8 +26,10 @@ type FinderStep = {
 
 /**
  * Channels are only the ones Linkar runs: Instagram comments, DMs, and story
- * replies, and public replies to Facebook Page comments. Messenger is not
- * supported (see /support), so it is not offered here.
+ * replies, and public replies to Facebook Page comments once Meta has approved
+ * Pages. Messenger is not supported (see /support), so it is not offered here.
+ * The account answers follow each plan's limit, which is the same for Instagram
+ * accounts and Facebook Pages.
  */
 const finderSteps: FinderStep[] = [
   {
@@ -38,20 +41,22 @@ const finderSteps: FinderStep[] = [
     options: [
       { id: "ig-comments", label: "Instagram comments", tier: 0, channel: "instagram" },
       { id: "ig-dms", label: "Instagram DMs", tier: 0, channel: "instagram" },
-      { id: "ig-stories", label: "Story replies", tier: 1, channel: "instagram" },
-      { id: "fb-comments", label: "Facebook Page comments", tier: 0, channel: "facebook" },
+      { id: "ig-stories", label: "Story replies", tier: 0, channel: "instagram" },
+      ...(facebookPagesWaiting ? [] : [{ id: "fb-comments", label: "Facebook Page comments", tier: 0, channel: "facebook" } as const]),
     ],
   },
   {
     id: "accounts",
     label: "Accounts",
-    question: "How many accounts do you run?",
-    hint: "Every Instagram profile and Facebook Page you connect counts as one.",
+    question: "How many Instagram accounts do you run?",
+    hint: facebookPagesWaiting
+      ? "Every account you connect counts as one."
+      : "Every plan holds as many Facebook Pages as Instagram accounts. If you have more Pages, count those.",
     options: [
       { id: "one", label: "Just one", tier: 0 },
-      { id: "few", label: "Two or three", tier: 1 },
-      { id: "several", label: "Four to eight", tier: 2 },
-      { id: "many", label: "More than eight", tier: 3 },
+      { id: "few", label: "Two", tier: 1 },
+      { id: "several", label: "Three to five", tier: 2 },
+      { id: "many", label: "More than five", tier: 3 },
     ],
   },
   {
@@ -91,6 +96,13 @@ const channelThreads: Record<string, { handle: string; channel: "instagram" | "f
   "ig-stories": { handle: "@story.viewer", channel: "instagram", note: "Replied to your story", incoming: "need this", reply: "It is live now. Here is the link." },
   "fb-comments": { handle: "Page visitor", channel: "facebook", note: "Commented on your Page post", incoming: "Is this still available?", reply: "Yes, it is! Every size is in stock this week." },
 };
+
+/** "2 Instagram accounts", and the Pages next to them once they can be connected. */
+function accountsOf({ instagramConnectionLimit, facebookConnectionLimit }: (typeof plans)[number]): string {
+  const instagram = `${instagramConnectionLimit} Instagram ${instagramConnectionLimit === 1 ? "account" : "accounts"}`;
+  if (facebookPagesWaiting) return instagram;
+  return `${instagram} and ${facebookConnectionLimit} Facebook ${facebookConnectionLimit === 1 ? "Page" : "Pages"}`;
+}
 
 const defaultThread = { handle: "@yourhandle", channel: "instagram" as const, note: "Pick a channel to see it", incoming: "price?", reply: "Linkar answers here, in your voice." };
 
@@ -159,7 +171,7 @@ export function PlanFinder() {
                 </li>
                 <li>
                   <Check size={16} aria-hidden="true" />
-                  {recommended.automationLimit} automations across {recommended.instagramConnectionLimit + recommended.facebookConnectionLimit} accounts
+                  {`${recommended.automationLimit} automations across ${accountsOf(recommended)}`}
                 </li>
                 <li>
                   <Check size={16} aria-hidden="true" />
