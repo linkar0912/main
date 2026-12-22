@@ -19,6 +19,7 @@ describe.skipIf(!url)("what the audit log keeps about a change, on Postgres", as
   const integration = await import("@/app/api/admin/integrations/[provider]/[id]/route");
   const preview = await import("@/app/api/admin/deletions/preview/route");
   const deletionJob = await import("@/app/api/admin/deletions/[id]/route");
+  const invite = await import("@/app/api/admin/invite-codes/[id]/route");
   const inviteAccess = await import("@/app/api/admin/invite-codes/[id]/access/route");
   const workspaces = await import("@/app/api/admin/workspaces/route");
   const workspaceIds: string[] = [];
@@ -74,6 +75,23 @@ describe.skipIf(!url)("what the audit log keeps about a change, on Postgres", as
     await prisma.premiumInviteRedemption.create({ data: { id: `premium_${randomUUID()}`, codeId: code.id, workspaceId, redeemedByUserId: "u", planId: "plan_agency", startsAt: new Date(), expiresAt: until } });
     expect((await callAsOwner(inviteAccess.DELETE, { method: "DELETE", params: { id: code.id } })).status).toBe(200);
     expect(await success(code.id)).toMatchObject({ workspaceId, before: { label: "Friend", accessEndsAt: until.toISOString() } });
+  });
+
+  it("says which invite code was revoked, and in whose workspace a used one stayed", async () => {
+    const create = () => prisma.premiumInviteCode.create({ data: { id: `invite_${randomUUID()}`, codeHash: randomUUID(), label: "Friend", planId: "plan_agency", createdByUserId: "owner" } });
+    const revoke = (id: string) => callAsOwner(invite.DELETE, { method: "DELETE", params: { id } });
+    const [ready, used] = [await create(), await create()];
+    await prisma.premiumInviteRedemption.create({ data: { id: `premium_${randomUUID()}`, codeId: used.id, workspaceId, redeemedByUserId: "u", planId: "plan_agency", startsAt: new Date(), expiresAt: new Date(Date.now() + 86_400_000) } });
+
+    const revoked = await revoke(ready.id);
+    expect(revoked.status).toBe(200);
+    expect(revoked.text).not.toContain(ready.codeHash);
+    expect(await success(ready.id)).toMatchObject({ workspaceId: null, before: { label: "Friend", revokedAt: null }, after: { revokedAt: expect.any(String) } });
+
+    expect(await revoke(used.id)).toMatchObject({ status: 409, body: { error: "invite_code_used", message: expect.stringContaining("“End access”") } });
+    expect((await auditRows(prisma, used.id)).map(({ phase, workspaceId: where, errorCode }) => ({ phase, where, errorCode }))).toEqual([
+      { phase: "ATTEMPT", where: workspaceId, errorCode: null }, { phase: "FAILURE", where: workspaceId, errorCode: "invite_code_used" },
+    ]);
   });
 
   it("says which workspace was created", async () => {
