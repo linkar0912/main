@@ -202,6 +202,13 @@ function newSendKey(): string {
 /** GET /api/broadcasts lists this many unless asked for more. */
 const PAGE_SIZE = 20;
 
+async function fetchBroadcasts(limit: number, signal?: AbortSignal): Promise<{ data: BroadcastRow[]; hasMore: boolean }> {
+  const response = await fetch(limit > PAGE_SIZE ? `/api/broadcasts?limit=${limit}` : "/api/broadcasts", { signal: timeLimit(signal) });
+  const payload = (await response.json().catch(() => ({}))) as { data?: BroadcastRow[]; hasMore?: boolean; error?: string };
+  if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload.error, "Could not load broadcasts."));
+  return { data: payload.data, hasMore: payload.hasMore === true };
+}
+
 /** One-off DM blasts to a contact segment - its own tab, not a footnote on My Automations. */
 export function BroadcastsScreen() {
   const canManage = useCanManage();
@@ -323,23 +330,15 @@ export function BroadcastsScreen() {
     return () => window.clearTimeout(timer);
   }, [notice]);
 
-  async function load(limit: number, signal?: AbortSignal) {
-    const response = await fetch(limit > PAGE_SIZE ? `/api/broadcasts?limit=${limit}` : "/api/broadcasts", { signal: timeLimit(signal) });
-    const payload = (await response.json().catch(() => ({}))) as { data?: BroadcastRow[]; hasMore?: boolean; error?: string };
-    if (signal?.aborted) return;
-    if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload.error, "Could not load broadcasts."));
-    // Asked for before the older ones were: it would take them off the screen again.
-    if (limit < listedRef.current) return;
-    listedRef.current = limit;
-    setBroadcasts(payload.data);
-    setHasMore(payload.hasMore === true);
-  }
-
   async function loadOlder() {
+    const limit = listedRef.current + PAGE_SIZE;
     setLoadingOlder(true);
     setOlderError("");
     try {
-      await load(listedRef.current + PAGE_SIZE);
+      const list = await fetchBroadcasts(limit);
+      listedRef.current = limit;
+      setBroadcasts(list.data);
+      setHasMore(list.hasMore);
     } catch (caught) {
       setOlderError(requestErrorMessage(caught, "Could not load older broadcasts."));
     } finally {
@@ -348,10 +347,15 @@ export function BroadcastsScreen() {
   }
 
   async function refresh(signal?: AbortSignal) {
+    const limit = listedRef.current;
     try {
-      await load(listedRef.current, signal);
+      const list = await fetchBroadcasts(limit, signal);
       if (signal?.aborted) return;
       setLoadError("");
+      // Asked for before the older ones came: it would take them off the screen again.
+      if (limit < listedRef.current) return;
+      setBroadcasts(list.data);
+      setHasMore(list.hasMore);
     } catch (caught) {
       if (signal?.aborted) return;
       // A rejected fetch (TypeError) carries the browser's own words, such as "Failed to fetch".
