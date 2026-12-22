@@ -52,6 +52,11 @@ describe("DeletionConsole", () => {
     }
   });
 
+  it("says why a deletion stopped at the customer's subscription, and what to do", () => {
+    render(<DeletionConsole jobs={[{ ...job, state: "FAILED", terminalErrorCode: "BILLING_CANCEL_REFUSED" }]} />);
+    expect(screen.getByText("Razorpay refused to cancel the subscription, so nothing was deleted. Cancel it in the Razorpay dashboard, then retry.")).toBeTruthy();
+  });
+
   it("links back to earlier pages", () => {
     render(<DeletionConsole jobs={[{ ...job, state: "COMPLETED" }]} cursor="c2" history={["c1"]} nextCursor="c3" />);
     expect(screen.getByRole("link", { name: /First page/ }).getAttribute("href")).toBe("/admin/deletions");

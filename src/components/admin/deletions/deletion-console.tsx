@@ -43,6 +43,13 @@ function targetName(job: Job): string {
 
 type Pending = { job: Job; action: "cancel" | "retry" };
 
+/** Why a job stopped before it deleted anything, and what to do about it. */
+const BILLING_FAILURES: Record<string, string> = {
+  BILLING_PROVIDER_UNAVAILABLE: "Razorpay did not confirm that the payments are stopped, so nothing was deleted. Retry in a few minutes.",
+  BILLING_CANCEL_REFUSED: "Razorpay refused to cancel the subscription, so nothing was deleted. Cancel it in the Razorpay dashboard, then retry.",
+  BILLING_NOT_CONFIGURED: "The worker has no Razorpay keys, so the payments could not be stopped and nothing was deleted. Set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET for the worker, then retry.",
+};
+
 export function DeletionConsole({
   jobs,
   cursor = null,
@@ -132,7 +139,7 @@ export function DeletionConsole({
                         <td data-label="Status">
                           <span className="cell-stack">
                             <StatusPill status={job.state} />
-                            {job.terminalErrorCode ? <span className="cell-meta">{humanizeAdminCode(job.terminalErrorCode)}</span> : null}
+                            {job.terminalErrorCode ? <span className="cell-meta">{BILLING_FAILURES[job.terminalErrorCode] ?? humanizeAdminCode(job.terminalErrorCode)}</span> : null}
                           </span>
                         </td>
                         <td data-label="Progress">

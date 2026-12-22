@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
-const mocks = vi.hoisted(() => ({ workspace: vi.fn(), members: vi.fn(), count: vi.fn(), options: [] as unknown[] }));
+const mocks = vi.hoisted(() => ({ workspace: vi.fn(), members: vi.fn(), count: vi.fn(), subscription: vi.fn(), options: [] as unknown[] }));
 vi.mock("@/src/lib/env", () => ({ getServerEnv: () => ({ platformOwnerUserIds: ["owner-protected"] }) }));
 vi.mock("@/src/lib/prisma", () => {
   const counted = { count: mocks.count };
@@ -9,7 +9,7 @@ vi.mock("@/src/lib/prisma", () => {
     workspaceMember: { findMany: mocks.members },
     automation: counted, automationContact: counted, automationParticipant: counted, automationExecution: counted,
     webhookEvent: counted, outboundDelivery: counted, instagramConnection: counted, facebookPageConnection: counted,
-    automationSequence: counted, broadcast: counted, trackedLink: counted,
+    automationSequence: counted, broadcast: counted, trackedLink: counted, billingSubscription: { findUnique: mocks.subscription },
   };
   return { prisma: { $transaction: (operation: (tx: unknown) => unknown, options?: unknown) => { mocks.options.push(options); return operation(transaction); } } };
 });
@@ -20,6 +20,7 @@ beforeEach(() => {
   mocks.workspace.mockResolvedValue({ name: "Acme", status: "ACTIVE", deletionScheduledAt: null });
   mocks.members.mockResolvedValue([{ userId: "u2" }, { userId: "u1" }]);
   mocks.count.mockResolvedValue(3);
+  mocks.subscription.mockResolvedValue(null);
 });
 
 describe("deletion impact", () => {

@@ -9,8 +9,9 @@ export function formatRupees(paise: number): string {
   return new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(paise / 100);
 }
 
-export function formatBillingDate(value: string): string {
-  return new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short", year: "numeric" }).format(new Date(value));
+/** In the reader's own time zone; a server names one. */
+export function formatBillingDate(value: string, timeZone?: string): string {
+  return new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone }).format(new Date(value));
 }
 
 function intervalLabel(interval: BillingInterval | undefined): string {

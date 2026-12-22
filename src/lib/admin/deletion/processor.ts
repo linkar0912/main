@@ -6,6 +6,7 @@ import { prisma } from "@/src/lib/prisma";
 import { deleteQueuedWorkspaceEventsBatch } from "@/src/lib/queue";
 import { getRepository } from "@/src/lib/repository-provider";
 import { createSupabaseAdminClient } from "@/src/lib/supabase/admin";
+import { CANCEL_BILLING_FAILURES, cancelBillingBeforeDeletion } from "./cancel-billing";
 import { deletionImpactMatches, previewDeletion } from "./impact";
 import type { DeletionImpact } from "./types";
 import { loadSyntheticAccountInventory } from "./synthetic-inventory";
@@ -15,7 +16,7 @@ const STAGES: AdminDeletionStageKind[] = ["VALIDATE", "CANCEL_WORK", "DISCONNECT
 
 function safeCode(error: unknown): string {
   const message = error instanceof Error ? error.message : "";
-  const codes = ["deletion_job_not_found", "synthetic_inventory_missing", "impact_changed", "workspace_not_found", "deletion_in_progress", "workspace_not_deletable", "protected_target", "owner_transfer_required", "synthetic_identity_missing", "auth_user_lookup_failed", "auth_identity_changed", "auth_user_delete_failed", "synthetic_inventory_changed", "shared_test_workspace_requires_review"];
+  const codes = ["deletion_job_not_found", "synthetic_inventory_missing", "impact_changed", "workspace_not_found", "deletion_in_progress", "workspace_not_deletable", "protected_target", "owner_transfer_required", "synthetic_identity_missing", "auth_user_lookup_failed", "auth_identity_changed", "auth_user_delete_failed", "synthetic_inventory_changed", "shared_test_workspace_requires_review", ...CANCEL_BILLING_FAILURES];
   return codes.includes(message) ? message.toUpperCase() : "DELETION_STAGE_FAILED";
 }
 
@@ -127,6 +128,8 @@ export async function processAdminDeletion(jobId: string): Promise<{ state: "COM
           } else {
             if (await prisma.workspaceMember.count({ where: { workspaceId: current.targetId, userId: { in: getServerEnv().platformOwnerUserIds } } })) throw new Error("protected_target");
           }
+          // Before the point of no return: if the payments can't be stopped, nothing is deleted.
+          if (current.targetKind !== "USER") await cancelBillingBeforeDeletion(jobId, impact, current.targetKind === "WORKSPACE" ? [current.targetId] : syntheticWorkspaceIds(impact));
           if (!current.irreversibleAt) {
             // Cancellation and the irreversible boundary compete on the same row.
             // Once cancellation wins, no destructive stage may start.
