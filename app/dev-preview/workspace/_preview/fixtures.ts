@@ -673,7 +673,7 @@ const CONTACTS: PreviewContact[] = [
   { id: "ct_ishita", handle: "ishita.banerjee", initials: "IB", colors: ["#ec4899", "#8b5cf6"], email: "ishita.b@yahoo.co.in", state: "CAPTURED", tags: ["diwali", "repeat-buyer"], score: 48, leadStatus: "CUSTOMER", lastSeenAgo: 2 * DAY, createdAgo: 88 * DAY },
   { id: "ct_siddharth", handle: "siddharth.rao", initials: "SR", colors: ["#3b82f6", "#06b6d4"], state: "NONE", tags: [], score: 2, leadStatus: "NEW", lastSeenAgo: 3 * DAY, createdAgo: 3 * DAY },
   { id: "ct_pooja", handle: "pooja.patel_23", initials: "PP", colors: ["#f97316", "#facc15"], email: "pooja.patel23@gmail.com", state: "CAPTURED", tags: ["restock"], score: 18, leadStatus: "ENGAGED", lastSeenAgo: 4 * DAY, createdAgo: 30 * DAY, sourceAutomationId: "auto_kurta_waitlist" },
-  { id: "ct_vikram", handle: "vikram.singh.photo", initials: "VS", colors: ["#64748b", "#0f172a"], state: "NONE", tags: ["collab"], score: 12, leadStatus: "ENGAGED", lastSeenAgo: 5 * DAY, createdAgo: 18 * DAY },
+  { id: "ct_vikram", handle: "vikram.singh.photo", initials: "VS", colors: ["#64748b", "#0f172a"], state: "NONE", tags: ["collab", "opted_out"], score: 12, leadStatus: "ENGAGED", suppressed: true, lastSeenAgo: 5 * DAY, createdAgo: 18 * DAY },
   { id: "ct_sneha", handle: "sneha.desai", initials: "SD", colors: ["#10b981", "#84cc16"], email: "sneha.desai@gmail.com", state: "CAPTURED", tags: ["opted_out"], score: 5, leadStatus: "NEW", suppressed: true, lastSeenAgo: 9 * DAY, createdAgo: 40 * DAY },
   { id: "ct_tanvi", handle: "tanvi.mehta", initials: "TM", colors: ["#d946ef", "#f43f5e"], email: "tanvi.mehta@icloud.com", state: "CAPTURED", tags: ["bridal"], score: 36, leadStatus: "CUSTOMER", assigneeUserId: "user_riya_ops", lastSeenAgo: 12 * DAY, createdAgo: 70 * DAY },
 ];
@@ -742,7 +742,12 @@ function contactDetail(id: string) {
         ...row,
         ...(contact.notes ? { notes: contact.notes } : {}),
         ...(contact.sourceAutomationId ? { sourceAutomationId: contact.sourceAutomationId } : {}),
-        automationsPaused: id === "ct_meera",
+        automationsPaused: Boolean(pauseOf(id, now)),
+        pause: pauseOf(id, now),
+        ...(id === "ct_priya" ? { answers: [
+          { question: "Which size do you wear?", answer: "M", at: ago(63 * DAY, now) },
+          { question: "Your phone number, so we can confirm the order?", answer: "+919800000142", at: ago(63 * DAY, now) },
+        ] } : {}),
       },
       timeline,
     },
@@ -750,6 +755,13 @@ function contactDetail(id: string) {
 }
 
 // --------------------------------------------------------------------- inbox
+
+/** Somebody handed over, and somebody a teammate answered by hand. */
+function pauseOf(id: string, now: number) {
+  if (id === "ct_meera") return { kind: "handoff", since: ago(5 * HOUR, now), byUserId: "user_riya_ops", reason: "Wants a bridal consult before ordering" };
+  if (id === "ct_priya") return { kind: "manual_reply", since: ago(28 * MINUTE, now), until: ahead(12 * HOUR - 28 * MINUTE, now), byUserId: "user_owner_tejas" };
+  return undefined;
+}
 
 type ThreadLine = [direction: "inbound" | "outbound", text: string, minutesAgo: number];
 
@@ -799,6 +811,16 @@ const THREADS: Record<string, ThreadLine[]> = {
     ["inbound", "Got my order today, the fabric is so soft ✨", 2 * 24 * 60],
     ["outbound", "Yay! So happy you love it, Ishita 🧡 Tag us when you wear it!", 2 * 24 * 60 - 15],
   ],
+  // Opted out: one has written again since, the other has not.
+  ct_sneha: [
+    ["inbound", "STOP", 9 * 24 * 60],
+    ["outbound", "Got it - you won't receive any more automated messages from us. Reply START if you change your mind. 🙏", 9 * 24 * 60],
+  ],
+  ct_vikram: [
+    ["inbound", "please stop", 5 * 24 * 60],
+    ["outbound", "Got it - you won't receive any more automated messages from us. Reply START if you change your mind. 🙏", 5 * 24 * 60],
+    ["inbound", "Can someone tell me where my order is?", 95],
+  ],
 };
 
 function inboxContacts(scenario: PreviewScenario) {
@@ -816,6 +838,7 @@ function inboxContacts(scenario: PreviewScenario) {
       preview: last[1],
       lastMessageAt: ago(last[2] * MINUTE, now),
       canMessage: minutesSinceInbound < 24 * 60,
+      ...(id === "ct_sneha" || id === "ct_vikram" ? { optedOut: true } : {}),
       unread: last[0] === "inbound" && last[2] < 6 * 60,
       lastMessageDirection: last[0],
       leadStatus: contact.leadStatus,
@@ -825,10 +848,11 @@ function inboxContacts(scenario: PreviewScenario) {
       ...(id === "ct_neha" ? { reminderAt: ahead(20 * HOUR, now) } : {}),
       ...(id === "ct_kabir" ? { reminderAt: ago(1 * HOUR, now) } : {}),
       ...(contact.assigneeUserId ? { assigneeUserId: contact.assigneeUserId } : {}),
-      ...(id === "ct_meera" ? { automationsPausedUntil: ahead(9 * HOUR, now) } : {}),
+      accountId: IG_USER_ID,
+      pause: pauseOf(id, now),
     };
   }).sort((a, b) => b.lastMessageAt.localeCompare(a.lastMessageAt));
-  return { data: { contacts, members: MEMBERS } };
+  return { data: { contacts, members: MEMBERS, accounts: [{ id: IG_USER_ID, username: "studio.kavya" }] } };
 }
 
 function inboxThread(id: string) {
@@ -836,6 +860,7 @@ function inboxThread(id: string) {
   const now = Date.now();
   return {
     data: {
+      contact: inboxContacts("populated").data.contacts.find((contact) => contact.id === id),
       messages: lines.map(([direction, text, minutesAgo], index) => ({
         id: `msg_${id}_${index}`,
         direction,
@@ -1141,6 +1166,9 @@ export function answer(method: string, url: URL, requested: PreviewScenario, raw
       const detail = contactDetail(decodeURIComponent(contactMatch[1]));
       return detail ? json(detail) : json({ error: "Contact not found" }, 404);
     }
+    if (path === "/api/inbox/assigned") {
+      return json({ data: scenario === "empty" ? [] : [{ contactId: "ct_neha", username: "neha.kapoor.designs", by: "riya.ops@studiokavya.in", reason: "Collab enquiry, please send our rates", createdAt: ago(2 * HOUR) }] });
+    }
     const threadMatch = /^\/api\/inbox\/([^/]+)$/.exec(path);
     if (threadMatch) return json(inboxThread(decodeURIComponent(threadMatch[1])));
     const automationMatch = /^\/api\/automations\/([^/]+)$/.exec(path);
@@ -1194,13 +1222,23 @@ export function answer(method: string, url: URL, requested: PreviewScenario, raw
   if (/^\/api\/links\/[^/]+$/.test(path) && verb === "DELETE") return json({ deleted: true });
   if (path === "/api/contacts" && verb === "POST") return json({ data: { reconciled: 0 } });
   const contactMatch = /^\/api\/contacts\/([^/]+)$/.exec(path);
-  if (contactMatch && verb === "PATCH") return json({ data: { ...body } });
-  if (/^\/api\/contacts\/[^/]+\/handoff$/.test(path)) return json({ data: { ok: true } });
+  if (contactMatch && verb === "PATCH") return json({ data: { ...contactDetail(contactMatch[1])?.data.contact, ...body } });
+  const handoffMatch = /^\/api\/contacts\/([^/]+)\/handoff$/.exec(path);
+  if (handoffMatch && verb === "DELETE") return json({ data: { resumedCount: 1, contactResumed: true } });
+  if (handoffMatch) {
+    const contact = { ...contactDetail(handoffMatch[1])?.data.contact, ...("assigneeUserId" in body ? { assigneeUserId: body.assigneeUserId } : {}) };
+    const pause = body.pauseAutomations ? { kind: "handoff", since: new Date().toISOString(), byUserId: "user_owner_tejas", reason: body.reason } : undefined;
+    return json({ data: { contact, automationsPaused: Boolean(pause), pause, noteAdded: true } });
+  }
   const threadMatch = /^\/api\/inbox\/([^/]+)$/.exec(path);
   if (threadMatch && verb === "PATCH") return json({ data: {} });
   if (threadMatch && verb === "POST") {
     const text = typeof body.text === "string" ? body.text : "";
-    return json({ data: { message: { id: `msg_sent_${Date.now()}`, direction: "outbound", text, at: new Date().toISOString(), status: "sent" } } });
+    const at = new Date().toISOString();
+    return json({ data: {
+      message: { id: `msg_sent_${Date.now()}`, direction: "outbound", text, at, status: "sent" },
+      pause: { kind: "manual_reply", since: at, until: ahead(12 * HOUR), byUserId: "user_owner_tejas" },
+    } });
   }
   if (path === "/api/workspace/messaging" && verb === "PATCH") return json({ data: rawBody === "null" ? null : body });
   if (path === "/api/team/invitations" && verb === "POST") {
