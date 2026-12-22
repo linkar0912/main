@@ -51,6 +51,10 @@ export type AccountProfile = {
   planName?: string;
   memberSince: string | null;
   emailVerified: boolean;
+  /** False for someone who only ever signed in with Google or Facebook. */
+  hasPassword?: boolean;
+  /** Whether a password change needs the code of an authenticator app. */
+  authenticator?: boolean;
 };
 
 export type InstagramConnectionSummary = {

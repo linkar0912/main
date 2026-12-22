@@ -624,9 +624,10 @@ const TOPICS: Topic[] = [
         q: "How do I change my password?",
         a: (
           <>
-            <Link href="/profile">My profile</Link> → Password &amp; sessions. Updating your password
-            keeps your other devices signed in; &ldquo;Sign out all&rdquo; invalidates every session
-            across all devices, including the one you&apos;re using.
+            <Link href="/profile">My profile</Link> → Password. Updating your password signs out your
+            other devices within an hour; &ldquo;Sign out all&rdquo; ends every session at once,
+            including the one you&apos;re using. If you forgot your password, or only ever signed in
+            with Google or Facebook, the same page emails you a link to choose one.
           </>
         ),
       },
