@@ -1,6 +1,7 @@
 import type { WorkspaceMembershipStore } from "./auth/membership";
 import type { PauseReason } from "./automation/pause-reason";
 import type { BroadcastClosedReason, BroadcastRecipient, BroadcastStartStore } from "./broadcast-store";
+import type { ReplyExportStore } from "./reply-export";
 import type { ParticipantFunnelSummary } from "./automation/activity-summary";
 import type { ReplyCounts, ReplyOutcome } from "./reply-counts";
 import type { FlowDefinition, MediaSnapshot } from "./automation/types";
@@ -972,7 +973,7 @@ export type InvitationRecord = {
 
 export type CreateInvitationInput = Omit<InvitationRecord, "id" | "acceptedAt" | "revokedAt" | "createdAt">;
 
-export interface AutomationRepository extends WorkspaceMembershipStore, BroadcastStartStore {
+export interface AutomationRepository extends WorkspaceMembershipStore, BroadcastStartStore, ReplyExportStore {
   ensureWorkspace(workspaceId: string, ownerEmail: string, ownerUserId?: string): Promise<void>;
   listMembers(workspaceId: string): Promise<MemberRecord[]>;
   listWorkspaceMembershipsByUserId(userId: string): Promise<MemberRecord[]>;

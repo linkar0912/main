@@ -3,10 +3,11 @@ import { requireManager } from "@/src/lib/auth/require-role";
 import { entitlementErrorResponse } from "@/src/lib/entitlements/http";
 import { getEntitlementService } from "@/src/lib/entitlements/service";
 import { getRepository } from "@/src/lib/repository-provider";
-import { getServerEnv } from "@/src/lib/env";
-import { instagramIdentityKey, resolveInstagramUsernames } from "@/src/lib/meta/username-resolver";
 import { csvCell } from "@/src/lib/format/csv";
-import { PRIVATE_DOWNLOAD_CACHE_CONTROL, consumeWorkspaceExport, exportRateLimitedResponse } from "@/src/lib/security/export-rate-limit";
+import { csvDownload, csvId } from "@/src/lib/format/csv-stream";
+import { replyExportRows } from "@/src/lib/reply-export";
+import { consumeWorkspaceExport, exportRateLimitedResponse } from "@/src/lib/security/export-rate-limit";
+import { localDay, localTime, workspaceTimeZone } from "@/src/lib/workspace-day";
 
 export const runtime = "nodejs";
 
@@ -20,59 +21,60 @@ const CSV_HEADER = [
     "delivered_at",
     "clicked_at",
     "instagram_username",
+    // Appended so existing imports that rely on column order keep working.
+    "automation_name",
+    "person_id",
+    "replies_sent",
+    "time_zone",
 ];
 
-// GET /api/insights/export - CSV of this workspace's participants for spreadsheets.
+// GET /api/insights/export - CSV for spreadsheets of everything the numbers are made of:
+// one line per campaign comment, and one per other reply (state REPLY_SENT).
 export async function GET(request: Request) {
     const guard = await requireManager(request);
     if (!guard.ok) return guard.error;
-    const { session } = guard;
-    if (!(await consumeWorkspaceExport(session.workspaceId))) return exportRateLimitedResponse();
+    const { workspaceId } = guard.session;
 
     try {
-        await getEntitlementService().assertEntitled(session.workspaceId, "exports", 0);
+        await getEntitlementService().assertEntitled(workspaceId, "exports", 0);
     } catch (error) {
         return entitlementErrorResponse(error)
             ?? NextResponse.json({ error: "entitlement_check_failed" }, { status: 500 });
     }
+    if (!(await consumeWorkspaceExport(workspaceId))) return exportRateLimitedResponse();
 
     const repository = getRepository();
     const automationId = new URL(request.url).searchParams.get("automationId") || undefined;
-    if (automationId && !await repository.getAutomation(session.workspaceId, automationId)) {
+    if (automationId && !await repository.getAutomation(workspaceId, automationId)) {
         return new Response("Automation not found", { status: 404 });
     }
-    const [rows, events] = await Promise.all([
-        repository.listRecentParticipants(session.workspaceId, 5_000, automationId),
-        repository.listRecentWebhookEvents(session.workspaceId, 500),
+    const [automations, savedTimeZone] = await Promise.all([
+        repository.listAutomations(workspaceId),
+        repository.getSavedTimeZone(workspaceId),
     ]);
-    // Known handles only (recent events + lookup cache); no Meta calls.
-    const usernames = await resolveInstagramUsernames({
-        identities: rows.filter((row) => row.igScopedUserId).map((row) => ({ instagramAccountId: row.instagramAccountId, igScopedUserId: row.igScopedUserId! })),
-        events,
-        apiVersion: getServerEnv().metaApiVersion,
-    });
-    const lines = [CSV_HEADER.join(",")];
-    for (const participant of rows) {
-        lines.push([
-            csvCell(participant.id),
-            csvCell(participant.automationId),
-            csvCell(participant.state),
-            csvCell(participant.matchedKeyword),
-            csvCell(participant.sourceMediaId),
-            csvCell(participant.createdAt),
-            csvCell(participant.finalDeliveredAt),
-            csvCell(participant.deliveryClickedAt),
-            csvCell(participant.igScopedUserId
-                ? usernames.get(instagramIdentityKey({ instagramAccountId: participant.instagramAccountId, igScopedUserId: participant.igScopedUserId }))
-                : undefined),
-        ].join(","));
-    }
+    const names = new Map(automations.map(({ id, name }) => [id, name]));
+    const timeZone = workspaceTimeZone(savedTimeZone);
+    const time = (at: string | undefined) => at && localTime(new Date(at), timeZone);
 
-    return new Response(`${lines.join("\n")}\n`, {
-        headers: {
-            "content-type": "text/csv; charset=utf-8",
-            "cache-control": PRIVATE_DOWNLOAD_CACHE_CONTROL,
-            "content-disposition": `attachment; filename="linkar-participants-${new Date().toISOString().slice(0, 10)}.csv"`,
-        },
-    });
+    async function* lines() {
+        yield CSV_HEADER.join(",");
+        for await (const row of replyExportRows(repository, workspaceId, { automationId })) {
+            yield [
+                csvId(row.id),
+                csvId(row.automationId),
+                csvCell(row.state ?? "REPLY_SENT"),
+                csvCell(row.matchedKeyword),
+                csvId(row.mediaId),
+                csvCell(time(row.createdAt)),
+                csvCell(time(row.deliveredAt)),
+                csvCell(time(row.clickedAt)),
+                csvCell(row.instagramUsername),
+                csvCell(row.automationId && (names.get(row.automationId) ?? "Deleted automation")),
+                csvId(row.personId),
+                String(row.repliesSent),
+                csvCell(timeZone),
+            ].join(",");
+        }
+    }
+    return csvDownload(`linkar-participants-${localDay(new Date(), timeZone)}.csv`, lines());
 }

@@ -6,10 +6,35 @@ import { entitlementErrorResponse } from "@/src/lib/entitlements/http";
 import { getServerEnv } from "@/src/lib/env";
 import { instagramIdentityKey, resolveInstagramUsernames } from "@/src/lib/meta/username-resolver";
 import { csvCell } from "@/src/lib/format/csv";
+import { csvDownload, csvId } from "@/src/lib/format/csv-stream";
 import { loadAnswerColumns } from "@/src/lib/contact-answers";
-import { PRIVATE_DOWNLOAD_CACHE_CONTROL, consumeWorkspaceExport, exportRateLimitedResponse } from "@/src/lib/security/export-rate-limit";
+import { consumeWorkspaceExport, exportRateLimitedResponse } from "@/src/lib/security/export-rate-limit";
+import type { AutomationContactRecord, AutomationRepository } from "@/src/lib/repository";
 
 export const runtime = "nodejs";
+
+const PAGE_SIZE = 1_000;
+const HOUR_MS = 60 * 60 * 1_000;
+
+/**
+ * Every contact once, a page at a time, newest first. Somebody who writes
+ * while the file is being made moves to the top, past what was already read,
+ * so the last hour is read once more at the end.
+ */
+async function* contactPages(repository: AutomationRepository, workspaceId: string): AsyncGenerator<AutomationContactRecord[]> {
+  const written = new Set<string>();
+  const lastHour = new Date(Date.now() - HOUR_MS).toISOString();
+  for (const since of ["", lastHour]) {
+    let after: { lastSeenAt: string; id: string } | undefined;
+    do {
+      const page = await repository.listContactsByLeadStatus(workspaceId, { limit: PAGE_SIZE, ...(after ? { after } : {}) });
+      yield page.filter((contact) => contact.lastSeenAt >= since && !written.has(contact.id));
+      for (const contact of page) written.add(contact.id);
+      const last = page.at(-1);
+      after = last && page.length === PAGE_SIZE && last.lastSeenAt >= since ? { lastSeenAt: last.lastSeenAt, id: last.id } : undefined;
+    } while (after);
+  }
+}
 
 // GET /api/contacts/export - CSV of the complete workspace contact registry.
 export async function GET(request: Request) {
@@ -26,14 +51,10 @@ export async function GET(request: Request) {
   }
 
   const repository = getRepository();
-  const [rows, answers, members] = await Promise.all([
-    repository.listContactsByLeadStatus(session.workspaceId, { limit: 10_000 }),
+  const [answers, members] = await Promise.all([
     loadAnswerColumns(repository, session.workspaceId),
     repository.listMembers(session.workspaceId),
   ]);
-  // Handles we already know (stored on the contact + lookup cache) - no Meta
-  // calls, so a large export stays fast. Unknown handles are left blank.
-  const usernames = await resolveInstagramUsernames({ identities: rows, events: [], apiVersion: getServerEnv().metaApiVersion });
   const memberEmails = new Map(members.filter((member) => member.userId).map((member) => [member.userId!, member.email]));
   const header = [
     "contact_id",
@@ -53,35 +74,31 @@ export async function GET(request: Request) {
     // One column per question people answered; anyone can have typed these.
     ...answers.columns.map(csvCell),
   ];
-  const lines = [header.join(",")];
-  for (const contact of rows) {
-    lines.push([
-      csvCell(contact.id),
-      csvCell(contact.email),
-      csvCell(contact.instagramAccountId),
-      csvCell(contact.igScopedUserId),
-      csvCell(contact.leadStatus),
-      String(contact.score),
-      csvCell(contact.tags.join(";")),
-      csvCell(contact.assigneeUserId),
-      String(Boolean(contact.suppressedAt)),
-      csvCell(contact.lastSeenAt),
-      csvCell(contact.createdAt),
-      csvCell(usernames.get(instagramIdentityKey(contact))),
-      csvCell(contact.assigneeUserId ? memberEmails.get(contact.assigneeUserId) : undefined),
-      ...answers.cells(contact).map(csvCell),
-    ].join(","));
+  async function* lines() {
+    yield header.join(",");
+    for await (const rows of contactPages(repository, session.workspaceId)) {
+      // Handles we already know (stored on the contact + lookup cache) - no
+      // Meta calls, so a large export stays fast. Unknown handles are left blank.
+      const usernames = await resolveInstagramUsernames({ identities: rows, events: [], apiVersion: getServerEnv().metaApiVersion });
+      for (const contact of rows) {
+        yield [
+          csvCell(contact.id),
+          csvCell(contact.email),
+          csvId(contact.instagramAccountId),
+          csvId(contact.igScopedUserId),
+          csvCell(contact.leadStatus),
+          String(contact.score),
+          csvCell(contact.tags.join(";")),
+          csvCell(contact.assigneeUserId),
+          String(Boolean(contact.suppressedAt)),
+          csvCell(contact.lastSeenAt),
+          csvCell(contact.createdAt),
+          csvCell(usernames.get(instagramIdentityKey(contact))),
+          csvCell(contact.assigneeUserId ? memberEmails.get(contact.assigneeUserId) : undefined),
+          ...answers.cells(contact).map(csvCell),
+        ].join(",");
+      }
+    }
   }
-
-  const csv = `${lines.join("\n")}\n`;
-  // Excel only reads Hindi and other scripts right after a byte order mark.
-  // Without them the file starts with the plain first header, as it always did.
-  return new Response(/[^\x00-\x7f]/.test(csv) ? `\ufeff${csv}` : csv, {
-    status: 200,
-    headers: {
-      "content-type": "text/csv; charset=utf-8",
-      "cache-control": PRIVATE_DOWNLOAD_CACHE_CONTROL,
-      "content-disposition": `attachment; filename="linkar-contacts-${new Date().toISOString().slice(0, 10)}.csv"`,
-    },
-  });
+  return csvDownload(`linkar-contacts-${new Date().toISOString().slice(0, 10)}.csv`, lines());
 }

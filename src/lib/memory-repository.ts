@@ -60,6 +60,7 @@ import { assertRoom, EntitlementError } from "./entitlements/error";
 import { broadcastSegmentCutoff, InstagramAccountOwnershipError, FacebookPageOwnershipError, resolveSnapshotProvider } from "./repository";
 import { CAPTURED_STATES, EXECUTION_CLAIM_LEASE_MS, isAbandonedExecutionClaim, isStaleExecutionClaim } from "./repository";
 import { createMemoryBroadcastStartStore } from "./broadcast-store";
+import { createMemoryReplyExportStore } from "./reply-export";
 import { LEAD_FORM_CLOSINGS } from "./automation/lead-form-keys";
 import { cutText } from "./automation/cut-text";
 import { computeFunnelSummary } from "./automation/activity-summary";
@@ -180,6 +181,20 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
     if (membersByEmail.has(key)) return { created: false };
     membersByEmail.set(key, { id: createId("member"), workspaceId, email: email.toLowerCase(), role, userId });
     return { created: true };
+  }
+
+  function sentReplies(workspaceId: string, automationId?: string): OutboundDeliveryRecord[] {
+    return [...outboundDeliveries.values()].filter((delivery) => delivery.workspaceId === workspaceId
+      && (!automationId || delivery.automationId === automationId)
+      && REPLY_KINDS.includes(delivery.kind) && delivery.state === "SENT" && delivery.sentAt);
+  }
+
+  /** Who got a reply. A campaign's first messages name only the comment, so later ones to the same person help. */
+  function replyPerson(replies: OutboundDeliveryRecord[]): (delivery: OutboundDeliveryRecord) => string {
+    const known = new Map(replies.filter((delivery) => delivery.participantId && delivery.recipientId)
+      .map((delivery) => [delivery.participantId!, delivery.recipientId!]));
+    return ({ recipientId, participantId, id }) => recipientId
+      ?? (participantId ? participants.get(participantId)?.igScopedUserId ?? known.get(participantId) ?? participantId : id);
   }
 
   function openInvitations(workspaceId: string): InvitationRecord[] {
@@ -540,15 +555,14 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       const starts = dayStarts.map((at) => Date.parse(at));
       const tally = () => ({ sent: 0, people: new Set<string>() });
       const [days, recent, before] = [starts.map(tally), tally(), tally()];
-      for (const delivery of outboundDeliveries.values()) {
-        if (delivery.workspaceId !== workspaceId || (automationId && delivery.automationId !== automationId)) continue;
-        if (!REPLY_KINDS.includes(delivery.kind) || delivery.state !== "SENT" || !delivery.sentAt) continue;
+      const replies = sentReplies(workspaceId, automationId);
+      const personOf = replyPerson(replies);
+      for (const delivery of replies) {
         const day = starts.findLastIndex((at) => at <= Date.parse(delivery.sentAt!));
         if (day < 0) continue;
-        const participant = delivery.participantId ? participants.get(delivery.participantId) : undefined;
         for (const bucket of [days[day], day < starts.length / 2 ? before : recent]) {
           bucket.sent += 1;
-          bucket.people.add(delivery.recipientId ?? participant?.igScopedUserId ?? delivery.participantId ?? delivery.id);
+          bucket.people.add(personOf(delivery));
         }
       }
       const count = (bucket: ReturnType<typeof tally>) => ({ sent: bucket.sent, people: bucket.people.size });
@@ -2763,6 +2777,13 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       monthlyUsage: broadcastMonthlyUsage,
       isActive: (workspaceId) => (workspaceLifecycle.get(workspaceId)?.status ?? "ACTIVE") === "ACTIVE",
       ensureDelivery: ensureDeliveryRecord,
+    }),
+    ...createMemoryReplyExportStore({
+      comments: campaignParticipants,
+      replies: sentReplies,
+      participants,
+      usernameOf: (workspaceId, instagramAccountId, personId) =>
+        contacts.get(contactIdsBySender.get(`${workspaceId}:${instagramAccountId}:${personId}`) ?? "")?.instagramUsername,
     }),
 
     async getBroadcast(workspaceId, id) {
