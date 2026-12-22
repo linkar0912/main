@@ -1,6 +1,7 @@
 import type { AdminQueueSnapshot } from "@/src/lib/queue";
 
-export type AdminProbeState = "healthy" | "degraded" | "unavailable";
+/** "unknown" means the check gave no answer in time, so nobody can say whether the part works. */
+export type AdminProbeState = "healthy" | "degraded" | "unavailable" | "unknown";
 export type AdminProbe = {
   state: AdminProbeState;
   detail?: string;
@@ -12,6 +13,8 @@ export type AdminProbe = {
 
 export type AdminIncidentSummary = {
   id: string;
+  /** Names the problem, so a screen can tell that a live check found the same one. */
+  fingerprint?: string;
   severity: "WARNING" | "CRITICAL";
   status: "OPEN" | "ACKNOWLEDGED" | "RESOLVED";
   source: string;
@@ -42,6 +45,8 @@ export type AdminSystemSnapshot = {
   billing: { configured: boolean; failedWebhooksLastHour: number | null; driftedSubscriptions: number | null };
   incidents: AdminIncidentSummary[];
   operationalDataAvailable?: boolean;
+  /** Owner actions of the last day with no result in the audit log. Null when they could not be counted. */
+  unrecordedActions?: { missing: number | null; inProgress: number | null };
   /** `fix` says, in plain words, which settings to add when a requirement is missing. */
   configurationPresence: Array<{ requirement: string; present: boolean; fix?: string }>;
   capabilities: { followGatedCampaigns: "enabled" | "disabled" };

@@ -1,5 +1,6 @@
 import { evaluateFlow } from "./engine";
 import type { EvaluationContext, ExecutionAction, NormalizedEvent } from "./types";
+import type { EventStoredListener } from "./event-job";
 import { unsealSecret } from "../security/secrets";
 import type {
   AutomationContactRecord,
@@ -51,6 +52,7 @@ export type RunnerOptions = CampaignRunnerOptions & {
   campaignsEnabled?: boolean;
   /** When the webhook reached Linkar (epoch ms); recorded on the activity row. */
   receivedAt?: number;
+  onEventStored?: EventStoredListener;
 };
 
 export type RunnerResult = {
@@ -1322,6 +1324,7 @@ export async function processNormalizedEvent(
     repository.findWorkspaceByInstagramAccount(event.accountId),
     hint ? settle(readEventGatekeeping(repository, hint, event, readSourceParticipant)) : undefined,
   ]);
+  if (incoming) options.onEventStored?.(incoming.workspaceId, Promise.resolve());
   if (!mapping || !incoming) {
     workspaceHints.delete(event.accountId);
     // An account that has to be connected again keeps its messages, but nobody

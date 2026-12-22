@@ -1567,6 +1567,8 @@ export interface AutomationRepository extends WorkspaceMembershipStore {
   recordSentMessage(input: RecordSentMessageInput): Promise<boolean>;
   /** Replaces the text of a message that was taken back, whether it is stored or still on its way. */
   forgetMessage(message: UnsentMessage): Promise<void>;
+  /** Writes down when Linkar finished handling a stored event. */
+  markWebhookEventProcessed(workspaceId: string, providerEventId: string, atIso: string): Promise<void>;
   listRecentWebhookEvents(workspaceId: string, limit: number, eventType?: string): Promise<WebhookEventRecord[]>;
   listInboundEventsForRecipient(
     workspaceId: string,

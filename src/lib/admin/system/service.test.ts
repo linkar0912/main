@@ -3,7 +3,7 @@ vi.mock("server-only", () => ({})); const { createAdminSystemService } = await i
 afterEach(() => vi.unstubAllEnvs());
 // Counted in Redis (auth-email-failures.ts), which a unit test must not reach.
 vi.mock("@/src/lib/auth/auth-email-failures", () => ({ authEmailFailures: async () => ({ lastHour: 2, latest: "confirmation: status 500" }) }));
-describe("admin system service", () => { it("returns a partial degraded snapshot when Redis/queue probing fails", async () => { const service = createAdminSystemService({ health: vi.fn().mockResolvedValue({ status: "degraded", release: "abc", dependencies: { database: "ok", redis: "error" }, integrations: { instagram: "configured", facebook: "configured" }, capabilities: { followGatedCampaigns: "enabled" } }), queueSnapshot: vi.fn().mockRejectedValue(new Error("timeout")), now: () => new Date("2026-08-31T10:00:00.000Z") }); const result = await service.snapshot(); expect(result.overall).toBe("degraded"); expect(result.database.state).toBe("healthy"); expect(result.redis.state).toBe("unavailable"); expect(result.queues).toHaveLength(2); expect(result.queues.every((queue) => queue.paused === null)).toBe(true); expect(result.rateLimits.state).toBe("unavailable"); expect(result.operationalDataAvailable).toBe(false); expect(result.capabilities.followGatedCampaigns).toBe("enabled"); }); it("never returns environment values or job payloads", async () => { const service = createAdminSystemService({ health: vi.fn().mockResolvedValue({ status: "ok", release: "abc", dependencies: { database: "not_configured", redis: "not_configured" }, integrations: { instagram: "not_configured", facebook: "not_configured" }, capabilities: { followGatedCampaigns: "disabled" } }), queueSnapshot: vi.fn().mockResolvedValue({ name: "webhooks", configured: false, paused: null, waiting: 0, active: 0, delayed: 0, completed: 0, failed: 0, oldestWaitingAgeMs: null, lastFailedCode: null }) }); expect(JSON.stringify(await service.snapshot())).not.toMatch(/DATABASE_URL|REDIS_URL|service_role|jobData|accessToken|postgresql:\/\//); }); });
+describe("admin system service", () => { it("returns a partial degraded snapshot when Redis/queue probing fails", async () => { const service = createAdminSystemService({ health: vi.fn().mockResolvedValue({ status: "degraded", release: "abc", dependencies: { database: "ok", redis: "error" }, integrations: { instagram: "configured", facebook: "configured" }, capabilities: { followGatedCampaigns: "enabled" } }), queueSnapshot: vi.fn().mockRejectedValue(new Error("timeout")), now: () => new Date("2026-08-31T10:00:00.000Z") }); const result = await service.snapshot(); expect(result.overall).toBe("degraded"); expect(result.database.state).toBe("healthy"); expect(result.redis.state).toBe("unavailable"); expect(result.queues).toHaveLength(2); expect(result.queues.every((queue) => queue.paused === null)).toBe(true); expect(result.rateLimits.state).toBe("unavailable"); expect(result.operationalDataAvailable).toBe(false); expect(result.capabilities.followGatedCampaigns).toBe("enabled"); }); it("never returns environment values or job payloads", async () => { const service = createAdminSystemService({ health: vi.fn().mockResolvedValue({ status: "ok", release: "abc", dependencies: { database: "not_configured", redis: "not_configured" }, integrations: { instagram: "not_configured", facebook: "not_configured" }, capabilities: { followGatedCampaigns: "disabled" } }), queueSnapshot: vi.fn().mockResolvedValue({ name: "webhooks", configured: false, paused: null, waiting: 0, active: 0, delayed: 0, completed: 0, failed: 0, failedLastHour: 0, completedLastHour: 0, oldestWaitingAgeMs: null, lastFailedCode: null }) }); expect(JSON.stringify(await service.snapshot())).not.toMatch(/DATABASE_URL|REDIS_URL|service_role|jobData|accessToken|postgresql:\/\//); }); });
 
 describe("billing and incident posture", () => {
   it("reports complete Razorpay configuration using presence only", async () => {
@@ -15,7 +15,7 @@ describe("billing and incident posture", () => {
     })) vi.stubEnv(name, value);
     const service = createAdminSystemService({
       health: vi.fn().mockResolvedValue({ status: "ok", release: "abc", dependencies: { database: "not_configured", redis: "not_configured" }, integrations: { instagram: "not_configured", facebook: "not_configured" }, capabilities: { followGatedCampaigns: "disabled" } }),
-      queueSnapshot: vi.fn().mockResolvedValue({ name: "webhooks", configured: false, paused: null, waiting: 0, active: 0, delayed: 0, completed: 0, failed: 0, oldestWaitingAgeMs: null, lastFailedCode: null }),
+      queueSnapshot: vi.fn().mockResolvedValue({ name: "webhooks", configured: false, paused: null, waiting: 0, active: 0, delayed: 0, completed: 0, failed: 0, failedLastHour: 0, completedLastHour: 0, oldestWaitingAgeMs: null, lastFailedCode: null }),
     });
     const result = await service.snapshot();
     expect(result.billing).toEqual({ configured: true, failedWebhooksLastHour: null, driftedSubscriptions: null });
@@ -32,7 +32,7 @@ describe("billing and incident posture", () => {
     });
     const service = createAdminSystemService({
       health: vi.fn().mockResolvedValue({ status: "ok", release: "abc", dependencies: { database: "ok", redis: "ok" }, integrations: { instagram: "configured", facebook: "configured" }, capabilities: { followGatedCampaigns: "enabled" } }),
-      queueSnapshot: vi.fn().mockResolvedValue({ name: "webhooks", configured: true, paused: false, waiting: 0, active: 0, delayed: 0, completed: 1, failed: 0, oldestWaitingAgeMs: null, lastFailedCode: null }),
+      queueSnapshot: vi.fn().mockResolvedValue({ name: "webhooks", configured: true, paused: false, waiting: 0, active: 0, delayed: 0, completed: 1, failed: 0, failedLastHour: 0, completedLastHour: 0, oldestWaitingAgeMs: null, lastFailedCode: null }),
       operationalData,
     });
     const result = await service.snapshot();
@@ -45,7 +45,7 @@ describe("billing and incident posture", () => {
 describe("worker state", () => {
   const now = new Date("2026-10-11T10:00:00.000Z");
   const health = () => vi.fn().mockResolvedValue({ status: "ok", release: "abc", dependencies: { database: "ok", redis: "ok" }, integrations: { instagram: "configured", facebook: "configured" }, capabilities: { followGatedCampaigns: "enabled" } });
-  const queueSnapshot = () => vi.fn().mockResolvedValue({ name: "webhooks", configured: true, paused: false, waiting: 0, active: 0, delayed: 0, completed: 0, failed: 0, oldestWaitingAgeMs: null, lastFailedCode: null });
+  const queueSnapshot = () => vi.fn().mockResolvedValue({ name: "webhooks", configured: true, paused: false, waiting: 0, active: 0, delayed: 0, completed: 0, failed: 0, failedLastHour: 0, completedLastHour: 0, oldestWaitingAgeMs: null, lastFailedCode: null });
 
   // Production regression: the worker sits on its own Docker network, so the
   // URL probe always failed and the page said "Unavailable" for a healthy worker.
@@ -90,5 +90,68 @@ describe("worker state", () => {
     const alerts = result.configurationPresence.find((item) => item.requirement === "Owner email alerts");
     expect(alerts).toMatchObject({ present: false });
     expect(alerts?.fix).toMatch(/EMAIL_API_KEY.*EMAIL_FROM.*PLATFORM_ALERT_EMAILS/);
+  });
+});
+
+describe("a check that gives no answer in time", () => {
+  const now = new Date("2026-10-11T10:00:00.000Z");
+  const answer = { status: "ok" as const, release: "abc", dependencies: { database: "ok", redis: "ok" }, integrations: { instagram: "configured", facebook: "configured" }, capabilities: { followGatedCampaigns: "enabled" } };
+  const queueSnapshot = () => vi.fn().mockResolvedValue({ name: "webhooks", configured: true, paused: false, waiting: 0, active: 0, delayed: 0, completed: 0, failed: 0, failedLastHour: 0, completedLastHour: 0, oldestWaitingAgeMs: null, lastFailedCode: null });
+  const snapshotWith = (health: () => Promise<unknown>, workerHeartbeat: () => Promise<never> | Promise<{ at: number; release: string }> = async () => ({ at: now.getTime(), release: "abc" })) =>
+    createAdminSystemService({ health: health as never, queueSnapshot: queueSnapshot(), workerHeartbeat, now: () => now }).snapshot();
+
+  it("waits for a slow database that does answer", async () => {
+    vi.useFakeTimers();
+    vi.stubEnv("REDIS_URL", "redis://localhost:6379");
+    try {
+      const pending = snapshotWith(() => new Promise((resolve) => setTimeout(() => resolve(answer), 4_500)));
+      await vi.advanceTimersByTimeAsync(4_500);
+      const result = await pending;
+      expect([result.web.state, result.database.state, result.redis.state]).toEqual(["healthy", "healthy", "healthy"]);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("calls the web app, database and Redis unknown, not down, when the whole check gives up", async () => {
+    vi.useFakeTimers();
+    vi.stubEnv("REDIS_URL", "redis://localhost:6379");
+    try {
+      const pending = snapshotWith(() => new Promise(() => undefined));
+      await vi.advanceTimersByTimeAsync(10_000);
+      const result = await pending;
+      expect([result.web.state, result.database.state, result.redis.state, result.rateLimits.state]).toEqual(["unknown", "unknown", "unknown", "unknown"]);
+      expect(result.overall).toBe("degraded");
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("separates a database that did not answer from one that refused", async () => {
+    const degraded = { ...answer, status: "degraded", dependencies: { database: "error", redis: "ok" } };
+    const silent = await snapshotWith(async () => ({ ...degraded, timedOut: ["database"] }));
+    expect([silent.web.state, silent.database.state, silent.redis.state]).toEqual(["unknown", "unknown", "healthy"]);
+    const refused = await snapshotWith(async () => degraded);
+    expect([refused.web.state, refused.database.state, refused.redis.state]).toEqual(["degraded", "unavailable", "healthy"]);
+  });
+
+  it("does not call the worker down because its heartbeat could not be read", async () => {
+    vi.stubEnv("REDIS_URL", "redis://localhost:6379");
+    const unreadable = async (): Promise<never> => { throw new Error("Command timed out"); };
+    expect((await snapshotWith(async () => answer, unreadable)).worker).toEqual({ state: "unknown", detail: "The worker's heartbeat could not be read" });
+
+    // The web app usually cannot reach the worker's address either: no answer proves nothing.
+    vi.stubEnv("WORKER_HEALTH_URL", "http://worker:3001/health");
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("ENOTFOUND worker")));
+    try {
+      expect((await snapshotWith(async () => answer, unreadable)).worker.state).toBe("unknown");
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("{}", { status: 503 })));
+      expect((await snapshotWith(async () => answer, unreadable)).worker.state).toBe("degraded");
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("says plainly that nobody is emailed, and names only the settings that are missing", async () => {
+    vi.stubEnv("EMAIL_API_KEY", "re_secret_value");
+    vi.stubEnv("EMAIL_FROM", "Linkar <alerts@example.test>");
+    vi.stubEnv("PLATFORM_ALERT_EMAILS", "");
+    const alerts = (await snapshotWith(async () => answer)).configurationPresence.find((item) => item.requirement === "Owner email alerts");
+    expect(alerts?.fix).toBe("No email is sent when something breaks. Missing: PLATFORM_ALERT_EMAILS (the owner's addresses, separated by commas). Set it for the web app and the worker, then redeploy.");
+    expect(JSON.stringify(alerts)).not.toMatch(/re_secret_value|alerts@example/);
   });
 });

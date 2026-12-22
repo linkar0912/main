@@ -13,9 +13,11 @@ const overview: AdminOverviewDTO = {
   automations: { active: 21 },
   health: {
     status: "degraded",
+    problems: ["Job queue (Redis) is down"],
     release: "e4afaee",
     database: "ok",
     redis: "error",
+    worker: "unknown",
     instagram: "configured",
     facebook: "configured",
   },
@@ -60,6 +62,19 @@ describe("AdminOverviewScreen", () => {
     expect(screen.getByRole("link", { name: "Acme Studio" }).getAttribute("href")).toBe("/admin/workspaces/workspace-1");
     expect(screen.getByText("e4afaee")).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/UTC|premium_invite\.create/);
+  });
+
+  it("counts what needs attention in the badge and never calls an unanswered check healthy", () => {
+    const { rerender } = render(<AdminOverviewScreen overview={overview} />);
+    expect(screen.getByText("1 thing needs attention")).toBeTruthy();
+    expect(screen.getByText("Background worker").parentElement?.textContent).toContain("Could not be checked");
+    rerender(<AdminOverviewScreen overview={{ ...overview, health: { ...overview.health, problems: ["a", "b"] } }} />);
+    expect(screen.getByText("2 things need attention")).toBeTruthy();
+    // Nothing to list, but the snapshot itself is not healthy.
+    rerender(<AdminOverviewScreen overview={{ ...overview, health: { ...overview.health, problems: [] } }} />);
+    expect(screen.queryByText("All systems healthy")).toBeNull();
+    rerender(<AdminOverviewScreen overview={{ ...overview, health: { ...overview.health, status: "ok", problems: [], redis: "ok", worker: "ok" } }} />);
+    expect(screen.getByText("All systems healthy")).toBeTruthy();
   });
 
   it("renders an explicit empty state when there is no operator history", () => {

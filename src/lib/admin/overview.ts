@@ -2,11 +2,15 @@ import "server-only";
 
 import type { AdminAuditPhase } from "@prisma/client";
 
-import { getHealth, type Health } from "@/src/lib/health";
+import type { Health } from "@/src/lib/health";
 import { prisma } from "@/src/lib/prisma";
 import { getWebhookQueueCounts, type WebhookQueueCounts } from "@/src/lib/queue";
+import { onePerAction } from "./audit/one-per-action";
+import { serviceProblems } from "./system/problems";
+import { getAdminSystemService } from "./system/service";
+import type { AdminProbe, AdminSystemSnapshot } from "./system/types";
 
-type DependencyState = Health["dependencies"]["database"];
+type ServiceState = Health["dependencies"]["database"] | "degraded" | "unknown";
 type IntegrationState = Health["integrations"]["instagram"];
 
 export type AdminOverviewCounts = {
@@ -26,6 +30,7 @@ export type AdminOverviewFailure = {
 
 export type AdminOverviewAuditEvent = {
   id: string;
+  requestId: string;
   phase: AdminAuditPhase | "ATTEMPT" | "SUCCESS" | "FAILURE";
   action: string;
   targetType: string;
@@ -39,7 +44,8 @@ export type AdminOverviewAuditEvent = {
 
 export type AdminOverviewSources = {
   loadCounts: () => Promise<AdminOverviewCounts>;
-  loadHealth: () => Promise<Pick<Health, "status" | "release" | "dependencies" | "integrations">>;
+  /** The same snapshot Service health shows, so the two pages never disagree. */
+  loadSystem: () => Promise<AdminSystemSnapshot>;
   loadQueue: () => Promise<WebhookQueueCounts>;
   loadFailures: () => Promise<AdminOverviewFailure[]>;
   loadAuditEvents: () => Promise<AdminOverviewAuditEvent[]>;
@@ -66,9 +72,12 @@ export type AdminOverviewDTO = AdminOverviewCounts & {
   generatedAt: string;
   health: {
     status: Health["status"];
+    /** Titles of everything Service health lists as needing the owner. */
+    problems: string[];
     release: string | null;
-    database: DependencyState;
-    redis: DependencyState;
+    database: ServiceState;
+    redis: ServiceState;
+    worker: ServiceState;
     instagram: IntegrationState;
     facebook: IntegrationState;
   };
@@ -89,10 +98,16 @@ function auditStatus(phase: AdminOverviewAuditEvent["phase"]): AdminOperatorTape
   return "attempt";
 }
 
+function serviceState(probe: AdminProbe): ServiceState {
+  if (probe.state === "healthy") return "ok";
+  if (probe.state === "unavailable") return probe.detail === "Not configured" ? "not_configured" : "error";
+  return probe.state;
+}
+
 export async function loadAdminOverview(sources: AdminOverviewSources = productionSources): Promise<AdminOverviewDTO> {
-  const [counts, health, queue, failures, auditEvents] = await Promise.all([
+  const [counts, system, queue, failures, auditEvents] = await Promise.all([
     sources.loadCounts(),
-    sources.loadHealth(),
+    sources.loadSystem(),
     sources.loadQueue(),
     sources.loadFailures(),
     sources.loadAuditEvents(),
@@ -111,7 +126,7 @@ export async function loadAdminOverview(sources: AdminOverviewSources = producti
       actor: null,
       targetId: failure.automationId,
     })),
-    ...auditEvents.map((event): AdminOperatorTapeItem => ({
+    ...onePerAction(auditEvents).map((event): AdminOperatorTapeItem => ({
       id: `audit-${event.id}`,
       kind: "audit",
       at: event.createdAt.toISOString(),
@@ -133,16 +148,21 @@ export async function loadAdminOverview(sources: AdminOverviewSources = producti
     : new Map<string, string>();
   for (const item of operatorTape) item.workspaceName = item.workspaceId ? names.get(item.workspaceId) ?? null : null;
 
+  const problems = serviceProblems(system).map((problem) => problem.title);
+  const integration = (requirement: string): IntegrationState =>
+    system.configurationPresence.find((item) => item.requirement === requirement)?.present ? "configured" : "not_configured";
   return {
     generatedAt: new Date().toISOString(),
     ...counts,
     health: {
-      status: health.status,
-      release: health.release,
-      database: health.dependencies.database,
-      redis: health.dependencies.redis,
-      instagram: health.integrations.instagram,
-      facebook: health.integrations.facebook,
+      status: problems.length || system.overall !== "healthy" ? "degraded" : "ok",
+      problems,
+      release: system.release,
+      database: serviceState(system.database),
+      redis: serviceState(system.redis),
+      worker: serviceState(system.worker),
+      instagram: integration("Instagram app"),
+      facebook: integration("Facebook app"),
     },
     queue,
     operatorTape,
@@ -151,13 +171,15 @@ export async function loadAdminOverview(sources: AdminOverviewSources = producti
 
 const productionSources: AdminOverviewSources = {
   async loadCounts() {
+    // Nothing in a suspended workspace runs, so nothing in it counts as live.
+    const workspace = { status: "ACTIVE" } as const;
     const [activeWorkspaces, suspendedWorkspaces, users, instagram, facebook, activeAutomations] = await Promise.all([
-      prisma.workspace.count({ where: { status: "ACTIVE" } }),
+      prisma.workspace.count({ where: workspace }),
       prisma.workspace.count({ where: { status: { in: ["SUSPENDED", "DELETION_PENDING"] } } }),
       prisma.$queryRaw<Array<{ count: bigint }>>`SELECT COUNT(DISTINCT member."userId") AS "count" FROM "WorkspaceMember" member LEFT JOIN "PlatformUserControl" control ON control."userId" = member."userId" WHERE member."userId" IS NOT NULL AND (control."status" IS NULL OR control."status" = 'ACTIVE')`,
-      prisma.instagramConnection.count({ where: { status: "CONNECTED" } }),
-      prisma.facebookPageConnection.count({ where: { status: "CONNECTED" } }),
-      prisma.automation.count({ where: { status: "ACTIVE" } }),
+      prisma.instagramConnection.count({ where: { status: "CONNECTED", workspace } }),
+      prisma.facebookPageConnection.count({ where: { status: "CONNECTED", workspace } }),
+      prisma.automation.count({ where: { status: "ACTIVE", workspace } }),
     ]);
     return {
       workspaces: { active: activeWorkspaces, suspended: suspendedWorkspaces },
@@ -166,7 +188,7 @@ const productionSources: AdminOverviewSources = {
       automations: { active: activeAutomations },
     };
   },
-  loadHealth: getHealth,
+  loadSystem: () => getAdminSystemService().snapshot(),
   async loadWorkspaceNames(ids) {
     const rows = await prisma.workspace.findMany({ where: { id: { in: ids } }, select: { id: true, name: true } });
     return new Map(rows.map((row) => [row.id, row.name]));
@@ -180,9 +202,11 @@ const productionSources: AdminOverviewSources = {
   }),
   loadAuditEvents: () => prisma.adminAuditEvent.findMany({
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-    take: TAPE_LIMIT,
+    // Two rows per action (see onePerAction).
+    take: TAPE_LIMIT * 2,
     select: {
       id: true,
+      requestId: true,
       phase: true,
       action: true,
       targetType: true,

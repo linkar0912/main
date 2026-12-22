@@ -125,12 +125,12 @@ describe("GET /api/meta/oauth/callback", () => {
   it("keeps both of Meta's ids for the account", async () => {
     mocks.getOwnProfile.mockResolvedValueOnce({ id: IG_USER_ID, username: "linkar", appScopedId: "app_1" });
     await GET(returningWith());
-    expect(mocks.upsertConnection).toHaveBeenLastCalledWith(expect.objectContaining({ igUserId: IG_USER_ID, appScopedUserId: "app_1" }));
+    expect(mocks.upsertConnection).toHaveBeenLastCalledWith(expect.objectContaining({ igUserId: IG_USER_ID, appScopedUserId: "app_1" }), { limit: 1 });
 
     // Without it in the profile, the token answer names the account by the same id.
     mocks.exchangeInstagramCode.mockResolvedValueOnce({ accessToken: "instagram-token", userId: "app_2", expiresIn: 5_184_000 });
     await GET(returningWith());
-    expect(mocks.upsertConnection).toHaveBeenLastCalledWith(expect.objectContaining({ igUserId: IG_USER_ID, appScopedUserId: "app_2" }));
+    expect(mocks.upsertConnection).toHaveBeenLastCalledWith(expect.objectContaining({ igUserId: IG_USER_ID, appScopedUserId: "app_2" }), { limit: 1 });
   });
 
   it("changes nothing when another account comes back than the one Reconnect was for", async () => {

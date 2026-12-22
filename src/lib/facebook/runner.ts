@@ -16,6 +16,7 @@ import {
 import { evaluateTrigger, resolveReplyForMedia, type TriggerMatch } from "../automation/match";
 import { validateDefinitionForTarget } from "../automation/channels/registry";
 import type { DeliveryTimingObserver } from "../automation/delivery-timing";
+import type { EventStoredListener } from "../automation/event-job";
 import { admitPublicReply } from "../automation/send-rate-limiter";
 import {
   checkAccountSendGate,
@@ -46,6 +47,7 @@ export type FacebookRunnerOptions = {
   timingObserver?: DeliveryTimingObserver;
   /** Outbound-ledger claim lease for one public reply. */
   claimLeaseMs?: number;
+  onEventStored?: EventStoredListener;
 };
 
 const REPLY_CLAIM_LEASE_MS = 5 * 60 * 1_000;
@@ -321,11 +323,10 @@ export async function processNormalizedFacebookEvent(
         timestamp: event.timestamp,
     },
   }).then(() => null, retryableFacebookError);
+  options.onEventStored?.(mapping.workspaceId, storing);
 
-  // More Pages than the plan allows: this one waits until the plan has room.
-  if (mapping.page.planLimitedAt) return { matched: 0, sent: 0, skipped: 0, failed: 0 };
-
-  const automations = pageAutomations
+  // More Pages than the plan allows: this one answers nobody until the plan has room.
+  const automations = (mapping.page.planLimitedAt ? [] : pageAutomations)
     .filter(
       (automation) =>
         automation.status === "ACTIVE"

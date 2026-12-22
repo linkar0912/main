@@ -18,7 +18,27 @@ export type AdminRouteCall = {
   write?: { reason: string; idempotencyKey: string };
 };
 
-export type AdminRouteResult = { ok: boolean; status: number; body: unknown };
+/** `cut`: the body is only the start of a long file. */
+export type AdminRouteResult = { ok: boolean; status: number; body: unknown; cut?: boolean };
+
+/** More than a tool result can hold (tools.ts); the rest of a long file is never read. */
+const MAX_FILE_CHARACTERS = 100_000;
+
+async function readFile(response: Response): Promise<{ text: string; cut: boolean }> {
+  const reader = response.body?.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  while (reader) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    text += decoder.decode(value, { stream: true });
+    if (text.length > MAX_FILE_CHARACTERS) {
+      await reader.cancel();
+      return { text, cut: true };
+    }
+  }
+  return { text, cut: false };
+}
 
 // Enough for the guard to record the MCP client's network and user agent
 // the way it does a browser's. The key, cookies and everything else stay out.
@@ -64,14 +84,16 @@ export async function callAdminRoute(handler: AdminRouteHandler, call: AdminRout
     new Request(url, { method: call.method, headers, body }),
     { params: Promise.resolve(params) as Promise<never> },
   );
+  if (!(response.headers.get("content-type") ?? "").includes("application/json")) {
+    const { text, cut } = await readFile(response);
+    return { ok: response.ok, status: response.status, body: text, ...(cut ? { cut } : {}) };
+  }
   const text = await response.text();
   let parsed: unknown = text;
-  if ((response.headers.get("content-type") ?? "").includes("application/json")) {
-    try {
-      parsed = text ? JSON.parse(text) : null;
-    } catch {
-      parsed = text;
-    }
+  try {
+    parsed = text ? JSON.parse(text) : null;
+  } catch {
+    // Kept as text.
   }
   return { ok: response.ok, status: response.status, body: parsed };
 }

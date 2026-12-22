@@ -51,7 +51,12 @@ export type AdminQueueSnapshot = {
   active: number;
   delayed: number;
   completed: number;
+  /** Failed jobs kept for review. The number that ran out of attempts in the last hour is failedLastHour. */
   failed: number;
+  failedLastHour: number;
+  /** Counted among the finished jobs still kept (at most 1,000), so read it as "any at all?", not as a total. */
+  completedLastHour: number;
+  /** How long the next job has been ready to run. Waiting for a planned time is not being late. */
   oldestWaitingAgeMs: number | null;
   lastFailedCode: string | null;
 };
@@ -252,18 +257,49 @@ function safeFailureCode(reason?: string): string | null {
   return /^[A-Z][A-Z0-9_]{1,63}$/.test(candidate) ? candidate : "ERROR_RECORDED";
 }
 
+function queueRedis(name: AdminQueueName): Redis | undefined {
+  return name === "webhooks" ? globalForQueue.linkarWebhookRedis : globalForQueue.linkarBulkRedis;
+}
+
+/** How far back in BullMQ's event log to look for the moment a job was released. */
+const EVENT_SCAN_COUNT = 2_000;
+
+/**
+ * When a waiting job became ready to run. Before its first run that is its
+ * creation plus the delay it was given. A job that ran before (a retry, or a
+ * send put off by quiet hours or the account's send window) waited for a new
+ * time that BullMQ does not keep on the job, so its last release is read from
+ * the queue's event log.
+ */
+async function readySince(queue: Queue, redis: Redis, job: Job): Promise<number> {
+  if (!job.processedOn) return job.timestamp + (job.opts?.delay ?? 0);
+  const entries = await redis.xrevrange(queue.toKey("events"), "+", "-", "COUNT", EVENT_SCAN_COUNT);
+  const timeOf = (id: string) => Number(id.split("-")[0]);
+  for (const [id, fields] of entries) {
+    const event = Object.fromEntries(fields.flatMap((field, index) => index % 2 === 0 ? [[field, fields[index + 1]]] : []));
+    if (event.event === "waiting" && event.jobId === job.id) return timeOf(id);
+  }
+  // Released before the oldest entry read, so it has waited at least that long.
+  const last = entries.at(-1);
+  return last ? Math.max(job.processedOn, timeOf(last[0])) : job.processedOn;
+}
+
 export async function getAdminQueueSnapshot(name: AdminQueueName): Promise<AdminQueueSnapshot> {
   const queue = await readyAdminQueue(name);
-  if (!queue) return { name, configured: false, paused: null, waiting: 0, active: 0, delayed: 0, completed: 0, failed: 0, oldestWaitingAgeMs: null, lastFailedCode: null };
-  const [counts, paused, oldest, failed] = await Promise.all([
+  const redis = queueRedis(name);
+  if (!queue || !redis) return { name, configured: false, paused: null, waiting: 0, active: 0, delayed: 0, completed: 0, failed: 0, failedLastHour: 0, completedLastHour: 0, oldestWaitingAgeMs: null, lastFailedCode: null };
+  // BullMQ scores finished jobs by the time they finished.
+  const hourAgo = Date.now() - 60 * 60_000;
+  const [counts, paused, oldest, failed, failedLastHour, completedLastHour] = await Promise.all([
     queue.getJobCounts("waiting", "prioritized", "active", "delayed", "completed", "failed"),
     queue.isPaused(),
     queue.getJobs(["waiting", "prioritized"], 0, 0, true),
     queue.getJobs(["failed"], 0, 0),
+    redis.zcount(queue.toKey("failed"), hourAgo, "+inf"),
+    redis.zcount(queue.toKey("completed"), hourAgo, "+inf"),
   ]);
-  const oldestTimestamp = oldest.reduce<number | null>((value, job) =>
-    value === null ? job.timestamp : Math.min(value, job.timestamp), null);
-  return { name, configured: true, paused, waiting: (counts.waiting ?? 0) + (counts.prioritized ?? 0), active: counts.active ?? 0, delayed: counts.delayed ?? 0, completed: counts.completed ?? 0, failed: counts.failed ?? 0, oldestWaitingAgeMs: oldestTimestamp ? Math.max(0, Date.now() - oldestTimestamp) : null, lastFailedCode: safeFailureCode(failed[0]?.failedReason) };
+  const ready = await Promise.all(oldest.filter(Boolean).map((job) => readySince(queue, redis, job)));
+  return { name, configured: true, paused, waiting: (counts.waiting ?? 0) + (counts.prioritized ?? 0), active: counts.active ?? 0, delayed: counts.delayed ?? 0, completed: counts.completed ?? 0, failed: counts.failed ?? 0, failedLastHour, completedLastHour, oldestWaitingAgeMs: ready.length ? Math.max(0, Date.now() - Math.min(...ready)) : null, lastFailedCode: safeFailureCode(failed[0]?.failedReason) };
 }
 
 export async function setAdminQueuePaused(name: string, paused: boolean): Promise<{ name: AdminQueueName; paused: boolean }> {
@@ -279,6 +315,32 @@ export async function retryAdminQueueJobs(name: string, jobIds: string[]): Promi
   for (const job of jobs) { if (await job!.getState() !== "failed") throw new Error("job_not_failed"); }
   await Promise.all(jobs.map((job) => job!.retry("failed")));
   return { retried: jobIds };
+}
+
+const DISCARD_BATCH = 1_000;
+
+/**
+ * Removes failed jobs for good: the ones picked, or every job that had already
+ * failed by `failedBefore`, so a failure nobody has looked at yet is kept.
+ */
+export async function discardAdminQueueJobs(name: string, target: { jobIds: string[] } | { failedBefore: number }): Promise<{ discarded: number }> {
+  if ("jobIds" in target && (target.jobIds.length < 1 || target.jobIds.length > 100)) throw new Error("invalid_job_batch");
+  const queue = await readyAdminQueue(name); if (!queue) throw new Error("queue_unavailable");
+  if ("failedBefore" in target) {
+    // clean() only touches jobs still in the failed set, so one that was
+    // retried in the meantime stays.
+    let discarded = 0;
+    for (;;) {
+      const removed = await queue.clean(Math.max(0, Date.now() - target.failedBefore), DISCARD_BATCH, "failed");
+      discarded += removed.length;
+      if (removed.length < DISCARD_BATCH) return { discarded };
+    }
+  }
+  const jobs = await Promise.all(target.jobIds.map((id) => queue.getJob(id)));
+  if (jobs.some((job) => !job)) throw new Error("job_not_found");
+  for (const job of jobs) { if (await job!.getState() !== "failed") throw new Error("job_not_failed"); }
+  await Promise.all(jobs.map((job) => job!.remove()));
+  return { discarded: jobs.length };
 }
 
 /** Lists the most recent failed jobs with safe codes only; payloads and raw reasons never leave Redis. */

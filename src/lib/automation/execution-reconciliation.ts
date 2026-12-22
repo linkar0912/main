@@ -15,13 +15,13 @@ export const INTERRUPTED_WHILE_SENDING = "Interrupted while sending - the reply 
 export const INTERRUPTED_UNKNOWN = "Interrupted before it finished";
 
 /** Classic flows send their actions in order, so this bounds the probe. */
-const MAX_CLASSIC_ACTIONS = 20;
+export const MAX_CLASSIC_ACTIONS = 20;
 
 /**
  * The outbound-ledger keys this execution would have written, in send order,
  * or null when they cannot be derived from the execution alone.
  */
-function ledgerKeysFor(execution: ExecutionRecord): ((index: number) => string | null) | null {
+export function ledgerKeysFor(execution: Pick<ExecutionRecord, "dedupeKey" | "automationId" | "externalEventId">): ((index: number) => string | null) | null {
   const campaign = /^campaign:([^:]+):(.+)$/.exec(execution.dedupeKey);
   if (campaign) {
     const [, participantId, action] = campaign;

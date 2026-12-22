@@ -4,15 +4,21 @@ import { Prisma } from "@prisma/client";
 import { z } from "zod";
 
 import { validateFlowDefinition } from "@/src/lib/automation/definition";
+import type { ReplayedEvent } from "@/src/lib/automation/event-job";
+import { nextPostPatch, postKeptByRestore } from "@/src/lib/automation/next-post";
+import { pauseColumnsFor } from "@/src/lib/automation/pause-reason";
 import type { FlowDefinition } from "@/src/lib/automation/types";
 import { getServerEnv } from "@/src/lib/env";
 import { createId } from "@/src/lib/id";
 import { prisma } from "@/src/lib/prisma";
 import { enqueueBroadcastSends, enqueueFacebookEvents, enqueueLeadDelivery, enqueueWebhookEvents } from "@/src/lib/queue";
-import type { FacebookNormalizedEvent } from "@/src/lib/facebook/types";
-import type { NormalizedEvent } from "@/src/lib/automation/types";
 import { isValidationError, toReadableValidationError } from "@/src/lib/validation-error";
 import { AdminWorkspaceError } from "../workspace-service";
+import { assertAutomationCanRun, assertVersionCanBeRestored } from "./automation-checks";
+import { deleteContactAndData } from "./contact-erasure";
+import { cancelledBroadcastReason } from "./delivery-checks";
+import { MAX_EVENT_REPLAYS, planEventReplay, replaySentences, storedEvent } from "./event-replay";
+import { assertLinkUnused } from "./link-usage";
 import { adminOperationActions, type AdminOperationKind } from "./types";
 
 export const AdminOperationCommandSchema = z.object({
@@ -74,36 +80,39 @@ export async function executeAdminOperation(kind: AdminOperationKind, id: string
     const workspace = await protectWorkspace(record.workspaceId);
     if (record.version !== command.version) throw new AdminWorkspaceError(409, "stale_version");
     if (["activate", "update", "restore_version"].includes(command.action) && workspace.status !== "ACTIVE") throw new AdminWorkspaceError(409, "workspace_inactive");
-    if (command.action === "activate") { if (!['DRAFT', 'PAUSED'].includes(record.status) || record.archivedAt) throw new AdminWorkspaceError(409, "invalid_transition"); changed((await prisma.automation.updateMany({ where: { id, version: command.version }, data: { status: "ACTIVE", activatedAt: new Date(), boundMediaId: validAutomationDefinition(record.definition).version === 2 && (record.definition as { trigger?: { source?: string } }).trigger?.source === "next_media" ? null : undefined, version: { increment: 1 } } })).count); }
-    else if (command.action === "pause") { if (record.status !== "ACTIVE") throw new AdminWorkspaceError(409, "invalid_transition"); changed((await prisma.automation.updateMany({ where: { id, version: command.version }, data: { status: "PAUSED", version: { increment: 1 } } })).count); }
-    else if (command.action === "archive") { changed((await prisma.automation.updateMany({ where: { id, version: command.version }, data: { status: "PAUSED", archivedAt: new Date(), version: { increment: 1 } } })).count); }
+    let savedAsVersion: number | undefined;
+    if (command.action === "activate") { if (!['DRAFT', 'PAUSED'].includes(record.status) || record.archivedAt) throw new AdminWorkspaceError(409, "invalid_transition"); await assertAutomationCanRun(record); changed((await prisma.automation.updateMany({ where: { id, version: command.version }, data: { status: "ACTIVE", activatedAt: new Date(), ...pauseColumnsFor("ACTIVE", undefined, new Date()), version: { increment: 1 } } })).count); }
+    else if (command.action === "pause") { if (record.status !== "ACTIVE") throw new AdminWorkspaceError(409, "invalid_transition"); changed((await prisma.automation.updateMany({ where: { id, version: command.version }, data: { status: "PAUSED", ...pauseColumnsFor("PAUSED", "customer", new Date()), version: { increment: 1 } } })).count); }
+    else if (command.action === "archive") { changed((await prisma.automation.updateMany({ where: { id, version: command.version }, data: { status: "PAUSED", ...pauseColumnsFor("PAUSED", "customer", new Date()), archivedAt: new Date(), version: { increment: 1 } } })).count); }
     else if (command.action === "update") {
       const name = command.input.name === undefined ? record.name : stringInput(command.input, "name", 120);
       // Only a new definition is checked: renaming must still work on one
       // saved before a rule tightened, as it does in the customer's editor.
       const nextDefinition = command.input.definition === undefined ? undefined : validAutomationDefinition(command.input.definition);
       const definition = nextDefinition ?? record.definition;
-      const rearm = nextDefinition !== undefined && record.status === "ACTIVE" && nextDefinition.version === 2 && nextDefinition.trigger.source === "next_media";
-      await prisma.$transaction(async (tx) => { const current = await tx.automation.findFirst({ where: { id, version: command.version } }); if (!current) throw new AdminWorkspaceError(409, "stale_version"); await tx.automationVersion.create({ data: { id: createId("automation_version"), automationId: id, workspaceId: record.workspaceId, version: await nextSnapshotNumber(tx, id), provider: record.provider, name: record.name, definition: record.definition as Prisma.InputJsonValue, status: record.status, priority: record.priority, activatedAt: record.activatedAt, boundMediaId: record.boundMediaId, instagramAccountId: record.instagramAccountId, facebookPageId: record.facebookPageId, snapshotBy: actorUserId } }); changed((await tx.automation.updateMany({ where: { id, version: command.version }, data: { name, definition: definition as Prisma.InputJsonValue, ...(rearm ? { boundMediaId: null, activatedAt: new Date() } : {}), version: { increment: 1 } } })).count); });
+      const account = { instagramAccountId: record.instagramAccountId ?? undefined };
+      // "My next post": an edit leaves a campaign on the post it is running on.
+      const nextPost = nextDefinition === undefined ? {} : nextPostPatch({ ...account, definition: record.definition as FlowDefinition, boundMediaId: record.boundMediaId ?? undefined }, { ...account, definition: nextDefinition, status: record.status }, { waitAgain: false, now: new Date() });
+      savedAsVersion = await prisma.$transaction(async (tx) => { const current = await tx.automation.findFirst({ where: { id, version: command.version } }); if (!current) throw new AdminWorkspaceError(409, "stale_version"); const snapshotNumber = await nextSnapshotNumber(tx, id); await tx.automationVersion.create({ data: { id: createId("automation_version"), automationId: id, workspaceId: record.workspaceId, version: snapshotNumber, provider: record.provider, name: record.name, definition: record.definition as Prisma.InputJsonValue, status: record.status, priority: record.priority, activatedAt: record.activatedAt, boundMediaId: record.boundMediaId, instagramAccountId: record.instagramAccountId, facebookPageId: record.facebookPageId, snapshotBy: actorUserId } }); changed((await tx.automation.updateMany({ where: { id, version: command.version }, data: { name, definition: definition as Prisma.InputJsonValue, ...nextPost, version: { increment: 1 } } })).count); return snapshotNumber; });
     } else {
       const versionNumber = z.number().int().positive().parse(command.input.versionNumber);
       const snapshot = await prisma.automationVersion.findUnique({ where: { automationId_version: { automationId: id, version: versionNumber } } }); if (!snapshot) throw new AdminWorkspaceError(404, "version_not_found");
-      // The same check as activate and update (and the customer's own restore):
-      // a snapshot saved before a rule tightened is refused with a 422 and the
-      // plain reason before anything is written.
-      validAutomationDefinition(snapshot.definition);
-      await prisma.$transaction(async (tx) => { const current = await tx.automation.findFirst({ where: { id, version: command.version } }); if (!current) throw new AdminWorkspaceError(409, "stale_version"); await tx.automationVersion.create({ data: { id: createId("automation_version"), automationId: id, workspaceId: record.workspaceId, version: await nextSnapshotNumber(tx, id), provider: record.provider, name: record.name, definition: record.definition as Prisma.InputJsonValue, status: record.status, priority: record.priority, activatedAt: record.activatedAt, boundMediaId: record.boundMediaId, instagramAccountId: record.instagramAccountId, facebookPageId: record.facebookPageId, snapshotBy: actorUserId } }); changed((await tx.automation.updateMany({ where: { id, version: command.version }, data: { name: snapshot.name, definition: snapshot.definition as Prisma.InputJsonValue, ...(snapshot.provider ? { provider: snapshot.provider } : {}), status: snapshot.status, priority: snapshot.priority, activatedAt: snapshot.activatedAt, boundMediaId: snapshot.boundMediaId, instagramAccountId: snapshot.instagramAccountId, facebookPageId: snapshot.facebookPageId, archivedAt: null, version: { increment: 1 } } })).count); });
+      const provider = await assertVersionCanBeRestored(record, snapshot);
+      // A version saved while the campaign was still waiting must not take it off the post it has found since.
+      const boundMediaId = snapshot.boundMediaId ?? postKeptByRestore({ definition: record.definition as FlowDefinition, instagramAccountId: record.instagramAccountId ?? undefined, boundMediaId: record.boundMediaId ?? undefined }, { definition: snapshot.definition as FlowDefinition, instagramAccountId: snapshot.instagramAccountId ?? undefined }) ?? null;
+      savedAsVersion = await prisma.$transaction(async (tx) => { const current = await tx.automation.findFirst({ where: { id, version: command.version } }); if (!current) throw new AdminWorkspaceError(409, "stale_version"); const snapshotNumber = await nextSnapshotNumber(tx, id); await tx.automationVersion.create({ data: { id: createId("automation_version"), automationId: id, workspaceId: record.workspaceId, version: snapshotNumber, provider: record.provider, name: record.name, definition: record.definition as Prisma.InputJsonValue, status: record.status, priority: record.priority, activatedAt: record.activatedAt, boundMediaId: record.boundMediaId, instagramAccountId: record.instagramAccountId, facebookPageId: record.facebookPageId, snapshotBy: actorUserId } }); changed((await tx.automation.updateMany({ where: { id, version: command.version }, data: { name: snapshot.name, definition: snapshot.definition as Prisma.InputJsonValue, provider, status: snapshot.status, ...pauseColumnsFor(snapshot.status, "customer", new Date()), priority: snapshot.priority, activatedAt: snapshot.activatedAt, boundMediaId, instagramAccountId: snapshot.instagramAccountId, facebookPageId: snapshot.facebookPageId, archivedAt: null, version: { increment: 1 } } })).count); return snapshotNumber; });
     }
-    return { id, kind, action: command.action, version: command.version + 1 };
+    // What was there before an edit or a restore can be brought back by this number.
+    return { id, kind, action: command.action, version: command.version + 1, ...(savedAsVersion === undefined ? {} : { savedAsVersion }) };
   }
 
   if (kind === "sequence") {
     const record = await prisma.automationSequence.findUnique({ where: { id } }); if (!record) throw new AdminWorkspaceError(404, "operation_not_found"); const workspace = await protectWorkspace(record.workspaceId);
     if (record.version !== command.version) throw new AdminWorkspaceError(409, "stale_version"); if (["activate", "update"].includes(command.action) && workspace.status !== "ACTIVE") throw new AdminWorkspaceError(409, "workspace_inactive");
     let data: Prisma.AutomationSequenceUpdateManyMutationInput;
-    if (command.action === "activate") { if (!['DRAFT', 'PAUSED'].includes(record.status) || record.archivedAt) throw new AdminWorkspaceError(409, "invalid_transition"); data = { status: "ACTIVE" }; }
-    else if (command.action === "pause") { if (record.status !== "ACTIVE") throw new AdminWorkspaceError(409, "invalid_transition"); data = { status: "PAUSED" }; }
-    else if (command.action === "archive") data = { status: "PAUSED", archivedAt: new Date() };
+    if (command.action === "activate") { if (!['DRAFT', 'PAUSED'].includes(record.status) || record.archivedAt) throw new AdminWorkspaceError(409, "invalid_transition"); data = { status: "ACTIVE", ...pauseColumnsFor("ACTIVE", undefined, new Date()) }; }
+    else if (command.action === "pause") { if (record.status !== "ACTIVE") throw new AdminWorkspaceError(409, "invalid_transition"); data = { status: "PAUSED", ...pauseColumnsFor("PAUSED", "customer", new Date()) }; }
+    else if (command.action === "archive") data = { status: "PAUSED", ...pauseColumnsFor("PAUSED", "customer", new Date()), archivedAt: new Date() };
     else data = { name: command.input.name === undefined ? undefined : stringInput(command.input, "name", 120) };
     changed((await prisma.automationSequence.updateMany({ where: { id, version: command.version }, data: { ...data, version: { increment: 1 } } })).count); return { id, kind, action: command.action, version: command.version + 1 };
   }
@@ -149,20 +158,25 @@ export async function executeAdminOperation(kind: AdminOperationKind, id: string
   }
 
   if (kind === "contact") {
-    const record = await prisma.automationContact.findUnique({ where: { id }, include: { _count: { select: { enrollments: true } } } }); if (!record) throw new AdminWorkspaceError(404, "operation_not_found"); await protectWorkspace(record.workspaceId);
+    const record = await prisma.automationContact.findUnique({ where: { id } }); if (!record) throw new AdminWorkspaceError(404, "operation_not_found"); await protectWorkspace(record.workspaceId);
     if (record.version !== command.version) throw new AdminWorkspaceError(409, "stale_version");
     if (command.action === "export_one") { const rows = [["id", "email", "lead_status", "score", "suppressed", "created_at"], [record.id, record.email ?? "", record.leadStatus, record.score, Boolean(record.suppressedAt), record.createdAt.toISOString()]]; return { id, kind, action: command.action, csv: `${rows.map((r) => r.map(csvCell).join(",")).join("\n")}\n` }; }
-    if (command.action === "delete") { if (record._count.enrollments) throw new AdminWorkspaceError(409, "contact_history_exists"); changed((await prisma.automationContact.deleteMany({ where: { id, version: command.version } })).count); return { id, kind, action: command.action, deleted: true }; }
+    if (command.action === "delete") return { id, kind, action: command.action, deleted: true, ...await deleteContactAndData(record) };
     const fields = command.action === "update" ? z.object({ leadStatus: z.enum(["NEW", "ENGAGED", "QUALIFIED", "CUSTOMER"]).optional(), notes: z.string().max(4000).nullable().optional(), assigneeUserId: z.string().min(1).max(128).nullable().optional() }).strict().parse(command.input) : {};
     if (fields.assigneeUserId && !await prisma.workspaceMember.count({ where: { workspaceId: record.workspaceId, userId: fields.assigneeUserId } })) throw new AdminWorkspaceError(422, "assignee_not_in_workspace");
     const data: Prisma.AutomationContactUpdateManyMutationInput = command.action === "suppress" ? { suppressedAt: new Date() } : command.action === "unsuppress" ? { suppressedAt: null } : fields;
-    changed((await prisma.automationContact.updateMany({ where: { id, version: command.version }, data: { ...data, version: { increment: 1 } } })).count); return { id, kind, action: command.action, version: command.version + 1 };
+    await prisma.$transaction(async (transaction) => {
+      changed((await transaction.automationContact.updateMany({ where: { id, version: command.version }, data: { ...data, version: { increment: 1 } } })).count);
+      // Otherwise the shared list would opt the person out again.
+      if (command.action === "unsuppress") await transaction.messagingOptOut.deleteMany({ where: { workspaceId: record.workspaceId, instagramAccountId: record.instagramAccountId, igScopedUserId: record.igScopedUserId } });
+    });
+    return { id, kind, action: command.action, version: command.version + 1 };
   }
 
   if (kind === "tracked_link") {
     const record = await prisma.trackedLink.findUnique({ where: { id } }); if (!record) throw new AdminWorkspaceError(404, "operation_not_found"); await protectWorkspace(record.workspaceId);
     if (record.version !== command.version) throw new AdminWorkspaceError(409, "stale_version");
-    if (command.action === "delete") { changed((await prisma.trackedLink.deleteMany({ where: { id, version: command.version } })).count); return { id, kind, action: command.action, deleted: true }; }
+    if (command.action === "delete") { await assertLinkUnused(record); changed((await prisma.trackedLink.deleteMany({ where: { id, version: command.version } })).count); return { id, kind, action: command.action, deleted: true }; }
     let data: Prisma.TrackedLinkUpdateManyMutationInput;
     if (command.action === "update_destination") { const destination = stringInput(command.input, "destination", 2048); let url: URL; try { url = new URL(destination); } catch { throw new AdminWorkspaceError(422, "invalid_destination"); } if (url.protocol !== "https:" && !(url.protocol === "http:" && ["localhost", "127.0.0.1"].includes(url.hostname))) throw new AdminWorkspaceError(422, "invalid_destination"); data = { destination: url.toString() }; }
     else data = { disabledAt: command.action === "disable" ? new Date() : null };
@@ -176,6 +190,8 @@ export async function executeAdminOperation(kind: AdminOperationKind, id: string
 async function executeDeliveryCommand(id: string, command: AdminOperationCommand) {
   const record = await prisma.outboundDelivery.findUnique({ where: { id } }); if (!record) throw new AdminWorkspaceError(404, "operation_not_found"); await protectWorkspace(record.workspaceId);
     if (record.version !== command.version) throw new AdminWorkspaceError(409, "stale_version");
+  const broadcastCancelled = command.action === "release_stale_claim" ? null : await cancelledBroadcastReason(record.broadcastId);
+  if (broadcastCancelled) throw new AdminWorkspaceError(409, "broadcast_cancelled", broadcastCancelled);
   if (command.action === "cancel_pending") { if (!(record.state === "PENDING" || (record.state === "FAILED" && record.retryable))) throw new AdminWorkspaceError(409, "invalid_transition"); changed((await prisma.outboundDelivery.updateMany({ where: { id, version: command.version, OR: [{ state: "PENDING" }, { state: "FAILED", retryable: true }] }, data: { state: "CANCELLED", retryable: false, version: { increment: 1 } } })).count); }
   else if (command.action === "release_stale_claim") { if (record.state !== "CLAIMED" || !record.claimExpiresAt || record.claimExpiresAt > new Date()) throw new AdminWorkspaceError(409, "claim_active"); changed((await prisma.outboundDelivery.updateMany({ where: { id, version: command.version, state: "CLAIMED", claimExpiresAt: { lte: new Date() } }, data: { state: "UNKNOWN", resultCode: "AMBIGUOUS", claimOwner: null, claimExpiresAt: null, retryable: false, version: { increment: 1 } } })).count); }
   else {
@@ -197,30 +213,28 @@ async function executeDeliveryCommand(id: string, command: AdminOperationCommand
 
 async function executeWebhookCommand(id: string, command: AdminOperationCommand) {
   const record = await prisma.webhookEvent.findUnique({ where: { id } }); if (!record) throw new AdminWorkspaceError(404, "operation_not_found"); await protectWorkspace(record.workspaceId);
-    if (record.version !== command.version) throw new AdminWorkspaceError(409, "stale_version"); if (record.adminReprocessCount >= 3) throw new AdminWorkspaceError(409, "reprocess_limit_reached");
-  const payload = record.payload && typeof record.payload === "object" && !Array.isArray(record.payload) ? record.payload as Record<string, unknown> : {};
-  // Historical inbox summaries omitted fields and truncated text. Replaying
-  // those summaries could change matching or reopen an expired messaging window.
-  if (payload.replayVersion !== 1 || typeof payload.timestamp !== "number" || !Number.isFinite(payload.timestamp)) throw new AdminWorkspaceError(409, "webhook_payload_incomplete");
-  const text = typeof payload.text === "string" ? payload.text : "";
-  const optional = (key: string) => typeof payload[key] === "string" ? payload[key] as string : undefined;
-  let event: NormalizedEvent | FacebookNormalizedEvent;
-  let facebook = false;
-  if (record.eventType === "facebook.comment.created" && typeof payload.pageId === "string" && typeof payload.commentId === "string" && typeof payload.postId === "string") {
-    facebook = true;
-    event = { id: record.providerEventId, pageId: payload.pageId, commentId: payload.commentId, postId: payload.postId, text, senderId: optional("senderId"), senderName: optional("senderName"), timestamp: payload.timestamp };
-  } else if (typeof payload.accountId === "string" && ["comment.created", "message.received", "quick_reply.received", "postback.received", "optin.received", "referral.received", "story_mention.received"].includes(record.eventType)) {
-    event = { id: record.providerEventId, type: record.eventType as NormalizedEvent["type"], accountId: payload.accountId, text, recipientId: optional("recipientId"), senderUsername: optional("senderUsername"), mediaId: optional("mediaId"), adMediaId: optional("adMediaId"), commentId: optional("commentId"), storyId: optional("storyId"), interactionPayload: optional("interactionPayload"), referral: optional("referral"), attachmentType: optional("attachmentType"), attachmentUrl: optional("attachmentUrl"), timestamp: payload.timestamp };
-  } else throw new AdminWorkspaceError(409, "unsupported_webhook_event");
-  changed((await prisma.webhookEvent.updateMany({ where: { id, version: command.version, adminReprocessCount: { lt: 3 } }, data: { adminReprocessCount: { increment: 1 }, processedAt: null, version: { increment: 1 } } })).count);
+  if (record.version !== command.version) throw new AdminWorkspaceError(409, "stale_version");
+  const { plan } = await planEventReplay(record);
+  if (plan.refused) throw new AdminWorkspaceError(409, plan.refused.code, plan.refused.message);
+  const stored = storedEvent(record);
+  if ("refused" in stored) throw new AdminWorkspaceError(409, stored.refused.code, stored.refused.message);
+  changed((await prisma.webhookEvent.updateMany({ where: { id, version: command.version, adminReprocessCount: { lt: MAX_EVENT_REPLAYS } }, data: { adminReprocessCount: { increment: 1 }, processedAt: null, version: { increment: 1 } } })).count);
   let enqueued = 0;
   try {
     const retryId = `webhook-${id}-${command.version}`;
-    enqueued = facebook ? await enqueueFacebookEvents([event as FacebookNormalizedEvent], retryId) : await enqueueWebhookEvents([event as NormalizedEvent], retryId);
+    // The worker takes these rows away right before it handles the event.
+    const replay = { linkarReplay: plan.rows } satisfies ReplayedEvent;
+    enqueued = stored.channel === "facebook"
+      ? await enqueueFacebookEvents([{ ...stored.event, ...replay }], retryId)
+      : await enqueueWebhookEvents([{ ...stored.event, ...replay }], retryId);
   } catch { enqueued = 0; }
   if (!enqueued) {
     await prisma.webhookEvent.updateMany({ where: { id, version: command.version + 1 }, data: { adminReprocessCount: { decrement: 1 }, processedAt: record.processedAt, version: { increment: 1 } } });
-    throw new AdminWorkspaceError(503, "retry_queue_unavailable");
+    throw new AdminWorkspaceError(503, "retry_queue_unavailable", "The queue can't be reached, so nothing was changed. Try again in a few minutes.");
   }
-  return { id, kind: "webhook", action: command.action, version: command.version + 1 };
+  return {
+    id, kind: "webhook", action: command.action, version: command.version + 1,
+    triedAgain: plan.repeat.length, leftAlone: plan.leave.length,
+    message: ["The event is back in the queue.", ...replaySentences(plan), "Open it again in a minute to see what happened."].join(" "),
+  };
 }
