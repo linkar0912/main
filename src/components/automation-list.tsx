@@ -9,6 +9,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { CreateAutomationButton } from "./create-automation-button";
 import { AutomationOverflowMenu, deleteQuestion, type OverflowMenuItem } from "./automation-overflow-menu";
 import { AutomationVersionsModal } from "./automation-versions-modal";
+import { ErrorText } from "./error-text";
 import { AutomationListContentSkeleton } from "./skeleton";
 import { Collapse } from "./ui/collapse";
 import { RelativeTime } from "./ui/relative-time";
@@ -150,7 +151,7 @@ export function useAutomations(initialData?: AutomationRecord[]) {
     });
     const payload = (await response.json().catch(() => ({}))) as { data?: AutomationRecord; error?: string };
     // A refused activation (409) explains what to fix - surface it as-is.
-    if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload.error, "Could not update automation"));
+    if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload, "Could not update automation"));
     setAutomations((current) => {
       const next = current.map((automation) => automation.id === id ? payload.data as AutomationRecord : automation);
       storeAutomations(next);
@@ -404,7 +405,7 @@ export function AutomationList({
   const showHeads = groups.length > 1;
   return (
     <div className="auto-list">
-      {actionError && <p className="form-error auto-list-error" role="alert">{actionError}</p>}
+      {actionError && <p className="form-error auto-list-error" role="alert"><ErrorText>{actionError}</ErrorText></p>}
       {groups.map((group) => {
         const open = !collapsed.has(group.key);
         const bodyId = `${baseId}-group-${group.key}`;

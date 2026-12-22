@@ -595,7 +595,7 @@ describe("SettingsScreen confirmations and team feedback", () => {
     fireEvent.change(await screen.findByLabelText("Email address"), { target: { value: "new@example.com" } });
     await act(async () => { fireEvent.submit(screen.getByLabelText("Email address").closest("form")!); });
 
-    expect(await screen.findByText(/Your plan includes 3 team seats/)).toBeTruthy();
+    expect(await screen.findByText(/Your plan allows 3 people, and you have 3, counting open invitations/)).toBeTruthy();
   });
 
   it("revokes an invitation only after confirming, with a pending state", async () => {

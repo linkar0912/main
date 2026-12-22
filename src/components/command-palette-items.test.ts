@@ -132,6 +132,12 @@ describe("palette contents", () => {
     const labels = workspaceActions().map((action) => action.label);
     expect(labels).toEqual(expect.arrayContaining(["New automation", "Quick automation", "From a template", "New tracked link", "New broadcast", "Connect Instagram", "Export contacts"]));
     expect(workspaceActions().find((action) => action.label === "Connect Instagram")?.external).toBe(true);
+    // Nothing the server would refuse: a member connects and exports nothing, and exporting takes a plan that has it.
+    const ids = (options: Parameters<typeof workspaceActions>[0]) => workspaceActions(options).map((action) => action.id);
+    expect(ids({ canManage: false })).not.toContain("action:connect-instagram");
+    expect(ids({ canManage: false })).not.toContain("action:export-contacts");
+    expect(ids({ canExport: false })).toContain("action:connect-instagram");
+    expect(ids({ canExport: false })).not.toContain("action:export-contacts");
   });
 
   it("gives the owner console its own pages", () => {

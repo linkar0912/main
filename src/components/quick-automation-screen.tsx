@@ -7,6 +7,8 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
 import { basicAutomationTemplates } from "@/src/lib/automation/templates";
+import { useAutomations } from "./automation-list";
+import { PlanNotice, usePlanRefusal } from "./plan-notice";
 import { QuickReelsContentSkeleton } from "./skeleton";
 import { PageHeader } from "./page-header";
 import { prefersReducedMotion } from "./ui/use-presence";
@@ -63,6 +65,8 @@ export function QuickAutomationScreen() {
   const [reachedEnd, setReachedEnd] = useState(false);
   const [error, setError] = useState("");
   const flowStageRef = useRef<HTMLElement>(null);
+  const { automations } = useAutomations();
+  const refusal = usePlanRefusal("automations", automations.length);
 
   const loadPage = useCallback(async (after?: string, signal?: AbortSignal): Promise<{ added: number; after?: string }> => {
     const url = after ? `/api/meta/media?after=${encodeURIComponent(after)}` : "/api/meta/media";
@@ -160,7 +164,7 @@ export function QuickAutomationScreen() {
           description="Pick a published Reel, then choose what happens when someone comments on it."
         />
 
-        <section className="surface quick-automation-stage" aria-labelledby="choose-reel-heading">
+        {refusal ? <section className="surface quick-automation-stage" aria-label="New automation"><PlanNotice refusal={refusal} /></section> : <section className="surface quick-automation-stage" aria-labelledby="choose-reel-heading">
           <div className="quick-stage-heading">
             <span className="quick-stage-number">1</span>
             <div><h2 id="choose-reel-heading">Choose a Reel</h2><p>Your latest published Reels appear first.</p></div>
@@ -232,9 +236,9 @@ export function QuickAutomationScreen() {
               ) : null}
             </>
           )}
-        </section>
+        </section>}
 
-        {selectedReel && (
+        {selectedReel && !refusal && (
           <section ref={flowStageRef} className="surface quick-automation-stage quick-flow-stage" aria-labelledby="choose-flow-heading">
             <div className="quick-stage-heading">
               <span className="quick-stage-number">2</span>

@@ -1,5 +1,6 @@
 import type { ConnectionStatus, MemberRole } from "../repository";
 import type { BillingCatalogPlan } from "../billing/types";
+import type { WorkspaceLimits } from "../entitlements/refusal";
 import type { OnboardingSummary } from "../onboarding/status";
 import type { PlanIntent } from "../billing/plan-intent";
 import { DEFAULT_RANGE, parseRange, type AnalyticsRange } from "../analytics-range";
@@ -9,6 +10,8 @@ export type WorkspaceBootstrap = {
   role: MemberRole;
   plan: string;
   planName?: string;
+  /** What the plan allows, so a screen can say no before any work is done; absent from older payloads. */
+  limits?: WorkspaceLimits;
   igAvatarUrl?: string | null;
   platformOwner: boolean;
   /**

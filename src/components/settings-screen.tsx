@@ -24,6 +24,8 @@ import {
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { BillingSettings } from "./billing-settings";
 import { ContextHelpLink } from "./context-help-link";
+import { ErrorText } from "./error-text";
+import { LockedAction, PlanNotice, usePlanRefusal } from "./plan-notice";
 import { CopyDiagnosticsButton } from "./copy-diagnostics-button";
 import { InlineConfirm } from "./inline-confirm";
 import { InstagramGlyph } from "./instagram-glyph";
@@ -151,11 +153,8 @@ function inviteErrorMessage(payload: InviteErrorPayload): string {
     case "invalid_email":
       return "Enter a valid email address.";
     case "limit_reached":
-      return typeof payload.limit === "number"
-        ? `Your plan includes ${payload.limit} team ${payload.limit === 1 ? "seat" : "seats"}, and pending invitations count toward them. Revoke an invitation or upgrade in Billing to add someone.`
-        : "Your plan has no team seats left, and pending invitations count toward the limit. Revoke an invitation or upgrade in Billing to add someone.";
     case "entitlement_required":
-      return "Your current plan does not include teammates. Upgrade in Billing to invite people to this workspace.";
+      return toReadableApiError({ capability: "members", ...payload }, "Could not send the invitation.");
     default:
       return "Could not send the invitation.";
   }
@@ -674,8 +673,12 @@ export function SettingsScreen() {
     team: (team?.members.length ?? 0) + (team?.invitations.length ?? 0),
   };
   const connectedChannelCount = Number(connections.length > 0) + Number(facebookPages.length > 0);
-  // Members cannot connect Pages, so they get no link that ends in a refusal.
-  const canConnectFacebook = viewerRole === null || viewerRole === "OWNER" || viewerRole === "ADMIN";
+  // Members cannot connect or disconnect accounts, so they get no button that ends in a refusal.
+  const canManage = viewerRole === null || viewerRole === "OWNER" || viewerRole === "ADMIN";
+  const canConnectFacebook = canManage;
+  const instagramRefusal = usePlanRefusal("instagram", connections.length);
+  const facebookRefusal = usePlanRefusal("facebook", facebookPages.length);
+  const inviteRefusal = usePlanRefusal("members", sectionCounts.team);
 
   const healthEntries = [...health, ...facebookHealth];
   const webhookState = connectedChannelCount === 0
@@ -799,18 +802,22 @@ export function SettingsScreen() {
                       id="instagram-group-title"
                       title={<><InstagramGlyph size={18} brand /> Instagram</>}
                       description={connections.length > 0 ? `${connections.length} ${connections.length === 1 ? "account" : "accounts"} replying to comments and direct messages` : undefined}
-                      action={connections.length > 0 ? <a className="button button-secondary button-small" href="/api/meta/oauth/start"><Plus size={14} aria-hidden="true" /> Connect another account</a> : null}
+                      action={connections.length === 0 || !canManage ? null : instagramRefusal
+                        ? <LockedAction refusal={instagramRefusal} className="button button-secondary button-small">Connect another account</LockedAction>
+                        : <a className="button button-secondary button-small" href="/api/meta/oauth/start"><Plus size={14} aria-hidden="true" /> Connect another account</a>}
                     />
                     <div className="prefs-card">
                       {connections.length === 0 ? (
                         <div className="prefs-row prefs-empty">
                           <div className="prefs-row-copy">
                             <strong id="instagram-channel-title">No account connected</strong>
-                            <small>Connect an Instagram professional account to start replying to comments and messages with {PRODUCT_NAME}.</small>
+                            <small>{canManage
+                              ? `Connect an Instagram professional account to start replying to comments and messages with ${PRODUCT_NAME}.`
+                              : "Only workspace owners and admins can connect Instagram. Ask one of them to connect it."}</small>
                           </div>
-                          <div className="prefs-row-control">
+                          {canManage ? <div className="prefs-row-control">
                             <a className="button button-primary button-small" href="/api/meta/oauth/start">Connect Instagram <ExternalLink size={13} aria-hidden="true" /></a>
-                          </div>
+                          </div> : null}
                         </div>
                       ) : (
                         <ul className="prefs-list">
@@ -832,12 +839,12 @@ export function SettingsScreen() {
                                   fields: accountHealth.requiredFields.map((field) => ({ label: WEBHOOK_FIELD_LABELS[field] ?? field, live: !accountHealth.missingFields.includes(field) })),
                                 } : undefined}
                                 healthLabel={connections.length > 1 ? `Connection check for @${connection.username}` : "Connection check"}
-                                reconnectHref={`/api/meta/oauth/start?reconnect=${encodeURIComponent(connection.id)}`}
-                                reconnectHint="Reconnect Instagram to refresh the subscription."
+                                reconnectHref={canManage ? `/api/meta/oauth/start?reconnect=${encodeURIComponent(connection.id)}` : undefined}
+                                reconnectHint={canManage ? "Reconnect Instagram to refresh the subscription." : "Ask a workspace owner or admin to reconnect it."}
                                 focused={focusedAccountId === connection.id}
                                 busy={disconnectingId === connection.id}
                                 confirming={confirmingDisconnect?.channel === "instagram" && confirmingDisconnect.id === connection.id}
-                                onAskDisconnect={() => setConfirmingDisconnect({ channel: "instagram", id: connection.id })}
+                                onAskDisconnect={canManage ? () => setConfirmingDisconnect({ channel: "instagram", id: connection.id }) : undefined}
                                 confirm={
                                   <InlineConfirm
                                     label={`Confirm disconnecting @${connection.username}`}
@@ -863,7 +870,9 @@ export function SettingsScreen() {
                       id="facebook-group-title"
                       title={<><FacebookGlyph size={18} brand /> Facebook Pages</>}
                       description={facebookPages.length > 0 ? `${facebookPages.length} ${facebookPages.length === 1 ? "Page" : "Pages"} replying to public comments` : undefined}
-                      action={facebookPages.length > 0 && canConnectFacebook ? <a className="button button-secondary button-small" href="/api/facebook/oauth/start"><Plus size={14} aria-hidden="true" /> Connect another Page</a> : null}
+                      action={facebookPages.length === 0 || !canConnectFacebook ? null : facebookRefusal
+                        ? <LockedAction refusal={facebookRefusal} className="button button-secondary button-small">Connect another Page</LockedAction>
+                        : <a className="button button-secondary button-small" href="/api/facebook/oauth/start"><Plus size={14} aria-hidden="true" /> Connect another Page</a>}
                     />
                     <div className="prefs-card">
                       {facebookState === "select-page" && (
@@ -929,7 +938,7 @@ export function SettingsScreen() {
                                 focused={focusedAccountId === page.id}
                                 busy={facebookBusyId === page.id}
                                 confirming={confirmingDisconnect?.channel === "facebook" && confirmingDisconnect.id === page.id}
-                                onAskDisconnect={() => setConfirmingDisconnect({ channel: "facebook", id: page.id })}
+                                onAskDisconnect={canManage ? () => setConfirmingDisconnect({ channel: "facebook", id: page.id }) : undefined}
                                 confirm={
                                   <InlineConfirm
                                     label={`Confirm disconnecting ${page.pageName}`}
@@ -1076,7 +1085,7 @@ export function SettingsScreen() {
             <section className="prefs-section" aria-labelledby="team-title">
               <PrefsSectionHead id="team-title" title="Team" description="Who can work in this workspace, and who has been invited." back={back} />
               {teamNotice && <p className="form-success prefs-notice" role="status"><Check size={15} /> {teamNotice}</p>}
-              {teamError && <p className="form-error prefs-notice" role="alert">{teamError}</p>}
+              {teamError && <p className="form-error prefs-notice" role="alert"><ErrorText>{teamError}</ErrorText></p>}
               {teamLoadError && (
                 <div className="notice-banner notice-warning settings-load-error" role="alert">
                   <AlertCircle size={17} />
@@ -1088,7 +1097,7 @@ export function SettingsScreen() {
                 <>
                   <section className="prefs-group" aria-label="Invite a teammate">
                     <PrefsGroupHead title="Invite a teammate" description="They get an email with a link to join. Invitations expire after 7 days and must be accepted with the invited email address." />
-                    <form className="prefs-card prefs-invite" onSubmit={(event) => void sendInvitation(event)}>
+                    {inviteRefusal ? <div className="prefs-card"><PlanNotice refusal={inviteRefusal} /></div> : <form className="prefs-card prefs-invite" onSubmit={(event) => void sendInvitation(event)}>
                       <label className="field prefs-invite-email"><span>Email address</span><input value={inviteEmail} onChange={(event) => setInviteEmail(event.target.value)} type="email" inputMode="email" autoComplete="off" spellCheck={false} placeholder="teammate@example.com" required /></label>
                       <label className="field prefs-invite-role"><span>Role</span>
                         <select value={inviteRole} onChange={(event) => setInviteRole(event.target.value)}>
@@ -1097,7 +1106,7 @@ export function SettingsScreen() {
                         </select>
                       </label>
                       <button className="button button-primary" type="submit" disabled={inviteBusy}><UserPlus size={15} aria-hidden="true" /> {inviteBusy ? "Inviting…" : "Send invite"}</button>
-                    </form>
+                    </form>}
                   </section>
 
                   <section className="prefs-group" aria-labelledby="members-title">
@@ -1352,7 +1361,8 @@ function AccountRow({
   focused: boolean;
   busy: boolean;
   confirming: boolean;
-  onAskDisconnect: () => void;
+  /** Left out when the viewer may not disconnect this account. */
+  onAskDisconnect?: () => void;
   confirm: ReactNode;
 }) {
   const detailId = useId();
@@ -1373,7 +1383,7 @@ function AccountRow({
         <div className="prefs-account-actions">
           <StatusBadge {...accountStatus(status, health)} />
           {reconnectHref ? <a className={`button ${problem ? "button-secondary" : "button-ghost"} button-small`} href={reconnectHref}>Reconnect</a> : null}
-          <button
+          {onAskDisconnect ? <button
             className="button button-ghost button-small prefs-danger-text"
             type="button"
             disabled={busy}
@@ -1381,7 +1391,7 @@ function AccountRow({
             onClick={onAskDisconnect}
           >
             {busy ? "Disconnecting…" : "Disconnect"}
-          </button>
+          </button> : null}
         </div>
       </div>
       {confirming ? confirm : null}

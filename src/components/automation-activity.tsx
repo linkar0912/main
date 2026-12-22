@@ -16,6 +16,7 @@ import {
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { CampaignPerformanceSkeleton } from "./skeleton";
 import { SectionCard } from "./page-header";
+import { useCanManage, usePlanRefusal } from "./plan-notice";
 import { StatusBadge, type StatusTone } from "./ui/status-badge";
 import { AutomationFunnel } from "./automation-funnel";
 import { PerformanceFigure } from "./performance-figures";
@@ -480,6 +481,8 @@ export function AutomationActivity({ automationId, aside }: { automationId: stri
   const [feedFilter, setFeedFilter] = useState<FeedFilter>("all");
   const [query, setQuery] = useState("");
   const [visibleCount, setVisibleCount] = useState(25);
+  const exportRefusal = usePlanRefusal("exports");
+  const mayExport = useCanManage() && !exportRefusal;
 
   async function retryParticipant(participantId: string) {
     setRetryingId(participantId);
@@ -491,7 +494,7 @@ export function AutomationActivity({ automationId, aside }: { automationId: stri
         body: JSON.stringify({ participantId }),
       });
       const payload = (await response.json().catch(() => ({}))) as { error?: string };
-      if (!response.ok) throw new Error(toReadableApiError(payload.error, "Could not retry the delivery"));
+      if (!response.ok) throw new Error(toReadableApiError(payload, "Could not retry the delivery"));
       setReloadKey((key) => key + 1);
     } catch (caught: unknown) {
       setError(requestErrorMessage(caught, "Could not retry the delivery"));
@@ -646,7 +649,7 @@ export function AutomationActivity({ automationId, aside }: { automationId: stri
         className="campaign-participants"
         title="Participants"
         description={truncated
-          ? `Latest ${participants.length.toLocaleString()} of ${summary.commented.toLocaleString()}. Export CSV for the full history.`
+          ? `Latest ${participants.length.toLocaleString()} of ${summary.commented.toLocaleString()}.${mayExport ? " Export CSV for the full history." : ""}`
           : "Everyone who matched this campaign, newest first."}
         action={(
           <button

@@ -9,6 +9,12 @@ vi.mock("@/src/lib/health", () => ({ getRuntimeMode: () => "configured" }));
 const { GET } = await import("./route");
 describe("workspace bootstrap plan", () => { beforeEach(() => { mocks.session.mockResolvedValue({ userId: "u1", email: "owner@acme.test", workspaceId: "w1" }); mocks.role.mockResolvedValue("OWNER"); mocks.connections.mockResolvedValue([]); mocks.entitlements.mockResolvedValue({ planKey: "growth", planName: "Growth" }); mocks.workspaceOnboarding.mockResolvedValue(null); mocks.memberOnboarding.mockResolvedValue(null); }); it("returns the persisted effective plan instead of a hard-coded free label", async () => { const response = await GET(new Request("https://app.linkar.in/api/workspace/bootstrap")); expect(await response.json()).toMatchObject({ data: { plan: "growth", planName: "Growth" } }); });
 
+  it("carries what the plan allows, so a screen can say no before any work is done", async () => {
+    mocks.entitlements.mockResolvedValue({ planKey: "partner", planName: "Partner", automationLimit: null, exportsEnabled: true });
+    const response = await GET(new Request("https://app.linkar.in/api/workspace/bootstrap"));
+    expect((await response.json()).data).toMatchObject({ plan: "partner", planName: "Partner", limits: { automationLimit: null, exportsEnabled: true } });
+  });
+
   // /help and Home both used to pay a request-time server render or an
   // /api/health probe for these two fields. They ride the shell payload now, so
   // they must actually be on it.

@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, Check, ListOrdered, Pause, Pencil, Play, Plus, RotateCw, Trash2 } from "lucide-react";
 import { InlineConfirm } from "./inline-confirm";
+import { ErrorText } from "./error-text";
+import { PlanNotice, useCanManage, usePlanRefusal } from "./plan-notice";
 import { InlineContentSkeleton } from "./skeleton";
 import { prefersReducedMotion } from "./ui/use-presence";
 import { mayLeave, useUnsavedChangesGuard } from "./unsaved-changes";
@@ -67,6 +69,8 @@ export function SequencesScreen() {
   // enrolled mid-way, and one stray click used to remove it outright.
   const [confirmDeleteId, setConfirmDeleteId] = useState("");
   const [deletingId, setDeletingId] = useState("");
+  const canManage = useCanManage();
+  const refusal = usePlanRefusal("sequences", sequences.length);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -202,8 +206,8 @@ export function SequencesScreen() {
         body: JSON.stringify(payload),
       });
       if (!response.ok) {
-        const result = (await response.json().catch(() => ({}))) as { error?: string };
-        throw new Error(toReadableApiError(result.error, "Could not save this sequence."));
+        const result = await response.json().catch(() => ({}));
+        throw new Error(toReadableApiError(result, "Could not save this sequence."));
       }
       setJustSaved(true);
       resetForm();
@@ -226,7 +230,7 @@ export function SequencesScreen() {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ status }),
       });
-      if (!response.ok) throw new Error("Could not update this sequence.");
+      if (!response.ok) throw new Error(toReadableApiError(await response.json().catch(() => ({})), "Could not update this sequence."));
       setSequences((current) => current.map((s) => (s.id === row.id ? { ...s, status } : s)));
     } catch (error) {
       setPageError(requestErrorMessage(error, "Could not update this sequence."));
@@ -238,7 +242,7 @@ export function SequencesScreen() {
     setDeletingId(row.id);
     try {
       const response = await fetch(`/api/sequences/${row.id}`, { method: "DELETE" });
-      if (!response.ok) throw new Error("Could not delete this sequence.");
+      if (!response.ok) throw new Error(toReadableApiError(await response.json().catch(() => ({})), "Could not delete this sequence."));
       setSequences((current) => current.filter((s) => s.id !== row.id));
       setConfirmDeleteId("");
       if (editingId === row.id) resetForm();
@@ -252,7 +256,7 @@ export function SequencesScreen() {
   return (
     <>
       <div className="automation-section">
-        {pageError && <p className="form-error" role="alert">{pageError}</p>}
+        {pageError && <p className="form-error" role="alert"><ErrorText>{pageError}</ErrorText></p>}
 
         <div className="split-layout">
             <section className="surface is-flush" aria-label="Your sequences">
@@ -270,7 +274,7 @@ export function SequencesScreen() {
                 <div className="empty-state is-inline">
                   <span className="empty-icon"><ListOrdered size={22} /></span>
                   <h3>No sequences yet</h3>
-                  <p>Use the form to create one and follow up with new leads automatically.</p>
+                  <p>{refusal ? "They follow up with new leads automatically." : "Use the form to create one and follow up with new leads automatically."}</p>
                 </div>
               )}
               {sequences.map((row) => (
@@ -303,9 +307,9 @@ export function SequencesScreen() {
                   >
                     {row.status === "ACTIVE" ? <Pause size={16} /> : <Play size={16} />}
                   </button>
-                  <button className="icon-button icon-danger" type="button" aria-label={`Delete ${row.name}`} aria-expanded={confirmDeleteId === row.id} title="Delete" onClick={() => setConfirmDeleteId(row.id)}>
+                  {canManage ? <button className="icon-button icon-danger" type="button" aria-label={`Delete ${row.name}`} aria-expanded={confirmDeleteId === row.id} title="Delete" onClick={() => setConfirmDeleteId(row.id)}>
                     <Trash2 size={16} />
-                  </button>
+                  </button> : null}
                   </div>
                   {confirmDeleteId === row.id ? (
                     <InlineConfirm
@@ -322,13 +326,15 @@ export function SequencesScreen() {
               ))}
               </div>
             </section>
-            <form ref={formRef} className="surface composer-card sequence-composer" onSubmit={save} noValidate aria-label={editingId ? "Edit sequence" : "New sequence"}>
+            {refusal && !editingId && !dirty && !justSaved ? (
+              <section className="surface composer-card" aria-label="New sequence"><PlanNotice refusal={refusal} /></section>
+            ) : <form ref={formRef} className="surface composer-card sequence-composer" onSubmit={save} noValidate aria-label={editingId ? "Edit sequence" : "New sequence"}>
               <div className="surface-head">
                 <div className="surface-head-copy"><h2>{editingId ? "Edit sequence" : "New sequence"}</h2><p>Timed DMs sent one after another.</p></div>
                 {justSaved && <span className="form-success" role="status"><Check size={14} /> Saved.</span>}
               </div>
               <div className="surface-body">
-              {formError && <p className="form-error" role="alert">{formError}</p>}
+              {formError && <p className="form-error" role="alert"><ErrorText>{formError}</ErrorText></p>}
               <label className="field">
                 <span>Sequence name</span>
                 <input
@@ -413,7 +419,7 @@ export function SequencesScreen() {
                 </div>
               </div>
               </div>
-            </form>
+            </form>}
         </div>
       </div>
     </>

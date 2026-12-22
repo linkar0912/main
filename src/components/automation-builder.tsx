@@ -172,7 +172,7 @@ async function sendAutomation(
     body,
   });
   const payload = (await response.json().catch(() => ({}))) as { data?: SavedAutomation; replayed?: boolean; error?: string };
-  if (!response.ok || !payload.data) throw new Error(payload.error ?? "Could not save this automation");
+  if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload, "Could not save this automation"));
   return { data: payload.data, replayed: payload.replayed === true };
 }
 

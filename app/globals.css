@@ -429,6 +429,7 @@ h3 { font-size: var(--type-card-title); font-weight: 700; margin-bottom: var(--s
 
 .form-error, .form-success, .form-warning { align-items: center; display: flex; font-size: var(--type-body); gap: 6px; margin: 0; }
 .form-error { color: var(--danger); }
+:is(.form-error, .action-notice p) a { color: inherit; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
 .form-success { color: var(--ink); animation: pop-in .3s var(--ease-out) both; }
 
 .action-notice {
@@ -843,6 +844,11 @@ a.setup-row:hover .setup-cta, button.setup-row:hover .setup-cta { color: var(--i
 .empty-icon { align-items: center; background: var(--surface-sunk); border-radius: 11px; color: var(--muted); display: flex; height: 48px; justify-content: center; margin-bottom: 13px; width: 48px; }
 .empty-state h3 { color: var(--ink); margin-bottom: var(--space-1); }
 .empty-state p { font-size: .8rem; margin-bottom: var(--space-5); }
+/* Where the plan or the person's role is in the way: what it needs, before any work is done. */
+.empty-state.blocked-notice h3 { font-size: 1rem; }
+.empty-state.blocked-notice p { font-size: .875rem; line-height: 1.5; margin: 0 0 4px; overflow-wrap: anywhere; }
+.blocked-notice p a { color: var(--ink); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+.blocked-notice > .button { margin-top: 12px; }
 
 /* Automation section layout (My Automations / Templates / Sequences) */
 .section-layout { align-items: start; display: grid; gap: var(--space-7, 30px); grid-template-columns: 232px minmax(0, 1fr); }

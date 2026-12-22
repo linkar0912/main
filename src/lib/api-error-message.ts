@@ -1,3 +1,5 @@
+import { readRefusal, refusalMessage } from "./entitlements/refusal";
+
 /**
  * Turns an API route's error code into a sentence for the screen. Lives apart
  * from ./validation-error, which imports zod, because every workspace screen
@@ -8,10 +10,17 @@ const API_ERROR_MESSAGES: Record<string, string> = {
   invalid_channel_definition: "This automation has settings that are not supported by the selected channel.",
   unauthorized: "You’ve been signed out. Sign in again to carry on.",
   forbidden: "Only workspace owners and admins can do this. Ask one of them to make the change.",
-  limit_reached: "Your plan's limit for this has been reached. Upgrade or wait for the next billing month.",
+  // Answers that say what they are about get a full sentence below.
+  entitlement_required: "Your plan does not include this. See Billing.",
+  limit_reached: "Your plan has no room for more of these. See Billing.",
 };
 
+/** `error` is the code or sentence the server sent, or its whole answer, which says more when the plan is in the way. */
 export function toReadableApiError(error: unknown, fallback: string): string {
+  if (typeof error === "object" && error !== null) {
+    const refusal = readRefusal(error);
+    return refusal ? refusalMessage(refusal) : toReadableApiError((error as { error?: unknown }).error, fallback);
+  }
   if (typeof error !== "string" || !error.trim()) return fallback;
   const normalized = error.trim();
   const known = API_ERROR_MESSAGES[normalized.toLowerCase()];

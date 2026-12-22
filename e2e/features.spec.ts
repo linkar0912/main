@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { showPaidPlan } from "./plan";
 
 /**
  * The builder only moves past its first step once a channel account is
@@ -124,6 +125,7 @@ test("capture fields support answer types and stop words", async ({ page }) => {
 });
 
 test("broadcasts screen offers eligible contact segments", async ({ page }) => {
+  await showPaidPlan(page);
   await page.route("**/api/broadcasts", (route) =>
     route.fulfill({ json: { data: [] } }, ));
   await page.goto("/automations/broadcasts");

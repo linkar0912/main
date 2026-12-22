@@ -1,7 +1,7 @@
 "use client";
 
-import { Download } from "lucide-react";
 import { useEffect, useState } from "react";
+import { ExportCsvButton } from "./export-csv-button";
 import { SectionCard } from "./page-header";
 import { InlineContentSkeleton } from "./skeleton";
 import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
@@ -70,9 +70,7 @@ export function InsightsPanel({ automationId, showExport = true }: { automationI
 
       {showExport && (
         <SectionCard className="side-panel" title="Export" description="Every matched comment, delivery and click for this campaign." aria-label="Campaign export">
-          <a className="button button-secondary button-small" href={`/api/insights/export${query}`} download>
-            <Download size={14} /> Export CSV
-          </a>
+          <ExportCsvButton className="button button-secondary button-small" href={`/api/insights/export${query}`} iconSize={14} />
         </SectionCard>
       )}
 

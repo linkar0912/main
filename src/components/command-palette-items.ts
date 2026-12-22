@@ -207,8 +207,10 @@ export function workspacePages({ platformOwner = false }: { platformOwner?: bool
   ];
 }
 
-export function workspaceActions(): PaletteItem[] {
-  return [...WORKSPACE_ACTIONS, ...WORKSPACE_EXTRA_ACTIONS];
+/** Only what the server will do for this person: connecting and exporting are for owners and admins, exporting also takes a plan that has it. */
+export function workspaceActions({ canManage = true, canExport = true }: { canManage?: boolean; canExport?: boolean } = {}): PaletteItem[] {
+  const extra = canManage ? WORKSPACE_EXTRA_ACTIONS.filter((item) => canExport || item.id !== "action:export-contacts") : [];
+  return [...WORKSPACE_ACTIONS, ...extra];
 }
 
 // ── Owner console palette ───────────────────────────────────────────────────

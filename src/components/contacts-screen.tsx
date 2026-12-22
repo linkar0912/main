@@ -4,8 +4,9 @@ import { Presence } from "@/src/components/ui/use-presence";
 import { slidingThumbRef } from "@/src/components/ui/use-sliding-thumb";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { AlertCircle, Download, Search, UsersRound } from "lucide-react";
+import { AlertCircle, Search, UsersRound } from "lucide-react";
 import { ContactDetailModal, type ContactUpdate } from "./contact-detail-modal";
+import { ExportCsvButton } from "./export-csv-button";
 import { ContextHelpLink } from "./context-help-link";
 import { ContactsContentSkeleton } from "./skeleton";
 import { SocialAvatar } from "./social-avatar";
@@ -529,7 +530,7 @@ export function ContactsScreen() {
           title="Contacts"
           description="Everyone who has talked to your automations, with their stage, owner and notes."
           help={<ContextHelpLink topic="leads" />}
-          actions={<a className="button button-secondary" href="/api/contacts/export" download><Download size={16} aria-hidden /> Export CSV</a>}
+          actions={<ExportCsvButton href="/api/contacts/export" />}
         />
 
         {/* Stages are the page's views: underline tabs above the list. */}

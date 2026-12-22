@@ -3,14 +3,17 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, Copy, Download, History, Pencil, Trash2 } from "lucide-react";
+import { ArrowLeft, Copy, History, Pencil, Trash2 } from "lucide-react";
 import { ActionNotice } from "./action-notice";
 import { AutomationOverflowMenu, deleteQuestion, type OverflowMenuItem } from "./automation-overflow-menu";
 import { SharedAutomationContext, forgetTurnedOn, wasJustTurnedOn, type SharedAutomation } from "./automation-record";
 import { AutomationVersionsModal } from "./automation-versions-modal";
+import { ErrorText } from "./error-text";
+import { ExportCsvButton } from "./export-csv-button";
 import { FacebookGlyph } from "./facebook-glyph";
 import { InstagramGlyph } from "./instagram-glyph";
 import { clearAutomationsCache, removeAutomationFromCache, syncAutomationInCache } from "./automation-list";
+import { useCanManage } from "./plan-notice";
 import { Presence } from "./ui/use-presence";
 import { RelativeTime } from "./ui/relative-time";
 import { StatusBadge, type StatusTone } from "./ui/status-badge";
@@ -64,6 +67,7 @@ export function AutomationDetailFrame({ automationId, initialAutomation, basePat
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState("");
   const [historyOpen, setHistoryOpen] = useState(false);
+  const canManage = useCanManage();
   const [pendingTab, setPendingTab] = useState<{ tab: AutomationDetailTab; from: string } | null>(null);
   const skipFirstFetch = useRef(initialAutomation !== undefined);
   const shownTab = pendingTab && pendingTab.from === pathname ? pendingTab.tab : tab;
@@ -117,7 +121,7 @@ export function AutomationDetailFrame({ automationId, initialAutomation, basePat
       });
       const payload = (await response.json().catch(() => ({}))) as { data?: AutomationRecord; error?: string };
       // A refused activation (409) explains what to fix - surface it as-is.
-      if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload.error, "Could not update automation"));
+      if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload, "Could not update automation"));
       adopt(payload.data);
       router.refresh();
     } catch (error) {
@@ -134,7 +138,7 @@ export function AutomationDetailFrame({ automationId, initialAutomation, basePat
     try {
       const response = await fetch(`/api/automations/${encodeURIComponent(automationId)}/duplicate`, { method: "POST" });
       const payload = (await response.json().catch(() => ({}))) as { data?: AutomationRecord; error?: string };
-      if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload.error, "Could not duplicate this automation."));
+      if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload, "Could not duplicate this automation."));
       clearAutomationsCache();
       router.push(`${basePath}/${payload.data.id}/edit`);
     } catch (error) {
@@ -171,7 +175,8 @@ export function AutomationDetailFrame({ automationId, initialAutomation, basePat
   const menuItems: OverflowMenuItem[] = [
     { key: "duplicate", label: "Duplicate", icon: <Copy size={16} aria-hidden />, onSelect: () => void duplicate() },
     { key: "history", label: "Version history", icon: <History size={16} aria-hidden />, onSelect: () => setHistoryOpen(true) },
-    {
+    // Deleting is for owners and admins; the server refuses everyone else.
+    ...(canManage ? [{
       key: "delete",
       label: "Delete",
       icon: <Trash2 size={16} aria-hidden />,
@@ -179,7 +184,7 @@ export function AutomationDetailFrame({ automationId, initialAutomation, basePat
       ariaLabel: `Delete ${name}`,
       confirm: deleteQuestion(name),
       onSelect: () => void remove(),
-    },
+    }] : []),
   ];
 
   return (
@@ -224,9 +229,7 @@ export function AutomationDetailFrame({ automationId, initialAutomation, basePat
               )
             ) : null}
             {tab === "activity" ? (
-              <a className="button button-secondary" href={`/api/insights/export?automationId=${encodeURIComponent(automationId)}`} download>
-                <Download size={15} aria-hidden /> Export CSV
-              </a>
+              <ExportCsvButton href={`/api/insights/export?automationId=${encodeURIComponent(automationId)}`} iconSize={15} />
             ) : null}
             {tab !== "edit" ? (
               <Link className="button button-primary" href={`${href}/edit`}><Pencil size={15} aria-hidden /> Edit</Link>
@@ -234,7 +237,7 @@ export function AutomationDetailFrame({ automationId, initialAutomation, basePat
             <AutomationOverflowMenu label={`More actions for ${name}`} items={menuItems} />
           </div>
         </div>
-        {actionError ? <p className="form-error auto-detail-error" role="alert">{actionError}</p> : null}
+        {actionError ? <p className="form-error auto-detail-error" role="alert"><ErrorText>{actionError}</ErrorText></p> : null}
         <nav ref={slidingThumbRef} className="page-tabs auto-view-tabs is-detail" aria-label="Automation views">
           {tabs.map((item) => (
             <Link

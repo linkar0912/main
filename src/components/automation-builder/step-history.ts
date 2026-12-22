@@ -30,6 +30,12 @@ function savedForms(): string[] {
   }
 }
 
+/** True on the first steps of an automation that was made here and has its own page since: a blank form is all that is left of them. */
+export function isSavedForm(): boolean {
+  const form = typeof window === "undefined" ? undefined : readMark(window.history.state)?.form;
+  return form !== undefined && savedForms().includes(form);
+}
+
 /**
  * After the first save of a new automation, points the address bar at its edit
  * route, so a reload opens the saved automation instead of a blank builder
@@ -68,9 +74,8 @@ export function useStepHistory(step: number, goToStep: (step: number) => void, s
   useEffect(() => {
     const page = window.location.pathname + window.location.search;
     const earlier = readMark(window.history.state);
-    // The first steps of an automation that was made here and has its own page
-    // since: a blank form is all that is left of them, so go on past it.
-    const passing = earlier && !latest.current.savedId && savedForms().includes(earlier.form);
+    // Nothing to show there, so go on past it.
+    const passing = earlier && !latest.current.savedId && isSavedForm();
     const form = passing ? earlier.form : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
     mark.current = { form, at: earlier?.at ?? 0, step: latest.current.step };
     window.history.replaceState(withMark(mark.current), "");

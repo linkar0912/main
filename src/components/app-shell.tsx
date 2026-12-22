@@ -36,6 +36,7 @@ import {
 } from "@/src/lib/onboarding/redirect";
 import { planIntentRedirectPath } from "@/src/lib/billing/plan-intent";
 import type { OnboardingSummary } from "@/src/lib/onboarding/status";
+import type { WorkspaceLimits } from "@/src/lib/entitlements/refusal";
 import { WORKSPACE_RECENT_KEY, workspaceActions, workspacePages } from "./command-palette-items";
 import { workspaceSources } from "./command-palette-sources";
 import { SidebarAccountsSection } from "./sidebar-accounts";
@@ -98,9 +99,11 @@ type AccountIdentityState = Omit<AccountIdentity, "role"> & {
   mode: "demo" | "configured" | "";
   /** First-time onboarding from the bootstrap (Home cards, saved goals, name); null until known. */
   onboarding: OnboardingSummary | null;
+  /** What the plan allows (usePlanRefusal in plan-notice.tsx reads it); null until known. */
+  limits: WorkspaceLimits | null;
 };
 
-const AccountIdentityContext = createContext<AccountIdentityState>({ email: "", plan: "free", role: "", supportEmail: "", mode: "", onboarding: null });
+const AccountIdentityContext = createContext<AccountIdentityState>({ email: "", plan: "free", role: "", supportEmail: "", mode: "", onboarding: null, limits: null });
 
 export function useAccountIdentity(): AccountIdentityState {
   return useContext(AccountIdentityContext);
@@ -182,6 +185,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<AccountIdentity["role"] | "">("");
   const [plan, setPlan] = useState("free");
+  const [limits, setLimits] = useState<WorkspaceLimits | null>(null);
   const [supportEmail, setSupportEmail] = useState("");
   const [mode, setMode] = useState<AccountIdentityState["mode"]>("");
   const [igAvatarUrl, setIgAvatarUrl] = useState("");
@@ -204,7 +208,10 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
   const drawer = usePresence(drawerOpen);
 
   const palettePages = useMemo(() => workspacePages({ platformOwner }), [platformOwner]);
-  const paletteActions = useMemo(() => workspaceActions(), []);
+  const paletteActions = useMemo(
+    () => workspaceActions({ canManage: role !== "MEMBER", canExport: limits?.exportsEnabled !== false }),
+    [role, limits],
+  );
   const paletteSearch = useMemo(() => workspaceSources(), []);
   usePaletteHotkey(paletteOpen, setPaletteOpen);
 
@@ -291,6 +298,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
         setEmail(data.email ?? "");
         setRole(data.role ?? "");
         setPlan(data.plan ?? "free");
+        setLimits(data.limits ?? null);
         setSupportEmail(data.supportEmail ?? "");
         setMode(data.mode ?? "");
         setIgAvatarUrl(data.igAvatarUrl ?? "");
@@ -326,6 +334,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
           setEmail(data.email ?? "");
           setRole(data.role ?? "");
           setPlan(data.plan ?? "free");
+          setLimits(data.limits ?? null);
           setSupportEmail(data.supportEmail ?? "");
           setMode(data.mode ?? "");
           setIgAvatarUrl(data.igAvatarUrl ?? "");
@@ -397,7 +406,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
   );
 
   return (
-    <AccountIdentityContext.Provider value={{ email, role, plan, supportEmail, mode, onboarding }}>
+    <AccountIdentityContext.Provider value={{ email, role, plan, supportEmail, mode, onboarding, limits }}>
       <a className="skip-link" href="#main-content">Skip to content</a>
       <div className="app-frame">
       {drawer.mounted && (
@@ -446,7 +455,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
           ))}
         </nav>
 
-        <SidebarAccountsSection plan={plan} onNavigate={closeDrawer} />
+        <SidebarAccountsSection limits={role === "MEMBER" ? null : limits} onNavigate={closeDrawer} />
 
         <span className="sidebar-spacer" />
 

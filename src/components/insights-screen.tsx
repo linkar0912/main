@@ -1,12 +1,13 @@
 "use client";
 
-import { ArrowDown, ArrowUp, ArrowUpDown, Download, Plus, RefreshCw } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, Plus, RefreshCw } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { CSSProperties } from "react";
 import { useAutomations } from "./automation-list";
 import { slidingThumbRef } from "./ui/use-sliding-thumb";
 import { CreateAutomationButton } from "./create-automation-button";
+import { ExportCsvButton } from "./export-csv-button";
 import { FacebookGlyph } from "./facebook-glyph";
 import { InstagramGlyph } from "./instagram-glyph";
 import { PageHeader, SectionCard } from "./page-header";
@@ -305,7 +306,7 @@ export function InsightsScreen() {
         className="insights-page-header home-enter"
         title="Insights"
         description="What your automations did, and where people drop off."
-        actions={<a className="button button-secondary" href={exportHref} download><Download size={16} aria-hidden /> Export CSV</a>}
+        actions={<ExportCsvButton href={exportHref} />}
       />
 
       <div className="ins-toolbar home-enter" style={enterStyle(45)}>

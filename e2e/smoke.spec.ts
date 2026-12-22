@@ -1,4 +1,5 @@
 import { expect, test, type Owner } from "./fixtures";
+import { showPaidPlan } from "./plan";
 
 // Pages that render from the database on the server (the automation list,
 // Home, an automation's own pages) are exercised in a workspace of their own
@@ -323,6 +324,7 @@ test("sequence source links can be cleared explicitly", async ({ page }) => {
 test("activity export stays scoped to the selected automation", async ({ owner }) => {
   const { page } = owner;
   const automation = await createAutomation(owner, "Export scope");
+  await showPaidPlan(page);
 
   await page.goto(`/automations/${automation.id}/activity`);
 

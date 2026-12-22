@@ -4,6 +4,8 @@ import { Collapse } from "@/src/components/ui/collapse";
 import { Check, Copy, Link as LinkIcon, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { InlineConfirm } from "./inline-confirm";
+import { ErrorText } from "./error-text";
+import { PlanNotice, useCanManage, usePlanRefusal } from "./plan-notice";
 import { InlineContentSkeleton } from "./skeleton";
 import { LocalRelativeTime, relativeTimeLabel } from "./workspace-primitives";
 import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
@@ -80,6 +82,8 @@ const EMPTY_FORM = {
 };
 
 export function TrackedLinksPanel() {
+  const canManage = useCanManage();
+  const refusal = usePlanRefusal("tracked_links");
   const [links, setLinks] = useState<Link[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -150,7 +154,7 @@ export function TrackedLinksPanel() {
         }),
       });
       const payload = (await response.json().catch(() => ({}))) as { data?: Link; error?: string };
-      if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload.error, "Could not create the link"));
+      if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload, "Could not create the link"));
       setLinks((current) => [payload.data!, ...current]);
       setForm(EMPTY_FORM);
       setFieldErrors({});
@@ -184,7 +188,7 @@ export function TrackedLinksPanel() {
       const response = await fetch(`/api/links/${encodeURIComponent(slug)}`, { method: "DELETE" });
       if (!response.ok) {
         const payload = (await response.json().catch(() => ({}))) as { error?: string };
-        throw new Error(toReadableApiError(payload.error, "Could not delete the link"));
+        throw new Error(toReadableApiError(payload, "Could not delete the link"));
       }
       setLinks((current) => current.filter((link) => link.id !== id));
       setConfirmDeleteId("");
@@ -202,17 +206,18 @@ export function TrackedLinksPanel() {
           <h2 id="tracked-links-heading">Tracked links</h2>
           <p>Short links that count clicks and tag where visitors came from.</p>
         </div>
-        <button
+        {refusal ? null : <button
           type="button"
           className="button button-secondary button-small"
           onClick={() => { setShowForm((value) => !value); setFieldErrors({}); }}
           aria-expanded={showForm}
         >
           {showForm ? "Cancel" : (<><Plus size={14} aria-hidden /> New link</>)}
-        </button>
+        </button>}
       </div>
       <div className="surface-body">
-      {error && <p className="form-error" role="alert">{error}</p>}
+      {error && <p className="form-error" role="alert"><ErrorText>{error}</ErrorText></p>}
+      {refusal ? <PlanNotice refusal={refusal} /> : null}
       <Collapse open={showForm}>{showForm && (
         <form className="tracked-link-form" onSubmit={createLink} noValidate>
           <div className="field-grid">
@@ -321,12 +326,12 @@ export function TrackedLinksPanel() {
         <InlineContentSkeleton label="Loading tracked links" rows={3} />
       ) : loadError ? (
         <div className="panel-state" role="alert">
-          <p>Tracked links didn’t load: {loadError}</p>
+          <p>{loadError}</p>
           <button className="button button-secondary button-small" type="button" onClick={() => setReloadKey((key) => key + 1)}>
             <RefreshCw size={15} aria-hidden /> Try again
           </button>
         </div>
-      ) : links.length === 0 ? (
+      ) : links.length === 0 ? refusal ? null : (
         <p className="all-clear is-neutral">
           <LinkIcon size={15} aria-hidden /> No tracked links yet. Create one to count clicks from your DMs.
         </p>
@@ -366,7 +371,7 @@ export function TrackedLinksPanel() {
                   >
                     {statsFor === link.slug ? "Refresh stats" : "View stats"}
                   </button>
-                  <button
+                  {canManage ? <button
                     className="button button-ghost button-small tracked-link-delete"
                     type="button"
                     onClick={() => setConfirmDeleteId(link.id)}
@@ -374,7 +379,7 @@ export function TrackedLinksPanel() {
                     aria-expanded={confirmDeleteId === link.id}
                   >
                     <Trash2 size={14} aria-hidden /> Delete
-                  </button>
+                  </button> : null}
                 </div>
                 {confirmDeleteId === link.id ? (
                   <InlineConfirm

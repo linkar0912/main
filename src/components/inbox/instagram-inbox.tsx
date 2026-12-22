@@ -722,7 +722,7 @@ export function InstagramInbox() {
         body: JSON.stringify({ text: pending.text }),
       });
       const payload = (await response.json().catch(() => ({}))) as { data?: { message: InboxMessage; automationsPausedUntil?: string }; error?: string };
-      if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload.error, "Could not send message"));
+      if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload, "Could not send message"));
       const sent = payload.data.message;
       if (activeContactIdRef.current === contactId) {
         setMessages((current) => current.map((message) => message.id === pending.id ? { ...sent, clientKey: pending.clientKey } : message));

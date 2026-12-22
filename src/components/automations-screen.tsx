@@ -7,6 +7,7 @@ import { AutomationList, useAutomations } from "./automation-list";
 import { AutomationSectionNav } from "./automation-section-nav";
 import { useAutomationStats, useDeliveryProblems, useWorkspaceConnections } from "./automation-signals";
 import { DeliveryDiagnostics } from "./delivery-diagnostics";
+import { useCanManage } from "./plan-notice";
 import { slidingThumbRef } from "@/src/components/ui/use-sliding-thumb";
 import type { AutomationRecord } from "@/src/lib/repository";
 import { automationAttention, isFacebookAutomation, type AutomationAttention } from "@/src/lib/automation-attention";
@@ -45,6 +46,7 @@ export function AutomationsScreen({ initialAutomations, basePath = "/automations
 } = {}) {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const canManage = useCanManage();
   const { automations, loading, error, setStatus, reload, addAutomation } = useAutomations(initialAutomations);
   const hasAutomations = automations.length > 0;
 
@@ -108,8 +110,8 @@ export function AutomationsScreen({ initialAutomations, basePath = "/automations
   async function duplicateAutomation(id: string) {
     const response = await fetch(`/api/automations/${id}/duplicate`, { method: "POST" });
     if (!response.ok) {
-      const payload = (await response.json().catch(() => ({}))) as { error?: string };
-      throw new Error(toReadableApiError(payload.error, "Could not duplicate this automation."));
+      const payload = await response.json().catch(() => ({}));
+      throw new Error(toReadableApiError(payload, "Could not duplicate this automation."));
     }
     const payload = (await response.json()) as { data: AutomationRecord };
     addAutomation(payload.data);
@@ -167,7 +169,7 @@ export function AutomationsScreen({ initialAutomations, basePath = "/automations
         basePath={basePath}
         onStatusChange={setStatus}
         onDuplicate={duplicateAutomation}
-        onDelete={deleteAutomation}
+        onDelete={canManage ? deleteAutomation : undefined}
         onChanged={() => void reload()}
       />
     );

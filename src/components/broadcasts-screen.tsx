@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Megaphone } from "lucide-react";
 import { InlineConfirm } from "./inline-confirm";
+import { ErrorText } from "./error-text";
+import { PlanNotice, RoleNotice, useCanManage, usePlanRefusal } from "./plan-notice";
 import { InlineContentSkeleton } from "./skeleton";
 import { LocalStatusBadge, type StatusTone } from "./workspace-primitives";
 import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
@@ -170,6 +172,8 @@ function newSendKey(): string {
 
 /** One-off DM blasts to a contact segment - its own tab, not a footnote on My Automations. */
 export function BroadcastsScreen() {
+  const canManage = useCanManage();
+  const refusal = usePlanRefusal("broadcasts");
   const [broadcasts, setBroadcasts] = useState<BroadcastRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [name, setName] = useState("");
@@ -356,7 +360,7 @@ export function BroadcastsScreen() {
         } else if (payload.data || outcomeUnknownRef.current) {
           void refresh();
         }
-        throw new Error(readable ? toReadableApiError(payload.error, "Could not start this broadcast.") : UNCONFIRMED_SEND);
+        throw new Error(readable ? toReadableApiError(payload, "Could not start this broadcast.") : UNCONFIRMED_SEND);
       }
       const row = payload.data;
       if (!row) {
@@ -428,7 +432,7 @@ export function BroadcastsScreen() {
                 <div className="empty-state is-inline">
                   <span className="empty-icon"><Megaphone size={20} /></span>
                   <h3>No broadcasts yet</h3>
-                  <p>Write one in the form. It shows up here with how many people got it.</p>
+                  <p>{canManage && !refusal ? "Write one in the form. It shows up here with how many people got it." : "Each one shows up here with how many people got it."}</p>
                 </div>
               ) : (
                 <div className="automation-list">
@@ -459,7 +463,7 @@ export function BroadcastsScreen() {
                           </span>
                         ) : null}
                       </div>
-                      {isCancellable(broadcast.status) && (
+                      {canManage && isCancellable(broadcast.status) && (
                         <div className="button-row">
                           <button
                             className="button button-secondary button-small"
@@ -491,7 +495,11 @@ export function BroadcastsScreen() {
               )}
               </div>
             </section>
-            <form className="surface composer-card" id="new-broadcast" onSubmit={send} aria-label="New broadcast">
+            {!canManage || refusal ? (
+              <section className="surface composer-card" id="new-broadcast" aria-label="New broadcast">
+                {!canManage ? <RoleNotice action="send broadcasts" /> : refusal ? <PlanNotice refusal={refusal} /> : null}
+              </section>
+            ) : <form className="surface composer-card" id="new-broadcast" onSubmit={send} aria-label="New broadcast">
               <div className="surface-head">
                 <div className="surface-head-copy"><h2>New broadcast</h2><p>Write one message and send it to a group of contacts.</p></div>
               </div>
@@ -530,7 +538,7 @@ export function BroadcastsScreen() {
               </label>
               <div className="composer-footer">
                 {/* Next to the button that raised it, so it can't be missed below the fold. */}
-                {error && <p className="form-error" role="alert">{error}</p>}
+                {error && <p className="form-error" role="alert"><ErrorText>{error}</ErrorText></p>}
                 {confirming ? (
                   <div className="broadcast-confirm" role="alert">
                     {repeatWarning ? <p>{repeatWarning}</p> : null}
@@ -553,7 +561,7 @@ export function BroadcastsScreen() {
                 )}
               </div>
               </div>
-            </form>
+            </form>}
         </div>
       </div>
     </>

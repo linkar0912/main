@@ -312,6 +312,7 @@ h3 { font-size: var(--type-card-title); font-weight: 700; margin-bottom: var(--s
 .field small { color: var(--muted); font-size: var(--type-meta); }
 .form-error, .form-success, .form-warning { align-items: center; display: flex; font-size: var(--type-body); gap: 6px; margin: 0; }
 .form-error { color: var(--danger); }
+:is(.form-error, .action-notice p) a { color: inherit; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
 .sidebar {
   align-items: stretch;
   background: var(--panel);
