@@ -88,6 +88,8 @@ describe("GET /api/facebook/oauth/start", () => {
     expect(response.headers.get("location")).toMatch(FACEBOOK_DIALOG);
     // The Page being renewed is left out of the count, nothing more.
     expect(mocks.assertEntitled).toHaveBeenCalledWith("w1", "facebook", 0);
+    const state = new URL(response.headers.get("location") ?? "").searchParams.get("state") ?? "";
+    expect(readOAuthState(state, "test-secret-at-least-32-characters")).toEqual({ workspaceId: "w1", userId: "u1", accountId: "page_1" });
   });
 
   it("keeps the plan's Facebook switch for a Reconnect, but not the number of Pages, which a downgrade can leave higher", async () => {

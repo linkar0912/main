@@ -2,6 +2,7 @@ import { neededPlan } from "../entitlements/needed-plan";
 import { createId } from "../id";
 import { logger } from "../logger";
 import { MetaApiError } from "../meta/client";
+import { connectionExpiredNotice } from "../meta/connection-expired";
 import {
   ACCOUNT_RECOVERING_REASON,
   ACCOUNT_THROTTLED_REASON,
@@ -204,8 +205,7 @@ async function expireInvalidInstagramConnection(
     await notifyWorkspaceManagers(
       mapping.workspaceId,
       `token-expired:${mapping.connection.id}`,
-      `Action needed: reconnect @${mapping.connection.username}`,
-      `The Instagram connection for @${mapping.connection.username} expired, so its automations cannot deliver right now. Reconnect the account from Settings to resume.`,
+      ...connectionExpiredNotice(mapping.connection.username),
     );
   } catch (error) {
     logger.warn("Could not mark Instagram connection expired", {
@@ -303,7 +303,7 @@ export async function executeOutboundDelivery<
   TPayload extends Record<string, unknown>,
 >(
   request: DeliveryExecutionRequest<TPayload>,
-  send: (payload: TPayload) => Promise<{ id?: string; message_id?: string }>,
+  send: (payload: TPayload) => Promise<{ id?: string; message_id?: string; recipient_id?: string }>,
 ): Promise<DeliveryExecutionResult> {
   const {
     claimLeaseMs,
@@ -376,7 +376,7 @@ export async function executeOutboundDelivery<
     return { status: "FAILED", retryable: false, error: reason, reason: "ACCOUNT_PAUSED" };
   }
 
-  let providerResult: { id?: string; message_id?: string };
+  let providerResult: Awaited<ReturnType<typeof send>>;
   let providerAccepted = false;
   const providerStartedAt = performance.now();
   timingObserver?.providerStarted();
@@ -437,6 +437,7 @@ export async function executeOutboundDelivery<
       owner,
       providerMessageId,
       sentAt,
+      providerResult.recipient_id,
     );
     if (!completed) {
       const message = "Provider succeeded but the delivery claim could not be completed";

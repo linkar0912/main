@@ -1,5 +1,6 @@
 import { getServerEnv } from "@/src/lib/env";
 import { processFacebookDeauthorization } from "@/src/lib/facebook/deauthorization";
+import { reportUnmatchedMetaCallback } from "@/src/lib/meta/unmatched-callback";
 import { getRepository } from "@/src/lib/repository-provider";
 import { payloadTooLargeResponse, readBoundedFormData, RequestBodyTooLargeError } from "@/src/lib/security/request-body";
 import { ReplayGuard, SIGNED_CALLBACK_REPLAY_TTL_MS, screenSignedCallback } from "@/src/lib/security/replay-guard";
@@ -35,6 +36,9 @@ export async function POST(request: Request) {
   try {
     const result = await processFacebookDeauthorization(signedRequest, env.facebookAppSecret, getRepository());
     if (!result.ok) return new Response("Invalid signed request", { status: 403 });
+    if (result.matchedPages === 0) {
+      await reportUnmatchedMetaCallback({ provider: "FACEBOOK", callback: "deauthorize", reference: result.facebookUserId });
+    }
   } catch (error) {
     await replayGuard.release(screened.key);
     throw error;

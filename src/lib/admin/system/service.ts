@@ -11,6 +11,7 @@ type OperationalData = {
   stuckClaims: number;
   webhookLastHour: number;
   deletionJobs: { queued: number; running: number; failed: number };
+  overdueDataDeletions?: number;
   failedBillingWebhooksLastHour: number;
   driftedSubscriptions: number;
   incidents: Array<Omit<AdminIncidentSummary, "firstSeenAt" | "lastSeenAt" | "resolvedAt"> & {
@@ -41,7 +42,8 @@ function state(value: "ok" | "error" | "not_configured"): AdminProbe {
 async function loadOperationalData(now: Date): Promise<OperationalData> {
   const hourAgo = new Date(now.getTime() - 60 * 60_000);
   const attentionBefore = new Date(now.getTime() - 30 * 60_000);
-  const [stuckClaims, webhookLastHour, deletionRows, failedBillingWebhooksLastHour, driftedSubscriptions, incidents] = await Promise.all([
+  const dayAgo = new Date(now.getTime() - 24 * 60 * 60_000);
+  const [stuckClaims, webhookLastHour, deletionRows, failedBillingWebhooksLastHour, driftedSubscriptions, incidents, overdueDataDeletions] = await Promise.all([
     prisma.outboundDelivery.count({ where: { state: "CLAIMED", claimExpiresAt: { lt: now } } }),
     prisma.webhookEvent.count({ where: { receivedAt: { gte: hourAgo } } }),
     prisma.adminDeletionJob.groupBy({ by: ["state"], _count: { _all: true } }),
@@ -61,6 +63,7 @@ async function loadOperationalData(now: Date): Promise<OperationalData> {
         firstSeenAt: true, lastSeenAt: true, resolvedAt: true, occurrenceCount: true,
       },
     }),
+    prisma.dataDeletionRequest.count({ where: { status: "PENDING", requestedAt: { lt: dayAgo } } }),
   ]);
   const deletionCounts = new Map(deletionRows.map((row) => [row.state, row._count._all]));
   return {
@@ -71,6 +74,7 @@ async function loadOperationalData(now: Date): Promise<OperationalData> {
       running: deletionCounts.get("RUNNING") ?? 0,
       failed: deletionCounts.get("FAILED") ?? 0,
     },
+    overdueDataDeletions,
     failedBillingWebhooksLastHour,
     driftedSubscriptions,
     incidents,
@@ -162,6 +166,7 @@ export function createAdminSystemService(dependencies: {
         webhookThroughput: { lastHour: operational?.webhookLastHour ?? null },
         authEmails: await bounded(() => authEmailFailures(now)).catch(() => null),
         deletionJobs: operational?.deletionJobs ?? { queued: null, running: null, failed: null },
+        overdueDataDeletions: operational ? operational.overdueDataDeletions ?? 0 : null,
         billing: {
           configured: billingConfigured,
           failedWebhooksLastHour: operational?.failedBillingWebhooksLastHour ?? null,

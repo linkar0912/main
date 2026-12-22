@@ -145,6 +145,8 @@ export type InstagramConnectionRecord = {
   id: string;
   workspaceId: string;
   igUserId: string;
+  /** Meta's other id for the account, which its deauthorize and data deletion callbacks may use. */
+  appScopedUserId?: string;
   username: string;
   accessTokenEncrypted: string;
   tokenExpiresAt?: string;
@@ -153,6 +155,9 @@ export type InstagramConnectionRecord = {
   /** Since when it is one account more than the plan allows: connected, but it answers nobody. */
   planLimitedAt?: string;
 };
+
+/** An Instagram account (igUserId) or Facebook Page behind an id from one of Meta's callbacks. */
+export type MetaAccountMatch = { accountId: string; connected: boolean };
 
 export class InstagramAccountOwnershipError extends Error {
   readonly code = "INSTAGRAM_ACCOUNT_ALREADY_CONNECTED";
@@ -588,6 +593,40 @@ export type RecordWebhookEventInput = {
   payload: Record<string, unknown>;
 };
 
+/** Something an Instagram account received: a message with the person who wrote it, or a comment. */
+export type RecordInboundEventInput = RecordWebhookEventInput & {
+  /** Decides the workspace. */
+  instagramAccountId: string;
+  /** Who wrote it, and when. Left out for a comment, which makes nobody a contact. */
+  contact?: { igScopedUserId: string; seenAt: string };
+};
+
+export type RecordInboundEventResult = {
+  workspaceId: string;
+  contact?: TouchContactResult;
+  /** They took the message back before it was handled: its text is gone and nothing should answer it. */
+  unsent: boolean;
+};
+
+/** A message the account sent that did not go through the delivery queue. */
+export type RecordSentMessageInput = EnsureOutboundDeliveryInput & {
+  instagramAccountId: string;
+  recipientId: string;
+  providerMessageId?: string;
+  sentAt: string;
+};
+
+/** A message somebody took back in Instagram ("Unsend"). */
+export type UnsentMessage = {
+  messageId: string;
+  accountId: string;
+  /** The person in the conversation, whoever of the two took it back. */
+  personId: string;
+  /** True for a message of the account's own. */
+  byAccount: boolean;
+  timestamp: number;
+};
+
 export type SequenceStep = {
   id: string;
   /** Hours to wait after the previous step (0 = immediately on enrollment). */
@@ -794,6 +833,23 @@ export type DataDeletionRequestRecord = {
   status: "PENDING" | "COMPLETED";
   requestedAt: string;
   completedAt?: string;
+  /** Missing on requests from before they were recorded first and worked on afterwards. */
+  provider?: AutomationProvider;
+  /** Who asked, and the accounts or Pages found for them. Both are erased on completion. */
+  metaUserId?: string;
+  accountIds: string[];
+  /** How many accounts or Pages were found. Missing = not looked up yet. */
+  matchedAccounts?: number;
+  attempts: number;
+  lastAttemptAt?: string;
+  lastErrorCode?: string;
+};
+
+export type OpenDataDeletionInput = {
+  provider: AutomationProvider;
+  metaUserId: string;
+  confirmationCode: string;
+  signedRequestHash: string;
 };
 
 export type MemberRole = "OWNER" | "ADMIN" | "MEMBER";
@@ -1033,7 +1089,17 @@ export interface AutomationRepository extends WorkspaceMembershipStore {
   } | null>;
   deleteConnectionByInstagramAccount(igUserId: string): Promise<void>;
   deleteConnection(workspaceId: string, id: string): Promise<boolean>;
-  beginInstagramDataDeletion(igUserId: string, confirmationCode: string, signedRequestHash: string): Promise<DataDeletionRequestRecord>;
+  /** Connected accounts whose app-scoped id is not known yet. */
+  listConnectionsWithoutAppScopedId(): Promise<InstagramConnectionRecord[]>;
+  updateConnectionAppScopedId(id: string, appScopedUserId: string): Promise<void>;
+  /** What an id from one of Meta's callbacks stands for, still connected or not. */
+  findMetaAccounts(provider: AutomationProvider, metaId: string): Promise<MetaAccountMatch[]>;
+  /**
+   * Deletes everything stored for one Instagram account, in every workspace, or
+   * for one Page, in the workspaces where `metaUserId` had connected it. Call it
+   * once the account is disconnected. Safe to repeat.
+   */
+  deleteMetaAccountData(provider: AutomationProvider, accountId: string, metaUserId: string): Promise<void>;
   // Facebook Page connections (parallel to the IG block above; never the
   // two are bridged - an automation pins to either one or the other).
   listFacebookPages(workspaceId: string): Promise<FacebookPageConnectionRecord[]>;
@@ -1056,11 +1122,19 @@ export interface AutomationRepository extends WorkspaceMembershipStore {
     repliedAt: string,
   ): Promise<void>;
   releaseFacebookReplyRecipient(automationId: string, pageId: string, senderId: string, eventId: string): Promise<void>;
-  /** Page ids connected by an app-scoped Facebook user (for queued-job cleanup before deletion). */
-  listFacebookPageIdsByUserId(facebookUserId: string): Promise<string[]>;
-  beginFacebookDataDeletion(facebookUserId: string, confirmationCode: string, signedRequestHash: string): Promise<DataDeletionRequestRecord>;
   /** List the active automations pinned to a given Facebook Page. */
   listAutomationsForFacebookPage(workspaceId: string, pageId: string): Promise<AutomationRecord[]>;
+  /** Writes a deletion request down. The same signed request again returns the first one. */
+  openDataDeletion(input: OpenDataDeletionInput): Promise<DataDeletionRequestRecord>;
+  /**
+   * Takes an open request to work on it, or null when it is done or someone
+   * else is at it. An attempt that began before `staleBefore` counts as dead.
+   */
+  claimDataDeletion(confirmationCode: string, at: string, staleBefore: string): Promise<DataDeletionRequestRecord | null>;
+  /** Keeps what was found for a request, or why its last attempt failed. */
+  updateDataDeletion(confirmationCode: string, patch: { accountIds?: string[]; lastErrorCode?: string }): Promise<void>;
+  /** Open requests, oldest first. */
+  listOpenDataDeletions(limit: number): Promise<DataDeletionRequestRecord[]>;
   completeDataDeletion(confirmationCode: string): Promise<DataDeletionRequestRecord>;
   findDataDeletionByRequestHash(signedRequestHash: string): Promise<DataDeletionRequestRecord | null>;
   getDataDeletionRequest(confirmationCode: string): Promise<DataDeletionRequestRecord | null>;
@@ -1123,6 +1197,8 @@ export interface AutomationRepository extends WorkspaceMembershipStore {
     owner: string,
     providerMessageId: string | undefined,
     sentAt: string,
+    /** Who got it, when only Instagram's answer says so: a message that answers a comment. */
+    recipientId?: string,
   ): Promise<boolean>;
   failOutboundDelivery(
     deliveryKey: string,
@@ -1473,6 +1549,24 @@ export interface AutomationRepository extends WorkspaceMembershipStore {
   // Webhook activity inbox (persisted summaries of every inbound event).
   /** Idempotent per (workspaceId, providerEventId); never throws on duplicates. */
   recordWebhookEvent(workspaceId: string, input: RecordWebhookEventInput): Promise<void>;
+  /**
+   * Stores what an account received in the workspace it belongs to, also while
+   * its connection has expired. A message and its sender are one write: both
+   * are there afterwards, or neither is. Storing the same event again keeps the
+   * first. Null when no active workspace has the account.
+   */
+  recordInboundEvent(input: RecordInboundEventInput): Promise<RecordInboundEventResult | null>;
+  /** The active workspace that keeps an account's conversations, also while its connection has expired. */
+  findConversationWorkspace(instagramAccountId: string): Promise<string | null>;
+  /**
+   * Adds a message that is already sent to the conversation, or confirms one
+   * Instagram had not answered for. Uses none of the plan's messages. A reply
+   * typed by the team also marks what the person wrote before it as read.
+   * False when it was there already.
+   */
+  recordSentMessage(input: RecordSentMessageInput): Promise<boolean>;
+  /** Replaces the text of a message that was taken back, whether it is stored or still on its way. */
+  forgetMessage(message: UnsentMessage): Promise<void>;
   listRecentWebhookEvents(workspaceId: string, limit: number, eventType?: string): Promise<WebhookEventRecord[]>;
   listInboundEventsForRecipient(
     workspaceId: string,

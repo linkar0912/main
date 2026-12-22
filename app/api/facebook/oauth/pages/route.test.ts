@@ -86,6 +86,16 @@ describe("GET /api/facebook/oauth/pages", () => {
     });
   });
 
+  it("puts the Page a Reconnect is for first, because the screen selects the first one", async () => {
+    const page = (id: string) => ({ id, name: id, accessToken: "page-token" });
+    mocks.listFacebookPages.mockResolvedValue([page("page_1"), page("page_2"), page("page_3")]);
+    mocks.readSelection.mockReturnValue({ userAccessToken: "user-token", requestedPageId: "page_3" });
+
+    const { data } = await (await GET(pagesRequest())).json() as { data: Array<{ id: string }> };
+
+    expect(data.map(({ id }) => id)).toEqual(["page_3", "page_1", "page_2"]);
+  });
+
   it("returns a readable error instead of crashing when Graph rejects the page listing", async () => {
     mocks.listFacebookPages.mockRejectedValue(new FacebookOAuthError("rate limited", 429));
 

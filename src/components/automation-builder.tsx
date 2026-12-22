@@ -1252,7 +1252,7 @@ function AutomationBuilderV1({
 
           <StepGroup title="What starts it?">
             <div className="builder-field-row">
-              <Field label="Starts when">
+              <Field label="Starts when" hint={triggerType === "referral" ? "Someone new to you gets this after their first message. Instagram doesn’t tell Linkar sooner." : undefined}>
                 <select value={triggerType} onChange={(event) => changeTriggerType(event.target.value as ClassicTriggerType)}>
                   <option value="comment">{classicTriggerSentence("comment", isFacebook)}</option>
                   {!isFacebook && <option value="message">{classicTriggerSentence("message", false)}</option>}

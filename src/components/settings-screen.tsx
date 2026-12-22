@@ -44,6 +44,7 @@ import { isMarketingPath } from "@/src/lib/site-routing";
 import { formatDate } from "@/src/lib/format-date";
 import { toReadableApiError } from "@/src/lib/api-error-message";
 import { forgetTeamMembers } from "@/src/lib/client/team-members";
+import { connectResultQuery, describeFacebookReturn, describeInstagramReturn, readConnectResult, type ConnectResult } from "@/src/lib/meta/connect-result";
 import { Skeleton } from "./skeleton";
 import { PageHeader } from "./page-header";
 import {
@@ -196,6 +197,7 @@ export function SettingsScreen() {
   const searchParams = useSearchParams();
   const metaState = searchParams.get("meta") ?? "";
   const facebookState = searchParams.get("facebook") ?? "";
+  const connectResult = readConnectResult(searchParams);
   // ?account=<connection id> (the sidebar's Accounts list) outlines that row
   // in Connections and scrolls it into view.
   const focusedAccountId = searchParams.get("account") ?? "";
@@ -341,14 +343,16 @@ export function SettingsScreen() {
     if (!selectedFacebookPageId || facebookSelectionBusy) return;
     setFacebookSelectionBusy(true);
     setFacebookError("");
+    let returned: ConnectResult = {};
     try {
       const response = await fetch("/api/facebook/oauth/select", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ pageId: selectedFacebookPageId }),
       });
-      const payload = await response.json().catch(() => ({})) as { error?: string };
+      const payload = await response.json().catch(() => ({})) as { error?: string } & ConnectResult;
       if (!response.ok) throw new Error(facebookPagesError(response.status, payload.error, "Could not connect that Facebook Page. Try again in a moment."));
+      returned = { restored: payload.restored, overLimit: payload.overLimit };
     } catch (error) {
       setFacebookError(error instanceof Error && !(error instanceof TypeError) ? error.message : "Could not reach Linkar to connect the Page. Check your connection and try again.");
       setFacebookSelectionBusy(false);
@@ -373,7 +377,7 @@ export function SettingsScreen() {
       // Keep what is on screen; the connected banner below still shows.
     }
     setFacebookSelectionBusy(false);
-    router.push("/settings?facebook=connected");
+    router.push(`/settings?${new URLSearchParams({ facebook: "connected", ...connectResultQuery(returned) })}`);
   }
 
   async function saveMessagingWindow(enabled: boolean) {
@@ -660,7 +664,6 @@ export function SettingsScreen() {
   }
 
   const statusMessage: Record<string, string> = {
-    connected: "Instagram is connected. Your automations can use it now.",
     "missing-config": "Instagram setup is not complete yet. Ask the workspace administrator to finish the connection settings.",
     "missing-encryption-key": "Secure connection storage is not ready yet. Ask the workspace administrator to finish setup.",
     "invalid-state": "The Meta sign-in expired. Start the connection again.",
@@ -773,8 +776,8 @@ export function SettingsScreen() {
         help={<ContextHelpLink topic="connecting-instagram" />}
       />
 
-      {metaState && <div className={`notice-banner ${metaState === "connected" ? "notice-success" : "notice-warning"}`} role="status">{metaState === "connected" ? <Check size={17} /> : <AlertCircle size={17} />}<p>{statusMessage[metaState] ?? "Connection status updated."}</p></div>}
-      {facebookState && <div className={`notice-banner ${facebookState === "connected" || facebookState === "select-page" ? "notice-success" : "notice-warning"}`} role="status">{facebookState === "connected" ? <Check size={17} /> : facebookState === "select-page" ? <Info size={17} /> : <AlertCircle size={17} />}<p>{facebookStatusMessage[facebookState] ?? "Facebook connection status updated."}</p></div>}
+      {metaState && <div className={`notice-banner ${metaState === "connected" ? "notice-success" : "notice-warning"}`} role="status">{metaState === "connected" ? <Check size={17} /> : <AlertCircle size={17} />}<p>{describeInstagramReturn(metaState, connectResult) ?? statusMessage[metaState] ?? "Connection status updated."}</p></div>}
+      {facebookState && <div className={`notice-banner ${facebookState === "connected" || facebookState === "select-page" ? "notice-success" : "notice-warning"}`} role="status">{facebookState === "connected" ? <Check size={17} /> : facebookState === "select-page" ? <Info size={17} /> : <AlertCircle size={17} />}<p>{describeFacebookReturn(facebookState, connectResult) ?? facebookStatusMessage[facebookState] ?? "Facebook connection status updated."}</p></div>}
 
       <div className="prefs-shell">
         {/* The selected section sits on a white tile that glides between items
@@ -897,7 +900,7 @@ export function SettingsScreen() {
                                 confirm={
                                   <InlineConfirm
                                     label={`Confirm disconnecting @${connection.username}`}
-                                    message={<>Disconnect <strong>@{connection.username}</strong>? Every automation on this account stops replying to comments and messages until you connect it again.</>}
+                                    message={<>Disconnect <strong>@{connection.username}</strong>? Its automations stop replying to comments and messages. They come back on when you connect the same account again.</>}
                                     confirmLabel={`Disconnect @${connection.username}`}
                                     busyLabel="Disconnecting…"
                                     busy={disconnectingId === connection.id}
@@ -990,7 +993,7 @@ export function SettingsScreen() {
                                 confirm={
                                   <InlineConfirm
                                     label={`Confirm disconnecting ${page.pageName}`}
-                                    message={<>Disconnect <strong>{page.pageName}</strong>? Every automation on this Page stops replying to comments until you connect it again.</>}
+                                    message={<>Disconnect <strong>{page.pageName}</strong>? Its automations stop replying to comments. They come back on when you connect the same Page again.</>}
                                     confirmLabel={`Disconnect ${page.pageName}`}
                                     busyLabel="Disconnecting…"
                                     busy={facebookBusyId === page.id}

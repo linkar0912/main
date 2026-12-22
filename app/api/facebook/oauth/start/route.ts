@@ -43,6 +43,7 @@ async function startConnect(request: Request, toOnboarding: boolean): Promise<Ne
   const role = await getRepository().getMemberRole(session.workspaceId, session.email);
   if (role !== "OWNER" && role !== "ADMIN") return settingsRedirect(env, "forbidden", toOnboarding);
   if (!env.facebookAppId) return settingsRedirect(env, "missing-config", toOnboarding);
+  let reconnectPageId: string | undefined;
   try {
     const pages = await getRepository().listFacebookPages(session.workspaceId);
     // Settings' Reconnect sends ?reconnect=<Page connection id>. Renewing a
@@ -50,6 +51,7 @@ async function startConnect(request: Request, toOnboarding: boolean): Promise<Ne
     // of the count (the plan's Facebook switch still applies); the Page
     // picker counts again once the Page is chosen.
     const reconnectId = new URL(request.url).searchParams.get("reconnect");
+    reconnectPageId = pages.find((page) => page.id === reconnectId)?.pageId;
     await getEntitlementService().assertEntitled(
       session.workspaceId,
       "facebook",
@@ -67,7 +69,7 @@ async function startConnect(request: Request, toOnboarding: boolean): Promise<Ne
     return settingsRedirect(env, "error", toOnboarding);
   }
 
-  const state = createOAuthState(session.workspaceId, session.userId, env.authSessionSecret);
+  const state = createOAuthState(session.workspaceId, session.userId, env.authSessionSecret, new Date(), reconnectPageId);
   const response = NextResponse.redirect(
     buildFacebookAuthorizeUrl(state, {
       facebookAppId: env.facebookAppId,

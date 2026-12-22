@@ -19,6 +19,11 @@ export async function POST(request: Request, context: RouteContext) {
   const repository = getRepository();
   const original = await repository.getAutomation(session.workspaceId, id);
   if (!original) return NextResponse.json({ error: "Automation not found" }, { status: 404 });
+  // Disconnecting a Page used to take it off its automations. Those can only
+  // stay paused, and a copy starts as a draft, which needs a Page.
+  if (original.provider === "FACEBOOK" && !original.facebookPageId) {
+    return NextResponse.json({ error: "This automation has no Facebook Page. Connect a Page and choose it for this automation, then duplicate it." }, { status: 409 });
+  }
 
   const trimmed = original.name.trim();
   // Refuse to produce a duplicate with an empty name: the create endpoint would

@@ -7,6 +7,7 @@ import { deleteQueuedWorkspaceEventsBatch } from "@/src/lib/queue";
 import { getRepository } from "@/src/lib/repository-provider";
 import { createSupabaseAdminClient } from "@/src/lib/supabase/admin";
 import { CANCEL_BILLING_FAILURES, cancelBillingBeforeDeletion } from "./cancel-billing";
+import { disconnectProvidersAtMeta } from "./disconnect-providers";
 import { deletionImpactMatches, previewDeletion } from "./impact";
 import type { DeletionImpact } from "./types";
 import { loadSyntheticAccountInventory } from "./synthetic-inventory";
@@ -110,6 +111,7 @@ export async function processAdminDeletion(jobId: string): Promise<{ state: "COM
           // intact until the irreversible boundary so cancellation is honest.
           await prisma.workspace.findUniqueOrThrow({ where: { id: current.targetId }, select: { id: true } });
         } else if (stage === "DELETE_TENANT_DATA") {
+          if (current.targetKind !== "USER") await disconnectProvidersAtMeta(current.targetKind === "WORKSPACE" ? [current.targetId] : syntheticWorkspaceIds(impact));
           if (current.targetKind === "WORKSPACE") await prisma.workspace.deleteMany({ where: { id: current.targetId } });
           else if (current.targetKind === "SYNTHETIC_ACCOUNTS") {
             const userIds = impact.syntheticAccounts?.map((account) => account.userId) ?? [];

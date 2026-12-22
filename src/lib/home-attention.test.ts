@@ -29,7 +29,7 @@ describe("deriveAttentionItems", () => {
       automations: [{ id: "a1", name: "Price list", status: "PAUSED" }, { id: "a2", name: "Welcome", status: "ACTIVE" }],
     }));
     expect(items[0]).toMatchObject({ tone: "danger", chip: "Expired", action: { kind: "link", href: "/settings" } });
-    expect(items[0].text).toBe("@studio.kavya needs reconnecting. Nothing replies on it until you do.");
+    expect(items[0].text).toBe("@studio.kavya needs reconnecting. Nothing replies on it until you do, and messages from that time are not answered later. Check the Inbox and the Instagram app.");
     expect(items.map((item) => item.key)).toEqual(["connection:instagram:studio.kavya", "paused"]);
   });
 

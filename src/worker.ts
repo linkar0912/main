@@ -5,7 +5,7 @@ import { logger } from "./lib/logger";
 import { MetaClient } from "./lib/meta/client";
 import { FacebookClient } from "./lib/facebook/client";
 import { getRepository } from "./lib/repository-provider";
-import { BULK_QUEUE_NAME, WEBHOOK_QUEUE_NAME } from "./lib/queue";
+import { BULK_QUEUE_NAME, removeQueuedMessage, WEBHOOK_QUEUE_NAME } from "./lib/queue";
 import { processNormalizedEvent } from "./lib/automation/runner";
 import { processManualReplyEcho, type ManualReplyEcho } from "./lib/automation/manual-reply";
 import { processNormalizedFacebookEvent } from "./lib/facebook/runner";
@@ -20,6 +20,11 @@ import { reconcileExpiredDeliveryClaims } from "./lib/automation/delivery-reconc
 import { reconcileStaleExecutions } from "./lib/automation/execution-reconciliation";
 import { processLeadDelivery } from "./lib/automation/lead-delivery";
 import { processFlowFollowUp, type FlowFollowUpRunnerOptions } from "./lib/automation/followup-runner";
+import { processDataDeletionJob, sweepDataDeletions } from "./lib/meta/deletion-requests";
+import { fillAppScopedIds } from "./lib/meta/app-scoped-ids";
+import { forgetUnsentMessage } from "./lib/meta/unsent-messages";
+import type { UnsentMessage } from "./lib/repository";
+import type { DataDeletionJob } from "./lib/queue";
 import type { FlowFollowUpJob } from "./lib/queue";
 import {
   consumersProcessing,
@@ -47,6 +52,7 @@ const SYSTEM_MONITOR_INTERVAL_MS = 5 * 60 * 1_000;
 const BILLING_CHECK_INTERVAL_MS = 5 * 60 * 1_000;
 const INBOX_RECONCILE_INTERVAL_MS = 2 * 60 * 1_000;
 const INBOX_RECONCILE_WINDOW_MS = 10 * 60 * 1_000;
+const DATA_DELETION_SWEEP_INTERVAL_MS = 5 * 60 * 1_000;
 const SEQUENCE_SWEEP_INTERVAL_MS = 60 * 1_000;
 /** Caps one tick at 20 batches (500 steps) so a huge backlog can't pin the worker. */
 const SEQUENCE_MAX_ROUNDS_PER_TICK = 20;
@@ -110,6 +116,7 @@ if (!env.redisUrl) {
         throw new Error("unknown_admin_maintenance_action");
       }
       if (job.name === "admin-deletion") return processAdminDeletion((job.data as { jobId: string }).jobId);
+      if (job.name === "data-deletion") return processDataDeletionJob(job.data as DataDeletionJob, getRepository());
       if (job.name === "lead-delivery") {
         const result = await processLeadDelivery(
           job.data as LeadDeliveryJob,
@@ -168,16 +175,19 @@ if (!env.redisUrl) {
       }
 
       if (job.name === "instagram-echo") {
-        const outcome = await processManualReplyEcho(job.data as ManualReplyEcho, getRepository());
-        // An automated send is still settling; look again shortly. On the last
-        // attempt leave automations running - never pause on a guess.
-        if (outcome === "undecided" && job.attemptsMade + 1 < Number(job.opts.attempts ?? 1)) {
-          throw new Error("manual_reply_undecided");
-        }
+        const outcome = await processManualReplyEcho(job.data as ManualReplyEcho, getRepository(), {
+          finalAttempt: job.attemptsMade + 1 >= Number(job.opts.attempts ?? 1),
+        });
+        // An automated send is still settling; look again shortly.
+        if (outcome === "undecided") throw new Error("manual_reply_undecided");
         if (outcome === "paused") {
           logger.info("Automations paused after a manual reply", { jobId: job.id ?? "unknown" });
         }
         return { outcome };
+      }
+
+      if (job.name === "instagram-unsent") {
+        return forgetUnsentMessage(job.data as UnsentMessage, getRepository(), removeQueuedMessage);
       }
 
       if (job.name === "instagram-event") {
@@ -315,8 +325,17 @@ if (!env.redisUrl) {
       if (result.refreshed || result.failed) {
         logger.info("Instagram token refresh", { refreshed: result.refreshed, failed: result.failed });
       }
+      const client = new MetaClient({ apiVersion: env.metaApiVersion, requestTimeoutMs: env.providerRequestTimeoutMs });
+      const ids = await fillAppScopedIds(getRepository(), env.metaTokenEncryptionKey!, (connection) => client.getOwnProfile(connection));
+      if (ids.filled || ids.failed) logger.info("Instagram app-scoped ids", ids);
     }, { firstRunDelayMs: SWEEP_FIRST_RUN_DELAY_MS });
   }
+
+  // Requests that failed, were cut off by a restart, or never reached the queue.
+  background.every("Data deletion requests", DATA_DELETION_SWEEP_INTERVAL_MS, async () => {
+    const result = await sweepDataDeletions(getRepository());
+    if (result.completed || result.failed) logger.info("Data deletion requests", result);
+  }, { firstRunDelayMs: 60_000 });
 
   background.every("Participant retention sweep", 60 * 60 * 1_000, async () => {
     const result = await sweepStaleParticipants(getRepository());

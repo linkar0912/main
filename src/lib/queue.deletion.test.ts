@@ -13,7 +13,7 @@ vi.mock("bullmq", () => ({
   },
 }));
 
-const { deleteQueuedInstagramEvents, deleteQueuedWorkspaceEventsBatch } = await import("./queue");
+const { deleteQueuedWorkspaceEventsBatch } = await import("./queue");
 
 describe("Instagram queue deletion", () => {
   beforeEach(() => {
@@ -39,7 +39,7 @@ describe("Instagram queue deletion", () => {
       .mockResolvedValueOnce([{ data: { igAccountId: "ig_target" }, remove: broadcastRemove }])
       .mockResolvedValueOnce([]);
 
-    await deleteQueuedInstagramEvents("ig_target");
+    await deleteQueuedWorkspaceEventsBatch(["ig_target"]);
 
     expect(webhookRemove).toHaveBeenCalledOnce();
     expect(broadcastRemove).toHaveBeenCalledOnce();
@@ -55,7 +55,7 @@ describe("Instagram queue deletion", () => {
       ])
       .mockResolvedValue([]);
 
-    await deleteQueuedInstagramEvents("ig_target");
+    await deleteQueuedWorkspaceEventsBatch(["ig_target"]);
 
     expect(followUpRemove).toHaveBeenCalledOnce();
     expect(siblingRemove).not.toHaveBeenCalled();

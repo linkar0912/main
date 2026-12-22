@@ -22,7 +22,6 @@ import type {
   RecordExecutionInput,
   RecordExecutionResult,
   UpdateAutomationInput,
-  DataDeletionRequestRecord,
   ParticipantPatch,
   ParticipantState,
   MemberRole,
@@ -64,6 +63,8 @@ import { decodeInboxCursor, encodeInboxCursor } from "./inbox-cursor";
 import { acceptInvitation, createInvitation, newWorkspace, prismaMembershipStore, removeMember } from "./auth/membership-prisma";
 import { assertRoom } from "./entitlements/error";
 import { assertAutomationMayRun, createWithinLimit, lockPlanCounts } from "./entitlements/plan-room";
+import { createMetaAccountStore } from "./meta/account-store";
+import { createConversationStore } from "./meta/conversation-store";
 
 type WorkspaceOnboardingRow = {
   workspaceId: string;
@@ -623,6 +624,7 @@ function mapConnection(record: {
   id: string;
   workspaceId: string;
   igUserId: string;
+  appScopedUserId: string | null;
   username: string;
   accessTokenEncrypted: string;
   tokenExpiresAt: Date | null;
@@ -632,25 +634,10 @@ function mapConnection(record: {
 }): InstagramConnectionRecord {
   return {
     ...record,
+    appScopedUserId: record.appScopedUserId ?? undefined,
     tokenExpiresAt: record.tokenExpiresAt?.toISOString(),
     connectedAt: record.connectedAt.toISOString(),
     planLimitedAt: record.planLimitedAt?.toISOString(),
-  };
-}
-
-function mapDeletionRequest(record: {
-  confirmationCode: string;
-  signedRequestHash: string;
-  status: string;
-  requestedAt: Date;
-  completedAt: Date | null;
-}): DataDeletionRequestRecord {
-  return {
-    confirmationCode: record.confirmationCode,
-    signedRequestHash: record.signedRequestHash,
-    status: record.status === "COMPLETED" ? "COMPLETED" : "PENDING",
-    requestedAt: record.requestedAt.toISOString(),
-    completedAt: record.completedAt?.toISOString(),
   };
 }
 
@@ -734,13 +721,6 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
 
   /** Rows per insert and per read in ensureOutboundDeliveries. */
   const DELIVERY_BATCH_SIZE = 500;
-
-  /**
-   * Meta's data-deletion callbacks run 10 to 20 statements in one transaction
-   * and must finish, or Meta retries the whole request. Give them far more
-   * room than TRANSACTION_DEFAULTS.
-   */
-  const DATA_DELETION_TRANSACTION = { maxWait: 10_000, timeout: 60_000 } as const;
 
   /** Reads one contact under SELECT ... FOR UPDATE inside the caller's transaction. */
   async function lockContact(
@@ -1480,7 +1460,10 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
     },
 
     async listConnections(workspaceId) {
-      const records = await client.instagramConnection.findMany({ where: { workspaceId } });
+      const records = await client.instagramConnection.findMany({
+        where: { workspaceId },
+        orderBy: [{ connectedAt: "asc" }, { id: "asc" }],
+      });
       return records.map(mapConnection);
     },
 
@@ -1514,102 +1497,17 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       return record ? { workspaceId: record.workspaceId, connection: mapConnection(record) } : null;
     },
 
-    async deleteConnectionByInstagramAccount(igUserId) {
-      await client.instagramConnection.deleteMany({ where: { igUserId } });
+    async listConnectionsWithoutAppScopedId() {
+      const records = await client.instagramConnection.findMany({ where: { status: "CONNECTED", appScopedUserId: null } });
+      return records.map(mapConnection);
     },
 
-    async deleteConnection(workspaceId, id) {
-      const result = await client.instagramConnection.deleteMany({ where: { workspaceId, id } });
-      return result.count > 0;
+    async updateConnectionAppScopedId(id, appScopedUserId) {
+      await client.instagramConnection.updateMany({ where: { id }, data: { appScopedUserId } });
     },
 
-    async beginInstagramDataDeletion(igUserId, confirmationCode, signedRequestHash) {
-      const record = await client.$transaction(async (transaction) => {
-        const connections = await transaction.instagramConnection.findMany({
-          where: { igUserId },
-          select: { workspaceId: true },
-        });
-        const workspaceIds = [...new Set(connections.map((connection) => connection.workspaceId))];
-        // Automations pinned to the deleted account can never fire again; remove
-        // them even when sibling connections keep the workspace alive.
-        if (workspaceIds.length > 0) {
-          await transaction.automation.deleteMany({
-            where: { workspaceId: { in: workspaceIds }, instagramAccountId: igUserId },
-          });
-        }
-        await transaction.automationContact.deleteMany({ where: { instagramAccountId: igUserId } });
-        await transaction.automationParticipant.deleteMany({ where: { instagramAccountId: igUserId } });
-        // Every message ever sent to/for this account - never covered before,
-        // so a "delete my data" request left DM payloads and recipient IDs
-        // behind indefinitely.
-        await transaction.outboundDelivery.deleteMany({ where: { instagramAccountId: igUserId } });
-        if (workspaceIds.length > 0) {
-          // This account's own webhook events and the executions they
-          // triggered go even when sibling connections keep the workspace
-          // alive (an automation with a NULL instagramAccountId fires for
-          // every account, so its executions are matched by event id).
-          await transaction.$executeRaw(Prisma.sql`
-            DELETE FROM "AutomationExecution" AS execution
-            USING "WebhookEvent" AS event
-            WHERE event."workspaceId" IN (${Prisma.join(workspaceIds)})
-              AND event."accountId" = ${igUserId}
-              AND execution."workspaceId" = event."workspaceId"
-              AND execution."externalEventId" = event."providerEventId"
-          `);
-          await transaction.webhookEvent.deleteMany({
-            where: { workspaceId: { in: workspaceIds }, accountId: igUserId },
-          });
-        }
-        await transaction.instagramConnection.deleteMany({ where: { igUserId } });
-        for (const workspaceId of workspaceIds) {
-          const remainingConnections = await transaction.instagramConnection.count({ where: { workspaceId } });
-          if (remainingConnections > 0) continue;
-          // AutomationContact/AutomationParticipant/AutomationSequence/Broadcast are
-          // Instagram-only concepts in this schema (their unique constraints require
-          // instagramAccountId), so workspace-wide deletion is safe here. Automation
-          // and AutomationExecution are not - a workspace can also have Facebook Page
-          // automations, and those must survive an Instagram-only deletion request,
-          // mirroring how beginFacebookDataDeletion already scopes by facebookPageId.
-          // Filtered on `provider`, not `instagramAccountId` presence - a null
-          // instagramAccountId means "applies to every connected Instagram account
-          // in the workspace" (see the field comment above), not "not Instagram".
-          await transaction.automationContact.deleteMany({ where: { workspaceId } });
-          await transaction.automationParticipant.deleteMany({ where: { workspaceId } });
-          await transaction.automationExecution.deleteMany({ where: { workspaceId, automation: { provider: "INSTAGRAM" } } });
-          await transaction.webhookEvent.deleteMany({ where: { workspaceId } });
-          await transaction.automationSequence.deleteMany({ where: { workspaceId } });
-          await transaction.broadcast.deleteMany({ where: { workspaceId } });
-          await transaction.automation.deleteMany({ where: { workspaceId, provider: "INSTAGRAM" } });
-        }
-        return transaction.dataDeletionRequest.create({
-          data: {
-            id: createId("deletion"),
-            confirmationCode,
-            signedRequestHash,
-            status: "PENDING",
-          },
-        });
-      }, DATA_DELETION_TRANSACTION);
-      return mapDeletionRequest(record);
-    },
-
-    async completeDataDeletion(confirmationCode) {
-      const record = await client.dataDeletionRequest.update({
-        where: { confirmationCode },
-        data: { status: "COMPLETED", completedAt: new Date() },
-      });
-      return mapDeletionRequest(record);
-    },
-
-    async findDataDeletionByRequestHash(signedRequestHash) {
-      const record = await client.dataDeletionRequest.findUnique({ where: { signedRequestHash } });
-      return record ? mapDeletionRequest(record) : null;
-    },
-
-    async getDataDeletionRequest(confirmationCode) {
-      const record = await client.dataDeletionRequest.findUnique({ where: { confirmationCode } });
-      return record ? mapDeletionRequest(record) : null;
-    },
+    // Disconnecting, reconnecting, and Meta's data deletion requests.
+    ...createMetaAccountStore(client),
 
     async upsertConnection(input, options) {
       // The ownership check lives in the UPDATE's own WHERE clause, so it holds
@@ -1630,7 +1528,11 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
         return mapConnection(await createWithinLimit(client, {
           workspaceId: input.workspaceId, capability: "instagram", limit: options?.limit,
           count: (transaction) => transaction.instagramConnection.count({ where: { workspaceId: input.workspaceId } }),
-        }, (writer) => writer.instagramConnection.create({ data: { id: createId("connection"), ...input } })));
+        }, async (writer) => {
+          const record = await writer.instagramConnection.create({ data: { id: createId("connection"), ...input } });
+          await writer.disconnectedMetaAccount.deleteMany({ where: { workspaceId: input.workspaceId, provider: "INSTAGRAM", accountId: input.igUserId } });
+          return record;
+        }));
       } catch (error) {
         if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P2002") throw error;
         const winner = await updateOwned();
@@ -1644,7 +1546,10 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
     // or broadcasts. The same ownership-race protection that protects IG
     // connections applies here.
     async listFacebookPages(workspaceId) {
-      const records = await client.facebookPageConnection.findMany({ where: { workspaceId } });
+      const records = await client.facebookPageConnection.findMany({
+        where: { workspaceId },
+        orderBy: [{ connectedAt: "asc" }, { id: "asc" }],
+      });
       return records.map(mapFacebookPage);
     },
     async findWorkspaceByFacebookPage(pageId) {
@@ -1669,7 +1574,11 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
         return mapFacebookPage(await createWithinLimit(client, {
           workspaceId: input.workspaceId, capability: "facebook", limit: options?.limit,
           count: (transaction) => transaction.facebookPageConnection.count({ where: { workspaceId: input.workspaceId } }),
-        }, (writer) => writer.facebookPageConnection.create({ data: { id: createId("facebook_page"), ...input } })));
+        }, async (writer) => {
+          const record = await writer.facebookPageConnection.create({ data: { id: createId("facebook_page"), ...input } });
+          await writer.disconnectedMetaAccount.deleteMany({ where: { workspaceId: input.workspaceId, provider: "FACEBOOK", accountId: input.pageId } });
+          return record;
+        }));
       } catch (error) {
         if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P2002") throw error;
         const winner = await updateOwned();
@@ -1685,39 +1594,6 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
     },
     async updateFacebookPageStatus(id, status) {
       await client.facebookPageConnection.update({ where: { id }, data: { status } });
-    },
-    async deleteFacebookPageByPageId(pageId) {
-      await client.facebookPageConnection.deleteMany({ where: { pageId } });
-    },
-    async deleteFacebookPagesByUserId(facebookUserId) {
-      await client.$transaction(async (transaction) => {
-        const pages = await transaction.facebookPageConnection.findMany({
-          where: { facebookUserId },
-          select: { pageId: true },
-        });
-        const pageIds = pages.map((page) => page.pageId);
-        if (pageIds.length > 0) {
-          await transaction.automation.updateMany({
-            where: { facebookPageId: { in: pageIds } },
-            data: { facebookPageId: null, status: "PAUSED", version: { increment: 1 } },
-          });
-        }
-        await transaction.facebookPageConnection.deleteMany({ where: { facebookUserId } });
-      });
-    },
-    async deleteFacebookPage(workspaceId, id) {
-      // Two-step delete: unpin any automations first so the runner never
-      // tries to dispatch to a missing page, then drop the connection.
-      return await client.$transaction(async (transaction) => {
-        const page = await transaction.facebookPageConnection.findFirst({ where: { id, workspaceId } });
-        if (!page) return false;
-        await transaction.automation.updateMany({
-          where: { workspaceId, facebookPageId: page.pageId },
-          data: { facebookPageId: null, status: "PAUSED", version: { increment: 1 } },
-        });
-        await transaction.facebookPageConnection.delete({ where: { id } });
-        return true;
-      });
     },
     async claimFacebookReplyRecipient(input) {
       const claimed = await client.$executeRaw(Prisma.sql`
@@ -1755,43 +1631,6 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
           AND "claimEventId" = ${eventId}
           AND "repliedAt" IS NULL
       `);
-    },
-    async listFacebookPageIdsByUserId(facebookUserId) {
-      const pages = await client.facebookPageConnection.findMany({
-        where: { facebookUserId },
-        select: { pageId: true },
-      });
-      return pages.map((page) => page.pageId);
-    },
-    async beginFacebookDataDeletion(facebookUserId, confirmationCode, signedRequestHash) {
-      const record = await client.$transaction(async (transaction) => {
-        const pages = await transaction.facebookPageConnection.findMany({
-          where: { facebookUserId },
-          select: { pageId: true, workspaceId: true },
-        });
-        const pageIds = pages.map((page) => page.pageId);
-        if (pageIds.length > 0) {
-          // Deleting the automations cascades their executions and
-          // FacebookReplyRecipient rows. The Facebook runner writes no
-          // OutboundDelivery rows, so there is nothing to remove there.
-          await transaction.automation.deleteMany({ where: { facebookPageId: { in: pageIds } } });
-          // Facebook comment events keep the page id in the payload only
-          // (accountId stays NULL); scope by workspace so the JSON filter
-          // runs over the (workspaceId, receivedAt) index, not the table.
-          await transaction.webhookEvent.deleteMany({
-            where: {
-              workspaceId: { in: [...new Set(pages.map((page) => page.workspaceId))] },
-              eventType: { startsWith: "facebook." },
-              OR: pageIds.map((pageId) => ({ payload: { path: ["pageId"], equals: pageId } })),
-            },
-          });
-        }
-        await transaction.facebookPageConnection.deleteMany({ where: { facebookUserId } });
-        return transaction.dataDeletionRequest.create({
-          data: { id: createId("deletion"), confirmationCode, signedRequestHash, status: "PENDING" },
-        });
-      }, DATA_DELETION_TRANSACTION);
-      return mapDeletionRequest(record);
     },
     async listAutomationsForFacebookPage(workspaceId, pageId) {
       const records = await client.automation.findMany({
@@ -2257,7 +2096,7 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       return { claimed: updated.count === 1, record: mapOutboundDelivery(record) };
     },
 
-    async completeOutboundDelivery(deliveryKey, owner, providerMessageId, sentAt) {
+    async completeOutboundDelivery(deliveryKey, owner, providerMessageId, sentAt, recipientId) {
       // Raw on purpose: Prisma wraps updateMany in BEGIN/COMMIT, three round
       // trips for one statement, and a flow's next message waits on this one.
       const updated = await client.$executeRaw(Prisma.sql`
@@ -2269,6 +2108,7 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
             "claimOwner" = NULL,
             "claimExpiresAt" = NULL,
             "providerMessageId" = ${providerMessageId ?? null},
+            "recipientId" = COALESCE("recipientId", ${recipientId ?? null}),
             "lastError" = NULL,
             "sentAt" = (${new Date(sentAt).toISOString()}::timestamptz AT TIME ZONE 'UTC'),
             "updatedAt" = (${new Date().toISOString()}::timestamptz AT TIME ZONE 'UTC')
@@ -3218,6 +3058,9 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
         if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P2002") throw error;
       }
     },
+
+    // What accounts receive, take back and answer in the Instagram app.
+    ...createConversationStore(client, mapContact),
 
     async listRecentWebhookEvents(workspaceId, limit, eventType) {
       const records = await client.webhookEvent.findMany({

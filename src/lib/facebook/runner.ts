@@ -25,6 +25,7 @@ import {
 } from "../automation/account-pause";
 import { currentPeriodStart, markUnknown, notifyMonthlyLimitReached } from "../automation/outbound-delivery";
 import { SendDeferredError } from "../automation/send-deferral";
+import { storableText } from "../automation/incoming-event";
 
 /**
  * Result shape parallel to the Instagram runner's RunnerResult so the
@@ -303,10 +304,9 @@ export async function processNormalizedFacebookEvent(
     return { matched: 0, sent: 0, skipped: 0, failed: 0 };
   }
 
-  // Persist a compact activity-inbox summary. Same idempotency contract as
-  // the IG path: never throw, never block event processing - the reply does
-  // not wait on this write.
-  void repository.recordWebhookEvent(mapping.workspaceId, {
+  // The comment itself, for the activity inbox. The reply does not wait for
+  // this write; see the end of this function.
+  const storing = repository.recordWebhookEvent(mapping.workspaceId, {
     providerEventId: event.id,
     eventType: "facebook.comment.created",
     receivedAt: new Date().toISOString(),
@@ -315,17 +315,12 @@ export async function processNormalizedFacebookEvent(
       postId: event.postId,
       commentId: event.commentId,
       ...(event.senderId ? { senderId: event.senderId } : {}),
-      ...(event.senderName ? { senderName: event.senderName } : {}),
-      text: event.text ?? "",
+      ...(event.senderName ? { senderName: storableText(event.senderName) } : {}),
+      text: storableText(event.text ?? ""),
         replayVersion: 1,
         timestamp: event.timestamp,
     },
-  }).catch((error) => {
-    logger.warn("Failed to persist Facebook webhook activity", {
-      eventId: event.id,
-      error: error instanceof Error ? error.message : String(error),
-    });
-  });
+  }).then(() => null, retryableFacebookError);
 
   // More Pages than the plan allows: this one waits until the plan has room.
   if (mapping.page.planLimitedAt) return { matched: 0, sent: 0, skipped: 0, failed: 0 };
@@ -586,6 +581,10 @@ export async function processNormalizedFacebookEvent(
     }
   }
 
+  // A comment that could not be stored is tried again rather than lost. The
+  // retry finds the reply it already posted and does not post another.
+  const notStored = await storing;
+  if (notStored) throw notStored;
   return result;
 }
 

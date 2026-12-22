@@ -254,6 +254,7 @@ model Workspace {
   onboarding               WorkspaceOnboarding?
   memberOnboarding         MemberOnboarding[]
   messagingOptOuts         MessagingOptOut[]
+  disconnectedMetaAccounts DisconnectedMetaAccount[]
 
   @@index([status, createdAt])
   @@index([updatedAt, id])
@@ -536,6 +537,11 @@ model InstagramConnection {
   id                   String           @id
   workspaceId          String
   igUserId             String
+  // Meta's other id for this account: the one that belongs to Linkar's app.
+  // Webhooks name an account by igUserId, but the deauthorize and data
+  // deletion callbacks may use this one. Null until the account signs in, or
+  // its token is refreshed, for the first time after this column was added.
+  appScopedUserId      String?
   username             String
   accessTokenEncrypted String
   tokenExpiresAt       DateTime?
@@ -549,6 +555,27 @@ model InstagramConnection {
   // One professional account has exactly one owning workspace.
   @@unique([igUserId])
   @@index([workspaceId, status])
+  @@index([appScopedUserId])
+}
+
+// Which workspace an Instagram account or Facebook Page belonged to before it
+// was disconnected. The connection and its token are gone; this stays so that
+// a deletion request from Meta still finds the data, and is removed with it.
+model DisconnectedMetaAccount {
+  id             String             @id
+  workspaceId    String
+  provider       AutomationProvider
+  // The Instagram account's igUserId, or the Facebook Page's id.
+  accountId      String
+  // The id Meta's callbacks may use instead: Instagram's app-scoped id, or the
+  // Facebook user who connected the Page.
+  metaUserId     String?
+  disconnectedAt DateTime           @default(now())
+  workspace      Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, provider, accountId])
+  @@index([provider, accountId])
+  @@index([provider, metaUserId])
 }
 
 model Automation {
@@ -999,13 +1026,26 @@ model FacebookReplyRecipient {
   @@index([claimExpiresAt])
 }
 
+// One "delete my data" request from Meta. It is written down before anything
+// is deleted, and the worker works on it until it is COMPLETED.
 model DataDeletionRequest {
-  id                String    @id
-  confirmationCode  String    @unique
-  signedRequestHash String    @unique
+  id                String              @id
+  confirmationCode  String              @unique
+  signedRequestHash String              @unique
   status            String
-  requestedAt       DateTime  @default(now())
+  requestedAt       DateTime            @default(now())
   completedAt       DateTime?
+  // Null on requests from before they were recorded first.
+  provider          AutomationProvider?
+  // Who asked, and the accounts or Pages that turned out to be theirs. Both
+  // are erased when the request is completed.
+  metaUserId        String?
+  accountIds        String[]            @default([])
+  // How many accounts or Pages were theirs. Null = not looked up yet.
+  matchedAccounts   Int?
+  attempts          Int                 @default(0)
+  lastAttemptAt     DateTime?
+  lastErrorCode     String?
 
   @@index([requestedAt])
 }
