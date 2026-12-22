@@ -1184,6 +1184,8 @@ a.section-nav-link.is-active:hover { color: var(--ink); }
 .ig-post-media img { height: 100%; object-fit: cover; width: 100%; }
 .ig-post-media.is-reel img { aspect-ratio: 9 / 16; width: auto; }
 .ig-post-actions { align-items: center; display: flex; gap: 14px; padding: 11px 14px 6px; }
+/* The phone is black in both themes, so its quiet text can't follow the page's --muted. */
+.ig-phone .muted { color: #8e8e8e; }
 .ig-post-caption { color: #d0d0d0; font-size: .72rem; line-height: 1.5; padding: 4px 14px 14px; }
 .ig-post-caption strong { color: #f5f5f5; margin-right: 4px; }
 .ig-screen-comments .ig-comment-list { display: flex; flex: 1; flex-direction: column; gap: var(--space-4); overflow-y: auto; padding: var(--space-4); }
@@ -1207,10 +1209,8 @@ a.section-nav-link.is-active:hover { color: var(--ink); }
 .ig-dm-template { align-self: flex-start; background: #262626; border-radius: 16px; border-bottom-left-radius: 4px; max-width: 82%; overflow: hidden; }
 .ig-dm-template-copy { font-size: .74rem; line-height: 1.4; overflow-wrap: anywhere; padding: 10px 13px; }
 .ig-dm-template-action { border-top: 1px solid #3a3a3a; color: #f5f5f5; font-size: .72rem; font-weight: 700; padding: 9px 12px; text-align: center; }
-.ig-dm-image { border-radius: 14px; overflow: hidden; max-width: 78%; }
-/* min-height keeps the bubble visible while an image loads or when the URL is
-   unreachable - a collapsed zero-height bubble reads as a broken preview. */
-.ig-dm-image img { background: #262626; display: block; height: auto; max-height: 180px; min-height: 110px; object-fit: cover; width: 100%; }
+/* Stands in for the photo: an icon and where it comes from. */
+.ig-dm-image { align-items: center; background: #262626; border-radius: 14px; color: #a8a8a8; display: flex; flex-direction: column; font-size: .68rem; gap: 8px; justify-content: center; line-height: 1.35; max-width: 78%; min-height: 110px; overflow: hidden; overflow-wrap: anywhere; padding: 14px; text-align: center; }
 .ig-dm-composer { align-items: center; border-top: 1px solid rgba(255, 255, 255, .1); display: flex; flex: 0 0 auto; gap: 12px; padding: 11px 14px; }
 .ig-dm-composer .muted { color: #8e8e8e; flex: 1; font-size: .72rem; }
 .ig-preview-tabs { display: flex; gap: 6px; }

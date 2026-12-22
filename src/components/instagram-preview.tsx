@@ -179,6 +179,15 @@ function CommentsView({ username, avatarUrl, commenter, triggerComment, commentR
   );
 }
 
+/**
+ * The app only loads pictures from Linkar and Meta (src/lib/security/headers.ts),
+ * so a photo on the customer's own site shows as its address instead of an
+ * empty frame that asks for every half-typed link.
+ */
+function photoAddress(url: string): string {
+  return url.trim().replace(/^https?:\/\//i, "").replace(/[?#].*$/, "") || "a link";
+}
+
 function DmView({ username, avatarUrl, messages }: { username: string; avatarUrl?: string; messages: DmBubble[] }) {
   // Like a real chat, the thread opens on its newest message, so the last
   // message of a long flow (usually the link) is never hidden below the fold.
@@ -209,8 +218,8 @@ function DmView({ username, avatarUrl, messages }: { username: string; avatarUrl
             <div className={`ig-dm-button ${bubble.from === "tap" ? "is-tap" : "is-bot"}`} key={bubble.id}>{bubble.button}</div>
           ) : bubble.imageUrl ? (
             <div className={`ig-dm-image ${bubble.from === "tap" ? "is-tap" : "is-bot"}`} key={bubble.id}>
-              {/* eslint-disable-next-line @next/next/no-img-element -- preview-only thumbnail of the configured image URL */}
-              <img src={bubble.imageUrl} alt="" />
+              <ImageIcon size={26} strokeWidth={1.4} aria-hidden />
+              <span>Your photo from {photoAddress(bubble.imageUrl)}</span>
             </div>
           ) : (
             <div className={`ig-dm-bubble ${bubble.from === "tap" ? "is-tap" : "is-bot"}`} key={bubble.id}>{bubble.text}</div>
