@@ -109,7 +109,7 @@ const TOPICS: Topic[] = [
         q: "Which Instagram accounts work?",
         a: (
           <>
-            Professional accounts - Business or Creator - linked to a Facebook Page. Personal accounts
+            Professional accounts - Business or Creator. You don’t need a Facebook Page. Personal accounts
             don&apos;t expose the messaging APIs automations rely on, so there&apos;s nothing Linkar can
             subscribe to.
           </>
