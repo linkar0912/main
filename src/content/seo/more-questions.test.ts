@@ -63,6 +63,9 @@ describe("what the answers promise", () => {
     const shop = answerTo(getSeoPage("solutions", "small-businesses"), /cost/i);
     expect(shop).toContain(`${FREE_BILLING_PLAN.automationLimit} automations`);
     expect(shop).toContain(`₹${BILLING_PLANS.creator.monthlyPaise / 100} a month`);
+    // Recurring UPI is not confirmed for Linkar's own subscriptions, and prices are worded as on the pricing page.
+    expect(shop).not.toMatch(/\bUPI\b/);
+    expect(seoPages.flatMap((page) => page.moreFaq).filter(([, answer]) => /GST included/.test(answer))).toEqual([]);
   });
 
   it("says when a reminder is dropped, how far STOP reaches, and which visits are not counted", () => {

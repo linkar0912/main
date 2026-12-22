@@ -63,7 +63,7 @@ export const moreQuestions: Readonly<Record<string, readonly ContentBlock[]>> = 
     ["When do automatic replies start again?", "Twelve hours after a message you wrote by hand. After Hand off to team, only when somebody resumes them. Resume automations ends either pause at once, for example when the complaint is settled and the customer would like the price list after all."],
   ],
   "/features/instagram-link-tracking": [
-    ["Which plans count clicks?", `All of them, for the link a campaign delivers. Short links of your own are part of the paid plans, from ${creator.name} at ${creatorPrice}, GST included. You choose their name and an end date, add campaign tags for your website’s statistics, and can use them in any automation or in your bio.`],
+    ["Which plans count clicks?", `All of them, for the link a campaign delivers. Short links of your own are part of the paid plans, from ${creator.name} at ${creatorPrice}, including applicable GST. You choose their name and an end date, add campaign tags for your website’s statistics, and can use them in any automation or in your bio.`],
     ["How exact is the number of people behind a short link?", "It is a good estimate. Linkar counts every click, and separately how many different internet connections they came from. Someone who opens the link twice at home counts once. The same person on mobile data later counts again, and a family sharing one Wi‑Fi counts as one. Compare links with each other rather than single figures."],
   ],
   "/features/instagram-automation-analytics": [
@@ -113,7 +113,7 @@ export const moreQuestions: Readonly<Record<string, readonly ContentBlock[]>> = 
     ["How do I get ready for a Diwali sale?", "A week ahead, write down the posts and Stories of the sale and give each its word. Put the sale’s dates in Run from and Run until. Check that your plan’s monthly messages will last, and open every link on a phone. Afterwards, look for older automations that still point at sale prices."],
   ],
   "/solutions/small-businesses": [
-    ["What does it cost a small shop?", `Nothing to begin with. The ${FREE_BILLING_PLAN.name} plan has ${FREE_BILLING_PLAN.automationLimit} automations and ${freeMessages}, and needs no card. ${creator.name} costs ${creatorPrice} and ${growth.name} ${formatRupees(growth.monthlyPaise)}, GST included, and you can pay by UPI. One automation for prices and one for timings is a good start for a salon, a bakery or a tailor.`],
+    ["What does it cost a small shop?", `Nothing to begin with. The ${FREE_BILLING_PLAN.name} plan has ${FREE_BILLING_PLAN.automationLimit} automations and ${freeMessages}, and needs no card. ${creator.name} costs ${creatorPrice} and ${growth.name} ${formatRupees(growth.monthlyPaise)}, including applicable GST. One automation for prices and one for timings is a good start for a salon, a bakery or a tailor.`],
     ["Can I run it from my phone?", "Yes. Linkar opens in your phone’s browser, so there is nothing to install. You can read the inbox, answer a customer and switch an automation on or off between two customers. For writing your first automation a larger screen is more comfortable, but not necessary."],
   ],
   "/solutions/social-media-agencies": [
