@@ -5,14 +5,15 @@ import { LegalEntityDetails } from "@/src/components/marketing/legal-entity-deta
 import { getServerEnv } from "@/src/lib/env";
 import { PRODUCT_NAME } from "@/src/lib/branding";
 import { LEGAL_ENTITY, grievanceOfficerContact, legalJurisdiction, legalOperatorStatement } from "@/src/lib/legal-entity";
+import { publicPageMetadata } from "@/src/lib/public-page-metadata";
 
 export const dynamic = "force-dynamic";
 
-export const metadata: Metadata = {
-  title: `Terms of service · ${PRODUCT_NAME}`,
+export const metadata: Metadata = publicPageMetadata({
+  path: "/terms",
+  name: "Terms of service",
   description: `The terms that govern your use of ${PRODUCT_NAME}, including subscriptions, renewals, cancellation, liability, governing law, and grievance redressal.`,
-  alternates: { canonical: "/terms" },
-};
+});
 
 export default function TermsPage() {
   const { supportEmail } = getServerEnv();
@@ -48,7 +49,7 @@ export default function TermsPage() {
       <h2>Governing law and jurisdiction</h2>
       <p>These terms are governed by the laws of {LEGAL_ENTITY.governingLaw}. Subject to any rights you have under consumer protection law to bring a complaint where you live, disputes arising from these terms or the service are subject to the exclusive jurisdiction of {legalJurisdiction()}.</p>
       <h2>Grievance redressal</h2>
-      <p>If you have a complaint about the service, billing, or how we handle your personal data, write to our grievance officer, {grievance.name}, at <a href={`mailto:${grievance.email}`}>{grievance.email}</a>. We acknowledge every complaint within 48 hours and aim to resolve it within one month of receiving it. You can find our full contact details on the <Link href="/contact">contact page</Link>.</p>
+      <p>If you have a complaint about the service, billing, or how we handle your personal data, write to our grievance officer, {grievance.name}, at <a href={`mailto:${grievance.email}`}>{grievance.email}</a>. We acknowledge every complaint within 48 hours and aim to resolve it within one month of receiving it. Our contact details are on the <Link href="/contact">contact page</Link>.</p>
       <h2>Contact</h2>
       <p>For questions or account concerns, contact <a href={`mailto:${supportEmail}`}>{supportEmail}</a>.</p>
     </PublicPage>

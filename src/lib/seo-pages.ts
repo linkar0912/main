@@ -17,8 +17,8 @@ type ImageAsset = { readonly src: string; readonly alt: string; readonly width: 
  */
 export const MARKETING_PAGES_UPDATED = "2026-10-15";
 
-/** When /contact and /support last changed: their structured data was added on this date. */
-export const HELP_PAGES_UPDATED = "2026-10-15";
+/** When /contact and /support last changed. */
+export const HELP_PAGES_UPDATED = "2026-12-23";
 
 /**
  * The one sentence Linkar uses to describe itself everywhere: here, in

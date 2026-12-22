@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { getServerEnv } from "@/src/lib/env";
-import { LEGAL_ENTITY } from "@/src/lib/legal-entity";
+import { LEGAL_PAGE_DATES, type LegalPagePath } from "@/src/lib/legal-page-dates";
 import { MarketingFooter } from "@/src/components/marketing/marketing-footer";
 import { MarketingHeader } from "@/src/components/marketing/marketing-header";
 
@@ -14,8 +14,6 @@ const legalDocuments = [
   { label: "Service providers", href: "/service-providers" },
   { label: "Data deletion", href: "/data-deletion" },
 ] as const;
-
-const DEFAULT_EFFECTIVE_DATE = LEGAL_ENTITY.effectiveDate;
 
 /**
  * Legal document layout: an index of the policy set on the left, the document
@@ -31,12 +29,12 @@ export function PublicPage({
   title,
   intro,
   currentPath,
-  effectiveDate = DEFAULT_EFFECTIVE_DATE,
+  effectiveDate = currentPath && LEGAL_PAGE_DATES[currentPath],
   children,
 }: Readonly<{
   title: string;
   intro: string;
-  currentPath?: string;
+  currentPath?: LegalPagePath;
   effectiveDate?: string;
   children: React.ReactNode;
 }>) {
