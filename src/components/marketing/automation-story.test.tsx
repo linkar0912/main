@@ -234,6 +234,15 @@ describe("AutomationStory", () => {
     expect(reducedMotion).toMatch(/\.typing \{\s*display: none;/);
   });
 
+  it("leaves room between the line under one chapter and the next heading on a phone", () => {
+    const stylesheet = readFileSync(
+      path.join(process.cwd(), "src/components/marketing/automation-story.module.css"),
+      "utf8",
+    );
+    const phone = stylesheet.slice(stylesheet.indexOf("@media (max-width: 767px)"), stylesheet.indexOf("@media (prefers-reduced-motion: reduce)"));
+    expect(phone).toMatch(/\.chapter \+ \.chapter \{\s*padding-block-start: 72px;/);
+  });
+
   it("removes listeners, cancels pending work, and cleans media listeners", () => {
     const media = installMediaQueries();
     const frames = installAnimationFrame();

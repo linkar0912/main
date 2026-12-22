@@ -410,13 +410,6 @@ h3 { font-size: var(--type-card-title); font-weight: 700; margin-bottom: var(--s
   border-color: var(--accent);
   box-shadow: 0 0 0 3px rgba(var(--accent-rgb), .15);
 }
-/* The native date/time picker glyph is dark by default and disappears against
-   a dark panel background - invert it so it stays visible in dark mode. */
-[data-theme="dark"] .field input[type="date"]::-webkit-calendar-picker-indicator,
-[data-theme="dark"] .field input[type="time"]::-webkit-calendar-picker-indicator,
-[data-theme="dark"] .field input[type="datetime-local"]::-webkit-calendar-picker-indicator {
-  filter: invert(1);
-}
 .field small { color: var(--muted); font-size: var(--type-meta); }
 .field-grid { display: grid; gap: var(--space-3) var(--space-4); grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .field-support {
@@ -7038,7 +7031,7 @@ select:where(:not([multiple]):not([size])):disabled { cursor: not-allowed; opaci
 .attention-detail .failure-list { margin: 0; }
 
 /* ── Home: performance + automations ───────────────────────────────────── */
-.home-grid { align-items: start; display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr) minmax(280px, 360px); margin: 0 0 24px; }
+.home-grid { align-items: start; display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr) clamp(280px, 33%, 360px); margin: 0 0 24px; }
 .home-grid > .surface { margin: 0; }
 .home-performance { display: flex; flex-direction: column; gap: 20px; }
 .home-panel-head { align-items: baseline; display: flex; gap: 16px; justify-content: space-between; }
@@ -7046,6 +7039,12 @@ select:where(:not([multiple]):not([size])):disabled { cursor: not-allowed; opaci
 
 .perf-figures { align-items: flex-start; display: flex; flex-wrap: wrap; gap: 16px 40px; }
 .perf-figure { display: grid; gap: 4px; min-width: 0; }
+/* Home and Insights: the three figures share one line. In a narrow card the
+   sentence under a figure wraps; the last figure does not drop below. */
+@media (min-width: 721px) {
+  .perf-figures:not(.auto-figures) { column-gap: clamp(24px, 2.78vw, 40px); flex-wrap: nowrap; }
+  .perf-figures:not(.auto-figures) > .is-aside { flex-shrink: 0; }
+}
 .perf-figure-value { color: var(--ink); font-size: clamp(2rem, 2.6vw, 2.5rem); font-variant-numeric: tabular-nums; font-weight: 800; letter-spacing: -.035em; line-height: 1.05; }
 .perf-figure.is-aside { margin-left: auto; text-align: right; }
 .perf-figure.is-aside .perf-figure-value { font-size: 1.5rem; letter-spacing: -.02em; }
@@ -8775,7 +8774,7 @@ th[aria-sort="none"] .ins-sort svg { opacity: .5; }
 .page-wrap.ws-page.automation-detail.is-edit { padding-bottom: 0; }
 .automation-detail > .auto-detail-header { margin: 0; }
 .auto-detail-header .back-link { align-self: flex-start; margin-bottom: 12px; }
-.auto-detail-header .page-header-row { align-items: center; flex-wrap: wrap; row-gap: 16px; }
+.auto-detail-header .page-header-row { align-items: center; flex-flow: row wrap; row-gap: 16px; }
 .auto-detail-identity { align-items: center; display: flex; flex: 1 1 360px; gap: 16px; min-width: 0; }
 .auto-detail-identity .auto-row-channel { border-radius: 12px; height: 48px; width: 48px; }
 .auto-detail-identity .page-header-copy { min-width: 0; }
@@ -8788,6 +8787,7 @@ th[aria-sort="none"] .ins-sort svg { opacity: .5; }
 }
 .auto-detail-meta { align-items: center; color: var(--muted); display: flex; flex-wrap: wrap; font-size: .875rem; gap: 4px 14px; margin: 8px 0 0; }
 .auto-detail-actions { align-items: center; display: flex; flex-wrap: wrap; gap: 8px; }
+.auto-detail-header .auto-detail-actions { width: auto; }
 .auto-detail-switch { margin-right: 6px; min-height: 40px; min-width: 0; }
 .auto-detail-switch .status-switch-label { font-size: .875rem; font-weight: 700; }
 .auto-detail-error { margin: 12px 0 0; }
@@ -8864,10 +8864,10 @@ th[aria-sort="none"] .ins-sort svg { opacity: .5; }
   .auto-row-problem-text { white-space: normal; }
   .auto-detail-identity { flex-basis: 100%; gap: 12px; }
   .auto-detail-identity .auto-row-channel { height: 40px; width: 40px; }
-  .auto-detail-actions { width: 100%; }
-  /* The "…" menu moves up beside the back link instead of taking a row. */
+  .auto-detail-header .auto-detail-actions { width: 100%; }
+  /* The "…" menu moves up beside the back link, on its line, instead of taking a row. */
   .auto-detail-header { position: relative; }
-  .auto-detail-actions > .auto-menu { position: absolute; right: -10px; top: -10px; }
+  .auto-detail-actions > .auto-menu { position: absolute; right: -10px; top: 0; }
   .automation-detail.is-edit .auto-detail-actions { display: contents; }
   .auto-detail-actions .button { flex: 1 1 auto; min-height: 44px; }
   .auto-detail-switch { min-height: 44px; }
@@ -9649,7 +9649,6 @@ p.billing-summary-status { align-items: flex-start; font-size: .875rem; max-widt
 .ibx-tabs .page-tab[aria-selected="true"],
 .wizard-progress-step.is-active,
 .auto-view-tabs > :is(a, button):is(.is-active, [aria-selected="true"], [aria-current="page"]) { border-bottom-color: var(--select-line); }
-.admin-tabs[style*="--thumb-w"] > .is-active { border-bottom-color: transparent; }
 .auto-view-tabs[style*="--thumb-w"] > :is(a, button) { border-bottom-color: transparent; }
 :is(.ibx-tabs, .auto-view-tabs)[style*="--thumb-w"]::after { background: var(--select-line); }
 .admin-tabs > .is-active { border-color: var(--select-tile-line); box-shadow: none; }

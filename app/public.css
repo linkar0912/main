@@ -304,11 +304,6 @@ h3 { font-size: var(--type-card-title); font-weight: 700; margin-bottom: var(--s
   border-color: var(--accent);
   box-shadow: 0 0 0 3px rgba(var(--accent-rgb), .15);
 }
-[data-theme="dark"] .field input[type="date"]::-webkit-calendar-picker-indicator,
-[data-theme="dark"] .field input[type="time"]::-webkit-calendar-picker-indicator,
-[data-theme="dark"] .field input[type="datetime-local"]::-webkit-calendar-picker-indicator {
-  filter: invert(1);
-}
 .field small { color: var(--muted); font-size: var(--type-meta); }
 .form-error, .form-success, .form-warning { align-items: center; display: flex; font-size: var(--type-body); gap: 6px; margin: 0; }
 .form-error { color: var(--danger); }

@@ -1401,6 +1401,11 @@
     transform: none;
   }
 
+  /* The line belongs to both chapters: as much room below it as above. */
+  .chapter + .chapter {
+    padding-block-start: 72px;
+  }
+
   .chapter h3 {
     font-size: 2rem;
   }
