@@ -1,12 +1,12 @@
 import { createServerClient, type SetAllCookies } from "@supabase/ssr";
 import { isAuthApiError, isAuthRetryableFetchError } from "@supabase/supabase-js";
+import { personFromClaims, resolveApplicationAccess, type ApplicationAccess, type SignedInPerson } from "@/src/lib/auth/application-access";
 import { supabaseAuthCookieOptions } from "@/src/lib/auth/cookie-domain";
 import { requestSessionCookies } from "@/src/lib/auth/request-session-cookies";
+import { readWorkspaceChoice } from "@/src/lib/auth/workspace-choice";
 import { getServerEnv } from "@/src/lib/env";
 import { SessionCheckDeadlineError, createSessionCheck } from "@/src/lib/supabase/session-check";
-import { getRepository } from "../repository-provider";
 import { cache } from "react";
-import type { AutomationRepository } from "../repository";
 
 export type AppSession = {
   userId: string;
@@ -24,50 +24,6 @@ export type GetValidatedSessionOptions = {
   ) => boolean | Promise<boolean>;
 };
 
-type ApplicationAccessRepository = Pick<
-  AutomationRepository,
-  "getSessionAccessSnapshot" | "findWorkspaceIdByMemberEmail" | "bindMemberUserId" | "getApplicationAccessState"
->;
-
-export async function assertApplicationAccess(
-  userId: string,
-  email: string,
-  issuedAt: number | null,
-  repository: ApplicationAccessRepository = getRepository(),
-): Promise<{ workspaceId: string; email: string } | null> {
-  const normalizedEmail = email.trim().toLowerCase();
-  // Fast path: one snapshot call (membership + workspace status + platform
-  // control flags, two queries in parallel) covers users with a bound member
-  // row - which is every request after first login.
-  const snapshot = await repository.getSessionAccessSnapshot(userId);
-
-  let workspaceId: string;
-  let memberEmail: string;
-  let access: { userStatus: string; workspaceStatus: string; sessionInvalidBefore: string | null } | null;
-
-  if (snapshot) {
-    workspaceId = snapshot.workspaceId;
-    memberEmail = snapshot.email;
-    access = snapshot;
-  } else {
-    // Backfill path: a member row that predates userId binding. Claim it once,
-    // then the fast path serves every later request.
-    const foundWorkspaceId = await repository.findWorkspaceIdByMemberEmail(normalizedEmail);
-    if (!foundWorkspaceId) return null;
-    const bound = await repository.bindMemberUserId(foundWorkspaceId, normalizedEmail, userId);
-    if (!bound) return null;
-    workspaceId = foundWorkspaceId;
-    memberEmail = normalizedEmail;
-    access = await repository.getApplicationAccessState(userId, workspaceId);
-  }
-
-  if (!access || access.userStatus !== "ACTIVE" || access.workspaceStatus !== "ACTIVE") return null;
-  if (access.sessionInvalidBefore) {
-    if (issuedAt === null || issuedAt * 1000 < Date.parse(access.sessionInvalidBefore)) return null;
-  }
-  return { workspaceId, email: memberEmail.toLowerCase() };
-}
-
 type SessionClaims = NonNullable<
   Awaited<ReturnType<ReturnType<typeof createServerClient>["auth"]["getClaims"]>>["data"]
 >["claims"];
@@ -75,7 +31,9 @@ type SessionClaims = NonNullable<
 type CookiesToSet = Parameters<SetAllCookies>[0];
 
 /** authUnavailable: Supabase Auth could not answer, so "no session" may be wrong. */
-type ClaimsCheck = { claims: SessionClaims; authUnavailable: false } | { claims: null; authUnavailable: boolean };
+type ClaimsCheck =
+  | { claims: SessionClaims; workspaceChoice: string | null; authUnavailable: false }
+  | { claims: null; workspaceChoice?: undefined; authUnavailable: boolean };
 
 /**
  * The verified claims of the request's Supabase session, or null claims when
@@ -136,7 +94,7 @@ async function checkSessionClaims(): Promise<ClaimsCheck> {
       check = { claims: null, authUnavailable: Boolean(error && (rateLimited || isAuthRetryableFetchError(error))) };
     } else if (error && (rateLimited || isAuthRetryableFetchError(error))) check = { claims: null, authUnavailable: true };
     else if (error || !data?.claims?.sub || !data.claims.email) check = { claims: null, authUnavailable: false };
-    else check = { claims: data.claims, authUnavailable: false };
+    else check = { claims: data.claims, workspaceChoice: readWorkspaceChoice(cookieStore.getAll()), authUnavailable: false };
   } catch (error) {
     if (!(error instanceof SessionCheckDeadlineError || isAuthRetryableFetchError(error))) throw error;
     discardWrites = replacedFor !== null;
@@ -171,19 +129,17 @@ export async function checkValidatedSession(
   _request: Request,
   options: GetValidatedSessionOptions = {},
 ): Promise<RequestSessionCheck> {
-  const { claims, authUnavailable } = await checkSessionClaims();
-  if (!claims) return { session: null, authUnavailable };
+  const check = await checkSessionClaims();
+  if (!check.claims) return { session: null, authUnavailable: check.authUnavailable };
 
-  const userId = String(claims.sub);
-  const email = String(claims.email);
-  const issuedAt = typeof claims.iat === "number" ? claims.iat : null;
-  const access = await assertApplicationAccess(userId, email, issuedAt);
-  if (!access) return { session: null, authUnavailable: false };
+  const person = personFromClaims(check.claims);
+  const access = await resolveApplicationAccess(person, { workspaceChoice: check.workspaceChoice });
+  if (access.denied) return { session: null, authUnavailable: false };
 
-  const session = { userId, email: access.email, workspaceId: access.workspaceId };
+  const session = { userId: person.userId, email: access.email, workspaceId: access.workspaceId };
   const allowed = await (options.validateApplicationSession?.({
     ...session,
-    claims: claims as Record<string, unknown>,
+    claims: check.claims as Record<string, unknown>,
   }) ?? true);
 
   return { session: allowed ? session : null, authUnavailable: false };
@@ -214,15 +170,13 @@ export type RequestSessionCheck = {
  * options hook (validateApplicationSession) is a route-handler concern.
  */
 const resolveRequestSession = cache(async (): Promise<RequestSessionCheck> => {
-  const { claims, authUnavailable } = await checkSessionClaims();
-  if (!claims) return { session: null, authUnavailable };
+  const check = await checkSessionClaims();
+  if (!check.claims) return { session: null, authUnavailable: check.authUnavailable };
 
-  const userId = String(claims.sub);
-  const email = String(claims.email);
-  const issuedAt = typeof claims.iat === "number" ? claims.iat : null;
-  const access = await assertApplicationAccess(userId, email, issuedAt);
+  const person = personFromClaims(check.claims);
+  const access = await resolveApplicationAccess(person, { workspaceChoice: check.workspaceChoice });
   return {
-    session: access ? { userId, email: access.email, workspaceId: access.workspaceId } : null,
+    session: access.denied ? null : { userId: person.userId, email: access.email, workspaceId: access.workspaceId },
     authUnavailable: false,
   };
 });
@@ -239,12 +193,31 @@ export function checkRequestSession(): Promise<RequestSessionCheck> {
   return resolveRequestSession();
 }
 
+/** A null person: nobody is signed in, or (authUnavailable) Supabase Auth could not say. */
+export type SignedInPersonCheck =
+  | { person: SignedInPerson; access: ApplicationAccess; authUnavailable: false }
+  | { person: null; authUnavailable: boolean };
+
 /**
- * The instant to store as sessionInvalidBefore when revoking a user's
- * sessions. JWT `iat` has one-second resolution and assertApplicationAccess
- * rejects `iat * 1000 < sessionInvalidBefore`, so the instant is floored to
- * the second: otherwise a sign-in completed later within the same second as
- * the revocation would be rejected too.
+ * Who is signed in and whether they can open the app. For the few places that
+ * must also work for someone who cannot: the workspaces page and its actions.
+ * Everything else uses the session, which is null for them.
+ */
+export async function checkSignedInPerson(): Promise<SignedInPersonCheck> {
+  const check = await checkSessionClaims();
+  if (!check.claims) return { person: null, authUnavailable: check.authUnavailable };
+  const person = personFromClaims(check.claims);
+  const access = await resolveApplicationAccess(person, { workspaceChoice: check.workspaceChoice });
+  return access.denied === "session-ended"
+    ? { person: null, authUnavailable: false }
+    : { person, access, authUnavailable: false };
+}
+
+/**
+ * The instant to store when revoking a user's sessions (session-cutoff.ts).
+ * Token times have one-second resolution, so the instant is floored to the
+ * second: otherwise a sign-in completed later within the same second as the
+ * revocation would be rejected too.
  */
 export function sessionRevocationInstant(now = Date.now()): string {
   return new Date(Math.floor(now / 1_000) * 1_000).toISOString();

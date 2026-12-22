@@ -24,7 +24,14 @@ describe("admin user access", () => {
   it("bans Auth login and invalidates previous Linkar sessions without changing Linkar status", async () => {
     await setAdminUserAccess("user", { action: "BAN", reason: "Abuse", actorUserId: "owner" });
     const { update } = mocks.upsert.mock.calls[0][0];
-    expect(update).toEqual({ sessionInvalidBefore: expect.any(Date) });
+    expect(update).toEqual({ sessionInvalidBefore: expect.any(Date), signInInvalidBefore: expect.any(Date) });
+  });
+  // The person's refresh token still works at Supabase, so refusing older
+  // tokens alone would let them straight back in.
+  it.each(["REVOKE_LINKAR_SESSIONS", "SUSPEND"] as const)("%s ends sessions that began earlier, not only their current tokens", async (action) => {
+    await setAdminUserAccess("user", { action, reason: "Lost laptop", actorUserId: "owner" });
+    const { create, update } = mocks.upsert.mock.calls[0][0];
+    for (const row of [create, update]) expect(row).toMatchObject({ sessionInvalidBefore: expect.any(Date), signInInvalidBefore: expect.any(Date) });
   });
   it("refuses to restore Linkar access while the Auth ban is still in force", async () => {
     mocks.lookup.mockResolvedValue({ data: { user: { id: "user", banned_until: "2126-01-01T00:00:00Z" } }, error: null });

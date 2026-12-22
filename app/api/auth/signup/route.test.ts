@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   signUp: vi.fn(),
   findInvitationByTokenHash: vi.fn(),
-  ensureWorkspace: vi.fn(),
+  startWorkspace: vi.fn(),
   acceptInvitation: vi.fn(),
   trustedProxyHops: 0,
 }));
@@ -22,10 +22,13 @@ vi.mock("@/src/lib/supabase/server", () => ({
 vi.mock("@/src/lib/repository-provider", () => ({
   getRepository: () => ({
     findInvitationByTokenHash: mocks.findInvitationByTokenHash,
-    ensureWorkspace: mocks.ensureWorkspace,
+    findWorkspaceIdByMemberUserId: async () => null,
+    findWorkspaceIdByMemberEmail: async () => null,
+    startWorkspace: mocks.startWorkspace,
     acceptInvitation: mocks.acceptInvitation,
   }),
 }));
+vi.mock("@/src/lib/auth/seat-limit", () => ({ teamSeatLimit: async () => null }));
 vi.mock("@/src/lib/id", () => ({ createId: (prefix: string) => `${prefix}_fixed` }));
 
 const { POST } = await import("./route");
@@ -46,8 +49,8 @@ function location(response: Response): string {
 beforeEach(() => {
   mocks.signUp.mockReset().mockResolvedValue({ data: { user: { id: "user-signup", identities: [{ id: "identity_1" }] }, session: { id: "sess_1" } }, error: null });
   mocks.findInvitationByTokenHash.mockReset().mockResolvedValue(null);
-  mocks.ensureWorkspace.mockReset();
-  mocks.acceptInvitation.mockReset();
+  mocks.startWorkspace.mockReset().mockResolvedValue({ workspaceId: "workspace_fixed", created: true });
+  mocks.acceptInvitation.mockReset().mockResolvedValue({ workspaceId: "ws_invited" });
 });
 
 describe("POST /api/auth/signup", () => {
@@ -85,14 +88,14 @@ describe("POST /api/auth/signup", () => {
     const response = await POST(signupRequest({
       email: "invited@example.com", password: "long-enough-password", invite: "raw-token", next: "/automations",
     }, "203.0.113.4"));
-    expect(mocks.acceptInvitation).toHaveBeenCalledWith("inv_1", expect.any(String), "user-signup");
-    expect(mocks.ensureWorkspace).not.toHaveBeenCalled();
+    expect(mocks.acceptInvitation).toHaveBeenCalledWith("inv_1", expect.any(String), "user-signup", null);
+    expect(mocks.startWorkspace).not.toHaveBeenCalled();
     expect(location(response)).toBe("http://localhost:3000/automations");
   });
 
   it("provisions a fresh workspace when there is no invite", async () => {
     const response = await POST(signupRequest({ email: "fresh@example.com", password: "long-enough-password" }, "203.0.113.5"));
-    expect(mocks.ensureWorkspace).toHaveBeenCalledWith("workspace_fixed", "fresh@example.com", "user-signup");
+    expect(mocks.startWorkspace).toHaveBeenCalledWith({ workspaceId: "workspace_fixed", email: "fresh@example.com", userId: "user-signup", unless: "member" });
     expect(mocks.acceptInvitation).not.toHaveBeenCalled();
     expect(response.status).toBe(303);
   });
@@ -116,7 +119,7 @@ describe("POST /api/auth/signup", () => {
     }, "203.0.113.10"));
 
     expect(mocks.acceptInvitation).not.toHaveBeenCalled();
-    expect(mocks.ensureWorkspace).not.toHaveBeenCalled();
+    expect(mocks.startWorkspace).not.toHaveBeenCalled();
     const options = mocks.signUp.mock.calls[0]?.[0]?.options;
     const confirmUrl = new URL(options.emailRedirectTo);
     expect(confirmUrl.pathname).toBe("/auth/confirm");
@@ -180,7 +183,7 @@ describe("POST /api/auth/signup", () => {
     mocks.signUp.mockResolvedValue({ data: { user: { identities: [] }, session: null }, error: null });
     const response = await POST(signupRequest({ email: "taken@example.com", password: "long-enough-password" }, "203.0.113.8"));
     expect(location(response)).toContain("/login?error=exists");
-    expect(mocks.ensureWorkspace).not.toHaveBeenCalled();
+    expect(mocks.startWorkspace).not.toHaveBeenCalled();
   });
 
   it("locks out further attempts from the same identity after too many signups", async () => {

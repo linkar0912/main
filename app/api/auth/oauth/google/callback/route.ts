@@ -13,7 +13,7 @@ import { pendingInviteFromUser } from "@/src/lib/auth/invitations";
 import { createSupabaseServerClient } from "@/src/lib/supabase/server";
 import { logger } from "@/src/lib/logger";
 import { sharedAuthCookieDomain } from "@/src/lib/auth/cookie-domain";
-import { applicationOriginForPath } from "@/src/lib/site-routing";
+import { WORKSPACES_PATH, applicationOriginForPath } from "@/src/lib/site-routing";
 import { authPageUrl } from "@/src/lib/auth/auth-redirect";
 
 export const runtime = "nodejs";
@@ -143,12 +143,11 @@ export async function GET(request: NextRequest) {
       result = await completeOAuthSignInResult({
         email: data.user.email,
         userId: data.user.id,
-        // An invitation kept in the account's metadata by an earlier password
-        // signup is accepted too, as password sign-in and email confirmation
-        // do. Only an invite this sign-in brought along is refused when it
-        // does not resolve; a stale one in the metadata falls through to a
-        // fresh workspace there as well.
-        inviteRaw: decoded.invite || pendingInviteFromUser(data.user),
+        inviteRaw: decoded.invite ?? "",
+        // One kept in the account's metadata by an earlier password signup is
+        // accepted too, as password sign-in and email confirmation do. Only
+        // an invite this sign-in brought along is refused.
+        pendingInvite: pendingInviteFromUser(data.user),
         repository,
         refuseInvalidInvite: Boolean(decoded.invite),
       });
@@ -164,6 +163,9 @@ export async function GET(request: NextRequest) {
     if (result.status === "invite-invalid") {
       await signOutLocally(supabase);
       return oauthErrorRedirect("invite-mismatch");
+    }
+    if (result.status === "invite-waiting") {
+      return finish(NextResponse.redirect(authPageUrl(WORKSPACES_PATH, { invite: result.inviteRaw, next: decoded.next }, env.appUrl), 303));
     }
   }
   const destinationOrigin = applicationOriginForPath(decoded.next, env);

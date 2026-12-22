@@ -1,0 +1,71 @@
+import type { MemberRole, WorkspaceStatus } from "@/src/lib/repository";
+
+/** What every workspace is called until its owner names it. */
+export const DEFAULT_WORKSPACE_NAME = "Linkar workspace";
+export const WORKSPACE_NAME_MAX = 80;
+
+/** One of a person's workspaces, for choosing between them. */
+export type WorkspaceAccessRecord = {
+  workspaceId: string;
+  /** What people call it (workspaceLabel). */
+  label: string;
+  /** The email their seat is under. */
+  email: string;
+  role: MemberRole;
+  status: WorkspaceStatus;
+  /** Set when its owner closed it from Settings. */
+  closedAt: string | null;
+  /** When the data of a closed workspace goes. */
+  deletionScheduledAt: string | null;
+};
+
+export type StartWorkspaceInput = {
+  /** Used when a workspace has to be made. */
+  workspaceId: string;
+  email: string;
+  userId: string;
+  /**
+   * "member": only for someone who is in no workspace yet (a first sign-in).
+   * "owner": for someone who owns none that is open or suspended.
+   */
+  unless: "member" | "owner";
+};
+
+/** The plan has no seat left. `used` counts members and open invitations. */
+export class SeatLimitError extends Error {
+  constructor(public readonly used: number, public readonly limit: number) {
+    super("limit_reached");
+    this.name = "SeatLimitError";
+  }
+}
+
+export interface WorkspaceMembershipStore {
+  /** Every workspace the person is in, the one they open by default first. */
+  listWorkspaceAccess(userId: string): Promise<WorkspaceAccessRecord[]>;
+  /** Takes the seats that were added for this (verified) email before the person had an account. */
+  claimSeats(userId: string, email: string): Promise<void>;
+  getWorkspaceLabel(workspaceId: string): Promise<string | null>;
+  renameWorkspace(workspaceId: string, name: string): Promise<boolean>;
+  /**
+   * A new workspace, or the one `unless` finds. One at a time per person, so
+   * a double click never makes two.
+   */
+  startWorkspace(input: StartWorkspaceInput): Promise<{ workspaceId: string; created: boolean }>;
+  /** Swaps the owner with a member who has signed in; the old owner becomes an admin. */
+  transferOwnership(workspaceId: string, fromUserId: string, toMemberId: string): Promise<boolean>;
+}
+
+/**
+ * Its own name; until it has one, its first Instagram account or its owner,
+ * so two workspaces with the default name can be told apart.
+ */
+export function workspaceLabel(workspace: { name: string; instagramUsername?: string; ownerEmail?: string }): string {
+  const name = workspace.name.trim();
+  if (name && name !== DEFAULT_WORKSPACE_NAME) return name;
+  if (workspace.instagramUsername) return `@${workspace.instagramUsername}`;
+  return workspace.ownerEmail || DEFAULT_WORKSPACE_NAME;
+}
+
+export function newWorkspaceSlug(workspaceId: string): string {
+  return `linkar-${workspaceId.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40)}`;
+}

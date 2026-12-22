@@ -1,68 +1,95 @@
-import type { AutomationRepository } from "@/src/lib/repository";
-import { resolveInvitation } from "@/src/lib/auth/invitations";
-import { provisionWorkspace } from "@/src/lib/auth/provision-workspace";
+import { createId } from "@/src/lib/id";
+import type { AutomationRepository, InvitationRecord } from "@/src/lib/repository";
+import { findInvitation, resolveInvitation } from "@/src/lib/auth/invitations";
+import { SeatLimitError } from "@/src/lib/auth/membership";
+import { teamSeatLimit } from "@/src/lib/auth/seat-limit";
 
 type CompleteOAuthSignInParams = {
   email: string;
   userId: string;
+  /** The invitation this sign-in was opened with; "" for none. */
   inviteRaw: string;
+  /** One kept in the account since its sign-up (pendingInviteFromUser). It only counts for a first sign-in. */
+  pendingInvite?: string;
+  /**
+   * For the OAuth callbacks: turns away a brand-new account that arrived with
+   * an invite that does not resolve for its email (sent to another address,
+   * expired, revoked or already used). That is what happens when an invited
+   * teammate signs in with a personal Google or Facebook account, and they
+   * can then pick the right one.
+   */
+  refuseInvalidInvite?: boolean;
   repository: Pick<
     AutomationRepository,
-    "findWorkspaceIdByMemberEmail" | "findWorkspaceIdByMemberUserId" | "bindMemberUserId" |
-    "findInvitationByTokenHash" | "ensureWorkspace" | "acceptInvitation"
+    "findWorkspaceIdByMemberEmail" | "findWorkspaceIdByMemberUserId" | "listWorkspaceMembershipsByUserId" | "bindMemberUserId" |
+    "findInvitationByTokenHash" | "startWorkspace" | "acceptInvitation"
   >;
 };
 
 export type OAuthSignInResult =
   | { status: "signed-in"; workspaceId: string }
+  /**
+   * Signed in, but the invitation needs a decision or an explanation first,
+   * which the workspaces page gives. Nothing was accepted or created.
+   */
+  | { status: "invite-waiting"; inviteRaw: string }
   | { status: "invite-invalid" };
 
-/**
- * completeOAuthSignIn, with an opt-in for the OAuth callbacks:
- * `refuseInvalidInvite` turns away a brand-new account that arrived with an
- * invite that does not resolve for its email (sent to another address,
- * expired, revoked or already used) instead of giving it a workspace of its
- * own. That is what happens when an invited teammate signs in with a
- * personal Google or Facebook account. An account that already has a
- * workspace signs in whatever invite came along.
- */
-export async function completeOAuthSignInResult(
-  params: CompleteOAuthSignInParams & { refuseInvalidInvite: boolean },
-): Promise<OAuthSignInResult> {
-  const email = params.email.toLowerCase();
-  const stableWorkspaceId = await params.repository.findWorkspaceIdByMemberUserId(params.userId);
-  if (stableWorkspaceId) return { status: "signed-in", workspaceId: stableWorkspaceId };
-  const existingWorkspaceId = await params.repository.findWorkspaceIdByMemberEmail(email);
-  if (existingWorkspaceId) {
-    await params.repository.bindMemberUserId(existingWorkspaceId, email, params.userId);
-    return { status: "signed-in", workspaceId: existingWorkspaceId };
-  }
+/** The workspace this account is in already, if any. */
+async function existingWorkspace({ email, userId, repository }: CompleteOAuthSignInParams): Promise<string | null> {
+  const stableWorkspaceId = await repository.findWorkspaceIdByMemberUserId(userId);
+  if (stableWorkspaceId) return stableWorkspaceId;
+  const workspaceId = await repository.findWorkspaceIdByMemberEmail(email.toLowerCase());
+  if (workspaceId) await repository.bindMemberUserId(workspaceId, email.toLowerCase(), userId);
+  return workspaceId;
+}
 
-  const resolution = await resolveInvitation({ inviteRaw: params.inviteRaw, email, repository: params.repository });
-  if (params.refuseInvalidInvite && params.inviteRaw && resolution.status === "invalid") return { status: "invite-invalid" };
-  const workspaceId = await provisionWorkspace({
-    email,
-    userId: params.userId,
-    invitation: resolution.status === "valid" ? resolution.invitation : null,
-    repository: params.repository,
-  });
-  return { status: "signed-in", workspaceId };
+async function accept(invitation: InvitationRecord, { userId, repository }: CompleteOAuthSignInParams): Promise<string | null> {
+  try {
+    const accepted = await repository.acceptInvitation(
+      invitation.id,
+      new Date().toISOString(),
+      userId,
+      await teamSeatLimit(invitation.workspaceId),
+    );
+    // Null when a second request of the same sign-in got there first.
+    return accepted?.workspaceId ?? await repository.findWorkspaceIdByMemberUserId(userId);
+  } catch (error) {
+    if (error instanceof SeatLimitError) return null;
+    throw error;
+  }
 }
 
 /**
- * Shared by every sign-in path once the email is verified (password sign-in,
- * email confirmation; the OAuth callbacks use completeOAuthSignInResult).
- * A returning email just resolves to its existing workspace; a first-time
- * sign-in accepts a matching invite if one exists, otherwise provisions a
- * fresh workspace - same rules password signup follows. Returns the
- * workspace id the caller is now a member of.
+ * Shared by every sign-in path once the email is verified. A returning person
+ * just signs in. A first sign-in joins the team it was invited to, or gets a
+ * workspace of its own. An invitation is never ignored without a word: when it
+ * cannot simply be accepted (the person already has a workspace, or it has
+ * expired) the caller sends them to the workspaces page, before anything is
+ * created.
  */
-export async function completeOAuthSignIn(params: CompleteOAuthSignInParams): Promise<string> {
-  // First time this email has signed in. An invalid or missing invite both
-  // fall through to a fresh workspace rather than blocking sign-in - unlike
-  // password signup, the account already exists by this point, so there's no
-  // account creation left to refuse.
-  const result = await completeOAuthSignInResult({ ...params, refuseInvalidInvite: false });
-  if (result.status !== "signed-in") throw new Error("completeOAuthSignIn never refuses an invite");
-  return result.workspaceId;
+export async function completeOAuthSignInResult(params: CompleteOAuthSignInParams): Promise<OAuthSignInResult> {
+  const { userId, inviteRaw, repository } = params;
+  const email = params.email.toLowerCase();
+  const workspaceId = await existingWorkspace(params);
+  if (workspaceId) {
+    if (!inviteRaw) return { status: "signed-in", workspaceId };
+    // Opening the link of an invitation they have used before is just a sign-in.
+    const invitation = await findInvitation(inviteRaw, repository);
+    const joined = invitation?.acceptedAt
+      && (await repository.listWorkspaceMembershipsByUserId(userId)).some((seat) => seat.workspaceId === invitation.workspaceId);
+    return joined ? { status: "signed-in", workspaceId } : { status: "invite-waiting", inviteRaw };
+  }
+
+  const invite = inviteRaw || params.pendingInvite || "";
+  const resolution = await resolveInvitation({ inviteRaw: invite, email, repository });
+  if (resolution.status === "none") {
+    const started = await repository.startWorkspace({ workspaceId: createId("workspace"), email, userId, unless: "member" });
+    return { status: "signed-in", workspaceId: started.workspaceId };
+  }
+  if (resolution.status === "valid") {
+    const joinedId = await accept(resolution.invitation, params);
+    if (joinedId) return { status: "signed-in", workspaceId: joinedId };
+  } else if (params.refuseInvalidInvite) return { status: "invite-invalid" };
+  return { status: "invite-waiting", inviteRaw: invite };
 }

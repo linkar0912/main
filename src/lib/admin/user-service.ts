@@ -55,6 +55,8 @@ export async function setAdminUserAccess(userId: string, input: {
   assertUserTargetAllowed(userId);
   const auth = createSupabaseAdminClient().auth.admin;
   const now = new Date();
+  // Both, so a session cannot come back with its next token (session-cutoff.ts).
+  const everySession = { sessionInvalidBefore: now, signInInvalidBefore: now };
   // The Supabase Auth ban and the Linkar access status are separate controls.
   // Banning cuts existing Linkar sessions; unbanning only lifts the Auth ban,
   // so a suspension recorded separately stays in force until it is restored.
@@ -66,8 +68,8 @@ export async function setAdminUserAccess(userId: string, input: {
     if (input.action === "BAN") {
       await prisma.platformUserControl.upsert({
         where: { userId },
-        create: { userId, sessionInvalidBefore: now },
-        update: { sessionInvalidBefore: now },
+        create: { userId, ...everySession },
+        update: everySession,
       });
     }
     return { userId, action: input.action, authBannedUntil: result.data?.user ? activeBanUntil(result.data.user, now) : null, at: now.toISOString() };
@@ -83,8 +85,8 @@ export async function setAdminUserAccess(userId: string, input: {
   if (input.action === "REVOKE_LINKAR_SESSIONS") {
     await prisma.platformUserControl.upsert({
       where: { userId },
-      create: { userId, sessionInvalidBefore: now },
-      update: { sessionInvalidBefore: now },
+      create: { userId, ...everySession },
+      update: everySession,
     });
     return { userId, action: input.action, sessionInvalidBefore: now.toISOString() };
   }
@@ -98,14 +100,14 @@ export async function setAdminUserAccess(userId: string, input: {
       suspendedAt: suspended ? now : null,
       suspendedReason: suspended ? input.reason : null,
       suspendedByUserId: suspended ? input.actorUserId : null,
-      sessionInvalidBefore: suspended ? now : null,
+      ...(suspended ? everySession : {}),
     },
     update: {
       status: suspended ? "SUSPENDED" : "ACTIVE",
       suspendedAt: suspended ? now : null,
       suspendedReason: suspended ? input.reason : null,
       suspendedByUserId: suspended ? input.actorUserId : null,
-      ...(suspended ? { sessionInvalidBefore: now } : {}),
+      ...(suspended ? everySession : {}),
     },
   });
   return { userId, action: input.action, status: suspended ? "SUSPENDED" : "ACTIVE", at: now.toISOString() };

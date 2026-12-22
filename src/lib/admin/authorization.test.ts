@@ -115,6 +115,18 @@ describe("owner authorization DAL", () => {
 
     await expect(getPlatformOwnerSession()).rejects.toMatchObject({ status: 401, code: "unauthorized" });
   });
+
+  it("rejects an owner session that began before the sign-out, whatever token it holds now", async () => {
+    const cutoff = "2026-08-31T10:00:30.000Z";
+    const signedInAt = (instant: string) => ({ amr: [{ method: "totp", timestamp: ownerClaims.iat }, { method: "password", timestamp: Date.parse(instant) / 1000 }] });
+    mocks.getPlatformUserControlState.mockResolvedValue({ status: "ACTIVE", sessionInvalidBefore: cutoff, signInInvalidBefore: cutoff });
+
+    mocks.getClaims.mockResolvedValue({ data: { claims: { ...ownerClaims, ...signedInAt("2026-08-31T09:00:00.000Z") } }, error: null });
+    await expect(getPlatformOwnerSession()).rejects.toMatchObject({ status: 401, code: "unauthorized" });
+
+    mocks.getClaims.mockResolvedValue({ data: { claims: { ...ownerClaims, ...signedInAt("2026-08-31T10:00:40.000Z") } }, error: null });
+    await expect(getPlatformOwnerSession()).resolves.toMatchObject({ userId: OWNER_ID });
+  });
 });
 
 describe("owner lookup inside an MCP key principal", () => {

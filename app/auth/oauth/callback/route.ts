@@ -6,9 +6,10 @@ import { getRepository } from "@/src/lib/repository-provider";
 import { completeOAuthSignInResult, type OAuthSignInResult } from "@/src/lib/auth/complete-oauth-signin";
 import { supabaseAuthCookieOptions } from "@/src/lib/auth/cookie-domain";
 import { clearFacebookSignInReturn, readFacebookSignInReturn } from "@/src/lib/auth/facebook-signin-return";
+import { pendingInviteFromUser } from "@/src/lib/auth/invitations";
 import { parseCookieHeader, supabaseSessionStorageKey } from "@/src/lib/auth/session-cookie-cleanup";
 import { createSupabaseServerClient } from "@/src/lib/supabase/server";
-import { applicationOriginForPath } from "@/src/lib/site-routing";
+import { WORKSPACES_PATH, applicationOriginForPath } from "@/src/lib/site-routing";
 import { authPageUrl, sanitizeInvite } from "@/src/lib/auth/auth-redirect";
 
 export const runtime = "nodejs";
@@ -119,7 +120,15 @@ export async function GET(request: Request) {
   if (!ownerConsoleOnly) {
     let result: OAuthSignInResult;
     try {
-      result = await completeOAuthSignInResult({ email: data.user.email, userId: data.user.id, inviteRaw, repository, refuseInvalidInvite: true });
+      result = await completeOAuthSignInResult({
+        email: data.user.email,
+        userId: data.user.id,
+        inviteRaw,
+        pendingInvite: pendingInviteFromUser(data.user),
+        repository,
+        // Only an invitation this sign-in brought along is refused.
+        refuseInvalidInvite: Boolean(inviteRaw),
+      });
     } catch (provisionError) {
       // The database failing: sign the new session out, since nothing could
       // check where it should land, and ask the person to try again.
@@ -132,6 +141,10 @@ export async function GET(request: Request) {
     if (result.status === "invite-invalid") {
       await signOutLocally(supabase);
       return spent(backToLogin("invite-mismatch"));
+    }
+    if (result.status === "invite-waiting") {
+      const workspaces = authPageUrl(WORKSPACES_PATH, { invite: result.inviteRaw, next }, env.appUrl);
+      return spent(clearFacebookSignInReturn(NextResponse.redirect(workspaces, 303), env));
     }
   }
   return spent(clearFacebookSignInReturn(NextResponse.redirect(new URL(next, destinationOrigin), 303), env));

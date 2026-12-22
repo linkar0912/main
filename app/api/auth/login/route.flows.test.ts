@@ -63,11 +63,25 @@ describe("POST /api/auth/login flows", () => {
   });
 
   it("signs the session out and says try again when provisioning hits a database failure", async () => {
-    vi.spyOn(repository, "ensureWorkspace").mockRejectedValue(new Error("db down"));
+    vi.spyOn(repository, "startWorkspace").mockRejectedValue(new Error("db down"));
     const response = await login({ email: "a@example.com", next: "/automations" });
     expect(response.headers.get("location")).toBe("https://app.linkar.in/login?error=unavailable&next=%2Fautomations");
     expect(mocks.signOut).toHaveBeenCalledWith({ scope: "local" });
     expect(mocks.error).toHaveBeenCalledWith("Workspace provisioning at sign-in failed", { error: "db down" });
+  });
+
+  it("shows an invitation to someone who already has a workspace instead of ignoring it", async () => {
+    await repository.ensureWorkspace("ws_own", "a@example.com", "user_1");
+    const response = await login({ email: "a@example.com", next: "/automations", invite: "raw-invite" });
+    expect(response.headers.get("location")).toBe("https://app.linkar.in/workspaces?invite=raw-invite&next=%2Fautomations");
+    expect(mocks.signOut).not.toHaveBeenCalled();
+  });
+
+  it("says so when the invitation from the sign-up has expired, before giving them a workspace of their own", async () => {
+    mocks.signIn.mockResolvedValue({ data: { user: { id: "user_1", user_metadata: { pending_invite: "expired-invite" } } }, error: null });
+    const response = await login({ email: "a@example.com", next: "/automations" });
+    expect(response.headers.get("location")).toBe("https://app.linkar.in/workspaces?invite=expired-invite&next=%2Fautomations");
+    expect(await repository.listWorkspaceAccess("user_1")).toEqual([]);
   });
 
   it("still calls an account with nowhere to land invalid when nothing failed", async () => {

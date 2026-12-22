@@ -227,6 +227,9 @@ model Workspace {
   suspendedReason          String?
   suspendedByUserId        String?
   deletionScheduledAt      DateTime?
+  // Closed by its owner from Settings (status DELETION_PENDING until undone).
+  closedAt                 DateTime?
+  closedByUserId           String?
   members                  WorkspaceMember[]
   connections              InstagramConnection[]
   facebookPages            FacebookPageConnection[]
@@ -501,6 +504,8 @@ model PlatformUserControl {
   suspendedReason      String?
   suspendedByUserId    String?
   sessionInvalidBefore DateTime?
+  // Sessions that began before this are over, however often they were refreshed.
+  signInInvalidBefore  DateTime?
   updatedAt            DateTime           @updatedAt
 
   @@index([status, updatedAt])

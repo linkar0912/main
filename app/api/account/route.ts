@@ -3,6 +3,7 @@ import { getServerEnv } from "@/src/lib/env";
 import { getValidatedSession, sessionRevocationInstant } from "@/src/lib/auth/session";
 import { getRepository } from "@/src/lib/repository-provider";
 import { LoginRateLimitStore } from "@/src/lib/auth/rate-limit";
+import { logger } from "@/src/lib/logger";
 import { createSupabaseServerClient } from "@/src/lib/supabase/server";
 import { getEntitlementService } from "@/src/lib/entitlements/service";
 import { rejectCrossSiteRequest } from "@/src/lib/security/same-origin";
@@ -105,11 +106,20 @@ export async function POST(request: Request) {
     }
 
     if (action === "logout-all") {
-        // signOut revokes refresh tokens only; access JWTs already issued to
-        // other devices stay valid until expiry unless every session check
-        // also rejects tokens issued before this instant.
+        // This is what ends every session: from now on Linkar refuses any that
+        // began before this instant, whatever Supabase Auth answers below.
         await getRepository().revokeUserSessions(session.userId, sessionRevocationInstant());
-        await supabase.auth.signOut({ scope: "global" });
+        const { error: signOutError } = await supabase.auth.signOut({ scope: "global" });
+        if (signOutError) {
+            logger.warn("Supabase Auth did not end a person's sessions; Linkar refuses them itself", {
+                userId: session.userId,
+                error: signOutError.name,
+                status: signOutError.status,
+                code: signOutError.code,
+            });
+            // A refused global sign-out keeps the session's cookies; this device is signing out too.
+            await supabase.auth.signOut({ scope: "local" });
+        }
         return NextResponse.redirect(new URL("/login?loggedOut=all", env.appUrl), 303);
     }
 

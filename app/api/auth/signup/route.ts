@@ -6,8 +6,9 @@ import { authPageUrl, sanitizeInvite } from "@/src/lib/auth/auth-redirect";
 import { getServerEnv } from "@/src/lib/env";
 import { getRepository } from "@/src/lib/repository-provider";
 import { PENDING_INVITE_METADATA_KEY, resolveInvitation } from "@/src/lib/auth/invitations";
-import { provisionWorkspace } from "@/src/lib/auth/provision-workspace";
+import { completeOAuthSignInResult } from "@/src/lib/auth/complete-oauth-signin";
 import { rejectCrossSiteRequest } from "@/src/lib/security/same-origin";
+import { WORKSPACES_PATH } from "@/src/lib/site-routing";
 import { createSupabaseServerClient } from "@/src/lib/supabase/server";
 import { planIntentFromRequest } from "@/src/lib/billing/plan-intent-cookie";
 import { withPlanIntentParams } from "@/src/lib/billing/plan-intent";
@@ -94,13 +95,13 @@ export async function POST(request: Request) {
         // Supabase issued a session immediately, i.e. this project does not
         // require email confirmation; there is no later verification step to
         // defer to, so provision now.
-        await provisionWorkspace({
-            email,
-            userId: data.user!.id,
-            invitation: invitationResolution.status === "valid" ? invitationResolution.invitation : null,
-            repository,
-        });
-        return NextResponse.redirect(new URL(nextPath, env.appUrl), 303);
+        const result = await completeOAuthSignInResult({ email, userId: data.user!.id, inviteRaw, repository });
+        return NextResponse.redirect(
+            result.status === "invite-waiting"
+                ? authPageUrl(WORKSPACES_PATH, { invite: result.inviteRaw, next: nextPath }, env.appUrl)
+                : new URL(nextPath, env.appUrl),
+            303,
+        );
     }
     // Email confirmation pending: the workspace (or invitation acceptance) is
     // provisioned by /auth/confirm, or by the first verified sign-in, so an

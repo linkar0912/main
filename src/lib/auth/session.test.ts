@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   getSessionAccessSnapshot: vi.fn(),
   bindMemberUserId: vi.fn(),
   getApplicationAccessState: vi.fn(),
+  getPlatformUserControlState: vi.fn(async () => ({ status: "ACTIVE", sessionInvalidBefore: null, signInInvalidBefore: null })),
 }));
 
 vi.mock("@supabase/ssr", () => ({ createServerClient: mocks.createServerClient }));
@@ -40,6 +41,7 @@ vi.mock("@/src/lib/repository-provider", () => ({
     getSessionAccessSnapshot: mocks.getSessionAccessSnapshot,
     bindMemberUserId: mocks.bindMemberUserId,
     getApplicationAccessState: mocks.getApplicationAccessState,
+    getPlatformUserControlState: mocks.getPlatformUserControlState,
   }),
 }));
 
@@ -97,7 +99,7 @@ describe("getValidatedSession", () => {
     const session = await getValidatedSession(new Request("http://localhost"));
 
     expect(session).toEqual({ userId: "user_1", email: "member@example.com", workspaceId: "workspace_1" });
-    expect(mocks.getSessionAccessSnapshot).toHaveBeenCalledWith("user_1");
+    expect(mocks.getSessionAccessSnapshot).toHaveBeenCalledWith("user_1", null);
     expect(mocks.findWorkspaceIdByMemberEmail).not.toHaveBeenCalled();
   });
 

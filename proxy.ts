@@ -2,11 +2,13 @@ import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 import { createServerClient } from "@supabase/ssr";
 import { isAuthApiError, isAuthRetryableFetchError } from "@supabase/supabase-js";
-import { assertApplicationAccess, safeNextPath } from "@/src/lib/auth/session";
+import { personFromClaims, resolveApplicationAccess, type ApplicationAccess } from "@/src/lib/auth/application-access";
+import { safeNextPath } from "@/src/lib/auth/session";
+import { readWorkspaceChoice } from "@/src/lib/auth/workspace-choice";
 import { getServerEnv } from "@/src/lib/env";
 import { logger } from "@/src/lib/logger";
 import { SessionCheckDeadlineError, createSessionCheck } from "@/src/lib/supabase/session-check";
-import { ADMIN_HOST, isAdminRoutePath, isProtectedAppPath, resolveHostRedirect, resolveRequestHostname } from "@/src/lib/site-routing";
+import { ADMIN_HOST, WORKSPACES_PATH, isAdminRoutePath, isProtectedAppPath, isWorkspacesPath, resolveHostRedirect, resolveRequestHostname } from "@/src/lib/site-routing";
 import { supabaseAuthCookieOptions } from "@/src/lib/auth/cookie-domain";
 import { leftoverSessionCookieDeletions, sessionCookieSelector, supabaseSessionStorageKey } from "@/src/lib/auth/session-cookie-cleanup";
 import { isCrossSiteRequest } from "@/src/lib/security/same-origin";
@@ -234,21 +236,30 @@ export async function proxy(request: NextRequest) {
     // Admin authorization is intentionally separate from workspace access:
     // the platform owner may have no workspace membership at all. Let the
     // owner-console DAL perform the authoritative allowlist/MFA checks.
-    if (isAdminRoute) return respond(response);
+    // The workspaces page is for people who cannot open the app.
+    if (isAdminRoute || isWorkspacesPath(request.nextUrl.pathname)) return respond(response);
 
-    let access: Awaited<ReturnType<typeof assertApplicationAccess>>;
+    let access: ApplicationAccess;
     try {
-      access = await assertApplicationAccess(
-        String(data.claims.sub),
-        String(data.claims.email),
-        typeof data.claims.iat === "number" ? data.claims.iat : null,
-      );
+      access = await resolveApplicationAccess(personFromClaims(data.claims), {
+        workspaceChoice: readWorkspaceChoice(request.cookies.getAll()),
+      });
     } catch (accessError) {
       // A database error (a pool timeout, an outage) is "could not check".
-      // A null result is a definite "no access" and still goes to /login.
+      // A denial is a definite answer.
       return respond(sessionCheckUnavailable(request, response, "access", accessError));
     }
-    if (access) return respond(response);
+    if (!access.denied) return respond(response);
+    // Signing in again cannot help someone whose session is fine, so the
+    // workspaces page tells them why the app is closed to them. They stay
+    // signed in, so a refreshed session goes along.
+    if (access.denied !== "session-ended") {
+      const workspaces = new URL(WORKSPACES_PATH, env.appUrl);
+      workspaces.search = login.search;
+      const explained = NextResponse.redirect(workspaces);
+      for (const cookie of response.cookies.getAll()) explained.cookies.set(cookie);
+      return respond(explained);
+    }
   }
 
   return respond(NextResponse.redirect(login));
@@ -289,6 +300,7 @@ export const config = {
     "/profile/:path*",
     "/help/:path*",
     "/onboarding/:path*",
+    "/workspaces/:path*",
     "/admin/:path*",
     "/api/:path*",
     "/dev-preview/:path*",

@@ -60,6 +60,7 @@ import { MESSAGING_WINDOW_MS, toMessagingWindow } from "./messaging-window";
 import { FOLLOWED_STATES, OPTED_IN_OR_LATER_STATES } from "./automation/activity-summary";
 import { normalizeHelpQuery } from "./help-search";
 import { decodeInboxCursor, encodeInboxCursor } from "./inbox-cursor";
+import { acceptInvitation, createInvitation, newWorkspace, prismaMembershipStore, removeMember } from "./auth/membership-prisma";
 
 type WorkspaceOnboardingRow = {
   workspaceId: string;
@@ -832,17 +833,13 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
   }
 
   return {
+    ...prismaMembershipStore(client),
+
     async ensureWorkspace(workspaceId, ownerEmail, ownerUserId) {
       const email = ownerEmail.toLowerCase();
       await client.workspace.upsert({
         where: { id: workspaceId },
-        create: {
-          id: workspaceId,
-          name: "Linkar workspace",
-          slug: `linkar-${workspaceId.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40)}`,
-          members: { create: { id: createId("member"), email, role: "OWNER", userId: ownerUserId } },
-          entitlement: { create: { plan: { connect: { key: "free" } } } },
-        },
+        create: newWorkspace(workspaceId, email, ownerUserId),
         update: {},
       });
       if (ownerUserId) {
@@ -881,22 +878,24 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       }));
     },
 
-    async getSessionAccessSnapshot(userId) {
+    async getSessionAccessSnapshot(userId, preferredWorkspaceId) {
       // One membership lookup (joining the workspace status) and the platform
       // control lookup run in parallel: a single round trip's latency instead
       // of the serial listWorkspaceMembershipsByUserId + getApplicationAccessState
       // pair that session validation used to pay on every request.
-      const [member, userControl] = await Promise.all([
-        client.workspaceMember.findFirst({
+      const [members, userControl] = await Promise.all([
+        client.workspaceMember.findMany({
           where: { userId },
           orderBy: [{ workspaceId: "asc" }, { id: "asc" }],
           select: { workspaceId: true, email: true, workspace: { select: { status: true } } },
         }),
         client.platformUserControl.findUnique({
           where: { userId },
-          select: { status: true, sessionInvalidBefore: true },
+          select: { status: true, sessionInvalidBefore: true, signInInvalidBefore: true },
         }),
       ]);
+      const open = members.filter((candidate) => candidate.workspace.status === "ACTIVE");
+      const member = open.find((candidate) => candidate.workspaceId === preferredWorkspaceId) ?? open[0] ?? members[0];
       if (!member) return null;
       return {
         workspaceId: member.workspaceId,
@@ -904,6 +903,7 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
         userStatus: userControl?.status ?? "ACTIVE",
         workspaceStatus: member.workspace.status as WorkspaceStatus,
         sessionInvalidBefore: userControl?.sessionInvalidBefore?.toISOString() ?? null,
+        signInInvalidBefore: userControl?.signInInvalidBefore?.toISOString() ?? null,
       };
     },
 
@@ -958,32 +958,34 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       if (!member) return null;
       const userControl = await client.platformUserControl.findUnique({
         where: { userId },
-        select: { status: true, sessionInvalidBefore: true },
+        select: { status: true, sessionInvalidBefore: true, signInInvalidBefore: true },
       });
       return {
         userStatus: userControl?.status ?? "ACTIVE",
         workspaceStatus: member.workspace.status as WorkspaceStatus,
         sessionInvalidBefore: userControl?.sessionInvalidBefore?.toISOString() ?? null,
+        signInInvalidBefore: userControl?.signInInvalidBefore?.toISOString() ?? null,
       };
     },
 
     async revokeUserSessions(userId, at) {
-      const sessionInvalidBefore = new Date(at);
+      const cutoff = { sessionInvalidBefore: new Date(at), signInInvalidBefore: new Date(at) };
       await client.platformUserControl.upsert({
         where: { userId },
-        create: { userId, sessionInvalidBefore },
-        update: { sessionInvalidBefore },
+        create: { userId, ...cutoff },
+        update: cutoff,
       });
     },
 
     async getPlatformUserControlState(userId) {
       const control = await client.platformUserControl.findUnique({
         where: { userId },
-        select: { status: true, sessionInvalidBefore: true },
+        select: { status: true, sessionInvalidBefore: true, signInInvalidBefore: true },
       });
       return {
         status: control?.status ?? "ACTIVE",
         sessionInvalidBefore: control?.sessionInvalidBefore?.toISOString() ?? null,
+        signInInvalidBefore: control?.signInInvalidBefore?.toISOString() ?? null,
       };
     },
 
@@ -1008,25 +1010,11 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
     },
 
     async removeMember(workspaceId, email) {
-      const result = await client.workspaceMember.deleteMany({
-        where: { workspaceId, email: email.toLowerCase(), NOT: { role: "OWNER" } },
-      });
-      return result.count === 1;
+      return removeMember(client, workspaceId, email.toLowerCase());
     },
 
-    async createInvitation(input) {
-      const record = await client.workspaceInvitation.create({
-        data: {
-          id: createId("invitation"),
-          workspaceId: input.workspaceId,
-          email: input.email.toLowerCase(),
-          role: input.role,
-          tokenHash: input.tokenHash,
-          invitedByUserId: input.invitedByUserId,
-          expiresAt: new Date(input.expiresAt),
-        },
-      });
-      return mapInvitation(record);
+    async createInvitation(input, memberLimit = null) {
+      return mapInvitation(await createInvitation(client, input, memberLimit));
     },
 
     async listInvitations(workspaceId) {
@@ -1042,24 +1030,9 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       return record ? mapInvitation(record) : null;
     },
 
-    async acceptInvitation(id, nowIso, userId) {
-      // Claim and membership commit together, so a failed insert cannot leave
-      // an invitation marked accepted with nobody added. A caught P2002 aborts
-      // a Postgres transaction, so duplicates are skipped (ON CONFLICT DO
-      // NOTHING) instead of going through addMember.
-      return client.$transaction(async (transaction) => {
-        const accepted = await transaction.workspaceInvitation.updateMany({
-          where: { id, acceptedAt: null, revokedAt: null, expiresAt: { gt: new Date(nowIso) } },
-          data: { acceptedAt: new Date(nowIso) },
-        });
-        if (accepted.count !== 1) return null;
-        const record = await transaction.workspaceInvitation.findUniqueOrThrow({ where: { id } });
-        await transaction.workspaceMember.createMany({
-          data: [{ id: createId("member"), workspaceId: record.workspaceId, email: record.email.toLowerCase(), role: record.role, userId }],
-          skipDuplicates: true,
-        });
-        return mapInvitation(record);
-      }, TRANSACTION_DEFAULTS);
+    async acceptInvitation(id, nowIso, userId, memberLimit = null) {
+      const accepted = await acceptInvitation(client, id, nowIso, userId, memberLimit);
+      return accepted && mapInvitation(accepted);
     },
 
     async revokeInvitation(workspaceId, id) {
@@ -1355,8 +1328,11 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
     },
 
     async findWorkspaceIdByMemberEmail(email) {
+      // A seat nobody has claimed yet comes first: that is the one a person
+      // signing in with this email can still be bound to.
       const member = await client.workspaceMember.findFirst({
         where: { email: email.toLowerCase() },
+        orderBy: [{ userId: { sort: "asc", nulls: "first" } }, { workspaceId: "asc" }],
         select: { workspaceId: true },
       });
       return member?.workspaceId ?? null;

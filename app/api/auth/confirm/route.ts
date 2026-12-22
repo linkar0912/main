@@ -4,12 +4,12 @@ import { logger } from "@/src/lib/logger";
 import { getRepository } from "@/src/lib/repository-provider";
 import { safeNextPath } from "@/src/lib/auth/session";
 import { authPageUrl, sanitizeInvite } from "@/src/lib/auth/auth-redirect";
-import { completeOAuthSignIn } from "@/src/lib/auth/complete-oauth-signin";
+import { completeOAuthSignInResult } from "@/src/lib/auth/complete-oauth-signin";
 import { parseEmailOtpType } from "@/src/lib/auth/email-otp";
 import { pendingInviteFromUser } from "@/src/lib/auth/invitations";
 import { createRecoveryProof, RECOVERY_PROOF_COOKIE, recoveryProofCookieOptions } from "@/src/lib/auth/recovery-proof";
 import { rejectCrossSiteRequest } from "@/src/lib/security/same-origin";
-import { applicationOriginForPath } from "@/src/lib/site-routing";
+import { WORKSPACES_PATH, applicationOriginForPath } from "@/src/lib/site-routing";
 import { createSupabaseServerClient } from "@/src/lib/supabase/server";
 import { parsePlanIntent } from "@/src/lib/billing/plan-intent";
 import { clearPlanIntentCookie, planIntentFromRequest, setPlanIntentCookie } from "@/src/lib/billing/plan-intent-cookie";
@@ -59,14 +59,19 @@ export async function POST(request: Request) {
     // password signup's workspace is provisioned or its invitation accepted
     // (signup itself no longer does either). A returning user just resolves to
     // their existing workspace.
+    let destination = new URL(next, applicationOriginForPath(next, env));
     if (data.user.email) {
         try {
-            await completeOAuthSignIn({
+            const result = await completeOAuthSignInResult({
                 email: data.user.email,
                 userId: data.user.id,
-                inviteRaw: invite || pendingInviteFromUser(data.user),
+                inviteRaw: invite,
+                pendingInvite: pendingInviteFromUser(data.user),
                 repository: getRepository(),
             });
+            if (result.status === "invite-waiting") {
+                destination = authPageUrl(WORKSPACES_PATH, { invite: result.inviteRaw, next }, env.appUrl);
+            }
         } catch (provisionError) {
             // Not fatal: the first password sign-in retries provisioning.
             logger.error("Workspace provisioning after email confirmation failed", {
@@ -74,7 +79,7 @@ export async function POST(request: Request) {
             });
         }
     }
-    const response = NextResponse.redirect(new URL(next, applicationOriginForPath(next, env)), 303);
+    const response = NextResponse.redirect(destination, 303);
     // A signup link carries the plan picked on /pricing (it may be opened in
     // another browser); joining someone else's workspace is never a purchase.
     if (invite || pendingInviteFromUser(data.user)) return planIntentFromRequest(request) ? clearPlanIntentCookie(response, env) : response;

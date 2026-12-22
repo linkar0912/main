@@ -6,6 +6,13 @@ export type InvitationResolution =
   | { status: "invalid" }
   | { status: "valid"; invitation: InvitationRecord };
 
+export async function findInvitation(
+  inviteRaw: string,
+  repository: Pick<AutomationRepository, "findInvitationByTokenHash">,
+): Promise<InvitationRecord | null> {
+  return inviteRaw ? repository.findInvitationByTokenHash(hashToken(inviteRaw)) : null;
+}
+
 /**
  * Shared by password signup and OAuth signup so both apply the same invite
  * rules: the token must match, be unaccepted, unrevoked, unexpired, and
@@ -18,7 +25,7 @@ export async function resolveInvitation(params: {
 }): Promise<InvitationResolution> {
   if (!params.inviteRaw) return { status: "none" };
 
-  const invitation = await params.repository.findInvitationByTokenHash(hashToken(params.inviteRaw));
+  const invitation = await findInvitation(params.inviteRaw, params.repository);
   const valid = Boolean(
     invitation
     && !invitation.acceptedAt
