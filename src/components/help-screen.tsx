@@ -274,7 +274,21 @@ const TOPICS: Topic[] = [
           <>
             A daily send limit per automation, enforced by the runner, and an activation window
             (&ldquo;active from&rdquo; / &ldquo;active until&rdquo;) so a launch flow switches itself off.
-            Events outside the window are skipped, not queued.
+            Events outside the window are skipped, not queued, and the next automation that matches
+            gets its turn.
+          </>
+        ),
+      },
+      {
+        q: "What happens when two automations match?",
+        a: (
+          <>
+            One of them replies, so nobody gets two answers to one comment or message. The higher
+            priority goes first; you set it in the Limits step, under &ldquo;If another automation also
+            matches&rdquo;. With the same number a campaign goes before an ordinary automation, and after
+            that they go by name. An automation outside its dates is passed over, so the next one
+            replies. Two things stay apart: a welcome message is sent as well as the answer to a first
+            question, and a <strong>Any DM</strong> automation only replies when nothing else did.
           </>
         ),
       },

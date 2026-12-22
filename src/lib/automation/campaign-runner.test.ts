@@ -1553,7 +1553,7 @@ describe("campaign expansion behavior", () => {
     expect(updated.state).toBe("LINK_SENT");
   });
 
-  it("skips comments outside the scheduled window without creating participants", async () => {
+  it("leaves comments outside the scheduled window to the next automation, without creating participants", async () => {
     const scheduledAutomation: AutomationRecord = {
       ...automation,
       id: "automation_scheduled",
@@ -1574,7 +1574,7 @@ describe("campaign expansion behavior", () => {
 
     const result = await processCampaignEvent(commentEvent, scheduledAutomation, mapping, repository, options);
 
-    expect(result).toMatchObject({ handled: true, skipped: 1 });
+    expect(result).toMatchObject({ handled: false, matched: 0, skipped: 1 });
     expect(await repository.listParticipants(scheduledAutomation.workspaceId, scheduledAutomation.id, 10)).toHaveLength(0);
     expect(client.sendPrivateReply).not.toHaveBeenCalled();
   });

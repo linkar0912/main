@@ -14,6 +14,7 @@ import {
   type SendLimitReservation,
 } from "../automation/send-limits";
 import { evaluateTrigger, resolveReplyForMedia, type TriggerMatch } from "../automation/match";
+import { OUTSIDE_SCHEDULE_REASON } from "../automation/engine";
 import { validateDefinitionForTarget } from "../automation/channels/registry";
 import type { DeliveryTimingObserver } from "../automation/delivery-timing";
 import { admitPublicReply } from "../automation/send-rate-limiter";
@@ -351,26 +352,27 @@ export async function processNormalizedFacebookEvent(
     const triggerMatch = matchesFacebookTrigger(definition, event, automation.id);
     if (!triggerMatch.matched) continue;
     if (winnerSelected) continue;
-    winnerSelected = true;
-
-    result.matched += 1;
     const dedupeKey = `${automation.id}:${event.id}`;
-    // Already handled - unless a worker died holding the claim, in which case
-    // claimExecution below takes it over (the reply ledger prevents a repost).
-    const existingExecution = await repository.getExecution(mapping.workspaceId, dedupeKey);
-    if (existingExecution && !isAbandonedExecutionClaim(existingExecution)) {
-      result.skipped += 1;
-      continue;
-    }
+    // Outside its dates an automation does not take the comment: the next one gets its turn.
     if (!withinSchedule(definition.schedule, new Date(event.timestamp))) {
-      await repository.recordExecution({
+      const { created } = await repository.recordExecution({
         workspaceId: mapping.workspaceId,
         automationId: automation.id,
         externalEventId: event.id,
         dedupeKey,
         status: "SKIPPED",
-        reason: "outside scheduled window",
+        reason: OUTSIDE_SCHEDULE_REASON,
       });
+      if (created) result.skipped += 1;
+      continue;
+    }
+    winnerSelected = true;
+
+    result.matched += 1;
+    // Already handled - unless a worker died holding the claim, in which case
+    // claimExecution below takes it over (the reply ledger prevents a repost).
+    const existingExecution = await repository.getExecution(mapping.workspaceId, dedupeKey);
+    if (existingExecution && !isAbandonedExecutionClaim(existingExecution)) {
       result.skipped += 1;
       continue;
     }

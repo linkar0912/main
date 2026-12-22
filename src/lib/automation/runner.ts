@@ -1,4 +1,4 @@
-import { evaluateFlow } from "./engine";
+import { evaluateFlow, NO_MATCH_REASON } from "./engine";
 import type { EvaluationContext, ExecutionAction, NormalizedEvent } from "./types";
 import { unsealSecret } from "../security/secrets";
 import type {
@@ -11,6 +11,7 @@ import type {
   RecordExecutionInput,
   WorkspaceStatus,
 } from "../repository";
+import { inTurnOrder, isDefaultReplyFlow, isWelcomeFlow } from "./turn-order";
 import { MetaApiError } from "../meta/client";
 import type { MetaConnection, MetaMessage } from "../meta/types";
 import { notifyWorkspaceManagers } from "../notifications";
@@ -26,6 +27,7 @@ import {
 import { checkSendRateLimit } from "./send-rate-limiter";
 import { findSendDeferral, SendDeferredError } from "./send-deferral";
 import {
+  isForCampaign,
   processCampaignEvent,
   processExistingCampaignParticipant,
   processPendingCampaignInteraction,
@@ -315,15 +317,6 @@ function requireSentDelivery(
     throw new MetaApiError(result.error, 503, true);
   }
   throw new Error(result.error);
-}
-
-/** A DM flow with no keyword: the account's default reply / fallback. */
-function isDefaultReplyFlow(automation: AutomationRecord): boolean {
-  const definition = automation.definition;
-  return definition.version === 1
-    && definition.trigger.type === "message"
-    && definition.trigger.match === "any"
-    && definition.conditions.length === 0;
 }
 
 /** Inbound events that represent a person reaching out on the DM side of the account. */
@@ -1281,6 +1274,13 @@ async function readEventGatekeeping(
   };
 }
 
+const COMMENT_ANSWERED_REASON = "another automation already replied to this comment (Meta allows one private reply per comment)";
+
+/** Whether a message is with the person, or may be: sent, on its way, or sent without a clear answer from Meta. */
+function mayHaveReachedThem(delivery: OutboundDeliveryRecord | null): boolean {
+  return delivery !== null && ["SENT", "CLAIMED", "UNKNOWN"].includes(delivery.state);
+}
+
 type Settled<T> = { ok: true; value: T } | { ok: false; error: unknown };
 
 function settle<T>(promise: Promise<T>): Promise<Settled<T>> {
@@ -1292,21 +1292,23 @@ function unwrap<T>(settled: Settled<T>): T {
   return settled.value;
 }
 
-/** Writes the runner started early and only needs settled before the job ends. */
-type DeferredWrites = { contactTouch?: Promise<Settled<unknown>> };
+/** Work the runner started early and only needs settled before the job ends. */
+type DeferredWrites = { contactTouch?: Promise<Settled<unknown>>; alongside: Promise<Settled<unknown>>[] };
 
 export async function processNormalizedEvent(
   event: NormalizedEvent,
   repository: AutomationRepository,
   options: RunnerOptions = {},
 ): Promise<RunnerResult | CampaignRunnerResult> {
-  const deferred: DeferredWrites = {};
+  const deferred: DeferredWrites = { alongside: [] };
   let result: RunnerResult | CampaignRunnerResult;
   try {
     result = await processEvent(event, repository, options, deferred);
   } catch (error) {
     await deferred.contactTouch;
     throw error;
+  } finally {
+    await Promise.all(deferred.alongside);
   }
   // A contact touch that ran alongside the send still has to land: a failure
   // fails the job, and the retry is idempotent (claims and the ledger stop a
@@ -1490,50 +1492,73 @@ async function processEvent(
       }
     }
 
-    // The comment's participant lookup just ran above, so each campaign below
-    // can skip repeating it - that was one serial round trip per campaign.
-    const perCampaignOptions = event.type === "comment.created" && event.commentId
-      ? { ...campaignOptions, sourceParticipantChecked: true }
-      : campaignOptions;
-    for (const campaign of automations) {
-      if (campaign.definition.version !== 2) continue;
-      const campaignResult = await processCampaignEvent(
-        event,
-        campaign,
-        mapping,
-        repository,
-        perCampaignOptions,
-      );
-      if (campaignResult.handled) return campaignResult;
-    }
   }
 
   const result: RunnerResult = { matched: 0, sent: 0, skipped: 0, failed: 0 };
   const skippedExecutions: RecordExecutionInput[] = [];
 
   try {
-    // Meta permits exactly one private reply per comment ("Only one message can
-    // be sent to the commenter"), so a comment event has a single winning
-    // automation - the Facebook runner already works this way via
-    // winnerSelected. Without this, two flows whose keywords both match one
-    // comment each sent their own private reply to the same person.
+    // One comment or message gets one answer, whichever kind of automation
+    // gives it: the first in turn order that has something to say. For a
+    // comment Meta permits nothing else ("Only one message can be sent to the
+    // commenter"); the Facebook runner works the same way.
     let commentWinnerSelected = false;
-    // A "reply to any message" flow is the default reply: it answers only
-    // messages no other automation matched, so it is evaluated last.
-    let answeredByAnotherFlow = false;
-    const ordered = [
-      ...automations.filter((automation) => !isDefaultReplyFlow(automation)),
-      ...automations.filter(isDefaultReplyFlow),
-    ];
+    let messageAnswered = false;
+    // A welcome greets the person, it does not answer the message: it goes out
+    // next to the answer, once, whichever of them comes first.
+    let welcomed = false;
+    const ordered = inTurnOrder(automations);
+    const matching = (automation: AutomationRecord) => automation.definition.version === 1
+      && evaluateFlow(automation.definition, event, { ...evaluationContext, automationId: automation.id }).status === "matched";
+    const campaignOptions: CampaignRunnerOptions = {
+      ...options,
+      activeAutomations: automations,
+      // The comment's participant lookup just ran above, so no campaign needs
+      // to repeat it - that was one serial round trip per campaign.
+      sourceParticipantChecked: true,
+      // A comment that comes in twice stays with the automation that answered
+      // it, also when a campaign ahead of it could not read the post back then.
+      answeredElsewhere: async () => {
+        const replies = await Promise.all(ordered.filter(matching).map((automation) =>
+          repository.getOutboundDelivery(deliveryKeys.classicAction(automation.id, event.id, 0))));
+        return replies.some(mayHaveReachedThem);
+      },
+      runAlongside: (work) => { deferred.alongside.push(settle(work)); },
+    };
 
     for (const automation of ordered) {
-      if (automation.definition.version !== 1) continue;
+      if (automation.definition.version === 2) {
+        if (options.campaignsEnabled !== true || event.type !== "comment.created") continue;
+        if (commentWinnerSelected) {
+          if (isForCampaign(automation, event)) {
+            skippedExecutions.push({
+              workspaceId: mapping.workspaceId,
+              automationId: automation.id,
+              externalEventId: event.id,
+              dedupeKey: `${automation.id}:${event.id}`,
+              status: "SKIPPED",
+              reason: COMMENT_ANSWERED_REASON,
+            });
+          }
+          continue;
+        }
+        const campaignResult = await processCampaignEvent(event, automation, mapping, repository, campaignOptions);
+        if (campaignResult.handled) return campaignResult;
+        result.skipped += campaignResult.skipped;
+        result.failed += campaignResult.failed;
+        continue;
+      }
 
       const dedupeKey = `${automation.id}:${event.id}`;
+      const isWelcome = isWelcomeFlow(automation);
       // The id lets the once-per-automation warning for a regex keyword that no
       // longer compiles name the automation, as the Facebook runner's does.
       const evaluation = evaluateFlow(automation.definition, event, { ...evaluationContext, automationId: automation.id });
-      if (evaluation.status === "matched" && isDefaultReplyFlow(automation) && answeredByAnotherFlow) {
+      if (evaluation.status === "skipped" && evaluation.reason === NO_MATCH_REASON) continue;
+      const someoneElseAnswered = isWelcome
+        ? welcomed
+        : messageAnswered || (welcomed && isDefaultReplyFlow(automation));
+      if (evaluation.status === "matched" && someoneElseAnswered) {
         skippedExecutions.push({
           workspaceId: mapping.workspaceId,
           automationId: automation.id,
@@ -1544,9 +1569,6 @@ async function processEvent(
         });
         continue;
       }
-      // Matched counts even when the claim is lost below (a retry of an event
-      // that flow already answered), so the default reply never doubles up.
-      if (evaluation.status === "matched" && !isDefaultReplyFlow(automation)) answeredByAnotherFlow = true;
       if (evaluation.status === "skipped") {
         skippedExecutions.push({
           workspaceId: mapping.workspaceId,
@@ -1566,7 +1588,7 @@ async function processEvent(
           externalEventId: event.id,
           dedupeKey,
           status: "SKIPPED",
-          reason: "another automation already replied to this comment (Meta allows one private reply per comment)",
+          reason: COMMENT_ANSWERED_REASON,
         });
         continue;
       }
@@ -1588,14 +1610,26 @@ async function processEvent(
         // Lost the claim: if that execution already replied (SENT) or is
         // replying right now (PROCESSING under a live lease), it owns the
         // comment's one private reply - lower-priority flows must stay quiet.
-        // A SKIPPED/FAILED execution never replied, so the slot stays open.
-        if (event.type === "comment.created" && !commentWinnerSelected) {
-          const existing = await repository.getExecution(mapping.workspaceId, dedupeKey);
-          if (existing?.status === "SENT" || existing?.status === "PROCESSING") commentWinnerSelected = true;
+        // A SKIPPED/FAILED execution never replied, so the slot stays open,
+        // unless its message may have arrived all the same.
+        const [existing, first] = await Promise.all([
+          repository.getExecution(mapping.workspaceId, dedupeKey),
+          firstDelivery,
+        ]);
+        if (
+          existing?.status === "SENT"
+          || existing?.status === "PROCESSING"
+          || (first?.ok && mayHaveReachedThem(first.value))
+        ) {
+          if (event.type === "comment.created") commentWinnerSelected = true;
+          else if (isWelcome) welcomed = true;
+          else messageAnswered = true;
         }
         continue;
       }
-      // Claimed, so this automation owns the comment.
+      // Claimed, so this automation owns the comment. A message is answered
+      // once something went out (below): an automation at its daily limit, or
+      // whose message Meta refuses, leaves it to the next one.
       if (event.type === "comment.created") commentWinnerSelected = true;
 
       result.matched += 1;
@@ -1653,10 +1687,19 @@ async function processEvent(
     let actionsToSend: ExecutionAction[] = evaluation.actions.map((action) => personalizeAction(action, templateVars));
     let captureOutcome: "prompt" | "instant" | null = null;
     const senderId = event.recipientId;
+    // One message starts one lead form. When the answer to the message asks
+    // for the email, the welcome next to it only says hello.
+    const answerAsks = isWelcome && ordered.some((other) =>
+      other.definition.version === 1
+      && other.definition.emailCapture
+      && !isWelcomeFlow(other)
+      && !isDefaultReplyFlow(other)
+      && matching(other));
     if (
       automation.definition.emailCapture
       && automation.definition.trigger.type !== "comment"
       && senderId
+      && !answerAsks
     ) {
       if (!contact?.email) {
         const embeddedEmail = extractEmailAddress(event.text);
@@ -1703,6 +1746,10 @@ async function processEvent(
           sourceEventTimestamp: event.timestamp,
           ...(index === 0 && firstDelivery ? { existingDelivery: firstDelivery } : {}),
         }, options.client, connection);
+        if (delivery.status === "SENT" || delivery.status === "UNKNOWN" || delivery.status === "BUSY") {
+          if (isWelcome) welcomed = true;
+          else messageAnswered = true;
+        }
         providerMessageId = requireSentDelivery(delivery, options.finalAttempt) ?? providerMessageId;
       }
       allActionsDelivered = true;

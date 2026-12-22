@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { matchCampaign, selectPublicReply } from "./campaign-match";
+import { matchCampaign, matchCampaignText, selectPublicReply } from "./campaign-match";
+import { OUTSIDE_SCHEDULE_REASON } from "./engine";
+import { readPost } from "./post-details";
 import { createInteractionPayload, decodeInteractionPayloadShape, readInteractionPayload } from "./postback";
 import type { FlowDefinitionV2, MediaSnapshot, NormalizedEvent } from "./types";
 import { withinSchedule } from "./types";
@@ -127,6 +129,13 @@ export type CampaignRunnerOptions = {
    * it is for the hourly sweep to expire. Opt-in and recheck taps do not set it.
    */
   requireActiveAutomation?: boolean;
+  /**
+   * Whether another automation already answered this comment when it came in
+   * before. Asked only when this campaign is about to take the comment.
+   */
+  answeredElsewhere?: () => Promise<boolean>;
+  /** Takes work nothing in this event waits for; the caller settles it before the job ends. */
+  runAlongside?: (work: Promise<unknown>) => void;
 };
 
 type FollowStatusRead =
@@ -446,6 +455,18 @@ function boundDefinition(
   };
 }
 
+/**
+ * Notes why this campaign could not answer a comment meant for it, and leaves
+ * the comment to the next automation: outside its dates, or a post Meta does
+ * not let Linkar read, count as "did not match".
+ */
+async function passOnWithReason(
+  ...details: Parameters<typeof recordCampaignConfigurationResult>
+): Promise<CampaignRunnerResult> {
+  const { skipped, failed } = await recordCampaignConfigurationResult(...details);
+  return { ...emptyResult(), skipped, failed };
+}
+
 async function recordCampaignConfigurationResult(
   event: NormalizedEvent,
   automation: AutomationRecord,
@@ -470,6 +491,8 @@ async function resolveNextMedia(
   mapping: CampaignMapping,
   repository: AutomationRepository,
   options: CampaignRunnerOptions,
+  /** Only watching for the post: a refused look-up is then nobody's failure, so it leaves no trace. */
+  watching = false,
 ): Promise<
   | { automation: AutomationRecord & { definition: FlowDefinitionV2 }; snapshot?: MediaSnapshot }
   | CampaignRunnerResult
@@ -510,12 +533,13 @@ async function resolveNextMedia(
   const connection = metaConnection(mapping.connection, options.tokenEncryptionKey);
   let media: MetaMedia;
   try {
-    media = await options.client.getMedia(connection, mediaId);
+    media = await readPost(repository, options.client, connection, mediaId);
   } catch (error) {
     // A throttled read counts toward the account's cool-down like a send does.
     await recordAccountSignal(repository, { channel: "instagram", accountId: event.accountId }, error);
+    if (watching) return null;
     if (error instanceof MetaApiError && error.retryable && !options.finalAttempt) throw error;
-    return recordCampaignConfigurationResult(
+    return passOnWithReason(
       event,
       automation,
       repository,
@@ -562,6 +586,32 @@ async function resolveNextMedia(
     },
     snapshot,
   };
+}
+
+/** Binds a waiting campaign when this comment is on its post. Nothing depends on it, so a failure only waits for the next comment. */
+async function watchForNextMedia(
+  event: NormalizedEvent,
+  automation: AutomationRecord & { definition: FlowDefinitionV2 },
+  mapping: CampaignMapping,
+  repository: AutomationRepository,
+  options: CampaignRunnerOptions,
+): Promise<void> {
+  if (!options.client || !options.tokenEncryptionKey) return;
+  try {
+    await resolveNextMedia(event, automation, mapping, repository, options, true);
+  } catch (error) {
+    logger.warn("Could not check a post for a campaign waiting for the next one", {
+      automationId: automation.id,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+/** Whether a comment is for this campaign, as far as Linkar knows without asking Meta. */
+export function isForCampaign(automation: AutomationRecord, event: NormalizedEvent): boolean {
+  const { definition, boundMediaId } = automation;
+  if (definition.version !== 2 || !withinSchedule(definition.schedule, new Date(event.timestamp))) return false;
+  return matchCampaign(definition.trigger.source === "next_media" && boundMediaId ? boundDefinition(definition, boundMediaId) : definition, event).matched;
 }
 
 // ---------------------------------------------------------------------------
@@ -1479,6 +1529,18 @@ export async function processCampaignEvent(
   let resolvedSnapshot: MediaSnapshot | undefined;
 
   if (campaign.definition.trigger.source === "next_media") {
+    const inSchedule = withinSchedule(campaign.definition.schedule, new Date(event.timestamp));
+    if (!campaign.boundMediaId && (!inSchedule || !matchCampaignText(campaign.definition, event).matched)) {
+      // Not a comment to answer, so nothing waits for it. It may still be the
+      // first sign of the post this campaign is waiting for.
+      const endsAt = campaign.definition.schedule?.endsAt;
+      if (event.type === "comment.created" && !(endsAt && Date.parse(endsAt) <= event.timestamp)) {
+        const watching = watchForNextMedia(event, campaign, mapping, repository, options);
+        if (options.runAlongside) options.runAlongside(watching);
+        else await watching;
+      }
+      return emptyResult();
+    }
     const resolved = await resolveNextMedia(event, campaign, mapping, repository, options);
     if (!resolved) return emptyResult();
     if ("handled" in resolved) return resolved;
@@ -1490,17 +1552,17 @@ export async function processCampaignEvent(
   if (!match.matched) return emptyResult();
 
   if (!withinSchedule(campaign.definition.schedule, new Date(event.timestamp))) {
-    return recordCampaignConfigurationResult(
+    return passOnWithReason(
       event,
       campaign,
       repository,
       "SKIPPED",
-      "outside scheduled window",
+      OUTSIDE_SCHEDULE_REASON,
     );
   }
 
   if (!event.commentId || !event.mediaId) {
-    return recordCampaignConfigurationResult(
+    return passOnWithReason(
       event,
       campaign,
       repository,
@@ -1541,9 +1603,9 @@ export async function processCampaignEvent(
     ?? campaign.definition.trigger.mediaSnapshots.find((candidate) => candidate.id === event.mediaId);
   if (!snapshot) {
     try {
-      const media = await options.client.getMedia(connection, event.mediaId);
+      const media = await readPost(repository, options.client, connection, event.mediaId);
       if (media.id !== event.mediaId) {
-        return recordCampaignConfigurationResult(
+        return passOnWithReason(
           event,
           campaign,
           repository,
@@ -1555,7 +1617,7 @@ export async function processCampaignEvent(
     } catch (error) {
       await recordAccountSignal(repository, { channel: "instagram", accountId: event.accountId }, error);
       if (error instanceof MetaApiError && error.retryable && !options.finalAttempt) throw error;
-      return recordCampaignConfigurationResult(
+      return passOnWithReason(
         event,
         campaign,
         repository,
@@ -1564,6 +1626,8 @@ export async function processCampaignEvent(
       );
     }
   }
+
+  if (await options.answeredElsewhere?.()) return emptyResult();
 
   const created = await repository.createParticipant({
     workspaceId: mapping.workspaceId,

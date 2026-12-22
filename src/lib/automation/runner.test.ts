@@ -156,7 +156,7 @@ describe("automation runner", () => {
     expect(await repository.listRecentWebhookEvents("workspace_suspended", 10)).toEqual([]);
   });
 
-  it("uses one targeted automation read and batches non-matching outcomes", async () => {
+  it("uses one targeted automation read and stores nothing for automations that did not match", async () => {
     const key = randomBytes(32).toString("hex");
     const repository = createMemoryRepository([
       {
@@ -198,20 +198,15 @@ describe("automation runner", () => {
     await expect(processNormalizedEvent(event, repository, {
       client: createRunnerClient(),
       tokenEncryptionKey: key,
-    })).resolves.toEqual({ matched: 1, sent: 1, skipped: 1, failed: 0 });
+    })).resolves.toEqual({ matched: 1, sent: 1, skipped: 0, failed: 0 });
 
     expect(targetedRead).toHaveBeenCalledOnce();
     expect(targetedRead).toHaveBeenCalledWith("workspace_a", "ig_1");
     expect(broadRead).not.toHaveBeenCalled();
     expect(preflightDedupe).not.toHaveBeenCalled();
-    expect(batchWrite).toHaveBeenCalledOnce();
-    expect(batchWrite).toHaveBeenCalledWith([
-      expect.objectContaining({
-        automationId: "automation_skip",
-        dedupeKey: "automation_skip:comment_1",
-        status: "SKIPPED",
-      }),
-    ]);
+    // "Did not match" is true of nearly every event, so it is not written down.
+    expect(batchWrite).not.toHaveBeenCalled();
+    expect(await repository.listAutomationExecutions("workspace_a", "automation_skip", 10)).toEqual([]);
   });
 
   it("does not wait for webhook activity persistence before provider delivery", async () => {
