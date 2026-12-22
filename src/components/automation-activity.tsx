@@ -23,6 +23,7 @@ import { PerformanceFigure } from "./performance-figures";
 import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
 import { funnelSteps } from "@/src/lib/automation-analytics";
 import type { ParticipantState } from "@/src/lib/repository";
+import { timeLimit } from "@/src/lib/client/time-limit";
 import { formatDateTime, formatRelativeTime } from "@/src/lib/format-date";
 import {
   FOLLOWED_STATES,
@@ -506,7 +507,7 @@ export function AutomationActivity({ automationId, aside }: { automationId: stri
   useEffect(() => {
     let active = true;
     const controller = new AbortController();
-    fetch(`/api/automations/${automationId}/activity`, { signal: controller.signal })
+    fetch(`/api/automations/${automationId}/activity`, { signal: timeLimit(controller.signal) })
       .then(async (response) => {
         const payload = (await response.json().catch(() => ({}))) as {
           data?: ParticipantActivitySummary[] | FacebookPageActivitySummary[];
@@ -529,7 +530,7 @@ export function AutomationActivity({ automationId, aside }: { automationId: stri
           setError("");
         }
         if (active && payload.needsProfileEnrichment) {
-          void fetch(`/api/automations/${automationId}/activity?enrich=1`, { signal: controller.signal })
+          void fetch(`/api/automations/${automationId}/activity?enrich=1`, { signal: timeLimit(controller.signal) })
             .then(async (response) => response.ok ? response.json() as Promise<{ data?: ParticipantActivitySummary[] }> : null)
             .then((enriched) => {
               if (!active || !enriched?.data) return;

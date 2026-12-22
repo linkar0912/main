@@ -12,6 +12,7 @@ import { InlineContentSkeleton } from "./skeleton";
 import type { AutomationRecord } from "@/src/lib/repository";
 import type { FlowDefinition } from "@/src/lib/automation/types";
 import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
+import { timeLimit } from "@/src/lib/client/time-limit";
 
 type Version = {
   id: string;
@@ -59,7 +60,7 @@ export function AutomationVersionsPanel({ automationId, onRestored }: { automati
     void (async () => {
       if (!cancelled) setLoading(true);
       try {
-        const response = await fetch(`/api/automations/${automationId}/versions`);
+        const response = await fetch(`/api/automations/${automationId}/versions`, { signal: timeLimit() });
         const payload = (await response.json().catch(() => ({}))) as { data?: Version[]; error?: string };
         if (cancelled) return;
         if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload.error, "Could not load history"));

@@ -1407,6 +1407,47 @@ describe("AutomationBuilder", () => {
     ]);
   });
 
+  describe("when the connected accounts do not load", () => {
+    function stubFailing(path: string) {
+      const fetchMock = stubFetch();
+      const answer = fetchMock.getMockImplementation()!;
+      const state = { down: true };
+      fetchMock.mockImplementation(async (input, init) =>
+        state.down && String(input).endsWith(path) ? jsonResponse(503, {}) : answer(input, init));
+      return { fetchMock, state };
+    }
+
+    it("says so in the classic builder, and not that none is connected", async () => {
+      const { state } = stubFailing("/api/meta/connection");
+      const definition: FlowDefinitionV1 = { version: 1, trigger: { type: "message", match: "any", keywords: [] }, conditions: [], actions: [{ type: "send_text", text: "Hi" }] };
+      render(<AutomationBuilder initialDefinition={definition} initialName="Welcome" />);
+
+      expect(await screen.findByText(/Your Instagram accounts didn’t load/)).toBeTruthy();
+      expect(screen.queryByText(/No Instagram account is connected yet/)).toBeNull();
+      state.down = false;
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      expect((await screen.findByTestId("instagram-account-used")).textContent).toContain("@default.brand");
+      expect(screen.queryByText(/didn’t load/)).toBeNull();
+    });
+
+    it("does not save a campaign without its account, and saves once they load", async () => {
+      const { fetchMock, state } = stubFailing("/api/meta/connection");
+      render(<AutomationBuilder />);
+      expect(await screen.findByText(/Your Instagram accounts didn’t load/)).toBeTruthy();
+      fireEvent.click(screen.getByRole("radio", { name: /all my posts/i }));
+      await fillRequiredCampaignFields();
+      goToReviewStep();
+      fireEvent.click(screen.getByRole("button", { name: /save draft/i }));
+      expect(await screen.findByText(/Not saved: your Instagram accounts didn’t load/)).toBeTruthy();
+      expect(writeCalls(fetchMock)).toEqual([]);
+
+      state.down = false;
+      fireEvent.click(screen.getByRole("button", { name: /save draft/i }));
+      await waitFor(() => expect(writeCalls(fetchMock)).toHaveLength(1));
+      expect(writeCalls(fetchMock)[0].body.instagramAccountId).toBe("17841400000000099");
+    });
+  });
+
   describe("classic builder target, saving and editing", () => {
     const dmKeyword: FlowDefinitionV1 = {
       version: 1,

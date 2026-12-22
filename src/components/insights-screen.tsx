@@ -21,6 +21,7 @@ import { LocalStatusBadge, lifecycleStatus } from "./workspace-primitives";
 import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
 import { chartLabelCount } from "@/src/lib/analytics-range";
 import type { MediaPerformance } from "@/src/lib/automation-analytics";
+import { timeLimit } from "@/src/lib/client/time-limit";
 import {
   biggestDrop,
   journeySteps,
@@ -216,8 +217,9 @@ export function InsightsScreen() {
     const nextKey = cacheKey(nextRange, nextAutomation);
     setError("");
     try {
-      const response = await fetch(insightsUrl(nextRange, nextAutomation), { signal });
-      const payload = (await response.json().catch(() => ({}))) as Partial<InsightsPayload> & { funnel?: Record<string, number>; error?: string };
+      const response = await fetch(insightsUrl(nextRange, nextAutomation), { signal: timeLimit(signal) });
+      // An answer that breaks off is a failure, not a workspace without numbers.
+      const payload = (response.ok ? await response.json() : await response.json().catch(() => ({}))) as Partial<InsightsPayload> & { funnel?: Record<string, number>; error?: string };
       if (!response.ok) throw new Error(toReadableApiError(payload.error, "Could not load insights"));
       const next: InsightsPayload = {
         journey: payload.journey ?? journeyFromStates(payload.funnel),

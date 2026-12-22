@@ -4,6 +4,8 @@ import type { WorkspaceLimits } from "../entitlements/refusal";
 import type { OnboardingSummary } from "../onboarding/status";
 import type { PlanIntent } from "../billing/plan-intent";
 import { DEFAULT_RANGE, parseRange, type AnalyticsRange } from "../analytics-range";
+import { forgetMedia } from "./media-pages";
+import { timeLimit } from "./time-limit";
 
 export type WorkspaceBootstrap = {
   email: string;
@@ -157,7 +159,7 @@ function insightsOverviewCache(days: AnalyticsRange): ClientCache<InsightsOvervi
 }
 
 async function requestJson<T>(url: string, select: (payload: unknown) => T): Promise<T> {
-  const response = await fetch(url);
+  const response = await fetch(url, { signal: timeLimit() });
   if (!response.ok) {
     const error = new Error(`Could not load ${url}`) as Error & { status?: number };
     error.status = response.status;
@@ -419,6 +421,7 @@ export function notifyWorkspaceChanged(): void {
 export function clearWorkspaceDataCache(scope: "connections" | "all" = "all"): void {
   invalidateWorkspaceResource("instagram-connections");
   invalidateWorkspaceResource("facebook-pages");
+  forgetMedia();
   if (scope === "all") {
     invalidateWorkspaceResource("bootstrap");
     invalidateWorkspaceResource("account-profile");

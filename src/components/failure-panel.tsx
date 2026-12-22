@@ -6,6 +6,7 @@ import { attemptsLabel, DeliveryIssueRow, deliveryKindLabel } from "./delivery-i
 import { InlineContentSkeleton } from "./skeleton";
 import { relativeTimeLabel } from "./workspace-primitives";
 import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
+import { timeLimit } from "@/src/lib/client/time-limit";
 import { formatDateTime } from "@/src/lib/format-date";
 
 export type DeliveryFailure = {
@@ -20,7 +21,7 @@ export type DeliveryFailure = {
 
 /** GET /api/insights/failures: the workspace's most recent failed deliveries, newest first. */
 export async function fetchRecentFailures(): Promise<DeliveryFailure[]> {
-  const response = await fetch("/api/insights/failures");
+  const response = await fetch("/api/insights/failures", { signal: timeLimit() });
   const payload = (await response.json().catch(() => ({}))) as { data?: DeliveryFailure[]; error?: string };
   if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload.error, "Could not load failures"));
   return payload.data;

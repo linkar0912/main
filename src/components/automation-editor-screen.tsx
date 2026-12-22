@@ -7,6 +7,7 @@ import { AutomationBuilder } from "./automation-builder";
 import { useSharedAutomation } from "./automation-record";
 import { InlineContentSkeleton } from "./skeleton";
 import { isNextPostCampaign } from "@/src/lib/automation/next-post";
+import { timeLimit } from "@/src/lib/client/time-limit";
 import type { AutomationRecord } from "@/src/lib/repository";
 
 /** Why the editor could not open: the automation is gone, or loading failed and may work on a retry. */
@@ -30,7 +31,7 @@ export function AutomationEditorScreen({ automationId, embedded = false }: {
 
   useEffect(() => {
     let active = true;
-    fetch(`/api/automations/${automationId}`)
+    fetch(`/api/automations/${automationId}`, { signal: timeLimit() })
       .then(async (response) => {
         const payload = (await response.json().catch(() => ({}))) as { data?: AutomationRecord; error?: string };
         if (response.status === 404) {

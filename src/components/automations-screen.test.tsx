@@ -94,6 +94,23 @@ describe("AutomationsScreen", () => {
     expect(await screen.findByText("126 replies in 7 days")).toBeTruthy();
   });
 
+  it("says when the delivery issues did not load, and finds them on Try again", async () => {
+    stubApi();
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    let down = true;
+    vi.mocked(fetch).mockImplementation(async (input, init) =>
+      down && String(input).startsWith("/api/automations/deliveries") ? new Response(null, { status: 503 }) : answer(input, init));
+    render(<AutomationsScreen />);
+
+    const issues = await screen.findByRole("region", { name: "Delivery issues" });
+    expect(within(issues).getByRole("alert").textContent).toContain("These didn’t load");
+    expect(screen.queryByRole("region", { name: "Needs attention (1)" })).toBeNull();
+
+    down = false;
+    fireEvent.click(within(issues).getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("region", { name: "Needs attention (1)" })).toBeTruthy();
+  });
+
   it("filters to one status from a tab and remembers it in the URL", async () => {
     stubApi();
     const replaceState = vi.spyOn(window.history, "replaceState");

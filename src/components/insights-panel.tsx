@@ -5,6 +5,7 @@ import { ExportCsvButton } from "./export-csv-button";
 import { SectionCard } from "./page-header";
 import { InlineContentSkeleton } from "./skeleton";
 import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
+import { timeLimit } from "@/src/lib/client/time-limit";
 
 type InsightsPayload = {
   /** Workspace-wide: messages sent this month against the plan's allowance (null = unlimited). */
@@ -18,7 +19,7 @@ export function InsightsPanel({ automationId, showExport = true }: { automationI
 
   useEffect(() => {
     let active = true;
-    fetch(`/api/insights${query}${query ? "&" : "?"}include=usage`)
+    fetch(`/api/insights${query}${query ? "&" : "?"}include=usage`, { signal: timeLimit() })
       .then(async (response) => {
         const payload = (await response.json().catch(() => ({}))) as InsightsPayload & { error?: string };
         if (!response.ok) throw new Error(toReadableApiError(payload.error, "Could not load insights"));
@@ -92,7 +93,7 @@ function AbTestReport({ automationId }: { automationId: string }) {
 
   useEffect(() => {
     let active = true;
-    fetch(`/api/insights/ab-tests?automationId=${encodeURIComponent(automationId)}`)
+    fetch(`/api/insights/ab-tests?automationId=${encodeURIComponent(automationId)}`, { signal: timeLimit() })
       .then(async (response) => {
         const payload = (await response.json().catch(() => ({}))) as { data?: VariantRow[] };
         if (!response.ok) throw new Error("Could not load A/B results");

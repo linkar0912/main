@@ -190,8 +190,10 @@ describe("workspace client data cache", () => {
 
   it("lets one caller abort without cancelling a shared request", async () => {
     let finishRequest: ((response: Response) => void) | undefined;
+    // Its own time limit, and not the signal of whoever asked first.
+    let signal: AbortSignal | null | undefined;
     const fetchMock = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
-      expect(init?.signal).toBeUndefined();
+      signal = init?.signal;
       return new Promise<Response>((resolve) => { finishRequest = resolve; });
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -200,6 +202,7 @@ describe("workspace client data cache", () => {
     const cancelledCaller = getBillingView(controller.signal);
     const activeCaller = getBillingView();
     controller.abort();
+    expect(signal?.aborted).toBe(false);
     finishRequest?.({
       ok: true,
       json: async () => ({ data: { catalog: [], canManage: true, billingConfigured: true, entitlementPlanKey: "growth", deliveriesUsed: 0, subscription: null } }),

@@ -58,7 +58,8 @@ export function AutomationsScreen({ initialAutomations, basePath = "/automations
   const tabRefs = useRef<Partial<Record<AutomationView, HTMLButtonElement | null>>>({});
 
   const connections = useWorkspaceConnections();
-  const problems = useDeliveryProblems(hasAutomations);
+  const deliveries = useDeliveryProblems(hasAutomations);
+  const { problems } = deliveries;
   const loadedStats = useAutomationStats(range, hasAutomations);
 
   const attention = useMemo(() => {
@@ -258,7 +259,7 @@ export function AutomationsScreen({ initialAutomations, basePath = "/automations
         {error && hasAutomations ? <p className="form-error" role="alert">{error}</p> : null}
         {body}
       </section>
-      {hasAutomations && <DeliveryDiagnostics problems={problems} />}
+      {hasAutomations && <DeliveryDiagnostics {...deliveries} />}
     </div>
   );
 }

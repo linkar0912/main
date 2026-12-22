@@ -22,6 +22,7 @@ import { mayLeave } from "./unsaved-changes";
 import type { AutomationRecord, AutomationStatus } from "@/src/lib/repository";
 import { isFacebookAutomation } from "@/src/lib/automation-attention";
 import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
+import { timeLimit } from "@/src/lib/client/time-limit";
 
 export type AutomationDetailTab = "overview" | "activity" | "edit";
 
@@ -99,7 +100,7 @@ export function AutomationDetailFrame({ automationId, initialAutomation, basePat
     }
     const controller = new AbortController();
     lookup.current = controller;
-    fetch(`/api/automations/${encodeURIComponent(automationId)}`, { signal: controller.signal })
+    fetch(`/api/automations/${encodeURIComponent(automationId)}`, { signal: timeLimit(controller.signal) })
       .then(async (response) => {
         if (!response.ok) return;
         const payload = (await response.json().catch(() => ({}))) as { data?: AutomationRecord };

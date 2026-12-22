@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
+import { fetchMedia } from "@/src/lib/client/media-pages";
 import { basicAutomationTemplates } from "@/src/lib/automation/templates";
 import { useAutomations } from "./automation-list";
 import { PlanNotice, usePlanRefusal } from "./plan-notice";
@@ -79,10 +80,9 @@ export function QuickAutomationScreen() {
     let after = from;
     let found: QuickMedia[] = [];
     for (let page = 0; page < PAGES_PER_LOOK && found.length === 0 && (page === 0 || after); page += 1) {
-      const response = await fetch(after ? `/api/meta/media?after=${encodeURIComponent(after)}` : "/api/meta/media", { signal });
-      const payload = (await response.json().catch(() => ({}))) as MediaPage;
-      if (response.status === 409) throw new Error(NOT_CONNECTED);
-      if (!response.ok) throw new Error(toReadableApiError(payload.error, "Could not load your Reels"));
+      const { ok, status, payload } = await fetchMedia<MediaPage>(after ? `/api/meta/media?after=${encodeURIComponent(after)}` : "/api/meta/media", signal);
+      if (status === 409) throw new Error(NOT_CONNECTED);
+      if (!ok) throw new Error(toReadableApiError(payload.error, "Could not load your Reels"));
       if (signal?.aborted) return;
       found = (payload.data ?? []).filter((media) => media.mediaProductType === "REELS");
       after = payload.paging?.after;

@@ -19,12 +19,13 @@ import type { FacebookPageSummary, InstagramConnectionSummary } from "@/src/lib/
 import { isFacebookAutomation, type AutomationAttention } from "@/src/lib/automation-attention";
 import { groupAutomations, type AutomationGroupKey, type AutomationView } from "@/src/lib/automation-groups";
 import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
+import { timeLimit } from "@/src/lib/client/time-limit";
 
 async function requestAutomations(signal?: AbortSignal): Promise<AutomationRecord[]> {
-  const response = await fetch("/api/automations", { signal });
+  const response = await fetch("/api/automations", { signal: timeLimit(signal) });
   const payload = (await response.json().catch(() => ({}))) as { data?: AutomationRecord[] };
-  if (!response.ok) throw new Error("Could not load automations");
-  return payload.data ?? [];
+  if (!response.ok || !payload.data) throw new Error("Could not load automations");
+  return payload.data;
 }
 
 // Module-level stale-while-revalidate cache, mirroring

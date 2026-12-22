@@ -20,7 +20,7 @@ import { FollowGateFields } from "./follow-gate-fields";
 import { InstagramPreview, type DmBubble, type PreviewView } from "./instagram-preview";
 import { FacebookPagePreview } from "./facebook-page-preview";
 import { getInstagramConnections, getFacebookPages, type FacebookPageSummary } from "@/src/lib/client/workspace-data";
-import { ChannelSelector } from "./automation-builder/channel-selector";
+import { AccountsFailed, ChannelSelector } from "./automation-builder/channel-selector";
 import { CommentKeywordControls, type CommentKeywordMode } from "./automation-builder/trigger-section";
 import { CommentPostsField, ReplyOncePerPersonToggle } from "./automation-builder/comment-conditions-section";
 import { PublicPageReplyVariants, ReplyVarietyHint } from "./automation-builder/action-section";
@@ -82,10 +82,12 @@ type AutomationBuilderProps = {
 type ConnectionSummary = { username: string; igUserId: string; avatarUrl?: string; status?: string };
 
 /** Every Instagram account connected to this workspace, for the account picker and previews.
- * `loaded` lets callers tell "none connected" apart from "still loading". */
-function useInstagramConnections(): { connections: ConnectionSummary[]; loaded: boolean } {
+ * `loaded` and `failed` let callers tell "none connected" apart from "still
+ * loading" and from "did not load". */
+function useInstagramConnections() {
   const [connections, setConnections] = useState<ConnectionSummary[]>([]);
   const [loaded, setLoaded] = useState(false);
+  const { failed, setFailed, attempt, retry } = useRetry();
   useEffect(() => {
     let active = true;
     getInstagramConnections()
@@ -101,16 +103,31 @@ function useInstagramConnections(): { connections: ConnectionSummary[]; loaded: 
               ...(connection.profilePictureUrl ? { avatarUrl: connection.profilePictureUrl } : {}),
             })),
         );
+        setLoaded(true);
       })
-      .catch(() => undefined)
-      .finally(() => {
-        if (active) setLoaded(true);
+      .catch(() => {
+        if (active) setFailed(true);
       });
     return () => {
       active = false;
     };
-  }, []);
-  return { connections, loaded };
+  }, [attempt, setFailed]);
+  return { connections, loaded, failed, retry };
+}
+
+/** A list that did not load, and asking for it again. */
+function useRetry() {
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  return {
+    failed,
+    setFailed,
+    attempt,
+    retry: () => {
+      setFailed(false);
+      setAttempt((value) => value + 1);
+    },
+  };
 }
 
 /** The account an automation pins to when nobody picked one: the first
@@ -122,28 +139,40 @@ function defaultInstagramAccountId(connections: { igUserId?: string; status?: st
     || "";
 }
 
+/** The account a save pins to. The API requires one; "all accounts" (null) was
+ * always a 400. A save racing the first load of the accounts, or coming after
+ * it failed, asks for them itself. */
+async function accountToSave(picked: string): Promise<string> {
+  const accountId = picked || defaultInstagramAccountId(await getInstagramConnections().catch(() => {
+    throw new Error("Not saved: your Instagram accounts didn’t load. Check your connection and save again.");
+  }));
+  if (!accountId) throw new Error("Connect an Instagram account in Settings before saving this automation.");
+  return accountId;
+}
+
 /** Every Facebook Page connected to this workspace, for the page picker and the
  * Facebook preview. Mirrors `useInstagramConnections` so the two channels
  * can be interchanged by the channel toggle. */
-function useFacebookPages(): { pages: FacebookPageSummary[]; loaded: boolean } {
+function useFacebookPages() {
   const [pages, setPages] = useState<FacebookPageSummary[]>([]);
   const [loaded, setLoaded] = useState(false);
+  const { failed, setFailed, attempt, retry } = useRetry();
   useEffect(() => {
     let active = true;
     getFacebookPages()
       .then((data) => {
         if (!active) return;
         setPages(data);
+        setLoaded(true);
       })
-      .catch(() => undefined)
-      .finally(() => {
-        if (active) setLoaded(true);
+      .catch(() => {
+        if (active) setFailed(true);
       });
     return () => {
       active = false;
     };
-  }, []);
-  return { pages, loaded };
+  }, [attempt, setFailed]);
+  return { pages, loaded, failed, retry };
 }
 
 function newCreateKey(): string {
@@ -511,7 +540,7 @@ function AutomationBuilderV1({
   const [channel, setChannel] = useState<"INSTAGRAM" | "FACEBOOK">(
     initialFacebookPageId ? "FACEBOOK" : "INSTAGRAM",
   );
-  const { pages: facebookPages, loaded: facebookPagesLoaded } = useFacebookPages();
+  const { pages: facebookPages, loaded: facebookPagesLoaded, failed: facebookPagesFailed, retry: retryFacebookPages } = useFacebookPages();
   // Default the channel off; once a Facebook page is selected the preview +
   // pin all use Facebook. If both fields are set on the server, the API will
   // return 400 so we clear the other channel when the user picks one.
@@ -617,7 +646,7 @@ function AutomationBuilderV1({
     onEscape: () => setMobilePreviewOpen(false),
     initialFocusRef: previewCloseRef,
   });
-  const { connections, loaded: connectionsLoaded } = useInstagramConnections();
+  const { connections, loaded: connectionsLoaded, failed: connectionsFailed, retry: retryConnections } = useInstagramConnections();
   // Same rule as the campaign builder: an unpicked account defaults to the
   // first connected one, because the API requires every automation to be pinned.
   const selectedInstagramAccountId = instagramAccountId || defaultInstagramAccountId(connections);
@@ -678,6 +707,7 @@ function AutomationBuilderV1({
   function targetError(): string | null {
     if (channel === "FACEBOOK") {
       if (facebookPageId) return null;
+      if (facebookPagesFailed) return "Your Facebook Pages didn’t load, so none can be picked yet.";
       return facebookPagesLoaded && connectedFacebookPageIds.size === 0
         ? "Connect a Facebook Page in Settings before building a Page automation."
         : "Select a connected Facebook Page.";
@@ -1012,12 +1042,7 @@ function AutomationBuilderV1({
         body.facebookPageId = facebookPageId;
         body.instagramAccountId = null;
       } else {
-        // The API requires a pin; "all accounts" (null) was always a 400.
-        // A save racing the first connections load resolves the default itself.
-        const accountId = selectedInstagramAccountId
-          || defaultInstagramAccountId(await getInstagramConnections().catch(() => []));
-        if (!accountId) throw new Error("Connect an Instagram account in Settings before saving this automation.");
-        body.instagramAccountId = accountId;
+        body.instagramAccountId = await accountToSave(selectedInstagramAccountId);
         body.facebookPageId = null;
       }
       const snapshot = dirtySnapshot();
@@ -1277,6 +1302,7 @@ function AutomationBuilderV1({
               instagramLoaded={connectionsLoaded}
               facebookPages={facebookPages}
               facebookLoaded={facebookPagesLoaded}
+              onRetry={channel === "FACEBOOK" ? facebookPagesFailed && retryFacebookPages : connectionsFailed && retryConnections}
               error={fieldError("target")}
               onChannelChange={changeChannel}
               onInstagramAccountChange={setInstagramAccountId}
@@ -1945,7 +1971,7 @@ function AutomationBuilderV2({
     onEscape: () => setMobilePreviewOpen(false),
     initialFocusRef: previewCloseRef,
   });
-  const { connections } = useInstagramConnections();
+  const { connections, failed: connectionsFailed, retry: retryConnections } = useInstagramConnections();
   const selectedInstagramAccountId = instagramAccountId || defaultInstagramAccountId(connections);
   const connection = connections.find((item) => item.igUserId === selectedInstagramAccountId)
     ?? connections[0]
@@ -2102,7 +2128,7 @@ function AutomationBuilderV2({
           ...statusToSave(intent),
           definition: buildDefinition(),
           priority: Number.isFinite(parsedPriority) ? parsedPriority : 0,
-          instagramAccountId: selectedInstagramAccountId || null,
+          instagramAccountId: await accountToSave(selectedInstagramAccountId),
         },
         (id) => {
           adoptEditUrl(id);
@@ -2288,6 +2314,7 @@ function AutomationBuilderV2({
               </select>
             </Field>
           )}
+          {connectionsFailed && <AccountsFailed what="Instagram accounts" onRetry={retryConnections} />}
           <StepGroup title="Name it">
             <Field label="Automation name" hint="Only you see this. It helps you find it later." error={fieldError("name")}>
               <input

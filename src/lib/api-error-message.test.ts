@@ -14,7 +14,7 @@ describe("requestErrorMessage", () => {
   });
 
   it("says that no answer came, in our words and not the browser's", () => {
-    for (const cause of [new TypeError("Failed to fetch"), new DOMException("signal timed out", "TimeoutError"), undefined]) {
+    for (const cause of [new TypeError("Failed to fetch"), new DOMException("signal timed out", "TimeoutError"), new SyntaxError("Unexpected end of JSON input"), undefined]) {
       expect(requestErrorMessage(cause, "Could not load activity")).toBe("Could not load activity. Check your connection and try again.");
       expect(requestErrorMessage(cause, "Could not load broadcasts.")).toBe("Could not load broadcasts. Check your connection and try again.");
     }

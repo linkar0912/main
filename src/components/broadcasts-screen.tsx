@@ -9,6 +9,7 @@ import { InlineContentSkeleton } from "./skeleton";
 import { useHashSection } from "./use-hash-section";
 import { LocalStatusBadge, type StatusTone } from "./workspace-primitives";
 import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
+import { timeLimit } from "@/src/lib/client/time-limit";
 
 type BroadcastRow = {
   id: string;
@@ -238,13 +239,25 @@ export function BroadcastsScreen() {
     return () => controller.abort();
   }, []);
 
-  // Broadcasts go out ~1/second; poll while one is running so the sent/failed
-  // counts move instead of freezing until a reload.
+  // Poll while a broadcast is running so the sent/failed counts move instead
+  // of freezing until a reload. Not in a tab nobody looks at, which catches up
+  // when it is opened again, and one question at a time.
   const running = broadcasts.some((broadcast) => broadcast.status === "RUNNING" || broadcast.status === "PENDING");
   useEffect(() => {
     if (!running) return;
-    const timer = window.setInterval(() => void refresh(), 5000);
-    return () => window.clearInterval(timer);
+    let asking = false;
+    const ask = async () => {
+      if (asking || document.hidden) return;
+      asking = true;
+      await refresh();
+      asking = false;
+    };
+    const timer = window.setInterval(ask, 5000);
+    document.addEventListener("visibilitychange", ask);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", ask);
+    };
   }, [running]);
 
   useEffect(() => {
@@ -255,11 +268,11 @@ export function BroadcastsScreen() {
 
   async function refresh(signal?: AbortSignal) {
     try {
-      const response = await fetch("/api/broadcasts", { signal });
+      const response = await fetch("/api/broadcasts", { signal: timeLimit(signal) });
       const payload = (await response.json().catch(() => ({}))) as { data?: BroadcastRow[]; error?: string };
       if (signal?.aborted) return;
-      if (!response.ok) throw new Error(toReadableApiError(payload.error, "Could not load broadcasts."));
-      setBroadcasts(payload.data ?? []);
+      if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload.error, "Could not load broadcasts."));
+      setBroadcasts(payload.data);
       setLoadError("");
     } catch (caught) {
       if (signal?.aborted) return;
@@ -430,7 +443,7 @@ export function BroadcastsScreen() {
               </div>
               <div className="surface-body">
               {loadError ? <p className="form-error" role="alert">{loadError} <button className="text-link" type="button" onClick={() => void refresh()}>Try again</button></p> : null}
-              {loading && broadcasts.length === 0 ? <InlineContentSkeleton label="Loading broadcasts" rows={3} /> : !loading && broadcasts.length === 0 ? (
+              {loading && broadcasts.length === 0 ? <InlineContentSkeleton label="Loading broadcasts" rows={3} /> : !loading && broadcasts.length === 0 ? loadError ? null : (
                 <div className="empty-state is-inline">
                   <span className="empty-icon"><Megaphone size={20} /></span>
                   <h3>No broadcasts yet</h3>

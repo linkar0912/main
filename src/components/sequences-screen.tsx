@@ -10,6 +10,7 @@ import { prefersReducedMotion } from "./ui/use-presence";
 import { mayLeave, useUnsavedChangesGuard } from "./unsaved-changes";
 import { LocalStatusBadge, lifecycleStatus } from "./workspace-primitives";
 import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
+import { timeLimit } from "@/src/lib/client/time-limit";
 
 type SequenceStepView = { id: string; delayHours: number | string; text: string };
 type SequenceRow = {
@@ -88,17 +89,17 @@ export function SequencesScreen() {
     setPageError("");
     try {
       const [sequenceResponse, automationResponse] = await Promise.all([
-        fetch("/api/sequences", { signal }),
-        fetch("/api/automations", { signal }),
+        fetch("/api/sequences", { signal: timeLimit(signal) }),
+        fetch("/api/automations", { signal: timeLimit(signal) }),
       ]);
       const [sequencePayload, automationPayload] = await Promise.all([
         sequenceResponse.json().catch(() => ({})) as Promise<{ data?: SequenceRow[]; error?: string }>,
         automationResponse.json().catch(() => ({})) as Promise<{ data?: { id: string; name: string; definition?: { version?: number } }[]; error?: string }>,
       ]);
       if (signal?.aborted) return;
-      if (!sequenceResponse.ok) throw new Error(toReadableApiError(sequencePayload.error, "Could not load sequences."));
+      if (!sequenceResponse.ok || !sequencePayload.data) throw new Error(toReadableApiError(sequencePayload.error, "Could not load sequences."));
       if (!automationResponse.ok) throw new Error(toReadableApiError(automationPayload.error, "Could not load automations."));
-      setSequences(sequencePayload.data ?? []);
+      setSequences(sequencePayload.data);
       setAutomations(
         (automationPayload.data ?? [])
           // Classic (definition v1) flows are the only ones that can enroll into a

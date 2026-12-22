@@ -34,10 +34,11 @@ export function toReadableApiError(error: unknown, fallback: string): string {
 
 /**
  * What to say about a request that failed: the reason the server gave, or that
- * no answer came. The browser's own words for the latter ("Failed to fetch",
- * "signal timed out") are never shown.
+ * no answer came, or only part of one. The browser's own words for the latter
+ * ("Failed to fetch", "signal timed out", "Unexpected end of JSON input") are
+ * never shown.
  */
 export function requestErrorMessage(cause: unknown, fallback: string): string {
-  const answered = cause instanceof Error && !(cause instanceof TypeError) && !/^(Timeout|Abort)Error$/.test(cause.name);
+  const answered = cause instanceof Error && !(cause instanceof TypeError) && !/^(Timeout|Abort|Syntax)Error$/.test(cause.name);
   return answered ? cause.message : `${fallback.replace(/\.$/, "")}. Check your connection and try again.`;
 }

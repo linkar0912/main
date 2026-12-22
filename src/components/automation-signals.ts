@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { getFacebookPages, getInstagramConnections } from "@/src/lib/client/workspace-data";
-import { requestDeliveryProblems, type DeliveryProblem } from "./delivery-diagnostics";
+import { timeLimit } from "@/src/lib/client/time-limit";
+import { requestDeliveryProblems, type DeliveryProblem, type DeliveryProblems } from "./delivery-diagnostics";
 import type { AutomationConnections, AutomationRowStats } from "./automation-list";
 
 /**
@@ -28,20 +29,26 @@ export function useWorkspaceConnections(): AutomationConnections | null {
   return connections;
 }
 
-/** Recent delivery problems; an empty list when the request fails (nothing to flag). */
-export function useDeliveryProblems(enabled = true): DeliveryProblem[] | null {
+/** Recent delivery problems. A request that failed is not an empty list: it says so. */
+export function useDeliveryProblems(enabled = true): DeliveryProblems {
   const [problems, setProblems] = useState<DeliveryProblem[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (!enabled) return;
     const controller = new AbortController();
-    requestDeliveryProblems(100, controller.signal)
+    requestDeliveryProblems(100, timeLimit(controller.signal))
       .then((data) => setProblems(data))
       .catch(() => {
-        if (!controller.signal.aborted) setProblems([]);
+        if (!controller.signal.aborted) setFailed(true);
       });
     return () => controller.abort();
-  }, [enabled]);
-  return problems;
+  }, [enabled, attempt]);
+  const retry = useCallback(() => {
+    setFailed(false);
+    setAttempt((value) => value + 1);
+  }, []);
+  return { problems, failed, retry };
 }
 
 type InsightsOutcomes = { automations?: Array<{ automationId: string; sent: number; failed: number }> };
@@ -67,7 +74,7 @@ export function useAutomationStats(days: number, enabled = true): { days: number
   useEffect(() => {
     if (!enabled || statsByRange.has(days)) return;
     const controller = new AbortController();
-    fetch(`/api/insights?days=${days}`, { signal: controller.signal })
+    fetch(`/api/insights?days=${days}`, { signal: timeLimit(controller.signal) })
       .then(async (response) => {
         if (!response.ok) throw new Error("Insights unavailable");
         const payload = (await response.json()) as InsightsOutcomes;
