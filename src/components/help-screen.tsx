@@ -69,8 +69,8 @@ const TOPICS: Topic[] = [
         a: (
           <>
             A trigger plus one or more actions. The trigger is the thing that happens on Meta&apos;s
-            side - a comment, a DM, a story mention, a first-ever contact, an ad referral, an opt-in
-            tap. The actions are what the person receives: a private reply, a DM, a link, a button, an
+            side - a comment, a DM, a Story reply or mention, a first-ever contact, an ad referral, an
+            opt-in tap. The actions are what the person receives: a private reply, a DM, a link, a button, an
             image, or tappable reply chips.
           </>
         ),
@@ -90,9 +90,10 @@ const TOPICS: Topic[] = [
         q: "Who can do what in a workspace?",
         a: (
           <>
-            Owners and admins manage connections, team invitations, and every automation. Members can
-            work with automations but not workspace-level settings. Your own role is shown on{" "}
-            <Link href="/profile">My profile</Link> and in the sidebar chip.
+            Everyone can build automations, sequences and tracked links, and answer people in the Inbox.
+            Owners and admins also connect accounts, invite people, send broadcasts, export, set quiet
+            hours and delete automations. Only the owner chooses and pays for the plan. Your own role is
+            shown on <Link href="/profile">My profile</Link> and in the account menu at the top right.
           </>
         ),
       },
@@ -108,9 +109,9 @@ const TOPICS: Topic[] = [
         q: "Which Instagram accounts work?",
         a: (
           <>
-            Professional accounts - Business or Creator - linked to a Facebook Page. Personal accounts
-            don&apos;t expose the messaging APIs automations rely on, so there&apos;s nothing Linkar can
-            subscribe to.
+            Professional accounts: Business or Creator. You don&apos;t need a Facebook Page. Personal
+            accounts don&apos;t expose the messaging APIs automations rely on, so there&apos;s nothing
+            Linkar can subscribe to.
           </>
         ),
       },
@@ -206,8 +207,8 @@ const TOPICS: Topic[] = [
         q: "Which triggers can I choose from?",
         a: (
           <>
-            Post and Reel comments, direct messages, story mentions, first contact (someone&apos;s very
-            first interaction with your account, ever), ad referrals, and opt-in taps. Meta never
+            Post and Reel comments, direct messages, Story replies and mentions, first contact
+            (someone&apos;s very first interaction with your account, ever), ad referrals, and opt-in taps. Meta never
             exposes follows through its API, so first contact is the compliant stand-in for
             &ldquo;welcome new followers&rdquo; - each person is greeted exactly once.
           </>
@@ -227,10 +228,11 @@ const TOPICS: Topic[] = [
         q: "Can someone comment anything and still get a reply?",
         a: (
           <>
-            Yes - set Match mode to <strong>Any comment</strong> and leave keywords empty, or start from
-            the <strong>&ldquo;Comment anything, get a reply&rdquo;</strong> template in the picker. Every
-            comment on the posts you scoped gets the private reply. The same applies to DMs via{" "}
-            <strong>Any DM</strong>, which is how the Default Reply template works.
+            Yes. Under <strong>Which comments count?</strong> choose <strong>Every comment</strong>, or
+            start from the template <strong>Reply when someone comments anything</strong>. Everyone who
+            comments on the posts you chose gets your private reply. For messages choose{" "}
+            <strong>Every message</strong>, as the template <strong>Reply to every new message</strong> does:
+            it answers whatever no other automation answered.
           </>
         ),
       },
@@ -238,9 +240,9 @@ const TOPICS: Topic[] = [
         q: "Can I limit an automation to certain posts?",
         a: (
           <>
-            Yes. Comment triggers take an optional post scope - pick specific posts and Reels from the
-            media picker, or leave it empty to watch everything. Campaigns go further and can also
-            target &ldquo;all media&rdquo; or &ldquo;the next post you publish&rdquo;.
+            Yes. Choose <strong>Only posts I choose</strong> and pick the posts and Reels, or{" "}
+            <strong>Any post</strong> for all of them, later ones included. A campaign can also wait for{" "}
+            <strong>My next post</strong>: it starts with the next post you publish and stays with that one.
           </>
         ),
       },
@@ -279,9 +281,10 @@ const TOPICS: Topic[] = [
         q: "Can I test before going live?",
         a: (
           <>
-            Yes. Save as a draft, use the test preview in the builder to see the exact rendered
-            messages, and check the review step&apos;s plain-English summary of what will fire. Once
-            it&apos;s live, <Link href="/activity">Inbox</Link> shows every real execution.
+            Yes. While you build, the preview shows each message as people will see it, with a made-up
+            name filled in, and the last step sums up what will happen. <strong>Save draft</strong> keeps it
+            off. Once it&apos;s live, its <strong>Overview</strong> shows how many people it answered and
+            which messages didn&apos;t go out.
           </>
         ),
       },
@@ -289,9 +292,10 @@ const TOPICS: Topic[] = [
         q: "Can I undo a change to an automation?",
         a: (
           <>
-            Every save writes a version. Open the automation and use the versions history to compare
-            and restore an earlier definition. Duplicating an automation is the safe way to try a
-            variant without touching the live one.
+            Every save keeps a version. Open the automation, choose <strong>Version history</strong> in its
+            &ldquo;…&rdquo; menu and restore an earlier one. That also puts it back to on, paused or draft,
+            as it was then. Duplicating an automation is the safe way to try a variant without touching the
+            live one.
           </>
         ),
       },
@@ -325,12 +329,13 @@ const TOPICS: Topic[] = [
         ),
       },
       {
-        q: "Someone stopped getting DMs after following.",
+        q: "Someone followed me but didn't get the link.",
         a: (
           <>
-            Instagram allows one follow-gated delivery per person per campaign. If they lost the
-            thread, revoked messaging, or uninstalled the app, ask them to comment the keyword again -
-            that starts a fresh participant record.
+            Following alone sends nothing: Instagram doesn&apos;t tell Linkar about it. Linkar looks again
+            when the person taps the button in the message, <strong>I followed</strong> unless you changed
+            its text, so ask them to tap it. That works days later too. Commenting again doesn&apos;t start
+            a second try while <strong>Reply once per person</strong> is on.
           </>
         ),
       },
@@ -416,9 +421,9 @@ const TOPICS: Topic[] = [
         q: "How do sequences enroll people?",
         a: (
           <>
-            Point a sequence at an email-capture automation and every new lead from that flow enrolls
-            automatically. Leave enrollment empty and the sequence stays dormant until something else
-            enrolls into it. STOP contacts never enroll.
+            Under <strong>Enroll leads captured by</strong>, choose an automation that asks for an email.
+            Everyone who shares their email with it joins from then on. That is the only way in: with{" "}
+            <strong>No automatic enrollment</strong> nobody joins. People who replied STOP never do.
           </>
         ),
       },
@@ -426,9 +431,10 @@ const TOPICS: Topic[] = [
         q: "When do sequence messages actually send?",
         a: (
           <>
-            Each step has a delay in hours - step one at 0 sends as soon as the scheduler runs after
-            enrollment, and every later step counts from the previous one. Everything pauses during
-            your workspace quiet hours. Direct replies to a person&apos;s own message are never delayed.
+            Each step waits the hours you set: the first counts from joining, so 0 sends it right away,
+            and every later one counts from the step before. Instagram only allows a message within 24 hours
+            of the person&apos;s last one, so keep the waits under 24 hours in total. After that only people
+            who write to you again get the next step. During quiet hours a step waits until they end.
           </>
         ),
       },
@@ -436,19 +442,20 @@ const TOPICS: Topic[] = [
         q: "Who receives a broadcast?",
         a: (
           <>
-            Pick a segment: leads with a captured email, all known contacts, or a win-back of people who
-            have been quiet for 7 or 30+ days. Broadcasts fan out at roughly one message a second, skip
-            STOP contacts, and can be scheduled for later.
+            Pick a group: leads with a captured email, or all known contacts. It goes to the people in it
+            who messaged you in the last 24 hours, 500 at most, chosen when the broadcast starts, also when
+            you schedule it for later. Messages go out one at a time, about one every 20 seconds, so 100
+            people take a little over half an hour. People who replied STOP are skipped.
           </>
         ),
       },
       {
-        q: "Why were most of my win-back DMs skipped?",
+        q: "Why does my broadcast reach so few people?",
         a: (
           <>
-            Meta only lets you message someone within 24 hours of their last message to you. A win-back
-            segment targets people who have been quiet, so most of them are outside that window and are
-            skipped rather than spammed. That&apos;s the platform rule, not a Linkar limit.
+            Meta only lets you message someone within 24 hours of their last message to you, so a broadcast
+            can&apos;t bring back people who have been quiet for longer. That&apos;s the platform rule, not a
+            Linkar limit. You see how many people can get it before you confirm.
           </>
         ),
       },
@@ -456,9 +463,10 @@ const TOPICS: Topic[] = [
         q: "What are quiet hours?",
         a: (
           <>
-            A workspace-wide window in <Link href="/settings?section=delivery">Settings</Link> → Messaging quiet hours
-            where Linkar holds outbound sends. Sequences, broadcasts, and follow-ups all wait it out.
-            Immediate replies to someone who just messaged you are exempt.
+            Hours in which Linkar holds messages nobody is waiting for: sequences, broadcasts and follow-ups
+            go out when they end. Set them in{" "}
+            <Link href="/settings?section=delivery">Settings, under Delivery</Link>. Replies to someone who
+            just commented or messaged you are never held.
           </>
         ),
       },
@@ -467,16 +475,17 @@ const TOPICS: Topic[] = [
   {
     id: "insights",
     title: "Inbox & insights",
-    blurb: "The event feed, per-automation runs, the funnel, tracked links, and failure diagnosis.",
+    blurb: "Your conversations, what the numbers mean, tracked links, and messages that failed.",
     icon: Inbox,
     articles: [
       {
         q: "What does the Inbox show?",
         a: (
           <>
-            Every comment, DM, story mention, and link tap across your connected accounts, newest
-            first - the same events your automations react to. Open a single automation for its own
-            run history, including what was sent and what was skipped.
+            Your Instagram conversations, one per person, newest first: what they wrote, and what your
+            automations and your team sent. You can answer there yourself within 24 hours of their last
+            message. Comments are not in it. For those, open the automation that answers them and see what
+            it sent and what failed.
           </>
         ),
       },
@@ -494,9 +503,11 @@ const TOPICS: Topic[] = [
         q: "What do the insights numbers mean?",
         a: (
           <>
-            The funnel counts participants by lifecycle state, the 14-day series shows replies sent and
-            people reached per day, and per-post performance ranks which posts and Reels actually drive
-            conversation. Home shows a condensed version of the same data.
+            <strong>Replies sent</strong> are the messages your automations sent. <strong>People
+            reached</strong> counts each person once, however many replies they got.{" "}
+            <strong>Link clicks</strong> are the people who opened the link they were sent. These cover the
+            last 7, 14 or 30 days. The steps from comment to link, and the top posts, cover the last 90.
+            Home shows a condensed version of the same data.
           </>
         ),
       },
@@ -504,9 +515,12 @@ const TOPICS: Topic[] = [
         q: "How do tracked links work?",
         a: (
           <>
-            Create a tracked link with an optional expiry and UTM parameters, use it as the destination
-            in a flow, and Linkar counts total and unique clicks and attributes them back to the
-            automation that sent it. That&apos;s how a campaign gets a real click-through number.
+            Create one on <Link href="/insights#tracked-links">Insights, under Tracked links</Link>, with a
+            short name, the page it opens, and tags and an expiry if you want them. Use the short link
+            anywhere: in a message, your bio or a Story. Linkar counts its clicks and the people behind them,
+            for the link as a whole and not per automation, so make one for each place you want to compare. A
+            campaign doesn&apos;t need one: its own link clicks are on its page. A link you delete stops
+            opening, and its clicks stay under &ldquo;Deleted links&rdquo;.
           </>
         ),
       },
@@ -522,9 +536,9 @@ const TOPICS: Topic[] = [
         q: "How do I invite someone?",
         a: (
           <>
-            <Link href="/settings?section=team">Settings</Link> → Members &amp; invitations. Invite by email and pick
-            their role. Team access is a plan-gated feature, so it&apos;s available when your plan
-            includes it and within your member limit.
+            In <Link href="/settings?section=team">Settings, under Team</Link>, enter their email address and
+            pick their role. You get a link to send them. It works for 7 days, and only for that address.
+            Your plan has to include teammates, and people you invited count toward its seats.
           </>
         ),
       },
@@ -534,9 +548,9 @@ const TOPICS: Topic[] = [
           <>
             Plans cap connections, automations, sequences, monthly broadcasts, monthly deliveries, and
             team members, and switch features like sequences, broadcasts, tracked links, Facebook, and
-            exports on or off. Your current plan is shown in the sidebar chip and on{" "}
-            <Link href="/profile">My profile</Link>; the exact allowances belong to that plan rather
-            than being fixed in the app.
+            exports on or off. The account menu at the top right names your current plan, and{" "}
+            <Link href="/settings?section=billing">Settings, under Billing</Link>, shows what it includes and
+            how much of it you have used.
           </>
         ),
       },
@@ -566,9 +580,10 @@ const TOPICS: Topic[] = [
             Check that the automatic reply is On, the account says Connected in{" "}
             <Link href="/settings">Settings</Link>, and the words someone wrote match the words you
             chose. Then check that the right post is selected and the daily or monthly limit has not
-            been reached (quiet hours only hold sequences and broadcasts, never immediate replies to
-            comments and messages). <Link href="/activity">Inbox</Link> shows
-            what happened each time Linkar tried to reply.
+            been reached: a new day starts at midnight in the time zone you set in{" "}
+            <Link href="/settings?section=delivery">Settings, under Delivery</Link>. Quiet hours never hold
+            replies to comments and messages. The automation&apos;s own page lists messages that
+            didn&apos;t go out, and why.
           </>
         ),
       },
