@@ -159,7 +159,7 @@ function journeyStepStates(participant: ParticipantActivitySummary): JourneyStep
   const done = [
     true,
     participant.openingStatus === "SENT",
-    OPTED_IN_OR_LATER_STATES.has(participant.state),
+    participant.optedIn ?? OPTED_IN_OR_LATER_STATES.has(participant.state),
     participant.followStatus === true || FOLLOWED_STATES.has(participant.state),
     participant.finalDeliveryStatus === "SENT",
   ];
@@ -235,9 +235,9 @@ function Diagnostic({ label, tone, detail }: { label: string; tone: Tone; detail
 }
 
 /**
- * The campaign's all-time funnel, drawn with the same funnel as the Overview
- * tab: counts, bars against the first step, each step's share of the one
- * before, and the biggest drop in one sentence.
+ * The campaign's funnel over everyone on record, drawn with the same funnel as
+ * the Overview tab: counts, bars against the first step, each step's share of
+ * the one before, and the biggest drop in one sentence.
  */
 function FunnelChart({ summary }: { summary: ParticipantFunnelSummary }) {
   const steps = funnelSteps(FUNNEL_STAGES.map((stage) => ({ key: stage.key, label: stage.label, count: summary[stage.key] })));
@@ -245,7 +245,7 @@ function FunnelChart({ summary }: { summary: ParticipantFunnelSummary }) {
     <SectionCard
       className="campaign-funnel"
       title="From comment to link"
-      description="Everyone who commented, all time, and how far they got."
+      description="People who commented in the last 90 days, and how far they got."
       aria-label="Campaign funnel"
     >
       <AutomationFunnel steps={steps} label="Steps from comment to link" />
@@ -253,10 +253,9 @@ function FunnelChart({ summary }: { summary: ParticipantFunnelSummary }) {
   );
 }
 
-/** The campaign's key numbers in the Home / Overview figure style, all time. */
-function CampaignKpis({ summary, clicks, attention, loaded }: {
+/** The campaign's key numbers in the Home / Overview figure style, for everyone on record. */
+function CampaignKpis({ summary, attention, loaded }: {
   summary: ParticipantFunnelSummary;
-  clicks: { delivered: number; clicked: number; rate: number };
   attention: number;
   loaded: number;
 }) {
@@ -264,18 +263,20 @@ function CampaignKpis({ summary, clicks, attention, loaded }: {
   return (
     <section className="surface campaign-summary" aria-labelledby="campaign-summary-title">
       <div className="campaign-summary-head">
-        <h2 id="campaign-summary-title">All time</h2>
-        <p>Since this campaign started. The Overview tab has the last 7, 14 or 30 days.</p>
+        <h2 id="campaign-summary-title">Last 90 days</h2>
+        <p>People are counted once, however often they commented. Linkar keeps a person’s record for 90 days after their last step. The Overview tab has the last 7, 14 or 30 days.</p>
       </div>
       <div className="perf-figures auto-figures" role="list" aria-label="Campaign summary">
         <PerformanceFigure value={summary.commented} label="Commented" tone="plain" note="People who matched the trigger" />
         <PerformanceFigure value={summary.linkSent} label="Links delivered" tone="plain" note={`${deliveredRate}% of commenters`} />
         <PerformanceFigure
-          value={clicks.delivered > 0 ? clicks.rate : null}
+          value={summary.linkSent > 0 ? Math.round((summary.clicked / summary.linkSent) * 100) : null}
           suffix="%"
           label="Link clicks"
           tone="plain"
-          note={clicks.delivered > 0 ? `${clicks.clicked} of ${clicks.delivered} recent deliveries` : "No recent deliveries yet"}
+          note={summary.linkSent > 0
+            ? `${summary.clicked.toLocaleString("en-IN")} of ${summary.linkSent.toLocaleString("en-IN")} people opened their link`
+            : "Nobody has got the link yet"}
         />
         <PerformanceFigure value={attention} label="Needs attention" tone="plain" note={`In the latest ${loaded.toLocaleString("en-IN")}`} />
       </div>
@@ -534,7 +535,7 @@ export function AutomationActivity({ automationId, aside }: { automationId: stri
           } else {
             setParticipants(payload.data as ParticipantActivitySummary[]);
             setFacebookActivity(null);
-            setSummary(payload.summary as ParticipantFunnelSummary ?? null);
+            setSummary(payload.summary ? { ...payload.summary, comments: payload.summary.comments ?? 0, clicked: payload.summary.clicked ?? 0 } : null);
           }
           setError("");
         }
@@ -577,13 +578,6 @@ export function AutomationActivity({ automationId, aside }: { automationId: stri
       delivered: list.filter((p) => matchesFeedFilter(p, "delivered")).length,
       attention: list.filter((p) => matchesFeedFilter(p, "attention")).length,
     } satisfies Record<FeedFilter, number>;
-  }, [participants]);
-
-  const clickStats = useMemo(() => {
-    const delivered = (participants ?? []).filter((p) => p.finalDeliveryStatus === "SENT");
-    const clicked = delivered.filter((p) => p.deliveryClickedAt);
-    const rate = delivered.length > 0 ? Math.round((clicked.length / delivered.length) * 100) : 0;
-    return { delivered: delivered.length, clicked: clicked.length, rate };
   }, [participants]);
 
   // Everyone in a campaign usually commented on the same one or two Reels, so
@@ -641,11 +635,11 @@ export function AutomationActivity({ automationId, aside }: { automationId: stri
 
   const isNarrowed = feedFilter !== "all" || query.trim().length > 0;
 
-  const truncated = summary && summary.commented > participants.length;
+  const truncated = summary && summary.comments > participants.length;
 
   return (
     <div className="activity-list campaign-performance-view">
-      {summary && <CampaignKpis summary={summary} clicks={clickStats} attention={filterCounts.attention} loaded={participants.length} />}
+      {summary && <CampaignKpis summary={summary} attention={filterCounts.attention} loaded={participants.length} />}
 
       {summary || aside ? (
         <div className={`campaign-overview${aside ? " has-aside" : ""}`}>
@@ -659,7 +653,7 @@ export function AutomationActivity({ automationId, aside }: { automationId: stri
         className="campaign-participants"
         title="Participants"
         description={truncated
-          ? `Latest ${participants.length.toLocaleString()} of ${summary.commented.toLocaleString()}. Export CSV for the full history.`
+          ? `Latest ${participants.length.toLocaleString()} of ${summary.comments.toLocaleString()} comments. Export CSV for the full history.`
           : "Everyone who matched this campaign, newest first."}
         action={(
           <button

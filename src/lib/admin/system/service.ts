@@ -181,6 +181,7 @@ export function createAdminSystemService(dependencies: {
   queueSnapshot?: typeof getAdminQueueSnapshot;
   operationalData?: (now: Date) => Promise<OperationalData>;
   workerHeartbeat?: () => Promise<WorkerHeartbeat | null>;
+  authEmails?: typeof authEmailFailures;
   now?: () => Date;
 } = {}) {
   return {
@@ -196,7 +197,10 @@ export function createAdminSystemService(dependencies: {
         ? await bounded(() => (dependencies.operationalData ?? loadOperationalData)(now)).catch(() => null)
         : null;
 
-      const worker = await probeWorker(Boolean(env.redisUrl), dependencies.workerHeartbeat ?? readWorkerHeartbeat, now);
+      const [worker, authEmails] = await Promise.all([
+        probeWorker(Boolean(env.redisUrl), dependencies.workerHeartbeat ?? readWorkerHeartbeat, now),
+        bounded(() => (dependencies.authEmails ?? authEmailFailures)(now)).catch(() => null),
+      ]);
 
       const queues = queueResults.map((item, index) => item ?? { name: ADMIN_QUEUE_NAMES[index], configured: Boolean(env.redisUrl), paused: null, waiting: 0, active: 0, delayed: 0, completed: 0, failed: 0, failedLastHour: 0, completedLastHour: 0, oldestWaitingAgeMs: null, lastFailedCode: null });
       const degraded = !health || health.status !== "ok" || database.state !== "healthy" || redis.state !== "healthy" || worker.state !== "healthy" || operational === null || queueResults.some((item) => item === null || !item.configured || item.paused !== false);
@@ -217,7 +221,7 @@ export function createAdminSystemService(dependencies: {
         queues,
         stuckClaims: operational?.stuckClaims ?? null,
         webhookThroughput: { lastHour: operational?.webhookLastHour ?? null },
-        authEmails: await bounded(() => authEmailFailures(now)).catch(() => null),
+        authEmails,
         deletionJobs: operational?.deletionJobs ?? { queued: null, running: null, failed: null },
         overdueDataDeletions: operational ? operational.overdueDataDeletions ?? 0 : null,
         billing: {

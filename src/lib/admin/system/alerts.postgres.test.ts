@@ -22,6 +22,7 @@ describe.skipIf(!url)("alerts on Postgres", async () => {
   const { createAdminSystemService } = await import("./service");
 
   const healthy = { status: "ok", release: "r", dependencies: { database: "ok", redis: "ok" }, integrations: { instagram: "configured", facebook: "configured" }, capabilities: { followGatedCampaigns: "enabled" } };
+  const noAuthEmails = async () => ({ lastHour: 0, latest: null });
   let clock = new Date();
   let queue: Partial<AdminQueueSnapshot> = {};
   let health: () => Promise<unknown> = async () => healthy;
@@ -33,6 +34,7 @@ describe.skipIf(!url)("alerts on Postgres", async () => {
       health: () => health() as never,
       queueSnapshot: async (name) => ({ name, configured: true, paused: false, waiting: 0, active: 0, delayed: 0, completed: 0, failed: 0, failedLastHour: 0, completedLastHour: 40, oldestWaitingAgeMs: null, lastFailedCode: null, ...(name === "webhooks" ? queue : {}) }),
       workerHeartbeat: async () => ({ at: clock.getTime(), release: "r" }),
+      authEmails: noAuthEmails,
       // Other tests may be writing to the same database; these counts have tests of their own below.
       operationalData: async () => ({ stuckClaims: 0, webhookLastHour: 0, deletionJobs: { queued: 0, running: 0, failed: 0 }, failedBillingWebhooksLastHour: 0, driftedSubscriptions: 0, unrecordedActions: { missing: 0, inProgress: 0 }, incidents: [] }),
       now: () => clock,
@@ -138,7 +140,7 @@ describe.skipIf(!url)("alerts on Postgres", async () => {
 
   it("counts recent payment problems, not abandoned checkouts or old failures", async () => {
     const workspaceIds: string[] = [];
-    const service = createAdminSystemService({ health: async () => healthy as never, queueSnapshot: async (name) => ({ name, configured: true, paused: false, waiting: 0, active: 0, delayed: 0, completed: 0, failed: 0, failedLastHour: 0, completedLastHour: 0, oldestWaitingAgeMs: null, lastFailedCode: null }), workerHeartbeat: async () => null });
+    const service = createAdminSystemService({ health: async () => healthy as never, queueSnapshot: async (name) => ({ name, configured: true, paused: false, waiting: 0, active: 0, delayed: 0, completed: 0, failed: 0, failedLastHour: 0, completedLastHour: 0, oldestWaitingAgeMs: null, lastFailedCode: null }), workerHeartbeat: async () => null, authEmails: noAuthEmails });
     const counted = async () => (await service.snapshot()).billing.driftedSubscriptions ?? Number.NaN;
     const plan = await prisma.planDefinition.findFirstOrThrow({ select: { id: true } });
     const before = await counted();
@@ -161,7 +163,7 @@ describe.skipIf(!url)("alerts on Postgres", async () => {
   });
 
   it("finds admin actions whose result never reached the audit log", async () => {
-    const service = createAdminSystemService({ health: async () => healthy as never, queueSnapshot: async (name) => ({ name, configured: true, paused: false, waiting: 0, active: 0, delayed: 0, completed: 0, failed: 0, failedLastHour: 0, completedLastHour: 0, oldestWaitingAgeMs: null, lastFailedCode: null }), workerHeartbeat: async () => null });
+    const service = createAdminSystemService({ health: async () => healthy as never, queueSnapshot: async (name) => ({ name, configured: true, paused: false, waiting: 0, active: 0, delayed: 0, completed: 0, failed: 0, failedLastHour: 0, completedLastHour: 0, oldestWaitingAgeMs: null, lastFailedCode: null }), workerHeartbeat: async () => null, authEmails: noAuthEmails });
     const missing = async () => (await service.snapshot()).unrecordedActions?.missing ?? Number.NaN;
     const before = await missing();
     const actor = `owner-${randomUUID()}`;

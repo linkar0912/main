@@ -70,9 +70,10 @@ describe("an account the plan has no room for", () => {
     const { repository, client, options, message } = await seed();
     await message("ig_2", "hello");
 
-    const reminder = { deliveryKey: "reminder_1", workspaceId: WORKSPACE, automationId: "everywhere", instagramAccountId: "ig_2", recipientId: "person_ig_2", delayMinutes: 60, message: { type: "text" as const, text: "Still there?" } };
+    const reminderKey = deliveryKeys.followUp("everywhere", "event_ig_2", 0);
+    const reminder = { deliveryKey: reminderKey, workspaceId: WORKSPACE, automationId: "everywhere", instagramAccountId: "ig_2", recipientId: "person_ig_2", delayMinutes: 60, message: { type: "text" as const, text: "Still there?" } };
     await processFlowFollowUp(reminder, repository, options);
-    expect(await repository.getOutboundDelivery("reminder_1")).toMatchObject({ state: "FAILED", lastError: ACCOUNT_OVER_LIMIT });
+    expect(await repository.getOutboundDelivery(reminderKey)).toMatchObject({ state: "FAILED", lastError: ACCOUNT_OVER_LIMIT });
 
     const broadcast = await repository.createBroadcast(WORKSPACE, { name: "News", text: "Big news!", segment: "all_contacts", total: 1 });
     const deliveryKey = deliveryKeys.broadcastRecipient(broadcast.id, "ig_2", "person_ig_2");

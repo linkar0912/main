@@ -39,7 +39,8 @@ export type ReplayRows = {
 const CAMPAIGN_RUN = /^campaign:([^:]+):(.+)$/;
 /** Reasons that leave open whether the message arrived. */
 const MAY_HAVE_ARRIVED = /ambiguous|may have gone out/i;
-const DAILY_LIMIT = /^daily_send_limit/;
+/** What a classic automation and a campaign say when the day was full; campaigns used to say the first one too. */
+const DAILY_LIMIT = /^daily_send_limit|reached its limit for the day$/;
 const COMMENT_WINDOW_MS = 7 * 24 * 60 * 60_000;
 /** A campaign asks at most ten times whether somebody follows by now. */
 const RECHECKS = Array.from({ length: 10 }, (_, index) => index + 1);

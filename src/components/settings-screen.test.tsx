@@ -541,6 +541,7 @@ describe("SettingsScreen confirmations and team feedback", () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
     window.history.replaceState({}, "", "/settings");
   });
 
@@ -832,13 +833,15 @@ describe("SettingsScreen confirmations and team feedback", () => {
     expect((await screen.findByText("The owner can’t be removed. They can hand the workspace over first.")).getAttribute("role")).toBe("alert");
   });
 
-  it("marks quiet-hours changes as unsaved and defaults the timezone to the browser's", async () => {
-    stubSettingsFetch((url) => (url === "/api/workspace/messaging" ? { body: { data: null } } : undefined));
-    const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  it("marks quiet-hours changes as unsaved and offers the browser's timezone the first time", async () => {
+    stubSettingsFetch((url) => (url === "/api/workspace/messaging" ? { body: { data: null, timezone: null } } : undefined));
+    vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions").mockReturnValue({ timeZone: "Asia/Dubai" } as Intl.ResolvedDateTimeFormatOptions);
+    const zone = () => (screen.getByLabelText("Workspace timezone") as HTMLSelectElement).value;
 
     await act(async () => { render(<SettingsScreen />); });
-    fireEvent.click(screen.getByRole("button", { name: /Delivery/ }));
-    await vi.waitFor(() => expect((screen.getByLabelText("Workspace timezone") as HTMLSelectElement).value).toBe(browserZone));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /Delivery/ })); });
+    // The clock that counts today, whatever device is looking at it.
+    expect(zone()).toBe("Asia/Kolkata");
     expect(screen.getByLabelText("Workspace timezone").tagName).toBe("SELECT");
     expect(screen.getByText("Quiet hours disabled")).toBeTruthy();
     // No save bar while nothing has changed.
@@ -848,12 +851,14 @@ describe("SettingsScreen confirmations and team feedback", () => {
     // Not "enabled" until it is actually saved.
     expect(screen.queryByText("Quiet hours enabled")).toBeNull();
     expect(screen.getByText("Quiet hours on, not saved yet")).toBeTruthy();
+    expect(zone()).toBe("Asia/Dubai");
     const bar = screen.getByRole("region", { name: "Unsaved quiet hours" });
     expect(bar.textContent).toContain("Unsaved changes");
 
     // Discard puts back what the server holds.
     fireEvent.click(within(bar).getByRole("button", { name: "Discard" }));
     expect(screen.getByText("Quiet hours disabled")).toBeTruthy();
+    expect(zone()).toBe("Asia/Kolkata");
     expect((screen.getByRole("switch", { name: "Hold automated DMs during quiet hours" }) as HTMLInputElement).checked).toBe(false);
     expect(screen.queryByRole("region", { name: "Unsaved quiet hours" })).toBeNull();
 
@@ -862,6 +867,36 @@ describe("SettingsScreen confirmations and team feedback", () => {
     expect(await screen.findByText("Quiet hours enabled")).toBeTruthy();
     expect(screen.getByRole("region", { name: "Unsaved quiet hours" }).textContent).toContain("Saved.");
     expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
+  });
+
+  it("saves a timezone on its own and keeps it when quiet hours are switched off", async () => {
+    let saved: Record<string, unknown> = { data: { startHour: 22, endHour: 7, timezone: "Asia/Dubai" }, timezone: "Asia/Dubai" };
+    const sent: unknown[] = [];
+    stubSettingsFetch((url, init) => {
+      if (url !== "/api/workspace/messaging") return undefined;
+      if (init?.method === "PATCH") {
+        const body = JSON.parse(String(init.body)) as { startHour?: number; timezone: string };
+        sent.push(body);
+        saved = { data: body.startHour === undefined ? null : body, timezone: body.timezone };
+      }
+      return { body: saved };
+    });
+    const zone = () => screen.getByLabelText("Workspace timezone") as HTMLSelectElement;
+
+    await act(async () => { render(<SettingsScreen />); });
+    fireEvent.click(screen.getByRole("button", { name: /Delivery/ }));
+    await vi.waitFor(() => expect(zone().value).toBe("Asia/Dubai"));
+    fireEvent.click(screen.getByRole("switch", { name: "Hold automated DMs during quiet hours" }));
+    expect(zone().value).toBe("Asia/Dubai");
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save changes" })); });
+    expect(await screen.findByText("Quiet hours disabled")).toBeTruthy();
+
+    // Still there to change: the daily limit and the charts follow it too.
+    expect(zone().disabled).toBe(false);
+    fireEvent.change(zone(), { target: { value: "Europe/London" } });
+    expect(screen.getByText("Quiet hours disabled")).toBeTruthy();
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save changes" })); });
+    expect(sent).toEqual([{ timezone: "Asia/Dubai" }, { timezone: "Europe/London" }]);
   });
 
   it("describes demo mode in plain language", async () => {

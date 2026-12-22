@@ -45,3 +45,30 @@ describe("outbound delivery kind constraint", () => {
     expect([...allowed].sort()).toEqual([...kinds].sort());
   });
 });
+
+describe("outbound delivery state constraint", () => {
+  it("allows every OutboundDeliveryState the code writes", async () => {
+    const { readdir } = await import("node:fs/promises");
+    const migrations = (await readdir("prisma/migrations")).filter((name) => /^\d/.test(name)).sort();
+    let allowed: string[] = [];
+    for (const name of migrations) {
+      const sql = await readFile(`prisma/migrations/${name}/migration.sql`, "utf8").catch(() => "");
+      const last = [...sql.matchAll(/"OutboundDelivery_state_check" CHECK \("state" IN \(([^)]*)\)\)/g)].at(-1);
+      if (last) allowed = [...last[1].matchAll(/'([A-Z_]+)'/g)].map((match) => match[1]);
+    }
+    const repository = await readFile("src/lib/repository.ts", "utf8");
+    const union = /export type OutboundDeliveryState =([^;]+);/.exec(repository)?.[1] ?? "";
+    const states = [...union.matchAll(/"([A-Z_]+)"/g)].map((match) => match[1]);
+
+    expect(states).toContain("CANCELLED");
+    expect([...allowed].sort()).toEqual([...states].sort());
+  });
+
+  it("is widened without reading the table, and checked in a migration of its own", async () => {
+    const read = async (name: string) => (await readFile(`prisma/migrations/${name}/migration.sql`, "utf8")).replace(/--[^\n]*/g, "");
+    expect(await read("20261223040000_outbound_delivery_cancelled_state")).toMatch(/NOT VALID;\s*$/);
+    expect(await read("20261223040000_outbound_delivery_cancelled_state")).not.toContain("VALIDATE");
+    expect((await read("20261223040100_outbound_delivery_cancelled_state_validate")).trim())
+      .toBe('ALTER TABLE "OutboundDelivery" VALIDATE CONSTRAINT "OutboundDelivery_state_check";');
+  });
+});

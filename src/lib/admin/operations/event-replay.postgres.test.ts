@@ -41,6 +41,8 @@ describe.skipIf(!url)("replaying an event Linkar handled before, on Postgres", a
   let refuse: (endpoint: Endpoint, text: string) => Error | undefined = () => undefined;
   let sent: string[] = [];
   let followStatus: () => boolean = () => true;
+  /** Who wrote each comment: Meta names that person when it accepts a private reply. */
+  const writers = new Map<string, string>();
   const refusal = (code = 100) => new MetaApiError("Meta refused the message", 400, true, false, code);
   const answer = (endpoint: Endpoint, text: string) => {
     const error = refuse(endpoint, text);
@@ -50,7 +52,7 @@ describe.skipIf(!url)("replaying an event Linkar handled before, on Postgres", a
   };
   const textOf = (message: unknown) => typeof message === "string" ? message : (message as { text: string }).text;
   const client = {
-    sendPrivateReply: async (_connection: unknown, _comment: string, message: unknown) => ({ recipient_id: person, message_id: answer("private", textOf(message)) }),
+    sendPrivateReply: async (_connection: unknown, commentId: string, message: unknown) => ({ recipient_id: writers.get(commentId), message_id: answer("private", textOf(message)) }),
     replyToComment: async (_connection: unknown, _comment: string, text: string) => ({ id: answer("public", text) }),
     sendDirectMessage: async (_connection: unknown, _to: string, message: unknown) => ({ message_id: answer("dm", textOf(message)) }),
     getUserFollowStatus: async () => ({ isUserFollowingBusiness: followStatus() }),
@@ -66,6 +68,7 @@ describe.skipIf(!url)("replaying an event Linkar handled before, on Postgres", a
   };
   const comment = (input: Partial<NormalizedEvent> = {}): NormalizedEvent => {
     const id = `comment_${randomUUID()}`;
+    writers.set(id, input.recipientId ?? person);
     return { id, commentId: id, accountId: account, type: "comment.created", text: "guide", mediaId: "post_1", recipientId: person, timestamp: Date.now(), ...input };
   };
   const message = (text: string, input: Partial<NormalizedEvent> = {}): NormalizedEvent => ({ id: `mid_in_${randomUUID()}`, accountId: account, type: "message.received", text, recipientId: person, timestamp: Date.now(), ...input });
@@ -250,7 +253,7 @@ describe.skipIf(!url)("replaying an event Linkar handled before, on Postgres", a
     await work(first);
     await work(event);
     expect(sent.splice(0)).toEqual(["private: Want the guide?"]);
-    expect((await detail(event)).steps).toEqual([expect.objectContaining({ step: "First message", outcome: "FAILED", reason: "daily_send_limit_reached" })]);
+    expect((await detail(event)).steps).toEqual([expect.objectContaining({ step: "First message", outcome: "FAILED", reason: "This automation reached its limit for the day" })]);
     const participant = await prisma.automationParticipant.findFirstOrThrow({ where: { workspaceId, sourceCommentId: event.commentId } });
     const yesterday = new Date(Date.now() - 25 * 3_600_000);
     await prisma.$executeRaw`UPDATE "AutomationParticipant" SET "createdAt" = ${yesterday} WHERE "id" = ${participant.id}`;

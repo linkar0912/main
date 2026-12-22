@@ -219,7 +219,8 @@ describe("sequences", () => {
     await repository.setMessagingWindow(WORKSPACE_ID, { startHour: hour, endHour: (hour + 1) % 24, timezone: "UTC" });
     await runSweep("Sequence sweep");
     expect(dms().some((call) => call.text === "Welcome to the list")).toBe(false);
-    await withClock(Date.now() + 61 * 60_000, () => runSweep("Sequence sweep"));
+    // Up to an hour of quiet, then up to a quarter of that to spread a burst.
+    await withClock(Date.now() + 80 * 60_000, () => runSweep("Sequence sweep"));
     expect(dms().some((call) => call.text === "Welcome to the list")).toBe(true);
   });
 

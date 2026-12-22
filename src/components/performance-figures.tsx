@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { ArrowDownRight, ArrowUpRight } from "lucide-react";
 import { useCountUp } from "./use-count-up";
 import { changeSentence, periodChange } from "@/src/lib/insights-summary";
+import { timeZoneLabel } from "@/src/lib/workspace-day";
 
 /**
  * One headline number on Home or Insights. Figures tied to a chart series
@@ -45,4 +46,15 @@ export function PeriodChangeNote({ current, previous, days }: { current: number;
   if (!sentence) return null;
   const Icon = change.kind === "up" ? ArrowUpRight : change.kind === "down" ? ArrowDownRight : null;
   return <>{Icon ? <Icon size={14} strokeWidth={2.4} aria-hidden /> : null}{sentence}</>;
+}
+
+/** What the figures above it count; the same words on Home, on Insights and on an automation. */
+export function FiguresNote({ timeZone, clicks = false }: { timeZone?: string; clicks?: boolean }) {
+  return (
+    <p className="perf-note">
+      Replies are the messages your automations sent. People are counted once, however many replies they got.
+      {clicks ? " Link clicks are people who opened the link they were sent." : ""}
+      {timeZone ? ` Days start at midnight, ${timeZoneLabel(timeZone)}.` : ""}
+    </p>
+  );
 }

@@ -17,9 +17,17 @@ export async function GET(request: Request) {
     repository.listSequences(session.workspaceId),
     repository.countEnrollmentsBySequence(session.workspaceId),
   ]);
-  const countBySequence = new Map(counts.map((entry) => [entry.sequenceId, entry.count]));
+  const countBySequence = new Map(counts.map((entry) => [entry.sequenceId, entry]));
   return NextResponse.json({
-    data: sequences.map((sequence) => ({ ...sequence, enrolledCount: countBySequence.get(sequence.id) ?? 0 })),
+    data: sequences.map((sequence) => {
+      const counted = countBySequence.get(sequence.id);
+      return {
+        ...sequence,
+        enrolledCount: counted?.count ?? 0,
+        finishedCount: counted?.finished ?? 0,
+        stoppedCount: counted?.stopped ?? 0,
+      };
+    }),
   });
 }
 

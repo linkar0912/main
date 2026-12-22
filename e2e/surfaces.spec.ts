@@ -145,7 +145,7 @@ test("campaign activity filters by status chips and offers retries", async ({ ow
             deliveryClickedAt: "2026-08-23T09:00:00.000Z",
           },
         ],
-        summary: { commented: 5, openingSent: 2, optedIn: 2, followed: 1, linkSent: 1 },
+        summary: { comments: 5, commented: 5, openingSent: 2, optedIn: 2, followed: 1, linkSent: 1, clicked: 1 },
       },
     }),
   );
@@ -158,10 +158,10 @@ test("campaign activity filters by status chips and offers retries", async ({ ow
   await expect(page.getByRole("heading", { level: 1, name: "Launch campaign" })).toBeVisible();
 
   // Truncation notice reflects summary totals beyond the returned page.
-  await expect(page.getByText("Latest 2 of 5. Export CSV for the full history.")).toBeVisible();
+  await expect(page.getByText("Latest 2 of 5 comments. Export CSV for the full history.")).toBeVisible();
   const clicks = page.getByRole("list", { name: "Campaign summary" }).getByRole("listitem").filter({ hasText: "Link clicks" });
   await expect(clicks).toContainText("100%");
-  await expect(clicks).toContainText("1 of 1 recent deliveries");
+  await expect(clicks).toContainText("1 of 1 people opened their link");
 
   // Both people commented on the same Reel, so they share one group.
   const rows = page.getByRole("region", { name: "Launch reel" }).getByRole("article");

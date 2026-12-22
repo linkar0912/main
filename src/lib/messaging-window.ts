@@ -1,4 +1,5 @@
 import type { MessagingWindow } from "./repository";
+import { workspaceTimeZone } from "./workspace-day";
 
 /**
  * Quiet-hours helpers. Instagram does not expose a contact's timezone, so the window
@@ -74,8 +75,7 @@ export function toMessagingWindow(
   const { quietStartHour, quietEndHour, timezone } = row;
   if (quietStartHour === null || quietStartHour === undefined) return null;
   if (quietEndHour === null || quietEndHour === undefined) return null;
-  if (!timezone) return null;
-  return { startHour: quietStartHour, endHour: quietEndHour, timezone };
+  return { startHour: quietStartHour, endHour: quietEndHour, timezone: workspaceTimeZone(timezone) };
 }
 
 /**
@@ -103,6 +103,11 @@ export function isWithinMessagingWindow(
   lastInboundAtIso: string | undefined,
   now: number = Date.now(),
 ): boolean {
+  return msUntilWindowCloses(lastInboundAtIso, now) > 0;
+}
+
+/** How long this contact may still be messaged; 0 when the window has closed. */
+export function msUntilWindowCloses(lastInboundAtIso: string | undefined, now: number = Date.now()): number {
   const lastInboundMs = lastInboundAtIso ? Date.parse(lastInboundAtIso) : Number.NaN;
-  return Number.isFinite(lastInboundMs) && now < lastInboundMs + MESSAGING_WINDOW_MS;
+  return Number.isFinite(lastInboundMs) ? Math.max(0, lastInboundMs + MESSAGING_WINDOW_MS - now) : 0;
 }

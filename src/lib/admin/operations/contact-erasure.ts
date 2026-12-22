@@ -134,7 +134,7 @@ export async function deleteContactAndData(contact: Contact & { version: number 
       )
       UPDATE "OutboundDelivery" d SET
         "deliveryKey" = theirs."newKey",
-        "recipientId" = CASE WHEN d."recipientId" IS NOT NULL THEN ${nobody} END,
+        "recipientId" = ${nobody},
         "payload" = '{}'::jsonb,
         "providerMessageId" = NULL,
         "lastError" = NULL,
@@ -150,6 +150,8 @@ export async function deleteContactAndData(contact: Contact & { version: number 
     await transaction.$executeRaw(Prisma.sql`
       UPDATE "AutomationParticipant" SET
         "igScopedUserId" = NULL,
+        "username" = NULL,
+        "oncePerPersonKey" = NULL,
         "publicReplyProviderId" = NULL,
         "openingProviderId" = NULL,
         "finalProviderId" = NULL,

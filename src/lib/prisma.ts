@@ -42,6 +42,7 @@ import type {
   SequenceEnrollmentCount,
   DueSequenceSend,
   BroadcastRecord,
+  MediaPerformance,
   MessagingWindow,
   EnsureOutboundDeliveryInput,
   OutboundDeliveryRecord,
@@ -53,13 +54,15 @@ import type {
   InboxContactRow,
 } from "./repository";
 import { broadcastSegmentCutoff, InstagramAccountOwnershipError, FacebookPageOwnershipError, AUTOMATIC_CONTACT_TAGS, LEAD_STATUS_SCORE_DELTA, resolveSnapshotProvider } from "./repository";
+import { createPrismaBroadcastStartStore } from "./broadcast-store";
 import { CAPTURED_STATES, EXECUTION_CLAIM_LEASE_MS } from "./repository";
 import { LEAD_FORM_CLOSINGS } from "./automation/lead-form-keys";
 import { cutText } from "./automation/cut-text";
 import { containsPattern, type ContactSearch } from "./repository";
 import type { EmailCaptureField } from "./automation/types";
 import { MESSAGING_WINDOW_MS, toMessagingWindow } from "./messaging-window";
-import { FOLLOWED_STATES, OPTED_IN_OR_LATER_STATES } from "./automation/activity-summary";
+import { FOLLOWED_STATES, OPTED_IN_OR_LATER_STATES, type ParticipantFunnelSummary } from "./automation/activity-summary";
+import { ACCOUNT_LIMITED_PREFIX, BLOCKED_SEND_REASONS, REPLY_KINDS, RETRY_GAP_MS, type ReplyOutcome } from "./reply-counts";
 import { normalizeHelpQuery } from "./help-search";
 import { decodeInboxCursor, encodeInboxCursor } from "./inbox-cursor";
 import { acceptInvitation, createInvitation, newWorkspace, prismaMembershipStore, removeMember } from "./auth/membership-prisma";
@@ -580,6 +583,10 @@ function mapBroadcastRow(record: {
   createdAt: Date;
   completedAt: Date | null;
   cancelledAt?: Date | null;
+  startsAt?: Date | null;
+  queuedAt?: Date | null;
+  usageReleasedAt?: Date | null;
+  closedReason?: string | null;
 }): BroadcastRecord {
   return {
     id: record.id,
@@ -595,6 +602,10 @@ function mapBroadcastRow(record: {
     createdAt: record.createdAt.toISOString(),
     completedAt: record.completedAt?.toISOString(),
     ...(record.cancelledAt ? { cancelledAt: record.cancelledAt.toISOString() } : {}),
+    ...(record.startsAt ? { startsAt: record.startsAt.toISOString() } : {}),
+    ...(record.queuedAt ? { queuedAt: record.queuedAt.toISOString() } : {}),
+    ...(record.usageReleasedAt ? { usageReleasedAt: record.usageReleasedAt.toISOString() } : {}),
+    ...(record.closedReason ? { closedReason: record.closedReason as BroadcastRecord["closedReason"] } : {}),
   };
 }
 
@@ -649,21 +660,38 @@ function mapConnection(record: {
   };
 }
 
-/** Buckets ISO timestamps into UTC day counts over the trailing `days` window. */
-// Fills the trailing `days` UTC-day window with zeros, then overlays counts
-// grouped in SQL (date_trunc) - the dashboard/insights series no longer pull
-// raw rows into JS just to bucket them.
-function mergeDayCounts(rows: { day: string; count: number }[], days: number): { day: string; count: number }[] {
-  const counts = new Map(rows.map((row) => [row.day, Number(row.count)]));
-  const buckets: { day: string; count: number }[] = [];
-  for (let offset = days - 1; offset >= 0; offset -= 1) {
-    const date = new Date();
-    date.setUTCHours(0, 0, 0, 0);
-    date.setUTCDate(date.getUTCDate() - offset);
-    const day = date.toISOString().slice(0, 10);
-    buckets.push({ day, count: counts.get(day) ?? 0 });
-  }
-  return buckets;
+/** Leaves out messages skipped on purpose, the same rule as skipReason() in reply-counts.ts. */
+const NOT_SKIPPED = {
+  OR: [
+    { resultCode: null },
+    { resultCode: { notIn: ["SUPPRESSED", "WINDOW_CLOSED"] } },
+    {
+      resultCode: "SUPPRESSED",
+      OR: [{ lastError: null }, { lastError: { in: BLOCKED_SEND_REASONS } }, { lastError: { startsWith: ACCOUNT_LIMITED_PREFIX } }],
+    },
+  ],
+} satisfies Prisma.OutboundDeliveryWhereInput;
+
+/** One row per comment a campaign matched, with the steps that person reached (reachedSteps() in activity-summary.ts). */
+function reachedStepsSql(workspaceId: string, automationId?: string, sinceIso?: string, untilIso?: string): Prisma.Sql {
+  const clicked = Prisma.sql`"deliveryClickedAt" IS NOT NULL`;
+  const linkSent = Prisma.sql`(${clicked} OR "finalDeliveryStatus" = 'SENT')`;
+  const followed = Prisma.sql`(${linkSent} OR "followStatus" IS TRUE OR "state"::text IN (${Prisma.join([...FOLLOWED_STATES])}))`;
+  const optedIn = Prisma.sql`(${followed} OR "messagingWindowExpiresAt" IS NOT NULL OR "state"::text IN (${Prisma.join([...OPTED_IN_OR_LATER_STATES])}))`;
+  return Prisma.sql`
+    SELECT "sourceMediaId",
+      COALESCE("igScopedUserId", "id") AS "person",
+      (${optedIn} OR "openingStatus" = 'SENT') AS "openingSent",
+      ${optedIn} AS "optedIn",
+      ${followed} AS "followed",
+      ${linkSent} AS "linkSent",
+      ${clicked} AS "clicked"
+    FROM "AutomationParticipant"
+    WHERE "workspaceId" = ${workspaceId}
+      ${automationId ? Prisma.sql`AND "automationId" = ${automationId}` : Prisma.empty}
+      ${sinceIso ? Prisma.sql`AND "createdAt" >= (${sinceIso}::timestamptz AT TIME ZONE 'UTC')` : Prisma.empty}
+      ${untilIso ? Prisma.sql`AND "createdAt" < (${untilIso}::timestamptz AT TIME ZONE 'UTC')` : Prisma.empty}
+  `;
 }
 
 const SERIALIZATION_RETRIES = 3;
@@ -1104,114 +1132,98 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       });
     },
 
-    async countParticipantsPerDay(workspaceId, days, automationId) {
-      const since = new Date();
-      since.setUTCHours(0, 0, 0, 0);
-      since.setUTCDate(since.getUTCDate() - (days - 1));
-      // createdAt columns are timestamp(3) in UTC, so date_trunc buckets match
-      // the UTC-day slicing the old in-JS bucketing did.
-      const rows = await client.$queryRaw<{ day: string; count: number }[]>(Prisma.sql`
-        SELECT TO_CHAR(date_trunc('day', "createdAt"), 'YYYY-MM-DD') AS day, COUNT(*)::int AS count
-        FROM "AutomationParticipant"
-        WHERE "workspaceId" = ${workspaceId}
-          AND "createdAt" >= ${since}
-          ${automationId ? Prisma.sql`AND "automationId" = ${automationId}` : Prisma.empty}
-        GROUP BY 1
+    async countReplies(workspaceId, dayStarts, automationId) {
+      // The day a reply was sent in, 1 for the first. Rows are found by when
+      // they were created, which the index knows, and that is never long before.
+      const rows = await client.$queryRaw<Array<{ day: number | null; recent: boolean | null; sent: number; people: number }>>(Prisma.sql`
+        WITH reply AS (
+          SELECT width_bucket(d."sentAt" AT TIME ZONE 'UTC', ${dayStarts}::timestamptz[]) AS "day",
+            COALESCE(d."recipientId", p."igScopedUserId", d."participantId", d."id") AS "person"
+          FROM "OutboundDelivery" d
+          LEFT JOIN "AutomationParticipant" p ON d."recipientId" IS NULL AND p."id" = d."participantId"
+          WHERE d."workspaceId" = ${workspaceId}
+            AND d."kind" IN (${Prisma.join(REPLY_KINDS)})
+            AND d."createdAt" >= (${dayStarts[0]}::timestamptz AT TIME ZONE 'UTC') - INTERVAL '7 days'
+            AND d."sentAt" >= (${dayStarts[0]}::timestamptz AT TIME ZONE 'UTC')
+            AND d."state" = 'SENT'
+            ${automationId ? Prisma.sql`AND d."automationId" = ${automationId}` : Prisma.empty}
+        ), split AS (
+          SELECT *, "day" > ${dayStarts.length / 2} AS "recent" FROM reply
+        )
+        SELECT "day", "recent", COUNT(*)::int AS "sent", COUNT(DISTINCT "person")::int AS "people"
+        FROM split
+        GROUP BY GROUPING SETS (("day"), ("recent"))
       `);
-      return mergeDayCounts(rows, days);
+      const count = (row?: { sent: number; people: number }) => ({ sent: row?.sent ?? 0, people: row?.people ?? 0 });
+      return {
+        days: dayStarts.map((_, index) => count(rows.find((row) => row.day === index + 1))),
+        recent: count(rows.find((row) => row.recent === true)),
+        before: count(rows.find((row) => row.recent === false)),
+      };
     },
 
-    async countExecutionsSentPerDay(workspaceId, days, automationId) {
-      const since = new Date();
-      since.setUTCHours(0, 0, 0, 0);
-      since.setUTCDate(since.getUTCDate() - (days - 1));
-      const rows = await client.$queryRaw<{ day: string; count: number }[]>(Prisma.sql`
-        SELECT TO_CHAR(date_trunc('day', "createdAt"), 'YYYY-MM-DD') AS day, COUNT(*)::int AS count
-        FROM "AutomationExecution"
-        WHERE "workspaceId" = ${workspaceId}
-          AND "status" = 'SENT'
-          AND "createdAt" >= ${since}
-          ${automationId ? Prisma.sql`AND "automationId" = ${automationId}` : Prisma.empty}
-        GROUP BY 1
+    async countReplyOutcomes(workspaceId, sinceIso, automationId) {
+      const skipped = Prisma.sql`COALESCE("resultCode" = 'SUPPRESSED' AND NOT ("lastError" IN (${Prisma.join(BLOCKED_SEND_REASONS)}) OR starts_with("lastError", ${ACCOUNT_LIMITED_PREFIX})), FALSE)`;
+      const since = Prisma.sql`(${sinceIso}::timestamptz AT TIME ZONE 'UTC')`;
+      return client.$queryRaw<ReplyOutcome[]>(Prisma.sql`
+        SELECT "automationId",
+          COUNT(*) FILTER (WHERE "state" = 'SENT')::int AS "sent",
+          COUNT(*) FILTER (WHERE "outcome" = 'failed')::int AS "failed",
+          COUNT(*) FILTER (WHERE "outcome" = 'tooLate')::int AS "tooLate",
+          COUNT(*) FILTER (WHERE "outcome" = 'notNeeded')::int AS "notNeeded"
+        FROM (
+          SELECT "automationId", "state", CASE
+              WHEN "state" = 'SENT' THEN 'sent'
+              WHEN "state" = 'UNKNOWN' THEN 'failed'
+              WHEN "resultCode" = 'WINDOW_CLOSED' THEN 'tooLate'
+              WHEN ${skipped} THEN 'notNeeded'
+              WHEN "retryable" AND "updatedAt" > (NOW() AT TIME ZONE 'UTC') - make_interval(secs => ${RETRY_GAP_MS / 1_000}) THEN 'retrying'
+              ELSE 'failed'
+            END AS "outcome"
+          FROM "OutboundDelivery"
+          WHERE "workspaceId" = ${workspaceId}
+            AND "kind" IN (${Prisma.join(REPLY_KINDS)})
+            AND "createdAt" >= ${since} - INTERVAL '7 days'
+            AND COALESCE("sentAt", "updatedAt") >= ${since}
+            AND "state" IN ('SENT', 'FAILED', 'UNKNOWN')
+            AND "automationId" ${automationId ? Prisma.sql`= ${automationId}` : Prisma.sql`IS NOT NULL`}
+        ) reply
+        GROUP BY "automationId"
       `);
-      return mergeDayCounts(rows, days);
-    },
-
-    async countRecipientsPerDay(workspaceId, days, automationId) {
-      const since = new Date();
-      since.setUTCHours(0, 0, 0, 0);
-      since.setUTCDate(since.getUTCDate() - (days - 1));
-      const rows = await client.$queryRaw<{ day: string; count: number }[]>(Prisma.sql`
-        SELECT TO_CHAR(date_trunc('day', "createdAt"), 'YYYY-MM-DD') AS day, COUNT(DISTINCT "providerRecipientId")::int AS count
-        FROM "AutomationExecution"
-        WHERE "workspaceId" = ${workspaceId}
-          AND "status" = 'SENT'
-          AND "providerRecipientId" IS NOT NULL
-          AND "createdAt" >= ${since}
-          ${automationId ? Prisma.sql`AND "automationId" = ${automationId}` : Prisma.empty}
-        GROUP BY 1
-      `);
-      return mergeDayCounts(rows, days);
     },
 
     async countParticipantsByMedia(workspaceId, automationId, sinceIso) {
-      const scope = {
-        workspaceId,
-        ...(automationId ? { automationId } : {}),
-        ...(sinceIso ? { createdAt: { gte: new Date(sinceIso) } } : {}),
-      };
-      // Three filtered group-bys are clearer and more portable than one raw query.
-      const [matchedRows, deliveredRows, clickedRows] = await Promise.all([
-        client.automationParticipant.groupBy({
-          by: ["sourceMediaId"],
-          where: scope,
-          _count: { _all: true },
-        }),
-        client.automationParticipant.groupBy({
-          by: ["sourceMediaId"],
-          where: { ...scope, state: "LINK_SENT" },
-          _count: { _all: true },
-        }).catch(() => [] as { sourceMediaId: string; _count: { _all: number } }[]),
-        client.automationParticipant.groupBy({
-          by: ["sourceMediaId"],
-          where: { ...scope, NOT: { deliveryClickedAt: null } },
-          _count: { _all: true },
-        }).catch(() => [] as { sourceMediaId: string; _count: { _all: number } }[]),
-      ]);
-      const delivered = new Map(deliveredRows.map((group) => [group.sourceMediaId, group._count._all]));
-      const clicked = new Map(clickedRows.map((group) => [group.sourceMediaId, group._count._all]));
-      return matchedRows.map((group) => ({
-        mediaId: group.sourceMediaId,
-        matched: group._count._all,
-        delivered: delivered.get(group.sourceMediaId) ?? 0,
-        clicked: clicked.get(group.sourceMediaId) ?? 0,
-      }));
+      return client.$queryRaw<MediaPerformance[]>(Prisma.sql`
+        SELECT "sourceMediaId" AS "mediaId",
+          COUNT(*)::int AS "matched",
+          COUNT(DISTINCT "person") FILTER (WHERE "linkSent")::int AS "delivered",
+          COUNT(DISTINCT "person") FILTER (WHERE "clicked")::int AS "clicked"
+        FROM (${reachedStepsSql(workspaceId, automationId, sinceIso)}) reached
+        GROUP BY "sourceMediaId"
+      `);
     },
 
-    async countParticipantFunnel(workspaceId, automationId, sinceIso) {
-      const rows = await client.automationParticipant.groupBy({
-        by: ["state", "openingStatus", "followStatus", "finalDeliveryStatus"],
-        where: {
-          workspaceId,
-          ...(automationId ? { automationId } : {}),
-          ...(sinceIso ? { createdAt: { gte: new Date(sinceIso) } } : {}),
-        },
-        _count: { _all: true },
-      });
-      const result = { commented: 0, openingSent: 0, optedIn: 0, followed: 0, linkSent: 0 };
-      // Use the shared classification sets so the funnel numbers agree with
-      // the in-memory `computeFunnelSummary` (activity-summary.ts) - any new
-      // ParticipantState added to the enum will need to be added in both
-      // places at once, but only one place per file.
-      for (const row of rows) {
-        const count = row._count._all;
-        result.commented += count;
-        if (row.openingStatus === "SENT") result.openingSent += count;
-        if (OPTED_IN_OR_LATER_STATES.has(row.state as ParticipantState)) result.optedIn += count;
-        if (row.followStatus === true || FOLLOWED_STATES.has(row.state as ParticipantState)) result.followed += count;
-        if (row.finalDeliveryStatus === "SENT") result.linkSent += count;
-      }
-      return result;
+    async countParticipantFunnel(workspaceId, automationId, sinceIso, untilIso) {
+      const [summary] = await client.$queryRaw<ParticipantFunnelSummary[]>(Prisma.sql`
+        SELECT COALESCE(SUM("comments"), 0)::int AS "comments",
+          COUNT(*)::int AS "commented",
+          COUNT(*) FILTER (WHERE "openingSent")::int AS "openingSent",
+          COUNT(*) FILTER (WHERE "optedIn")::int AS "optedIn",
+          COUNT(*) FILTER (WHERE "followed")::int AS "followed",
+          COUNT(*) FILTER (WHERE "linkSent")::int AS "linkSent",
+          COUNT(*) FILTER (WHERE "clicked")::int AS "clicked"
+        FROM (
+          SELECT COUNT(*) AS "comments",
+            BOOL_OR("openingSent") AS "openingSent",
+            BOOL_OR("optedIn") AS "optedIn",
+            BOOL_OR("followed") AS "followed",
+            BOOL_OR("linkSent") AS "linkSent",
+            BOOL_OR("clicked") AS "clicked"
+          FROM (${reachedStepsSql(workspaceId, automationId, sinceIso, untilIso)}) reached
+          GROUP BY "person"
+        ) people
+      `);
+      return summary;
     },
 
     async getParticipantById(id) {
@@ -1867,7 +1879,7 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
 
     async listRecentOutboundFailures(workspaceId, limit) {
       const records = await client.outboundDelivery.findMany({
-        where: { workspaceId, state: "FAILED" },
+        where: { workspaceId, state: "FAILED", ...NOT_SKIPPED },
         orderBy: [{ updatedAt: "desc" }, { id: "asc" }],
         take: limit,
       });
@@ -2076,7 +2088,8 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
         where: { deliveryKey: input.deliveryKey },
         data: {
           state: "FAILED",
-          retryable: false,
+          // A sequence step waits for an upgrade or the next month.
+          retryable: input.kind === "SEQUENCE_STEP",
           resultCode: "SUPPRESSED",
           claimOwner: null,
           claimExpiresAt: null,
@@ -2207,7 +2220,7 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
 
     async listOutboundDeliveryProblems(workspaceId, limit) {
       const records = await client.outboundDelivery.findMany({
-        where: { workspaceId, state: { in: ["FAILED", "UNKNOWN"] } },
+        where: { workspaceId, state: { in: ["FAILED", "UNKNOWN"] }, ...NOT_SKIPPED },
         orderBy: { updatedAt: "desc" },
         take: Math.min(100, Math.max(0, limit)),
       });
@@ -2344,28 +2357,6 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
         take: limit,
       });
       return records.map(mapParticipant);
-    },
-
-    async countExecutionsByStatusPerAutomation(workspaceId, sinceIso, automationId) {
-      const grouped = await client.automationExecution.groupBy({
-        by: ["automationId", "status"],
-        where: {
-          workspaceId,
-          ...(automationId ? { automationId } : {}),
-          createdAt: { gte: new Date(sinceIso) },
-          status: { in: ["SENT", "FAILED", "SKIPPED"] },
-        },
-        _count: { _all: true },
-      });
-      const tallies = new Map<string, { automationId: string; sent: number; failed: number; skipped: number }>();
-      for (const entry of grouped) {
-        const tally = tallies.get(entry.automationId) ?? { automationId: entry.automationId, sent: 0, failed: 0, skipped: 0 };
-        if (entry.status === "SENT") tally.sent += entry._count._all;
-        else if (entry.status === "FAILED") tally.failed += entry._count._all;
-        else tally.skipped += entry._count._all;
-        tallies.set(entry.automationId, tally);
-      }
-      return [...tallies.values()];
     },
 
     async expireParticipantsByInstagramAccount(instagramAccountId, reason) {
@@ -2760,23 +2751,11 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
 
     async countEmailCaptureFunnel(workspaceId, automationId, sinceIso) {
       const since = new Date(sinceIso);
-      // "Messaged" counts people, not sends: one person who triggers the
-      // automation three times was still messaged once.
-      const [messaged, asked, captured] = await Promise.all([
-        client.$queryRaw<Array<{ count: number }>>(Prisma.sql`
-          SELECT COUNT(DISTINCT "recipientId")::int AS count
-          FROM "OutboundDelivery"
-          WHERE "workspaceId" = ${workspaceId}
-            AND "kind" = 'CLASSIC_ACTION'
-            AND "createdAt" >= ${since}
-            AND "automationId" = ${automationId}
-            AND "state" = 'SENT'
-            AND "recipientId" IS NOT NULL
-        `),
+      const [asked, captured] = await Promise.all([
         client.automationContact.count({ where: { workspaceId, emailRequestedBy: automationId, emailRequestedAt: { gte: since } } }),
         client.automationContact.count({ where: { workspaceId, emailCapturedBy: automationId, emailCapturedAt: { gte: since } } }),
       ]);
-      return { messaged: messaged[0]?.count ?? 0, asked, captured };
+      return { asked, captured };
     },
 
     async listCapturedContacts(workspaceId, limit): Promise<CapturedContactSummary[]> {
@@ -3356,6 +3335,10 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
     },
 
     async deleteAutomation(workspaceId, id) {
+      // Links in messages already delivered keep forwarding: the last saved
+      // version says where to (delivered-link.ts). A version saved by an edit
+      // at this very moment says the same, so that clash is no reason to stop.
+      await this.snapshotAutomation(workspaceId, id, "deleted").catch(() => null);
       const result = await client.automation.deleteMany({ where: { workspaceId, id } });
       return result.count > 0;
     },
@@ -3390,9 +3373,9 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       return mapAutomationVersion(created);
     },
 
-    async listAutomationVersions(workspaceId, automationId, limit) {
+    async listAutomationVersions(workspaceId, automationId, limit, beforeVersion) {
       const records = await client.automationVersion.findMany({
-        where: { automationId, workspaceId },
+        where: { automationId, workspaceId, ...(beforeVersion === undefined ? {} : { version: { lt: beforeVersion } }) },
         orderBy: [{ version: "desc" }, { id: "asc" }],
         take: limit,
       });
@@ -3543,11 +3526,19 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
 
     async countEnrollmentsBySequence(workspaceId): Promise<SequenceEnrollmentCount[]> {
       const grouped = await client.sequenceEnrollment.groupBy({
-        by: ["sequenceId"],
-        where: { workspaceId, state: { not: "CANCELLED" } },
+        by: ["sequenceId", "state"],
+        where: { workspaceId },
         _count: { _all: true },
       });
-      return grouped.map((entry) => ({ sequenceId: entry.sequenceId, count: entry._count._all }));
+      const counts = new Map<string, SequenceEnrollmentCount>();
+      for (const { sequenceId, state, _count } of grouped) {
+        const entry = counts.get(sequenceId) ?? { sequenceId, count: 0, finished: 0, stopped: 0 };
+        if (state === "CANCELLED") entry.stopped += _count._all;
+        else entry.count += _count._all;
+        if (state === "COMPLETED") entry.finished += _count._all;
+        counts.set(sequenceId, entry);
+      }
+      return [...counts.values()];
     },
 
     async enrollContactInSequence(workspaceId, sequenceId, contactId, firstDelayHours, nowIso) {
@@ -3559,7 +3550,15 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       const existing = await client.sequenceEnrollment.findUnique({
         where: { sequenceId_contactId: { sequenceId, contactId } },
       });
-      if (existing) return { created: false };
+      if (existing && existing.state !== "CANCELLED") return { created: false };
+      const nextSendAt = new Date(Date.parse(nowIso) + firstDelayHours * 3_600_000);
+      if (existing) {
+        const restarted = await client.sequenceEnrollment.updateMany({
+          where: { id: existing.id, state: "CANCELLED" },
+          data: { id: createId("enrollment"), state: "ACTIVE", currentStepIndex: 0, nextSendAt, enrolledAt: new Date(nowIso) },
+        });
+        return { created: restarted.count === 1 };
+      }
       try {
         await client.sequenceEnrollment.create({
           data: {
@@ -3567,7 +3566,7 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
             workspaceId,
             sequenceId,
             contactId,
-            nextSendAt: new Date(Date.parse(nowIso) + firstDelayHours * 3_600_000),
+            nextSendAt,
           },
         });
         return { created: true };
@@ -3650,11 +3649,15 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
           segment: input.segment,
           status: input.status ?? (input.total > 0 ? "RUNNING" : "COMPLETED"),
           total: input.total,
-          ...(input.total > 0 ? {} : { completedAt: new Date() }),
+          ...(input.total > 0 || input.status === "PENDING" ? {} : { completedAt: new Date() }),
+          ...(input.startsAt ? { startsAt: new Date(input.startsAt) } : {}),
+          ...(input.countsTowardMonth === false ? { usageReleasedAt: new Date() } : {}),
         },
       });
       return mapBroadcastRow(created);
     },
+
+    ...createPrismaBroadcastStartStore(client, mapBroadcastRow),
 
     async getBroadcast(workspaceId, id) {
       const record = await client.broadcast.findFirst({ where: { workspaceId, id } });
@@ -3718,8 +3721,10 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
           skipped: counters.skipped,
           version: { increment: 1 },
         };
+        // A broadcast that has not started has no deliveries yet; counting
+        // them would mark it finished.
         await transaction.broadcast.updateMany({
-          where: { id: broadcastId, workspaceId, status: { not: "CANCELLED" } },
+          where: { id: broadcastId, workspaceId, status: { not: "CANCELLED" }, OR: [{ status: { not: "PENDING" } }, { startsAt: null }] },
           data: { ...data, status: completed ? "COMPLETED" : "RUNNING", completedAt: completed ? new Date() : null },
         });
         // Cancellation remains terminal even when an in-flight worker finishes.
@@ -3739,13 +3744,18 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       return toMessagingWindow(row);
     },
 
-    async setMessagingWindow(workspaceId, window) {
+    async setMessagingWindow(workspaceId, window, timezone) {
       await client.workspace.update({
         where: { id: workspaceId },
         data: window
           ? { quietStartHour: window.startHour, quietEndHour: window.endHour, timezone: window.timezone }
-          : { quietStartHour: null, quietEndHour: null, timezone: null },
+          : { quietStartHour: null, quietEndHour: null, timezone },
       });
+    },
+
+    async getSavedTimeZone(workspaceId) {
+      const row = await client.workspace.findUnique({ where: { id: workspaceId }, select: { timezone: true } });
+      return row?.timezone ?? null;
     },
 
     async getWorkspaceOnboarding(workspaceId) {
@@ -3808,34 +3818,45 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
     async listBroadcastRecipients(workspaceId, segment, limit) {
       const now = new Date();
       const cutoff = broadcastSegmentCutoff(segment, now);
+      const utc = (date: Date) => Prisma.sql`(${date.toISOString()}::timestamptz AT TIME ZONE 'UTC')`;
       // Only people inside Meta's 24-hour window can be messaged at all, so the
       // cap is spent on them - most recently active first - instead of on the
       // newest contact rows, most of which the runner would skip.
-      const where: Prisma.AutomationContactWhereInput = {
-        workspaceId,
-        suppressedAt: null,
-        lastInboundAt: { gte: new Date(now.getTime() - MESSAGING_WINDOW_MS) },
-        ...(cutoff ? { lastSeenAt: { lt: cutoff } } : {}),
-        ...(segment === "captured_email" ? { state: { in: CAPTURED_STATES }, email: { not: null } } : {}),
+      const rows = await client.$queryRaw<Array<{ igScopedUserId: string; instagramAccountId: string; lastInboundAt: Date; eligible: number }>>(Prisma.sql`
+        SELECT c."igScopedUserId", c."instagramAccountId", c."lastInboundAt", (COUNT(*) OVER ())::int AS "eligible"
+        FROM "AutomationContact" c
+        WHERE c."workspaceId" = ${workspaceId}
+          AND c."suppressedAt" IS NULL
+          AND c."lastInboundAt" >= ${utc(new Date(now.getTime() - MESSAGING_WINDOW_MS))}
+          AND (c."automationsPausedUntil" IS NULL OR c."automationsPausedUntil" <= ${utc(now)})
+          AND NOT EXISTS (
+            SELECT 1 FROM "AutomationParticipant" p
+            WHERE p."workspaceId" = c."workspaceId"
+              AND p."instagramAccountId" = c."instagramAccountId"
+              AND p."igScopedUserId" = c."igScopedUserId"
+              AND p."pausedAt" IS NOT NULL
+          )
+          ${cutoff ? Prisma.sql`AND c."lastSeenAt" < ${utc(cutoff)}` : Prisma.empty}
+          ${segment === "captured_email" ? Prisma.sql`AND c."state"::text IN (${Prisma.join(CAPTURED_STATES)}) AND c."email" IS NOT NULL` : Prisma.empty}
+        ORDER BY c."lastInboundAt" DESC, c."id" ASC
+        LIMIT ${limit}
+      `);
+      return {
+        recipients: rows.reverse().map((row) => ({
+          igScopedUserId: row.igScopedUserId,
+          instagramAccountId: row.instagramAccountId,
+          lastInboundAt: row.lastInboundAt.toISOString(),
+        })),
+        totalEligible: Number(rows[0]?.eligible ?? 0),
       };
-      const [recipients, totalEligible] = await Promise.all([
-        client.automationContact.findMany({
-          where,
-          orderBy: [{ lastInboundAt: "desc" }, { id: "asc" }],
-          take: limit,
-          select: { igScopedUserId: true, instagramAccountId: true },
-        }),
-        client.automationContact.count({ where }),
-      ]);
-      return { recipients, totalEligible };
     },
 
-    async cancelBroadcast(workspaceId, id) {
+    async cancelBroadcast(workspaceId, id, closedReason) {
       return client.$transaction(async (transaction) => {
         const now = new Date();
         const changed = await transaction.broadcast.updateMany({
           where: { id, workspaceId, status: { in: ["PENDING", "RUNNING"] } },
-          data: { status: "CANCELLED", cancelledAt: now, completedAt: now, version: { increment: 1 } },
+          data: { status: "CANCELLED", cancelledAt: now, completedAt: now, version: { increment: 1 }, ...(closedReason ? { closedReason } : {}) },
         });
         const record = await transaction.broadcast.findFirst({ where: { id, workspaceId } });
         if (!record) return { status: "not_found" as const };
@@ -3892,28 +3913,33 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
     },
 
     async createTrackedLink(workspaceId, input) {
+      const data = {
+        destination: input.destination,
+        expiresAt: input.expiresAt ? new Date(input.expiresAt) : null,
+        utmSource: input.utmSource ?? null,
+        utmMedium: input.utmMedium ?? null,
+        utmCampaign: input.utmCampaign ?? null,
+        utmTerm: input.utmTerm ?? null,
+        utmContent: input.utmContent ?? null,
+        conversionUrl: input.conversionUrl ?? null,
+        notes: input.notes ?? null,
+        createdByUserId: input.createdByUserId ?? null,
+        disabledAt: input.disabledAt ? new Date(input.disabledAt) : null,
+      };
       const record = await client.trackedLink.create({
-        data: {
-          id: input.id ?? createId("tlink"),
-          workspaceId,
-          slug: input.slug,
-          destination: input.destination,
-          expiresAt: input.expiresAt ? new Date(input.expiresAt) : null,
-          utmSource: input.utmSource ?? null,
-          utmMedium: input.utmMedium ?? null,
-          utmCampaign: input.utmCampaign ?? null,
-          utmTerm: input.utmTerm ?? null,
-          utmContent: input.utmContent ?? null,
-          conversionUrl: input.conversionUrl ?? null,
-          notes: input.notes ?? null,
-          createdByUserId: input.createdByUserId ?? null,
-          disabledAt: input.disabledAt ? new Date(input.disabledAt) : null,
-        },
-      }).catch((error: unknown) => {
+        data: { ...data, id: input.id ?? createId("tlink"), workspaceId, slug: input.slug },
+      }).catch(async (error: unknown) => {
         // Slugs are globally unique (one public /r/ namespace). Surface the
         // unique violation with the same message the memory repository uses so
         // /api/links maps it to 409 instead of a generic 500.
         if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+          const taken = await client.trackedLink.findUnique({ where: { slug: input.slug } });
+          if (taken?.workspaceId === workspaceId && deletedByWorkspace(taken)) {
+            return client.trackedLink.update({
+              where: { id: taken.id },
+              data: { ...data, deletedAt: null, createdAt: new Date(), version: { increment: 1 } },
+            });
+          }
           throw new Error(`Slug "${input.slug}" is already used`);
         }
         throw error;
@@ -3933,17 +3959,32 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       return record ? mapTrackedLink(record) : null;
     },
 
-    async listTrackedLinks(workspaceId, limit) {
+    async listTrackedLinks(workspaceId, limit, options = {}) {
       const records = await client.trackedLink.findMany({
-        where: { workspaceId },
+        where: { workspaceId, ...(options.deleted ? DELETED_LINK : { NOT: DELETED_LINK }) },
         orderBy: [{ createdAt: "desc" }, { id: "asc" }],
+        skip: options.offset ?? 0,
         take: limit,
       });
       return records.map(mapTrackedLink);
     },
 
+    async countTrackedLinks(workspaceId) {
+      const [all, deleted] = await Promise.all([
+        client.trackedLink.count({ where: { workspaceId } }),
+        client.trackedLink.count({ where: { workspaceId, ...DELETED_LINK } }),
+      ]);
+      return { inUse: all - deleted, deleted };
+    },
+
     async deleteTrackedLink(workspaceId, id) {
-      const result = await client.trackedLink.deleteMany({ where: { workspaceId, id } });
+      const link = await client.trackedLink.findFirst({ where: { workspaceId, id, NOT: DELETED_LINK }, select: { disabledAt: true } });
+      if (!link) return false;
+      const now = new Date();
+      const result = await client.trackedLink.updateMany({
+        where: { workspaceId, id },
+        data: { deletedAt: now, disabledAt: link.disabledAt ?? now, version: { increment: 1 } },
+      });
       return result.count > 0;
     },
 
@@ -3994,6 +4035,17 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
   };
 }
 
+/** Deleted by its workspace. The owner console brings such a link back by enabling it. */
+const DELETED_LINK = { deletedAt: { not: null }, disabledAt: { not: null } } satisfies Prisma.TrackedLinkWhereInput;
+
+/**
+ * Whether it was the deletion that took the link offline. One that the owner
+ * console took offline, before or after, does not come back by reusing its name.
+ */
+function deletedByWorkspace(link: { deletedAt: Date | null; disabledAt: Date | null }): boolean {
+  return link.deletedAt !== null && link.disabledAt?.getTime() === link.deletedAt.getTime();
+}
+
 function mapTrackedLink(record: {
   id: string;
   workspaceId: string;
@@ -4009,6 +4061,7 @@ function mapTrackedLink(record: {
   notes: string | null;
   createdByUserId: string | null;
   disabledAt: Date | null;
+  deletedAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }): TrackedLinkRecord {
@@ -4027,6 +4080,7 @@ function mapTrackedLink(record: {
     ...(record.notes ? { notes: record.notes } : {}),
     ...(record.createdByUserId ? { createdByUserId: record.createdByUserId } : {}),
     ...(record.disabledAt ? { disabledAt: record.disabledAt.toISOString() } : {}),
+    ...(record.disabledAt && record.deletedAt ? { deletedAt: record.deletedAt.toISOString() } : {}),
     createdAt: record.createdAt.toISOString(),
     updatedAt: record.updatedAt.toISOString(),
   };

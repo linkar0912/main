@@ -387,7 +387,9 @@ export async function executeOutboundDelivery<
       return { status: "UNKNOWN", error: message };
     }
 
-    const retryable = classification === "KNOWN_RETRYABLE";
+    // A sequence step waits until the account is reconnected.
+    const retryable = classification === "KNOWN_RETRYABLE"
+      || (request.kind === "SEQUENCE_STEP" && isInvalidTokenError(error));
     if (isInvalidTokenError(error) && request.instagramAccountId) {
       await expireInvalidInstagramConnection(repository, request.instagramAccountId);
     }

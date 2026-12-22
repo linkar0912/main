@@ -93,7 +93,7 @@ const FIT_LINES: Record<string, string> = {
   "event-registration": "registers people for your event inside the chat",
   "influencer-collab-intake": "collects brand and collab enquiries for you",
   "giveaway-comment-entry": "confirms every giveaway comment privately",
-  "offer-followup": "sends your offer and a reminder a day later",
+  "offer-followup": "sends your offer, and a reminder if they don’t reply",
   "facebook-keyword-comment-reply": "answers Page comments that use the words you choose",
   "facebook-every-comment-reply": "replies to every new comment on your Page",
   "facebook-product-pricing-faq": "answers price and product questions under the comment",

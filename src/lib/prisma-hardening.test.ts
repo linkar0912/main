@@ -179,19 +179,13 @@ describe("setContactAwaitingEmail", () => {
 });
 
 describe("countEmailCaptureFunnel", () => {
-  it("counts distinct people messaged, then people asked and captured by this automation since the window start", async () => {
-    const $queryRaw = vi.fn().mockResolvedValue([{ count: 9 }]);
+  it("counts people asked and captured by this automation since the window start", async () => {
     const count = vi.fn().mockResolvedValueOnce(7).mockResolvedValueOnce(3);
-    const client = { $queryRaw, automationContact: { count } } as unknown as typeof prisma;
+    const client = { automationContact: { count } } as unknown as typeof prisma;
 
     const result = await createPrismaRepository(client).countEmailCaptureFunnel("workspace_1", "automation_1", "2026-10-01T00:00:00.000Z");
 
-    expect(result).toEqual({ messaged: 9, asked: 7, captured: 3 });
-    const sql = sqlText($queryRaw.mock.calls[0]?.[0]);
-    expect(sql).toContain('COUNT(DISTINCT "recipientId")');
-    expect(sql).toContain(`"kind" = 'CLASSIC_ACTION'`);
-    expect(sql).toContain(`"state" = 'SENT'`);
-    expect(($queryRaw.mock.calls[0]?.[0] as Prisma.Sql).values).toEqual(["workspace_1", new Date("2026-10-01T00:00:00.000Z"), "automation_1"]);
+    expect(result).toEqual({ asked: 7, captured: 3 });
     const since = new Date("2026-10-01T00:00:00.000Z");
     expect(count).toHaveBeenNthCalledWith(1, { where: { workspaceId: "workspace_1", emailRequestedBy: "automation_1", emailRequestedAt: { gte: since } } });
     expect(count).toHaveBeenNthCalledWith(2, { where: { workspaceId: "workspace_1", emailCapturedBy: "automation_1", emailCapturedAt: { gte: since } } });

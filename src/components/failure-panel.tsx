@@ -2,7 +2,7 @@
 
 import { CheckCircle2, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
-import { attemptsLabel, DeliveryIssueRow, deliveryKindLabel } from "./delivery-issue-row";
+import { attemptsLabel, DeliveryIssueRow, deliveryKindLabel, deliveryStateLabel } from "./delivery-issue-row";
 import { InlineContentSkeleton } from "./skeleton";
 import { relativeTimeLabel } from "./workspace-primitives";
 import { formatDateTime } from "@/src/lib/format-date";
@@ -11,6 +11,8 @@ export type DeliveryFailure = {
   id: string;
   kind: string;
   state: "FAILED";
+  /** Linkar is going to try this one again by itself. */
+  retrying?: boolean;
   recipientId?: string;
   lastError?: string;
   attemptCount: number;
@@ -42,6 +44,7 @@ export function FailureList({ failures, limit }: { failures: DeliveryFailure[]; 
             timestamp={failure.updatedAt}
             timeLabel={relativeTimeLabel(failure.updatedAt)}
             timeTitle={formatDateTime(failure.updatedAt)}
+            {...(failure.retrying ? { state: failure.state, stateLabel: deliveryStateLabel(failure) } : {})}
           />
         ))}
       </ul>

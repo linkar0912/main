@@ -1444,7 +1444,7 @@ export async function processExistingCampaignParticipant(
     const reason = DAILY_LIMIT_REASON;
     await repository.transitionParticipant(participant.id, ["COMMENT_MATCHED"], {
       publicReplyStatus: "SKIPPED",
-      publicReplyError: reason,
+      ...(automation.definition.publicReplies.length ? { publicReplyError: reason } : {}),
       openingStatus: "SKIPPED",
       openingError: reason,
     });

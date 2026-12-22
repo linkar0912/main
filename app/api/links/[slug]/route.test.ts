@@ -8,6 +8,7 @@ vi.mock("@/src/lib/auth/session", () => ({ getValidatedSession: mocks.getValidat
 vi.mock("@/src/lib/repository-provider", () => ({ getRepository: () => repository }));
 
 const { DELETE } = await import("./route");
+const { GET: readStats } = await import("./stats/route");
 
 const context = (slug: string) => ({ params: Promise.resolve({ slug }) });
 
@@ -23,7 +24,22 @@ describe("DELETE /api/links/[slug]", () => {
     const response = await DELETE(new Request("https://app.linkar.in/api/links/mine", { method: "DELETE" }), context("mine"));
 
     expect(response.status).toBe(200);
-    expect(await repository.getTrackedLinkBySlug("w1", "mine")).toBeNull();
+    expect(await repository.listTrackedLinks("w1", 10)).toEqual([]);
+    expect(await repository.getTrackedLinkBySlugPublic("mine")).toBeNull();
+    // Deleting it again finds nothing to delete.
+    const again = await DELETE(new Request("https://app.linkar.in/api/links/mine", { method: "DELETE" }), context("mine"));
+    expect(again.status).toBe(404);
+  });
+
+  it("keeps the clicks of a deleted link readable", async () => {
+    const link = await repository.createTrackedLink("w1", { slug: "mine", destination: "https://example.com/" });
+    await repository.recordTrackedLinkClick(link.id, { workspaceId: "w1", ipHash: "visitor" });
+    await DELETE(new Request("https://app.linkar.in/api/links/mine", { method: "DELETE" }), context("mine"));
+
+    const stats = await readStats(new Request("https://app.linkar.in/api/links/mine/stats"), context("mine"));
+
+    expect(stats.status).toBe(200);
+    expect((await stats.json()).data).toMatchObject({ totalClicks: 1, link: { slug: "mine", deletedAt: expect.any(String) } });
   });
 
   it("treats another workspace's slug as not found and leaves it intact", async () => {

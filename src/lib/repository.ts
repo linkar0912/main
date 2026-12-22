@@ -1,5 +1,8 @@
 import type { WorkspaceMembershipStore } from "./auth/membership";
 import type { PauseReason } from "./automation/pause-reason";
+import type { BroadcastClosedReason, BroadcastRecipient, BroadcastStartStore } from "./broadcast-store";
+import type { ParticipantFunnelSummary } from "./automation/activity-summary";
+import type { ReplyCounts, ReplyOutcome } from "./reply-counts";
 import type { FlowDefinition, MediaSnapshot } from "./automation/types";
 
 export type AutomationStatus = "DRAFT" | "ACTIVE" | "PAUSED";
@@ -314,6 +317,10 @@ export type CreateBroadcastInput = {
   segment: BroadcastSegment;
   total: number;
   status?: BroadcastStatus;
+  /** When it is due; the people are chosen then (see broadcast-store.ts). */
+  startsAt?: string;
+  /** False when none of the month's broadcasts was taken for it (nobody to send to). */
+  countsTowardMonth?: boolean;
 };
 
 export type UpdateAutomationInput = Partial<Pick<AutomationRecord, "name" | "status" | "definition" | "activatedAt" | "priority">> & {
@@ -351,7 +358,7 @@ export type ParticipantPatch = Partial<Pick<
   oncePerPersonKey?: null;
 };
 
-export type DailyCount = { day: string; count: number };
+/** Comments matched on one post, and how many people got the link and opened it. */
 export type MediaPerformance = { mediaId: string; matched: number; delivered: number; clicked: number };
 
 /**
@@ -431,7 +438,7 @@ export type AutomationContactRecord = {
 };
 
 /** One email-capture automation's funnel, in people. */
-export type EmailCaptureFunnelCounts = { messaged: number; asked: number; captured: number };
+export type EmailCaptureFunnelCounts = { asked: number; captured: number };
 
 export type InboxContactSort = "newest" | "oldest" | "unread";
 export type InboxContactQuery = {
@@ -512,6 +519,8 @@ export type TrackedLinkRecord = {
   createdByUserId?: string;
   /** Set by the owner console to take a link offline; public lookups skip it. */
   disabledAt?: string;
+  /** Set when the workspace deleted the link: offline, but its clicks and its name stay. */
+  deletedAt?: string;
   createdAt: string;
   updatedAt: string;
 };
@@ -687,7 +696,8 @@ export type SequenceEnrollmentRecord = {
   updatedAt: string;
 };
 
-export type SequenceEnrollmentCount = { sequenceId: string; count: number };
+/** People per sequence: `count` is everyone still in it or finished, `stopped` whoever left before the end. */
+export type SequenceEnrollmentCount = { sequenceId: string; count: number; finished: number; stopped: number };
 
 /** One scheduler-ready send: enrollment plus everything needed to deliver it. */
 export type DueSequenceSend = {
@@ -786,6 +796,14 @@ export type BroadcastRecord = {
   createdAt: string;
   completedAt?: string;
   cancelledAt?: string;
+  /** When it is due. Missing on broadcasts saved before people were chosen at the start. */
+  startsAt?: string;
+  /** Every message has been handed to the queue. */
+  queuedAt?: string;
+  /** Holds none of the month's broadcasts: given back, or never taken. */
+  usageReleasedAt?: string;
+  /** Why Linkar closed it when nobody cancelled it. */
+  closedReason?: BroadcastClosedReason;
 };
 
 export type RecordExecutionInput = Omit<ExecutionRecord, "id" | "createdAt" | "dispatchStatus"> & {
@@ -927,15 +945,7 @@ export type InvitationRecord = {
 
 export type CreateInvitationInput = Omit<InvitationRecord, "id" | "acceptedAt" | "revokedAt" | "createdAt">;
 
-export type ParticipantFunnelCounts = {
-  commented: number;
-  openingSent: number;
-  optedIn: number;
-  followed: number;
-  linkSent: number;
-};
-
-export interface AutomationRepository extends WorkspaceMembershipStore {
+export interface AutomationRepository extends WorkspaceMembershipStore, BroadcastStartStore {
   ensureWorkspace(workspaceId: string, ownerEmail: string, ownerUserId?: string): Promise<void>;
   listMembers(workspaceId: string): Promise<MemberRecord[]>;
   listWorkspaceMembershipsByUserId(userId: string): Promise<MemberRecord[]>;
@@ -1006,32 +1016,22 @@ export interface AutomationRepository extends WorkspaceMembershipStore {
   ): Promise<string | null>;
   countExecutionsSentSince(automationId: string, sinceIso: string): Promise<number>;
   countParticipantsCreatedSince(workspaceId: string, sinceIso: string): Promise<number>;
-  // Analytics helpers (UTC day buckets over the trailing window).
-  countParticipantsPerDay(workspaceId: string, days: number, automationId?: string): Promise<DailyCount[]>;
   /**
-   * Per-automation execution outcome tallies since the given instant
-   * (funnels). `automationId` narrows the count to that one automation.
+   * Replies sent and people reached (see reply-counts.ts), for days that begin
+   * at `dayStarts` (oldest first, an even number) and for each half of them.
    */
-  countExecutionsByStatusPerAutomation(
-    workspaceId: string,
-    sinceIso: string,
-    automationId?: string,
-  ): Promise<{ automationId: string; sent: number; failed: number; skipped: number }[]>;
-  countExecutionsSentPerDay(workspaceId: string, days: number, automationId?: string): Promise<DailyCount[]>;
-  /**
-   * Distinct people who received a sent reply, per day (a person counts once
-   * per day). Classic automations have no participants, so this is their
-   * "people reached".
-   */
-  countRecipientsPerDay(workspaceId: string, days: number, automationId?: string): Promise<DailyCount[]>;
+  countReplies(workspaceId: string, dayStarts: string[], automationId?: string): Promise<ReplyCounts>;
+  /** What became of the replies each automation had to send since then. */
+  countReplyOutcomes(workspaceId: string, sinceIso: string, automationId?: string): Promise<ReplyOutcome[]>;
   /** Per-post numbers; `sinceIso` keeps only people who commented from then on. */
   countParticipantsByMedia(workspaceId: string, automationId?: string, sinceIso?: string): Promise<MediaPerformance[]>;
   /**
    * Cumulative funnel for one automation, or the whole workspace when
-   * automationId is omitted. `sinceIso` keeps only people who commented from
-   * then on (an automation's analytics window); omitted = all time.
+   * automationId is omitted, over the people who commented from `sinceIso` on
+   * and before `untilIso`. Without them it covers everyone still on record,
+   * which the retention clean-up keeps to about 90 days.
    */
-  countParticipantFunnel(workspaceId: string, automationId?: string, sinceIso?: string): Promise<ParticipantFunnelCounts>;
+  countParticipantFunnel(workspaceId: string, automationId?: string, sinceIso?: string, untilIso?: string): Promise<ParticipantFunnelSummary>;
   // Click tracking for delivered links.
   getParticipantById(id: string): Promise<AutomationParticipantRecord | null>;
   markDeliveryClicked(id: string, atIso: string): Promise<boolean>;
@@ -1187,7 +1187,7 @@ export interface AutomationRepository extends WorkspaceMembershipStore {
   releaseExecutionClaim(workspaceId: string, dedupeKey: string): Promise<void>;
   releaseOwnedExecutionClaim(workspaceId: string, dedupeKey: string, dispatchOwner: string): Promise<boolean>;
   hasExecution(workspaceId: string, dedupeKey: string): Promise<boolean>;
-  /** Lists the most recent FAILED outbound deliveries (newest first) for the dashboard. */
+  /** Lists the most recent FAILED outbound deliveries (newest first) for the dashboard, without those left out on purpose. */
   listRecentOutboundFailures(workspaceId: string, limit: number): Promise<OutboundDeliveryRecord[]>;
   /** Conversation deliveries for one exact Instagram identity, newest first. */
   listOutboundDeliveriesForRecipient(
@@ -1250,6 +1250,7 @@ export interface AutomationRepository extends WorkspaceMembershipStore {
     nowIso: string,
     limit: number,
   ): Promise<OutboundDeliveryRecord[]>;
+  /** Messages that failed or whose outcome is not known, newest first, without those left out on purpose. */
   listOutboundDeliveryProblems(
     workspaceId: string,
     limit: number,
@@ -1314,7 +1315,8 @@ export interface AutomationRepository extends WorkspaceMembershipStore {
     snapshotBy?: string,
   ): Promise<AutomationVersionRecord | null>;
   /** Lists version snapshots, newest first. */
-  listAutomationVersions(workspaceId: string, automationId: string, limit: number): Promise<AutomationVersionRecord[]>;
+  /** Newest first; `beforeVersion` continues a list after that version number. */
+  listAutomationVersions(workspaceId: string, automationId: string, limit: number, beforeVersion?: number): Promise<AutomationVersionRecord[]>;
   /** Returns one specific version, or null if not found. */
   getAutomationVersion(workspaceId: string, automationId: string, versionId: string): Promise<AutomationVersionRecord | null>;
   /**
@@ -1487,9 +1489,10 @@ export interface AutomationRepository extends WorkspaceMembershipStore {
   updateInboxState(workspaceId: string, contactId: string, patch: InboxStatePatch): Promise<AutomationContactRecord | null>;
   deleteContactsByWorkspaceIds(workspaceIds: string[]): Promise<number>;
   // Tracked short links.
+  /** A name this workspace deleted earlier is taken up again, with its clicks; any other taken name is refused. */
   createTrackedLink(
     workspaceId: string,
-    input: Omit<TrackedLinkRecord, "id" | "workspaceId" | "createdAt" | "updatedAt"> & { id?: string },
+    input: Omit<TrackedLinkRecord, "id" | "workspaceId" | "createdAt" | "updatedAt" | "deletedAt"> & { id?: string },
   ): Promise<TrackedLinkRecord>;
   getTrackedLinkBySlug(workspaceId: string, slug: string): Promise<TrackedLinkRecord | null>;
   /**
@@ -1498,7 +1501,10 @@ export interface AutomationRepository extends WorkspaceMembershipStore {
    * the owner console, and its workspace is ACTIVE).
    */
   getTrackedLinkBySlugPublic(slug: string): Promise<TrackedLinkRecord | null>;
-  listTrackedLinks(workspaceId: string, limit: number): Promise<TrackedLinkRecord[]>;
+  /** Newest first: the links in use, or with `deleted` the deleted ones. */
+  listTrackedLinks(workspaceId: string, limit: number, options?: { offset?: number; deleted?: boolean }): Promise<TrackedLinkRecord[]>;
+  countTrackedLinks(workspaceId: string): Promise<{ inUse: number; deleted: number }>;
+  /** Takes the link offline for good; the row, its clicks and its name stay. */
   deleteTrackedLink(workspaceId: string, id: string): Promise<boolean>;
   /** Records a single click. Returns the inserted row. */
   recordTrackedLinkClick(
@@ -1523,7 +1529,11 @@ export interface AutomationRepository extends WorkspaceMembershipStore {
   listSequences(workspaceId: string): Promise<AutomationSequenceRecord[]>;
   listActiveSequencesForSource(workspaceId: string, sourceAutomationId: string): Promise<AutomationSequenceRecord[]>;
   countEnrollmentsBySequence(workspaceId: string): Promise<SequenceEnrollmentCount[]>;
-  /** Idempotent per (sequenceId, contactId); schedules step 0 at now + firstDelayHours. */
+  /**
+   * Idempotent per (sequenceId, contactId); schedules step 0 at now + firstDelayHours.
+   * Someone whose enrollment was cancelled starts again under a new enrollment id,
+   * because the id is part of every step's delivery key.
+   */
   enrollContactInSequence(
     workspaceId: string,
     sequenceId: string,
@@ -1566,9 +1576,10 @@ export interface AutomationRepository extends WorkspaceMembershipStore {
   ): Promise<{ total: number; sent: number; failed: number; skipped: number; pending: number }>;
   /**
    * User cancel: PENDING/RUNNING -> CANCELLED (+cancelledAt) and every
-   * not-yet-sent recipient delivery -> CANCELLED, atomically.
+   * not-yet-sent recipient delivery -> CANCELLED, atomically. `closedReason`
+   * is given when Linkar closes it itself.
    */
-  cancelBroadcast(workspaceId: string, id: string): Promise<
+  cancelBroadcast(workspaceId: string, id: string, closedReason?: BroadcastClosedReason): Promise<
     | { status: "cancelled"; broadcast: BroadcastRecord }
     | { status: "not_cancellable"; broadcast: BroadcastRecord }
     | { status: "not_found" }
@@ -1585,7 +1596,10 @@ export interface AutomationRepository extends WorkspaceMembershipStore {
   getWorkspaceUsage(workspaceId: string, periodStart: string): Promise<{ deliveriesReserved: number; broadcastsCreated: number }>;
   // Workspace messaging quiet hours (null when disabled).
   getMessagingWindow(workspaceId: string): Promise<MessagingWindow | null>;
-  setMessagingWindow(workspaceId: string, window: MessagingWindow | null): Promise<void>;
+  /** Null switches quiet hours off. The workspace keeps its time zone, or gets `timezone`. */
+  setMessagingWindow(workspaceId: string, window: MessagingWindow | null, timezone?: string): Promise<void>;
+  /** The time zone the workspace chose, null until it does; workspaceTimeZone() says which one counts then. */
+  getSavedTimeZone(workspaceId: string): Promise<string | null>;
   // First-time onboarding (null = this workspace / person has never started it).
   getWorkspaceOnboarding(workspaceId: string): Promise<WorkspaceOnboardingRecord | null>;
   /** Creates the row on first save (existingWorkspace false), otherwise applies the patch. */
@@ -1606,14 +1620,17 @@ export interface AutomationRepository extends WorkspaceMembershipStore {
   /**
    * Recipients for a broadcast segment: not suppressed, and only people whose
    * last inbound message is inside Meta's 24-hour window (anyone else would be
-   * skipped as WINDOW_CLOSED). Most recently active first, capped at `limit`;
-   * `totalEligible` is the uncapped count so callers can report truncation.
+   * skipped as WINDOW_CLOSED), and nobody whose chat a teammate has taken
+   * over. The `limit` most recently active are chosen, and listed with the
+   * one whose 24 hours end soonest first, so nobody runs out of time behind
+   * people who can wait. `totalEligible` is the uncapped count so callers can
+   * report truncation.
    */
   listBroadcastRecipients(
     workspaceId: string,
     segment: BroadcastSegment,
     limit: number,
-  ): Promise<{ recipients: { igScopedUserId: string; instagramAccountId: string }[]; totalEligible: number }>;
+  ): Promise<{ recipients: BroadcastRecipient[]; totalEligible: number }>;
   // Webhook activity inbox (persisted summaries of every inbound event).
   /** Idempotent per (workspaceId, providerEventId); never throws on duplicates. */
   recordWebhookEvent(workspaceId: string, input: RecordWebhookEventInput): Promise<void>;

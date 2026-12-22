@@ -178,13 +178,14 @@ describe("SequencesScreen", () => {
     expect(screen.queryByText(/No sequences yet/i)).toBeNull();
   });
 
-  it("offers only classic flows as sources, by definition version rather than the edit counter", async () => {
+  it("offers only automations that ask for an email as sources", async () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       if (String(input) === "/api/sequences") return new Response(JSON.stringify({ data: [] }), { status: 200 });
       if (String(input) === "/api/automations") {
         return new Response(JSON.stringify({ data: [
           // Edited classic flow: the record counter moved past 1, the flow shape did not.
-          { id: "classic_edited", name: "Classic edited", version: 4, definition: { version: 1 } },
+          { id: "classic_edited", name: "Classic edited", version: 4, definition: { version: 1, emailCapture: { promptText: "Email?" } } },
+          { id: "classic_plain", name: "Price reply", version: 1, definition: { version: 1 } },
           // A campaign whose record counter happens to be 1.
           { id: "campaign_new", name: "Campaign new", version: 1, definition: { version: 2 } },
         ] }), { status: 200 });
@@ -197,8 +198,44 @@ describe("SequencesScreen", () => {
 
     const select = screen.getByLabelText(/enroll leads captured by/i);
     const options = Array.from(select.querySelectorAll("option")).map((option) => option.textContent);
-    expect(options).toContain("Classic edited");
-    expect(options).not.toContain("Campaign new");
+    expect(options).toEqual(["No automatic enrollment", "Classic edited"]);
+    expect(screen.getByText(/only automations that ask for one are listed/)).toBeTruthy();
+  });
+
+  it("says when no automation asks for an email yet", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify({
+      data: String(input) === "/api/automations" ? [{ id: "a", name: "Price reply", definition: { version: 1 } }] : [],
+    }), { status: 200 })));
+    render(<SequencesScreen />);
+    expect(await screen.findByText(/None of your automations asks for an email yet/)).toBeTruthy();
+  });
+
+  it("shows how many finished or stopped, and which saved sequences reach fewer people than they seem to", async () => {
+    const rows = [
+      { id: "s1", name: "Long", status: "ACTIVE", sourceAutomationId: "lead", enrolledCount: 9, finishedCount: 2, stoppedCount: 31,
+        steps: [{ id: "a", delayHours: 0, text: "A" }, { id: "b", delayHours: 23, text: "B" }, { id: "c", delayHours: 23, text: "C" }] },
+      { id: "s2", name: "Lonely", status: "ACTIVE", sourceAutomationId: "plain", enrolledCount: 0, steps: [{ id: "a", delayHours: 0, text: "A" }] },
+      { id: "s3", name: "Fine", status: "ACTIVE", sourceAutomationId: "lead", enrolledCount: 1, steps: [{ id: "a", delayHours: 0, text: "A" }, { id: "b", delayHours: 20, text: "B" }] },
+    ];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify({
+      data: String(input) === "/api/sequences" ? rows : [
+        { id: "lead", name: "Free guide", definition: { version: 1, emailCapture: { promptText: "Email?" } } },
+        { id: "plain", name: "Price reply", definition: { version: 1 } },
+      ],
+    }), { status: 200 })));
+    render(<SequencesScreen />);
+    const [long, lonely, fine] = await screen.findAllByRole("article");
+
+    expect(long.textContent).toContain("40 enrolled· 2 finished· 31 stopped early");
+    expect(long.textContent).toContain("From step 3 on, only people who write to you again get the messages.");
+    expect(lonely.textContent).toContain("Nobody joins, because “Price reply” doesn’t ask for an email.");
+    expect(fine.textContent).not.toMatch(/Nobody joins|only people who write/);
+    expect(screen.getByText(/Stopped early means they replied STOP, or 24 hours passed/)).toBeTruthy();
+
+    // The saved gaps stay as they are; the form says what they do.
+    fireEvent.click(screen.getByRole("button", { name: "Edit Long" }));
+    expect(screen.getAllByLabelText(/send after \(hours\)/i).map((field) => (field as HTMLInputElement).value)).toEqual(["0", "23", "23"]);
+    expect(screen.getAllByRole("status").map((note) => note.textContent)).toEqual([expect.stringMatching(/^This is 46 hours after they join/)]);
   });
 
   it("defaults new steps inside Meta's 24-hour window and caps the delay input there", async () => {
@@ -212,9 +249,12 @@ describe("SequencesScreen", () => {
     render(<SequencesScreen />);
     await screen.findByText(/No sequences yet/i);
     fireEvent.click(screen.getByRole("button", { name: /add step/i }));
+    fireEvent.click(screen.getByRole("button", { name: /add step/i }));
 
     const delays = screen.getAllByLabelText(/send after \(hours\)/i) as HTMLInputElement[];
-    expect(delays[1].value).toBe("23");
+    // 23 hours in total: everyone who joins can get all three.
+    expect(delays.map((delay) => delay.value)).toEqual(["0", "20", "3"]);
+    expect(screen.queryByText(/hours after they join/)).toBeNull();
     expect(delays[1].max).toBe("23");
     expect(screen.getAllByText(/within 24 hours/i).length).toBeGreaterThan(0);
   });

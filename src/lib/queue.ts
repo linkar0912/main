@@ -5,7 +5,7 @@ import { getServerEnv } from "./env";
 import { logger } from "./logger";
 import { bulkSendIntervalMs } from "./automation/send-rate-limiter";
 import type { ManualReplyEcho } from "./automation/manual-reply";
-import type { NormalizedEvent } from "./automation/types";
+import type { FlowFollowUp, NormalizedEvent } from "./automation/types";
 import type { FacebookNormalizedEvent } from "./facebook/types";
 import type { UnsentMessage } from "./repository";
 
@@ -216,27 +216,43 @@ function getQueue(name: AdminQueueName): Queue | null {
 }
 
 /**
+ * How far one Queue's first connection has got. While Valkey is away BullMQ's
+ * waitUntilReady() never settles, and everything that waits on it - in the web
+ * app the whole request - stays in memory until it does. So it is asked once
+ * per Queue, never once per event, and callers share one wait with a deadline.
+ */
+type FirstConnection = { ready: boolean; wait: Promise<void> };
+const firstConnections = new WeakMap<Queue, FirstConnection>();
+
+function firstConnectionOf(queue: Queue): FirstConnection {
+  const known = firstConnections.get(queue);
+  if (known) return known;
+  const connection: FirstConnection = { ready: false, wait: Promise.resolve() };
+  connection.wait = new Promise<void>((resolve, reject) => {
+    const unavailable = () => reject(new Error("queue_unavailable"));
+    const timer = setTimeout(unavailable, QUEUE_READY_TIMEOUT_MS);
+    Promise.resolve(queue.waitUntilReady?.()).then(() => {
+      connection.ready = true;
+      resolve();
+    }, unavailable).finally(() => clearTimeout(timer));
+  });
+  connection.wait.catch(() => undefined);
+  firstConnections.set(queue, connection);
+  return connection;
+}
+
+/**
  * The producer Queue once its connection is ready, or null when REDIS_URL is
  * not set. Throws Error("queue_unavailable") when it is not ready within
- * QUEUE_READY_TIMEOUT_MS: while Valkey is down at a Queue's first use, BullMQ
- * waits for a connection with no deadline of its own.
+ * QUEUE_READY_TIMEOUT_MS of its first use, and from then on at once, until
+ * Valkey is back. A connection lost later fails each command by itself
+ * (PRODUCER_REDIS_OPTIONS).
  */
 async function readyQueue(name: AdminQueueName): Promise<Queue | null> {
   const queue = getQueue(name);
   if (!queue) return null;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    await Promise.race([
-      Promise.resolve(queue.waitUntilReady?.()),
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("queue_unavailable")), QUEUE_READY_TIMEOUT_MS);
-      }),
-    ]);
-  } catch {
-    throw new Error("queue_unavailable");
-  } finally {
-    clearTimeout(timer);
-  }
+  const connection = firstConnectionOf(queue);
+  if (!connection.ready) await connection.wait;
   return queue;
 }
 
@@ -430,9 +446,54 @@ async function removeJobsAllowingMissing(jobs: Job[]): Promise<void> {
     if (result.status !== "rejected") return [];
     const message = result.reason instanceof Error ? result.reason.message : String(result.reason);
     if (message.includes("Missing key for job") || message.includes("no longer present")) return [];
+    // A worker picked it up between the read and the removal: the check for
+    // running jobs that follows every clean-up decides about it.
+    if (message.includes("locked by another worker")) return [];
     return [result.reason];
   });
   if (failures.length > 0) throw failures[0];
+}
+
+// In the order a job passes through them, so one that moves on while they are
+// being read turns up in a later one.
+const REMOVABLE_JOB_STATES: JobType[] = ["waiting-children", "delayed", "waiting", "prioritized", "failed", "completed"];
+/** Ends the clean-up when new jobs keep arriving as fast as they are removed. */
+const MAX_REMOVAL_PASSES = 20;
+
+/**
+ * Removes every matching job that is not running, a page at a time, and is
+ * done when a whole pass finds none.
+ *
+ * Each state is read by itself: asked for several at once, BullMQ applies the
+ * range to every one of them, so a position in the combined page says nothing
+ * about where to go on.
+ */
+async function removeMatchingJobs(queue: Queue, matches: (job: Job) => boolean): Promise<void> {
+  for (let pass = 1; pass <= MAX_REMOVAL_PASSES; pass += 1) {
+    let removed = 0;
+    for (const state of REMOVABLE_JOB_STATES) {
+      let start = 0;
+      for (;;) {
+        const page = await queue.getJobs([state], start, start + JOB_SCAN_PAGE_SIZE - 1);
+        if (page.length === 0) break;
+        const found = page.filter((job) => job && matches(job));
+        await removeJobsAllowingMissing(found);
+        removed += found.length;
+        // What was removed no longer counts towards the next position.
+        start += Math.max(0, Math.min(page.length, JOB_SCAN_PAGE_SIZE) - found.length);
+      }
+    }
+    if (removed === 0) return;
+  }
+  logger.warn("Queue clean-up stopped while matching jobs were still arriving", { queue: queue.name });
+}
+
+async function hasActiveJob(queue: Queue, matches: (job: Job) => boolean): Promise<boolean> {
+  for (let start = 0; ; start += JOB_SCAN_PAGE_SIZE) {
+    const page = await queue.getJobs(["active"], start, start + JOB_SCAN_PAGE_SIZE - 1);
+    if (page.some((job) => job && matches(job))) return true;
+    if (page.length === 0) return false;
+  }
 }
 
 // `identifiers` must include each workspace id AND the provider ids owned by
@@ -441,25 +502,10 @@ async function removeJobsAllowingMissing(jobs: Job[]): Promise<void> {
 export async function deleteQueuedWorkspaceEventsBatch(identifiers: readonly string[]): Promise<void> {
   const targets = new Set(identifiers);
   if (targets.size === 0) return;
-  const queues = await readyQueues();
-  if (queues.length === 0) return;
-  const states: JobType[] = ["waiting", "delayed", "prioritized", "waiting-children", "failed", "completed"];
-  for (const queue of queues) {
-    let start = 0;
-    for (;;) {
-      const page = await queue.getJobs(states, start, start + JOB_SCAN_PAGE_SIZE - 1);
-      const matches = page.filter((job) => jobMatchesWorkspaceTargets(job, targets));
-      await removeJobsAllowingMissing(matches);
-      if (page.length < JOB_SCAN_PAGE_SIZE) break;
-      start += JOB_SCAN_PAGE_SIZE - matches.length;
-    }
-    let activeStart = 0;
-    for (;;) {
-      const active = await queue.getJobs(["active"], activeStart, activeStart + JOB_SCAN_PAGE_SIZE - 1);
-      if (active.some((job) => jobMatchesWorkspaceTargets(job, targets))) throw new Error("workspace_jobs_active");
-      if (active.length < JOB_SCAN_PAGE_SIZE) break;
-      activeStart += JOB_SCAN_PAGE_SIZE;
-    }
+  const matches = (job: Job) => jobMatchesWorkspaceTargets(job, targets);
+  for (const queue of await readyQueues()) {
+    await removeMatchingJobs(queue, matches);
+    if (await hasActiveJob(queue, matches)) throw new Error("workspace_jobs_active");
   }
 }
 
@@ -584,8 +630,9 @@ export async function enqueueLeadDelivery(job: LeadDeliveryJob, retryId?: string
 }
 
 // Flow follow-ups: a delayed nudge ("Still interested?") scheduled after a DM
-// flow's own messages. The rendered copy travels in the job so a later
-// definition edit cannot silently rewrite what was already promised.
+// flow's own messages. The rendered copy travels in the job; when it is due,
+// currentReminder (automation/reminder.ts) compares the automation's reminders
+// then and now, so one the owner removed or corrected never goes out as it was.
 export type FlowFollowUpJob = {
   deliveryKey: string;
   workspaceId: string;
@@ -596,6 +643,9 @@ export type FlowFollowUpJob = {
   message:
     | { type: "text"; text: string }
     | { type: "button"; text: string; buttonLabel: string; url: string };
+  /** The automation's reminders when this was queued, and what their {placeholders} stood for. */
+  reminders?: FlowFollowUp[];
+  variables?: Record<string, string | undefined>;
 };
 
 export function createFlowFollowUpJobId(deliveryKey: string): string {
@@ -661,7 +711,8 @@ export async function getWebhookQueueCounts(): Promise<WebhookQueueCounts> {
 
 export async function enqueueBroadcastSends(
   jobs: BroadcastSendJob[],
-  baseDelayMs = 0,
+  /** One wait before the paced sends, or each person's own wait (see broadcast-plan.ts). */
+  delayMs: number | readonly number[] = 0,
   retryId?: string,
 ): Promise<BroadcastEnqueueResult> {
   const recipientKey = (job: BroadcastSendJob): BroadcastRecipientKey => ({
@@ -690,7 +741,7 @@ export async function enqueueBroadcastSends(
         {
           jobId: `broadcast_${createHash("sha256").update(JSON.stringify(retryId ? [job.broadcastId, job.igAccountId, job.igScopedUserId, "admin", retryId] : [job.broadcastId, job.igAccountId, job.igScopedUserId])).digest("base64url")}`,
           priority: QUEUE_PRIORITY.BULK,
-          delay: baseDelayMs + positions[index] * intervalMs,
+          delay: typeof delayMs === "number" ? delayMs + positions[index] * intervalMs : delayMs[index],
           attempts: 2,
           backoff: { type: "fixed", delay: 5_000 },
           removeOnComplete: 500,

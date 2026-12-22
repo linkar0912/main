@@ -3,12 +3,14 @@
 import { useEffect, useState } from "react";
 import { AlertTriangle } from "lucide-react";
 import { formatDateTime } from "@/src/lib/format-date";
-import { attemptsLabel, DeliveryIssueRow, deliveryKindLabel } from "./delivery-issue-row";
+import { attemptsLabel, DeliveryIssueRow, deliveryKindLabel, deliveryStateLabel } from "./delivery-issue-row";
 import { relativeTimeLabel } from "./workspace-primitives";
 
 export type DeliveryProblem = {
   kind: string;
   state: "FAILED" | "UNKNOWN";
+  /** Linkar is going to try this one again by itself. */
+  retrying?: boolean;
   attemptCount: number;
   automationId?: string;
   broadcastId?: string;
@@ -71,7 +73,7 @@ export function DeliveryDiagnostics({ problems: provided }: { problems?: Deliver
             timeLabel={relativeTimeLabel(problem.updatedAt)}
             timeTitle={formatDateTime(problem.updatedAt)}
             state={problem.state}
-            stateLabel={problem.state === "UNKNOWN" ? "Needs review" : "Retry pending"}
+            stateLabel={deliveryStateLabel(problem)}
           />
         ))}
       </ul>

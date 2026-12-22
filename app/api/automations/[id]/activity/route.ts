@@ -7,6 +7,7 @@ import type { AutomationParticipantRecord } from "@/src/lib/repository";
 import { cachedInstagramUsername, resolveInstagramUsernames } from "@/src/lib/meta/username-resolver";
 import {
   computeFunnelSummary,
+  reachedSteps,
   type ParticipantActivitySummary,
   type ParticipantFunnelSummary,
 } from "@/src/lib/automation/activity-summary";
@@ -98,6 +99,7 @@ function toActivitySummary(
     deliveryClickedAt,
     variantLabel,
     createdAt,
+    optedIn: reachedSteps(participant).optedIn,
   };
 }
 

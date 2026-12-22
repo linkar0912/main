@@ -36,7 +36,7 @@ describe("win-back broadcast segments", () => {
     });
   }
 
-  it("lists only people inside the 24-hour window, most recently active first, with the uncapped count", async () => {
+  it("chooses the most recently active inside the 24-hour window, lists the soonest-expiring first, with the uncapped count", async () => {
     const repository = createMemoryRepository();
     const tenDaysAgo = new Date(Date.now() - 10 * 24 * 60 * 60 * 1_000).toISOString();
     const oneHourAgo = new Date(Date.now() - 60 * 60 * 1_000).toISOString();
@@ -65,7 +65,10 @@ describe("win-back broadcast segments", () => {
     await messaged(repository, "workspace_b", "ig_2", "foreign_fresh", oneHourAgo);
 
     const all = await repository.listBroadcastRecipients("workspace_a", "all_contacts", 100);
-    expect(all.recipients.map((recipient) => recipient.igScopedUserId)).toEqual(["fresher_1", "fresh_1"]);
+    expect(all.recipients).toEqual([
+      { igScopedUserId: "fresh_1", instagramAccountId: "ig_1", lastInboundAt: oneHourAgo },
+      { igScopedUserId: "fresher_1", instagramAccountId: "ig_1", lastInboundAt: tenMinutesAgo },
+    ]);
     expect(all.totalEligible).toBe(2);
 
     const capped = await repository.listBroadcastRecipients("workspace_a", "all_contacts", 1);

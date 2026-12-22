@@ -53,6 +53,7 @@ import { ActionNotice } from "./action-notice";
 import { toReadableApiError } from "@/src/lib/api-error-message";
 import { formatDateTime } from "@/src/lib/format-date";
 import { keywordPhrases } from "@/src/lib/automation/keyword-phrases";
+import { DEFAULT_REMINDER_MINUTES, reminderReachProblem } from "@/src/lib/automation/reminder";
 import { renderTemplate } from "@/src/lib/automation/send-limits";
 import { useFocusTrap } from "./use-focus-trap";
 import { useUnsavedChangesGuard } from "./automation-builder/unsaved-changes";
@@ -1169,10 +1170,11 @@ function AutomationBuilderV1({
       ? "Linkar replies with:"
       : `Linkar replies with ${actions.length} messages, in order:`;
 
+  const reminderNote = reminderReachProblem(...activeFollowUps.map((followUp) => Number.parseInt(followUp.delayMinutes, 10)));
   const reminderBeat = activeFollowUps.length > 0
     ? `Then ${activeFollowUps.length} reminder message${activeFollowUps.length === 1 ? " follows" : "s follow"}, ${activeFollowUps
       .map((followUp) => describeDelay(Math.max(1, Math.min(10_080, Number.parseInt(followUp.delayMinutes, 10) || 60))))
-      .join(" and ")} later.`
+      .join(" and ")} later.${reminderNote ? ` ${reminderNote}` : ""}`
     : null;
 
   const notice = error && !errors.errorField
@@ -1417,7 +1419,7 @@ function AutomationBuilderV1({
           {multiMessage && (
             <StepGroup
               title="Send a reminder later?"
-              description="For example “Still interested?” a day later. Linkar skips it if the person asked you to stop, or if Instagram no longer allows a reply."
+              description="For example “Still interested?” 20 hours later. Linkar drops it when the person replies or asks you to stop."
             >
               {followUps.map((followUp, index) => (
                 <fieldset className="message-editor" key={index}>
@@ -1433,7 +1435,7 @@ function AutomationBuilderV1({
                   <Field
                     label="Wait before sending (minutes)"
                     className="is-short"
-                    hint={describeDelay(Number.parseInt(followUp.delayMinutes, 10)) ? `Sends ${describeDelay(Number.parseInt(followUp.delayMinutes, 10))} later.` : "60 is an hour, 1440 is a day."}
+                    hint={describeDelay(Number.parseInt(followUp.delayMinutes, 10)) ? `Sends ${describeDelay(Number.parseInt(followUp.delayMinutes, 10))} later.` : "60 is an hour, 1200 is 20 hours."}
                   >
                     <input
                       type="number"
@@ -1444,6 +1446,12 @@ function AutomationBuilderV1({
                         setFollowUps((current) => current.map((f, i) => (i === index ? { ...f, delayMinutes: event.target.value } : f)))}
                     />
                   </Field>
+                  {reminderReachProblem(Number.parseInt(followUp.delayMinutes, 10)) && (
+                    <p className="builder-callout is-warning" role="status">
+                      <AlertTriangle size={16} aria-hidden />
+                      <span>{reminderReachProblem(Number.parseInt(followUp.delayMinutes, 10))}</span>
+                    </p>
+                  )}
                   <Field
                     label="Reminder message"
                     hint={<PersonalizeButtons onInsert={(token) => setFollowUps((current) => current.map((f, i) => (i === index ? { ...f, text: appendToken(f.text, token) } : f)))} />}
@@ -1485,7 +1493,7 @@ function AutomationBuilderV1({
                   <button
                     type="button"
                     className="button button-secondary"
-                    onClick={() => setFollowUps((current) => [...current, { delayMinutes: "1440", text: "", buttonLabel: "", url: "" }])}
+                    onClick={() => setFollowUps((current) => [...current, { delayMinutes: String(DEFAULT_REMINDER_MINUTES), text: "", buttonLabel: "", url: "" }])}
                   >
                     <Plus size={16} /> Add a reminder message
                   </button>

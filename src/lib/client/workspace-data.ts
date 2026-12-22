@@ -86,10 +86,11 @@ export type TeamOverview = {
 };
 
 export type MessagingSettings = {
-  startHour: number;
-  endHour: number;
-  timezone: string;
-} | null;
+  /** Null while quiet hours are off. */
+  quietHours: { startHour: number; endHour: number; timezone: string } | null;
+  /** Null until the workspace chooses one. */
+  timezone: string | null;
+};
 
 export type BillingView = {
   catalog: BillingCatalogPlan[];
@@ -135,9 +136,13 @@ export type InsightsDayPoint = { day: string; count: number };
 export type InsightsOverview = {
   timeseries?: {
     days?: number;
+    /** The clock these days follow. */
+    timeZone?: string;
     participantsPerDay?: InsightsDayPoint[];
     sentPerDay?: InsightsDayPoint[];
   };
+  /** Different people over the whole window. */
+  reached?: number;
   /** Totals for the window before the series, for "up 18% on the previous 14 days". */
   previous?: { sent?: number; reached?: number };
   capturedEmails?: number;
@@ -337,7 +342,10 @@ export function getTeamOverview(signal?: AbortSignal): Promise<TeamOverview> {
 }
 
 export function getMessagingSettings(signal?: AbortSignal): Promise<MessagingSettings> {
-  return cachedRequest(messagingSettingsCache, "/api/workspace/messaging", signal);
+  return forCaller(sharedRequest(messagingSettingsCache, "/api/workspace/messaging", (payload) => {
+    const { data = null, timezone = null } = payload as { data?: MessagingSettings["quietHours"]; timezone?: string | null };
+    return { quietHours: data, timezone };
+  }), signal);
 }
 
 export function getBillingView(signal?: AbortSignal): Promise<BillingView> {

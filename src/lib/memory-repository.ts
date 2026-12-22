@@ -58,8 +58,11 @@ import type {
 import { assertRoom, EntitlementError } from "./entitlements/error";
 import { broadcastSegmentCutoff, InstagramAccountOwnershipError, FacebookPageOwnershipError, AUTOMATIC_CONTACT_TAGS, LEAD_STATUS_SCORE_DELTA, resolveSnapshotProvider } from "./repository";
 import { CAPTURED_STATES, EXECUTION_CLAIM_LEASE_MS, isAbandonedExecutionClaim, isStaleExecutionClaim } from "./repository";
+import { createMemoryBroadcastStartStore } from "./broadcast-store";
 import { LEAD_FORM_CLOSINGS } from "./automation/lead-form-keys";
 import { cutText } from "./automation/cut-text";
+import { computeFunnelSummary } from "./automation/activity-summary";
+import { isRetryComing, REPLY_KINDS, skipReason, type ReplyOutcome } from "./reply-counts";
 import { contactMatchesSearch } from "./repository";
 import type { EmailCaptureField } from "./automation/types";
 import { MESSAGING_WINDOW_MS } from "./messaging-window";
@@ -73,22 +76,6 @@ import { unsentPayload } from "./meta/unsent-messages";
 
 function now(): string {
   return new Date().toISOString();
-}
-
-/** Buckets ISO timestamps into UTC day counts over the trailing `days` window. */
-function bucketCountsByDay(timestamps: string[], days: number): { day: string; count: number }[] {
-  const buckets = new Map<string, number>();
-  for (let offset = days - 1; offset >= 0; offset -= 1) {
-    const date = new Date();
-    date.setUTCHours(0, 0, 0, 0);
-    date.setUTCDate(date.getUTCDate() - offset);
-    buckets.set(date.toISOString().slice(0, 10), 0);
-  }
-  for (const timestamp of timestamps) {
-    const day = timestamp.slice(0, 10);
-    if (buckets.has(day)) buckets.set(day, (buckets.get(day) ?? 0) + 1);
-  }
-  return [...buckets.entries()].map(([day, count]) => ({ day, count }));
 }
 
 function copy<T>(value: T): T {
@@ -162,6 +149,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
   const enrollmentIdsByPair = new Map<string, string>();
   const broadcasts = new Map<string, BroadcastRecord>();
   const messagingWindows = new Map<string, MessagingWindow>();
+  const timeZones = new Map<string, string>();
   const workspaceOnboarding = new Map<string, WorkspaceOnboardingRecord>();
   // Keyed by `${workspaceId}:${lowercased email}`, like WorkspaceMember rows.
   const memberOnboarding = new Map<string, MemberOnboardingRecord>();
@@ -196,6 +184,13 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
 
   function sessionCutoff(userId: string) {
     return userSessionCutoffs.get(userId) ?? { sessionInvalidBefore: null, signInInvalidBefore: null };
+  }
+
+  function campaignParticipants(workspaceId: string, automationId?: string, sinceIso?: string, untilIso?: string): AutomationParticipantRecord[] {
+    return [...participants.values()].filter((participant) => participant.workspaceId === workspaceId
+      && (!automationId || participant.automationId === automationId)
+      && (!sinceIso || Date.parse(participant.createdAt) >= Date.parse(sinceIso))
+      && (!untilIso || Date.parse(participant.createdAt) < Date.parse(untilIso)));
   }
 
   function latestSenderUsername(workspaceId: string, accountId: string, recipientId: string): { instagramUsername?: string } {
@@ -530,63 +525,51 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       ).length;
     },
 
-    async countParticipantsPerDay(workspaceId, days, automationId) {
-      const timestamps = [...participants.values()]
-        .filter((participant) => participant.workspaceId === workspaceId && (!automationId || participant.automationId === automationId))
-        .map((participant) => participant.createdAt);
-      return bucketCountsByDay(timestamps, days);
-    },
-
-    async countExecutionsSentPerDay(workspaceId, days, automationId) {
-      const timestamps = [...executions.values()]
-        .filter((execution) => execution.workspaceId === workspaceId && execution.status === "SENT" && (!automationId || execution.automationId === automationId))
-        .map((execution) => execution.createdAt);
-      return bucketCountsByDay(timestamps, days);
-    },
-
-    async countRecipientsPerDay(workspaceId, days, automationId) {
-      // One timestamp per person per day: the first sent reply that day.
-      const seen = new Set<string>();
-      const timestamps: string[] = [];
-      for (const execution of executions.values()) {
-        if (execution.workspaceId !== workspaceId || execution.status !== "SENT" || !execution.providerRecipientId) continue;
-        if (automationId && execution.automationId !== automationId) continue;
-        const key = `${execution.createdAt.slice(0, 10)}|${execution.providerRecipientId}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        timestamps.push(execution.createdAt);
+    async countReplies(workspaceId, dayStarts, automationId) {
+      const starts = dayStarts.map((at) => Date.parse(at));
+      const tally = () => ({ sent: 0, people: new Set<string>() });
+      const [days, recent, before] = [starts.map(tally), tally(), tally()];
+      for (const delivery of outboundDeliveries.values()) {
+        if (delivery.workspaceId !== workspaceId || (automationId && delivery.automationId !== automationId)) continue;
+        if (!REPLY_KINDS.includes(delivery.kind) || delivery.state !== "SENT" || !delivery.sentAt) continue;
+        const day = starts.findLastIndex((at) => at <= Date.parse(delivery.sentAt!));
+        if (day < 0) continue;
+        const participant = delivery.participantId ? participants.get(delivery.participantId) : undefined;
+        for (const bucket of [days[day], day < starts.length / 2 ? before : recent]) {
+          bucket.sent += 1;
+          bucket.people.add(delivery.recipientId ?? participant?.igScopedUserId ?? delivery.participantId ?? delivery.id);
+        }
       }
-      return bucketCountsByDay(timestamps, days);
+      const count = (bucket: ReturnType<typeof tally>) => ({ sent: bucket.sent, people: bucket.people.size });
+      return { days: days.map(count), recent: count(recent), before: count(before) };
+    },
+
+    async countReplyOutcomes(workspaceId, sinceIso, automationId) {
+      const outcomes = new Map<string, ReplyOutcome>();
+      for (const delivery of outboundDeliveries.values()) {
+        const id = delivery.automationId;
+        if (!id || delivery.workspaceId !== workspaceId || (automationId && id !== automationId)) continue;
+        if (!REPLY_KINDS.includes(delivery.kind) || !["SENT", "FAILED", "UNKNOWN"].includes(delivery.state)) continue;
+        if ((delivery.sentAt ?? delivery.updatedAt) < sinceIso) continue;
+        const row = outcomes.get(id) ?? { automationId: id, sent: 0, failed: 0, tooLate: 0, notNeeded: 0 };
+        outcomes.set(id, row);
+        if (delivery.state === "SENT") row.sent += 1;
+        else if (skipReason(delivery)) row[skipReason(delivery)!] += 1;
+        else if (!isRetryComing(delivery)) row.failed += 1;
+      }
+      return [...outcomes.values()];
     },
 
     async countParticipantsByMedia(workspaceId, automationId, sinceIso) {
-      const byMedia = new Map<string, { matched: number; delivered: number; clicked: number }>();
-      for (const participant of participants.values()) {
-        if (participant.workspaceId !== workspaceId || (automationId && participant.automationId !== automationId)) continue;
-        if (sinceIso && Date.parse(participant.createdAt) < Date.parse(sinceIso)) continue;
-        const entry = byMedia.get(participant.sourceMediaId) ?? { matched: 0, delivered: 0, clicked: 0 };
-        entry.matched += 1;
-        if (participant.state === "LINK_SENT") entry.delivered += 1;
-        if (participant.deliveryClickedAt) entry.clicked += 1;
-        byMedia.set(participant.sourceMediaId, entry);
-      }
-      return [...byMedia.entries()].map(([mediaId, counts]) => ({ mediaId, ...counts }));
+      const comments = campaignParticipants(workspaceId, automationId, sinceIso);
+      return [...new Set(comments.map((participant) => participant.sourceMediaId))].map((mediaId) => {
+        const funnel = computeFunnelSummary(comments.filter((participant) => participant.sourceMediaId === mediaId));
+        return { mediaId, matched: funnel.comments, delivered: funnel.linkSent, clicked: funnel.clicked };
+      });
     },
 
-    async countParticipantFunnel(workspaceId, automationId, sinceIso) {
-      const result = { commented: 0, openingSent: 0, optedIn: 0, followed: 0, linkSent: 0 };
-      const optedInStates = new Set(["OPTED_IN", "FOLLOW_REQUIRED", "FOLLOW_VERIFIED", "LINK_SENT"]);
-      const followedStates = new Set(["FOLLOW_VERIFIED", "LINK_SENT"]);
-      for (const participant of participants.values()) {
-        if (participant.workspaceId !== workspaceId || (automationId && participant.automationId !== automationId)) continue;
-        if (sinceIso && Date.parse(participant.createdAt) < Date.parse(sinceIso)) continue;
-        result.commented += 1;
-        if (participant.openingStatus === "SENT") result.openingSent += 1;
-        if (optedInStates.has(participant.state)) result.optedIn += 1;
-        if (participant.followStatus === true || followedStates.has(participant.state)) result.followed += 1;
-        if (participant.finalDeliveryStatus === "SENT") result.linkSent += 1;
-      }
-      return result;
+    async countParticipantFunnel(workspaceId, automationId, sinceIso, untilIso) {
+      return computeFunnelSummary(campaignParticipants(workspaceId, automationId, sinceIso, untilIso));
     },
 
     async getParticipantById(id) {
@@ -1205,7 +1188,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
     async listRecentOutboundFailures(workspaceId, limit) {
       return copy(
         [...outboundDeliveries.values()]
-          .filter((record) => record.workspaceId === workspaceId && record.state === "FAILED")
+          .filter((record) => record.workspaceId === workspaceId && record.state === "FAILED" && !skipReason(record))
           .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id))
           .slice(0, limit),
       );
@@ -1323,7 +1306,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
         const rejected: OutboundDeliveryRecord = {
           ...claimed,
           state: "FAILED",
-          retryable: false,
+          retryable: input.kind === "SEQUENCE_STEP",
           resultCode: "SUPPRESSED",
           claimOwner: undefined,
           claimExpiresAt: undefined,
@@ -1444,7 +1427,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
 
     async listOutboundDeliveryProblems(workspaceId, limit) {
       return copy([...outboundDeliveries.values()]
-        .filter((record) => record.workspaceId === workspaceId && (record.state === "FAILED" || record.state === "UNKNOWN"))
+        .filter((record) => record.workspaceId === workspaceId && (record.state === "FAILED" || record.state === "UNKNOWN") && !skipReason(record))
         .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
         .slice(0, Math.min(100, Math.max(0, limit))));
     },
@@ -1587,22 +1570,6 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
           .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id))
           .slice(0, limit),
       );
-    },
-
-    async countExecutionsByStatusPerAutomation(workspaceId, sinceIso, automationId) {
-      const sinceMs = Date.parse(sinceIso);
-      const tallies = new Map<string, { sent: number; failed: number; skipped: number }>();
-      for (const execution of executions.values()) {
-        if (execution.workspaceId !== workspaceId || Date.parse(execution.createdAt) < sinceMs) continue;
-        if (automationId && execution.automationId !== automationId) continue;
-        if (!(["SENT", "FAILED", "SKIPPED"] as const).includes(execution.status as "SENT" | "FAILED" | "SKIPPED")) continue;
-        const tally = tallies.get(execution.automationId) ?? { sent: 0, failed: 0, skipped: 0 };
-        if (execution.status === "SENT") tally.sent += 1;
-        else if (execution.status === "FAILED") tally.failed += 1;
-        else tally.skipped += 1;
-        tallies.set(execution.automationId, tally);
-      }
-      return [...tallies.entries()].map(([automationId, t]) => ({ automationId, ...t }));
     },
 
     async expireParticipantsByInstagramAccount(instagramAccountId, reason) {
@@ -1928,17 +1895,8 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
     },
 
     async countEmailCaptureFunnel(workspaceId, automationId, sinceIso) {
-      const recipients = new Set([...outboundDeliveries.values()]
-        .filter((delivery) => delivery.workspaceId === workspaceId
-          && delivery.kind === "CLASSIC_ACTION"
-          && delivery.automationId === automationId
-          && delivery.state === "SENT"
-          && delivery.recipientId
-          && delivery.createdAt >= sinceIso)
-        .map((delivery) => delivery.recipientId));
       const own = [...contacts.values()].filter((contact) => contact.workspaceId === workspaceId);
       return {
-        messaged: recipients.size,
         asked: own.filter((contact) => contact.emailRequestedBy === automationId && (contact.emailRequestedAt ?? "") >= sinceIso).length,
         captured: own.filter((contact) => contact.emailCapturedBy === automationId && (contact.emailCapturedAt ?? "") >= sinceIso).length,
       };
@@ -2421,6 +2379,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
     async deleteAutomation(workspaceId, id) {
       const current = automations.get(id);
       if (!current || current.workspaceId !== workspaceId) return false;
+      await this.snapshotAutomation(workspaceId, id, "deleted");
       automations.delete(id);
       // Mirror the Prisma cascade so both repositories expose identical semantics.
       for (const [participantId, participant] of [...participants.entries()]) {
@@ -2431,7 +2390,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       for (const [executionId, execution] of [...executions.entries()]) {
         if (execution.automationId === id) executions.delete(executionId);
       }
-      automationVersions.delete(id);
+      // Saved versions stay, as in Postgres (no foreign key to the automation).
       return true;
     },
 
@@ -2462,11 +2421,11 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return copy(record);
     },
 
-    async listAutomationVersions(workspaceId, automationId, limit) {
+    async listAutomationVersions(workspaceId, automationId, limit, beforeVersion = Infinity) {
       const records = automationVersions.get(automationId) ?? [];
       return copy(
         records
-          .filter((record) => record.workspaceId === workspaceId)
+          .filter((record) => record.workspaceId === workspaceId && record.version < beforeVersion)
           .sort((a, b) => b.version - a.version)
           .slice(0, limit),
       );
@@ -2590,12 +2549,16 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
     },
 
     async countEnrollmentsBySequence(workspaceId): Promise<SequenceEnrollmentCount[]> {
-      const counts = new Map<string, number>();
-      for (const enrollment of enrollments.values()) {
-        if (enrollment.workspaceId !== workspaceId || enrollment.state === "CANCELLED") continue;
-        counts.set(enrollment.sequenceId, (counts.get(enrollment.sequenceId) ?? 0) + 1);
+      const counts = new Map<string, SequenceEnrollmentCount>();
+      for (const { workspaceId: owner, sequenceId, state } of enrollments.values()) {
+        if (owner !== workspaceId) continue;
+        const entry = counts.get(sequenceId) ?? { sequenceId, count: 0, finished: 0, stopped: 0 };
+        if (state === "CANCELLED") entry.stopped += 1;
+        else entry.count += 1;
+        if (state === "COMPLETED") entry.finished += 1;
+        counts.set(sequenceId, entry);
       }
-      return [...counts.entries()].map(([sequenceId, count]) => ({ sequenceId, count }));
+      return [...counts.values()];
     },
 
     async enrollContactInSequence(workspaceId, sequenceId, contactId, firstDelayHours, nowIso) {
@@ -2604,7 +2567,8 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       if (sequence?.workspaceId !== workspaceId || contact?.workspaceId !== workspaceId) return { created: false };
       const pairKey = `${sequenceId}:${contactId}`;
       const existingId = enrollmentIdsByPair.get(pairKey);
-      if (existingId) return { created: false };
+      if (existingId && enrollments.get(existingId)?.state !== "CANCELLED") return { created: false };
+      if (existingId) enrollments.delete(existingId);
       const nextSendAtMs = Date.parse(nowIso) + firstDelayHours * 3_600_000;
       const record: SequenceEnrollmentRecord = {
         id: createId("enrollment"),
@@ -2690,11 +2654,21 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
         failed: 0,
         skipped: 0,
         createdAt: timestamp,
-        ...(input.total > 0 ? {} : { completedAt: timestamp }),
+        ...(input.total > 0 || input.status === "PENDING" ? {} : { completedAt: timestamp }),
+        ...(input.startsAt ? { startsAt: input.startsAt } : {}),
+        ...(input.countsTowardMonth === false ? { usageReleasedAt: timestamp } : {}),
       };
       broadcasts.set(record.id, record);
       return copy(record);
     },
+
+    ...createMemoryBroadcastStartStore({
+      broadcasts,
+      outboundDeliveries,
+      monthlyUsage: broadcastMonthlyUsage,
+      isActive: (workspaceId) => (workspaceLifecycle.get(workspaceId)?.status ?? "ACTIVE") === "ACTIVE",
+      ensureDelivery: ensureDeliveryRecord,
+    }),
 
     async getBroadcast(workspaceId, id) {
       const record = broadcasts.get(id);
@@ -2745,7 +2719,9 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
         }
       }
       const broadcast = broadcasts.get(broadcastId);
-      if (broadcast?.workspaceId === workspaceId) {
+      // A broadcast that has not started has no deliveries yet; counting
+      // them would mark it finished.
+      if (broadcast?.workspaceId === workspaceId && !(broadcast.status === "PENDING" && broadcast.startsAt)) {
         const completed = counters.pending === 0;
         broadcasts.set(broadcastId, {
           ...broadcast,
@@ -2764,9 +2740,15 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return copy(messagingWindows.get(workspaceId) ?? null);
     },
 
-    async setMessagingWindow(workspaceId, window) {
+    async setMessagingWindow(workspaceId, window, timezone) {
       if (window) messagingWindows.set(workspaceId, copy(window));
       else messagingWindows.delete(workspaceId);
+      const zone = window?.timezone ?? timezone;
+      if (zone) timeZones.set(workspaceId, zone);
+    },
+
+    async getSavedTimeZone(workspaceId) {
+      return timeZones.get(workspaceId) ?? null;
     },
 
     async getWorkspaceOnboarding(workspaceId) {
@@ -2830,6 +2812,11 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       const eligible = [...contacts.values()]
         .filter((contact) => {
           if (contact.workspaceId !== workspaceId || contact.suppressedAt) return false;
+          if (contact.automationsPausedUntil && contact.automationsPausedUntil > now.toISOString()) return false;
+          if ([...participants.values()].some((participant) => participant.pausedAt
+            && participant.workspaceId === workspaceId
+            && participant.instagramAccountId === contact.instagramAccountId
+            && participant.igScopedUserId === contact.igScopedUserId)) return false;
           if (cutoff && contact.lastSeenAt >= cutoff.toISOString()) return false;
           if (segment === "captured_email" && !(CAPTURED_STATES.includes(contact.state) && contact.email)) return false;
           return true;
@@ -2839,22 +2826,23 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
           Boolean(row.lastInboundAt && row.lastInboundAt >= windowStart))
         .sort((a, b) => b.lastInboundAt.localeCompare(a.lastInboundAt) || a.contact.id.localeCompare(b.contact.id));
       return {
-        recipients: eligible.slice(0, limit).map(({ contact }) => ({
+        recipients: eligible.slice(0, limit).reverse().map(({ contact, lastInboundAt: at }) => ({
           igScopedUserId: contact.igScopedUserId,
           instagramAccountId: contact.instagramAccountId,
+          lastInboundAt: at,
         })),
         totalEligible: eligible.length,
       };
     },
 
-    async cancelBroadcast(workspaceId, id) {
+    async cancelBroadcast(workspaceId, id, closedReason) {
       const broadcast = broadcasts.get(id);
       if (!broadcast || broadcast.workspaceId !== workspaceId) return { status: "not_found" as const };
       if (broadcast.status !== "PENDING" && broadcast.status !== "RUNNING") {
         return { status: "not_cancellable" as const, broadcast: copy(broadcast) };
       }
       const timestamp = now();
-      const cancelled: BroadcastRecord = { ...broadcast, status: "CANCELLED", cancelledAt: timestamp, completedAt: timestamp };
+      const cancelled: BroadcastRecord = { ...broadcast, status: "CANCELLED", cancelledAt: timestamp, completedAt: timestamp, ...(closedReason ? { closedReason } : {}) };
       broadcasts.set(id, cancelled);
       for (const [key, delivery] of outboundDeliveries) {
         if (delivery.workspaceId !== workspaceId || delivery.broadcastId !== id) continue;
@@ -2890,12 +2878,15 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
     async createTrackedLink(workspaceId, input) {
       // Slugs are globally unique, mirroring the TrackedLink_slug_key index.
       const slugKey = input.slug;
-      if (trackedLinkSlugs.has(slugKey)) {
+      const taken = trackedLinks.get(trackedLinkSlugs.get(slugKey) ?? "");
+      // As in Postgres: a name this workspace deleted earlier is taken up again.
+      const reused = taken?.workspaceId === workspaceId && taken.deletedAt && taken.deletedAt === taken.disabledAt ? taken : undefined;
+      if (taken && !reused) {
         throw new Error(`Slug "${input.slug}" is already used`);
       }
       const timestamp = now();
       const record: TrackedLinkRecord = {
-        id: input.id ?? createId("tlink"),
+        id: reused?.id ?? input.id ?? createId("tlink"),
         workspaceId,
         slug: input.slug,
         destination: input.destination,
@@ -2932,21 +2923,27 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return copy(record);
     },
 
-    async listTrackedLinks(workspaceId, limit) {
+    async listTrackedLinks(workspaceId, limit, options = {}) {
+      const offset = options.offset ?? 0;
       return copy(
         [...trackedLinks.values()]
-          .filter((record) => record.workspaceId === workspaceId)
+          .filter((record) => record.workspaceId === workspaceId && Boolean(record.deletedAt) === Boolean(options.deleted))
           .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id))
-          .slice(0, limit),
+          .slice(offset, offset + limit),
       );
+    },
+
+    async countTrackedLinks(workspaceId) {
+      const own = [...trackedLinks.values()].filter((record) => record.workspaceId === workspaceId);
+      const deleted = own.filter((record) => record.deletedAt).length;
+      return { inUse: own.length - deleted, deleted };
     },
 
     async deleteTrackedLink(workspaceId, id) {
       const record = trackedLinks.get(id);
-      if (!record || record.workspaceId !== workspaceId) return false;
-      trackedLinks.delete(id);
-      trackedLinkSlugs.delete(record.slug);
-      trackedLinkClicks.delete(id);
+      if (!record || record.workspaceId !== workspaceId || record.deletedAt) return false;
+      const timestamp = now();
+      trackedLinks.set(id, { ...record, deletedAt: timestamp, disabledAt: record.disabledAt ?? timestamp, updatedAt: timestamp });
       return true;
     },
 

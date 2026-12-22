@@ -704,6 +704,9 @@ model TrackedLink {
   notes           String?
   version         Int       @default(1)
   disabledAt      DateTime?
+  // Set together with disabledAt when the workspace deletes the link. The row
+  // stays: its clicks can still be read and nobody else can take its name.
+  deletedAt       DateTime?
   createdByUserId String?
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
@@ -879,23 +882,34 @@ model SequenceEnrollment {
 
 // A one-off DM blast to a segment of the contact registry.
 model Broadcast {
-  id          String    @id
-  workspaceId String
-  name        String
-  text        String
-  segment     String // all_contacts | captured_email (legacy rows may hold inactive_7d/inactive_30d)
-  status      String    @default("PENDING") // PENDING | RUNNING | COMPLETED
-  total       Int       @default(0)
-  sent        Int       @default(0)
-  failed      Int       @default(0)
-  skipped     Int       @default(0)
-  createdAt   DateTime  @default(now())
-  completedAt DateTime?
-  version     Int       @default(1)
-  cancelledAt DateTime?
-  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  id              String    @id
+  workspaceId     String
+  name            String
+  text            String
+  segment         String // all_contacts | captured_email (legacy rows may hold inactive_7d/inactive_30d)
+  status          String    @default("PENDING") // PENDING | RUNNING | COMPLETED
+  total           Int       @default(0)
+  sent            Int       @default(0)
+  failed          Int       @default(0)
+  skipped         Int       @default(0)
+  createdAt       DateTime  @default(now())
+  completedAt     DateTime?
+  version         Int       @default(1)
+  cancelledAt     DateTime?
+  // When it is due. The people are chosen at that moment. Null on broadcasts
+  // saved before this existed: their messages are already in the queue.
+  startsAt        DateTime?
+  // Every message has been handed to the queue.
+  queuedAt        DateTime?
+  // It holds none of the month's broadcasts: given back because nothing was
+  // sent, or never taken.
+  usageReleasedAt DateTime?
+  // Why Linkar closed it when nobody cancelled it (see BroadcastClosedReason).
+  closedReason    String?
+  workspace       Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
   @@index([workspaceId, createdAt])
+  @@index([status, startsAt])
 }
 
 model AutomationExecution {

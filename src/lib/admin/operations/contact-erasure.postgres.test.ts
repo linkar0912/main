@@ -95,11 +95,10 @@ describe.skipIf(!url)("deleting a contact, on Postgres", async () => {
     const totals = async () => ({
       usage: await prisma.workspaceUsageReservation.count({ where: { workspaceId } }),
       sends: await prisma.outboundDelivery.groupBy({ by: ["kind", "state"], where: { workspaceId }, _count: { _all: true }, orderBy: [{ kind: "asc" }, { state: "asc" }] }),
-      runs: await repository.countExecutionsSentPerDay(workspaceId, 2),
-      people: await repository.countRecipientsPerDay(workspaceId, 2),
+      replies: await repository.countReplies(workspaceId, [new Date(Date.now() - 86_400_000).toISOString(), new Date(Date.now() - 3_600_000).toISOString()]),
       campaign: await prisma.automationParticipant.count({ where: { workspaceId, openingStatus: "SENT" } }),
       broadcast: await repository.reconcileBroadcastCounters(workspaceId, broadcastId),
-      messaged: (await repository.countEmailCaptureFunnel(workspaceId, guide.id, "2026-01-01T00:00:00.000Z")).messaged,
+      guide: await repository.countReplies(workspaceId, [new Date(Date.now() - 86_400_000).toISOString(), new Date(Date.now() - 3_600_000).toISOString()], guide.id),
     });
     const before = await totals();
     expect(await whereFound(person, mark, contactId)).toEqual(expect.arrayContaining([`WebhookEvent: ${mark}`, `OutboundDelivery: ${mark}`, `AutomationParticipant: ${person}`]));

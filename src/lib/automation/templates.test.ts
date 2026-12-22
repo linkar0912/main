@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { validateFlowDefinition } from "./definition";
 import { basicAutomationTemplates, getCompatibleTemplates, getTemplateById, type PremadeTemplate } from "./templates";
+import { reminderReachProblem } from "./reminder";
 import type { FlowDefinition, FlowDefinitionV1, FlowDefinitionV2 } from "./types";
 import { findPublicUrlShortenerLinks } from "../security/outbound-url";
 
@@ -306,8 +307,9 @@ describe("premade automation templates", () => {
     expect(event.emailCapture?.fields?.some((field) => field.kind === "phone")).toBe(true);
   });
 
-  it("schedules a follow-up nudge in the offer recipe", () => {
+  it("schedules the offer recipe's nudge while Instagram still allows it", () => {
     const offer = classic(getTemplateById("offer-followup"));
-    expect(offer.followUps?.[0]?.delayMinutes).toBe(24 * 60);
+    expect(offer.followUps?.[0]?.delayMinutes).toBe(20 * 60);
+    expect(reminderReachProblem(offer.followUps![0].delayMinutes)).toBeNull();
   });
 });

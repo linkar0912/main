@@ -11,6 +11,7 @@ import {
 import type { AutomationRecord } from "@/src/lib/repository";
 import type { FlowAction, FlowDefinitionV1, FlowDefinitionV2 } from "@/src/lib/automation/types";
 import { keywordPhrases } from "@/src/lib/automation/keyword-phrases";
+import { reminderReachProblem } from "@/src/lib/automation/reminder";
 import { formatDateTime } from "@/src/lib/format-date";
 
 /**
@@ -125,10 +126,11 @@ function ClassicStory({ automation, definition, facebook, place }: {
     ? facebook ? "Your Page replies under their comment:" : "Linkar sends them a private DM:"
     : actions.length === 1 ? "Linkar replies with:" : `Linkar replies with ${actions.length} messages, in order:`;
   const followUps = (definition.followUps ?? []).filter((followUp) => followUp.text.trim());
+  const reminderNote = reminderReachProblem(...followUps.map((followUp) => followUp.delayMinutes));
   const reminders = followUps.length > 0
     ? `Then ${followUps.length} reminder message${followUps.length === 1 ? " follows" : "s follow"}, ${followUps
       .map((followUp) => describeDelay(Math.max(1, Math.min(10_080, followUp.delayMinutes || 60))))
-      .join(" and ")} later.`
+      .join(" and ")} later.${reminderNote ? ` ${reminderNote}` : ""}`
     : null;
   const capture = trigger.type !== "comment" ? definition.emailCapture : undefined;
   return (
