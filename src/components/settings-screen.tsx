@@ -1205,6 +1205,7 @@ export function SettingsScreen() {
               <BillingSettings
                 back={back}
                 preselect={billingPreselect}
+                paymentPageFailed={searchParams.get("billing") === "payment-page-unavailable"}
                 usage={connectionsLoading || connectionsLoadError ? undefined : {
                   instagram: connections.length,
                   facebook: facebookPages.length,

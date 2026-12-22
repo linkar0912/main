@@ -40,6 +40,8 @@ export interface BillingRepository {
   getUsage(workspaceId: string, periodStart: Date): Promise<number>;
   /** Everything over the plan's limits, by name. */
   getWaitingForPlan(workspaceId: string): Promise<WaitingForPlan>;
+  /** The invite in force that lasts longest. */
+  getInviteAccess(workspaceId: string, now: Date): Promise<{ planName: string; expiresAt: Date } | null>;
   /** The ids of the plans that are still sold. */
   getOfferedPlanIds(): Promise<string[]>;
   getSubscription(workspaceId: string): Promise<OwnerSubscription | null>;
@@ -58,7 +60,7 @@ export interface BillingRepository {
 
 type BillingPrismaClient = Pick<PrismaClient,
   "$transaction" | "billingCheckoutAttempt" | "billingSubscription" | "workspaceUsagePeriod" | "planDefinition"
-  | "instagramConnection" | "facebookPageConnection" | "automation" | "automationSequence"
+  | "instagramConnection" | "facebookPageConnection" | "automation" | "automationSequence" | "premiumInviteRedemption"
 >;
 
 /** A request to Razorpay is over long before this; what is still "creating" then was abandoned. */
@@ -87,6 +89,15 @@ export function createPrismaBillingRepository(client: BillingPrismaClient = pris
         automations,
         sequences,
       };
+    },
+
+    async getInviteAccess(workspaceId, now) {
+      const invite = await client.premiumInviteRedemption.findFirst({
+        where: { workspaceId, startsAt: { lte: now }, expiresAt: { gt: now } },
+        orderBy: { expiresAt: "desc" },
+        select: { expiresAt: true, plan: { select: { name: true } } },
+      });
+      return invite && { planName: invite.plan.name, expiresAt: invite.expiresAt };
     },
 
     async getOfferedPlanIds() {

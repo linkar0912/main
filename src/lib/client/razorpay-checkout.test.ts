@@ -49,6 +49,19 @@ describe("Razorpay Checkout adapter", () => {
     await expect(resultPromise).resolves.toMatchObject({ razorpay_payment_id: "pay_1" });
   });
 
+  it("still hears of a payment that took longer than any bank step should", async () => {
+    vi.useFakeTimers();
+    let checkoutOptions: Record<string, unknown> | undefined;
+    (window as unknown as { Razorpay: new (options: Record<string, unknown>) => { open: () => void } }).Razorpay = class {
+      constructor(options: Record<string, unknown>) { checkoutOptions = options; }
+      open() {}
+    };
+    const resultPromise = openRazorpaySubscriptionCheckout({ key: "rzp_test_public", subscriptionId: "sub_1" });
+    await vi.advanceTimersByTimeAsync(20 * 60_000);
+    (checkoutOptions?.handler as (value: unknown) => void)({ razorpay_payment_id: "pay_1", razorpay_subscription_id: "sub_1", razorpay_signature: "a".repeat(64) });
+    await expect(resultPromise).resolves.toMatchObject({ razorpay_payment_id: "pay_1" });
+  });
+
   it("returns a dismissed outcome when the owner closes Checkout", async () => {
     let checkoutOptions: Record<string, unknown> | undefined;
     (window as unknown as { Razorpay: new (options: Record<string, unknown>) => { open: () => void } }).Razorpay = class {

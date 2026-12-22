@@ -28,6 +28,7 @@ function setup(overrides: Partial<BillingRepository> = {}, options: { env?: type
   const repository: BillingRepository = {
     getUsage: vi.fn().mockResolvedValue(0),
     getWaitingForPlan: vi.fn().mockResolvedValue({ accounts: [], automations: [], sequences: [] }),
+    getInviteAccess: vi.fn().mockResolvedValue(null),
     getOfferedPlanIds: vi.fn().mockResolvedValue(["plan_free", "plan_creator", "plan_growth", "plan_agency"]),
     getSubscription: vi.fn().mockResolvedValue(null),
     recordIntent: vi.fn().mockResolvedValue(undefined),

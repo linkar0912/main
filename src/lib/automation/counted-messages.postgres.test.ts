@@ -55,7 +55,7 @@ function rules(open: () => Promise<Store>) {
   const message = (send = async () => ({ id: "message" })) => executeOutboundDelivery({
     deliveryKey: `message:${randomUUID()}`, workspaceId: store.workspaceId, kind: "CLASSIC_ACTION", payload: { text: "Hi" }, claimLeaseMs: 30_000, repository: store.repository,
   }, send);
-  const comment = (post = vi.fn(async () => ({ id: "reply" })), id = randomUUID()) => processNormalizedFacebookEvent(
+  const comment = (post = vi.fn(async () => ({ id: "reply" })), id: string = randomUUID()) => processNormalizedFacebookEvent(
     { id, pageId, postId: "post_1", commentId: `comment_${id}`, senderId: `fan_${id}`, senderName: "Maya", text: "hello", timestamp: Date.now() },
     store.repository, { client: { postCommentReply: post } as never, tokenEncryptionKey: TOKEN_KEY },
   );

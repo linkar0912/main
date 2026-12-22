@@ -216,11 +216,12 @@ export function createBillingService(dependencies: BillingServiceDependencies) {
   }
 
   async function getBillingView(workspaceId: string, role: string) {
-    const [subscription, deliveriesUsed, entitlements, waiting, offered, checkouts] = await Promise.all([
+    const [subscription, deliveriesUsed, entitlements, waiting, inviteAccess, offered, checkouts] = await Promise.all([
       repository.getSubscription(workspaceId),
       repository.getUsage(workspaceId, monthStart(now())),
       dependencies.getEntitlements(workspaceId),
       repository.getWaitingForPlan(workspaceId),
+      repository.getInviteAccess(workspaceId, now()),
       repository.getOfferedPlanIds(),
       repository.getOpenCheckouts(workspaceId),
     ]);
@@ -234,6 +235,7 @@ export function createBillingService(dependencies: BillingServiceDependencies) {
       entitlementPlanName: planName,
       limits,
       waiting,
+      inviteAccess: inviteAccess && { planName: inviteAccess.planName, expiresAt: inviteAccess.expiresAt.toISOString() },
       /** A payment the browser reported and Razorpay has not confirmed yet. */
       paymentProcessing: checkouts.some((checkout) => checkout.paymentId !== null),
       catalog: Object.values(BILLING_PLANS).filter((plan) => offered.includes(`plan_${plan.key}`)),

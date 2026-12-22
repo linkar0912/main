@@ -45,6 +45,16 @@ describe.skipIf(!url)("invite codes on Postgres", async () => {
     await expect(redeem(code, other)).resolves.toMatchObject({ workspaceId: other });
   });
 
+  it("are named in Billing until the day they end", async () => {
+    const { createPrismaBillingRepository } = await import("./repository");
+    const workspaceId = await workspace();
+    const repository = createPrismaBillingRepository();
+    await expect(repository.getInviteAccess(workspaceId, new Date())).resolves.toBeNull();
+    const { expiresAt } = await redeem(await codeFor("growth"), workspaceId);
+    await expect(repository.getInviteAccess(workspaceId, new Date())).resolves.toEqual({ planName: "Growth", expiresAt: new Date(expiresAt) });
+    await expect(repository.getInviteAccess(workspaceId, new Date(expiresAt))).resolves.toBeNull();
+  });
+
   it("work once, also when two workspaces use the same one at the same moment", async () => {
     const workspaces = await Promise.all(Array.from({ length: 6 }, () => workspace()));
     const code = await codeFor("creator");

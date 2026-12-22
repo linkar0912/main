@@ -77,25 +77,26 @@ export function usageTone(used: number, limit: number, kind: "allowance" | "coun
 export function UsageMeter({ label, used, limit, unit, ariaLabel, kind = "allowance" }: {
   label: string;
   used: number;
-  limit: number;
+  /** Null for a plan without a limit: the number alone, no bar. */
+  limit: number | null;
   /** Plural noun after the numbers ("deliveries"); omitted when the label says it. */
   unit?: string;
   ariaLabel?: string;
   kind?: "allowance" | "count";
 }) {
-  const ratio = limit > 0 ? used / limit : 0;
-  const tone = usageTone(used, limit, kind);
-  const value = Math.min(used, Math.max(limit, 0));
+  const ratio = limit ? used / limit : 0;
+  const tone = usageTone(used, limit ?? 0, kind);
+  const value = Math.min(used, Math.max(limit ?? 0, 0));
   return (
     <div className="prefs-meter" data-tone={tone}>
       <div className="prefs-meter-copy">
         <span>{label}</span>
         <strong>
           {used.toLocaleString("en-IN")}
-          <span> of {limit.toLocaleString("en-IN")}{unit ? ` ${unit}` : ""}</span>
+          <span>{limit === null ? " · no limit" : ` of ${limit.toLocaleString("en-IN")}${unit ? ` ${unit}` : ""}`}</span>
         </strong>
       </div>
-      {limit > 0 ? (
+      {limit !== null && limit > 0 ? (
         <div
           className="prefs-meter-bar"
           role="progressbar"
