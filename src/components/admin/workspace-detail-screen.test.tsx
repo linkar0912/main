@@ -220,3 +220,48 @@ describe("WorkspaceDetailScreen follow-up", () => {
     expect(within(panel).getByText("Failed")).toBeTruthy();
   });
 });
+
+describe("WorkspaceDetailScreen, what needs attention", () => {
+  const sends = { since: "2026-12-16T06:30:00.000Z", failed: { messages: 12, leadEmails: 1, leadWebhooks: 0 }, unanswered: 2 };
+
+  it("counts the sends that failed in the last 7 days and links to them", () => {
+    render(<WorkspaceDetailScreen workspace={workspace} sendProblems={sends} />);
+    const problems = screen.getByRole("region", { name: "Recent problems" });
+    expect(problems.textContent).not.toContain("Nothing needs attention");
+    const linkOf = (text: string) => new URL((within(within(problems).getByText(text).closest("li")!).getByRole("link", { name: "View" }) as HTMLAnchorElement).href);
+    const failed = linkOf("12 messages and 1 lead email failed in the last 7 days.");
+    expect(failed.pathname).toBe("/admin/operations");
+    expect(Object.fromEntries(failed.searchParams)).toEqual({ kind: "delivery", workspaceId: "w1", status: "FAILED", from: sends.since });
+    expect(linkOf("2 sends got no clear answer in the last 7 days and may not have arrived.").searchParams.get("status")).toBe("UNKNOWN");
+  });
+
+  it("says that nothing needs attention only when the sends could be read", () => {
+    const { rerender } = render(<WorkspaceDetailScreen workspace={workspace} sendProblems={{ ...sends, failed: { messages: 0, leadEmails: 0, leadWebhooks: 0 }, unanswered: 0 }} />);
+    expect(screen.getByText("Nothing needs attention")).toBeTruthy();
+    rerender(<WorkspaceDetailScreen workspace={workspace} sendProblems={null} />);
+    expect(screen.queryByText("Nothing needs attention")).toBeNull();
+    expect(screen.getByText("Failed sends could not be checked. Reload the page to try again.")).toBeTruthy();
+  });
+
+  it("offers Pause only while something is live", async () => {
+    render(<WorkspaceDetailScreen workspace={{ ...workspace, liveAutomationCount: 0 }} />);
+    await userEvent.click(screen.getByRole("button", { name: "Actions" }));
+    const pause = screen.getByRole("menuitem", { name: /Pause live automations/ }) as HTMLButtonElement;
+    expect(pause.disabled).toBe(true);
+    expect(pause.textContent).toContain("No automation is live");
+  });
+
+  it("says what did not come back after Resume, and why", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ data: { resumed: 9, overPlanLimit: 1, accountDisconnected: 2 } })));
+    try {
+      render(<WorkspaceDetailScreen workspace={workspace} />);
+      const dialog = await openAction("Resume paused automations");
+      await userEvent.type(within(dialog).getByRole("textbox", { name: /^Reason/ }), "Loop fixed");
+      await userEvent.click(within(dialog).getByRole("button", { name: "Resume paused automations" }));
+      expect((await screen.findByRole("status")).textContent).toBe("9 automations resumed. 1 automation stays off, because the plan has no room for more. 2 automations come back when the account is connected again.");
+    } finally {
+      vi.unstubAllGlobals();
+      vi.stubGlobal("crypto", { randomUUID: () => "12345678-1234-4234-8234-123456789abc" });
+    }
+  });
+});

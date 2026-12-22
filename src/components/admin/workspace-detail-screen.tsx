@@ -13,6 +13,7 @@ import { RelativeTime } from "@/src/components/ui/relative-time";
 import type { WorkspaceAbout } from "@/src/lib/onboarding/about";
 import { StatusBadge } from "@/src/components/ui/status-badge";
 import type { AdminWorkspaceDetail } from "@/src/lib/admin/accounts-repository";
+import type { WorkspaceSendProblems } from "@/src/lib/admin/workspace-sends";
 import { adminCommand, adminCommandResponse, adminErrorMessage, downloadAdminFile, humanizeAdminCode } from "./shared/admin-request";
 import { describeAuditAction } from "./shared/audit-actions";
 import { ReasonDialog } from "./shared/reason-dialog";
@@ -76,6 +77,10 @@ function roleLabel(role: string): string {
 
 function plural(count: number, one: string, many = `${one}s`): string {
   return `${formatCount(count)} ${count === 1 ? one : many}`;
+}
+
+function inWords(items: string[]): string {
+  return items.length > 1 ? `${items.slice(0, -1).join(", ")} and ${items.at(-1)}` : items[0] ?? "";
 }
 
 function isProblemStatus(status: string): boolean {
@@ -291,6 +296,7 @@ export function WorkspaceDetailScreen({
   plans = [],
   activity,
   about,
+  sendProblems,
   initialTab = "overview",
 }: {
   workspace: AdminWorkspaceDetail;
@@ -300,6 +306,8 @@ export function WorkspaceDetailScreen({
   activity?: WorkspaceActivityEvent[];
   /** Onboarding answers; omitted when they could not be read. */
   about?: WorkspaceAbout;
+  /** Null when they could not be read. */
+  sendProblems?: WorkspaceSendProblems | null;
   initialTab?: string;
 }) {
   const router = useRouter();
@@ -333,7 +341,7 @@ export function WorkspaceDetailScreen({
   const topRows = rows.filter((row) => row.percent !== null).sort((a, b) => (b.percent ?? 0) - (a.percent ?? 0)).slice(0, 3);
   const accountsHealth = (hash: string) => `/admin/integrations?workspaceId=${encodeURIComponent(workspace.id)}${hash ? `&text=${encodeURIComponent(hash)}` : ""}`;
 
-  const problems: Array<{ tone: "warning" | "danger"; text: React.ReactNode; tab?: WorkspaceTab }> = [];
+  const problems: Array<{ tone: "warning" | "danger"; text: React.ReactNode; tab?: WorkspaceTab; href?: string }> = [];
   if (deletionLocked) problems.push({ tone: "danger", text: "Queued for permanent deletion. It can't be suspended or reactivated." });
   if (suspended) problems.push({ tone: "danger", text: <>Suspended{workspace.suspendedReason ? `: ${workspace.suspendedReason}` : "."}</> });
   for (const account of accounts.filter((item) => isProblemStatus(item.status))) {
@@ -341,6 +349,19 @@ export function WorkspaceDetailScreen({
   }
   for (const row of rows.filter((item) => item.tone !== "normal")) {
     problems.push({ tone: row.tone === "danger" ? "danger" : "warning", text: <>{(row.percent ?? 0) > 100 ? "Over the limit for" : row.tone === "danger" ? "At the limit for" : "Close to the limit for"} {row.label.toLowerCase()}: {formatCount(row.used ?? 0)} of {formatCount(row.limit ?? 0)}.</>, tab: "usage" });
+  }
+  if (sendProblems === null) {
+    problems.push({ tone: "warning", text: "Failed sends could not be checked. Reload the page to try again." });
+  } else if (sendProblems) {
+    const { since, failed, unanswered } = sendProblems;
+    const sends = (status: string) => `/admin/operations?${new URLSearchParams({ kind: "delivery", workspaceId: workspace.id, status, from: since })}`;
+    const parts = [
+      ...(failed.messages ? [plural(failed.messages, "message")] : []),
+      ...(failed.leadEmails ? [plural(failed.leadEmails, "lead email")] : []),
+      ...(failed.leadWebhooks ? [plural(failed.leadWebhooks, "lead webhook")] : []),
+    ];
+    if (parts.length) problems.push({ tone: "warning", text: `${inWords(parts)} failed in the last 7 days.`, href: sends("FAILED") });
+    if (unanswered) problems.push({ tone: "warning", text: `${plural(unanswered, "send")} got no clear answer in the last 7 days and may not have arrived.`, href: sends("UNKNOWN") });
   }
   const failedActions = (activity ?? []).filter((event) => event.phase === "FAILURE").slice(0, 3);
   for (const event of failedActions) {
@@ -395,12 +416,16 @@ export function WorkspaceDetailScreen({
     } else if (action === "pause") {
       void run(
         () => adminCommand<{ paused: number }>(`/api/admin/workspaces/${workspace.id}/automations/pause`, { body: { version: workspace.version }, reason }),
-        (data) => `${data?.paused ?? 0} live automations paused.`,
+        (data) => `${plural(data?.paused ?? 0, "live automation")} paused.`,
       );
     } else if (action === "resume") {
       void run(
-        () => adminCommand<{ resumed: number; skipped: number }>(`/api/admin/workspaces/${workspace.id}/automations/resume`, { body: { version: workspace.version }, reason }),
-        (data) => `${data?.resumed ?? 0} automations resumed.${data?.skipped ? ` ${data.skipped} changed since the pause and stay as they are.` : ""}`,
+        () => adminCommand<{ resumed: number; overPlanLimit: number; accountDisconnected: number }>(`/api/admin/workspaces/${workspace.id}/automations/resume`, { body: { version: workspace.version }, reason }),
+        (data) => [
+          `${plural(data?.resumed ?? 0, "automation")} resumed.`,
+          ...(data?.overPlanLimit ? [`${plural(data.overPlanLimit, "automation")} ${data.overPlanLimit === 1 ? "stays" : "stay"} off, because the plan has no room for more.`] : []),
+          ...(data?.accountDisconnected ? [`${plural(data.accountDisconnected, "automation")} ${data.accountDisconnected === 1 ? "comes" : "come"} back when the account is connected again.`] : []),
+        ].join(" "),
       );
     } else if (action === "export") {
       const format = exportFormat;
@@ -433,7 +458,7 @@ export function WorkspaceDetailScreen({
 
   const menuItems = [
     { action: "plan" as const, label: "Change plan & limits", icon: <SlidersHorizontal size={16} aria-hidden />, disabled: entitlement ? undefined : "No plan record yet" },
-    { action: "pause" as const, label: "Pause live automations", icon: <PauseCircle size={16} aria-hidden /> },
+    { action: "pause" as const, label: "Pause live automations", icon: <PauseCircle size={16} aria-hidden />, disabled: workspace.liveAutomationCount === 0 ? "No automation is live" : undefined },
     { action: "resume" as const, label: "Resume paused automations", icon: <PlayCircle size={16} aria-hidden />, disabled: deletionLocked ? "Queued for deletion" : suspended ? "Reactivate the workspace first" : undefined },
     suspended
       ? { action: "restore" as const, label: "Reactivate workspace", icon: <RotateCcw size={16} aria-hidden />, disabled: deletionLocked ? "Queued for deletion" : undefined }
@@ -516,6 +541,7 @@ export function WorkspaceDetailScreen({
                       <span className="health-problem-dot" aria-hidden />
                       <span>{problem.text}</span>
                       {problem.tab ? <button type="button" className="text-link" onClick={() => select(problem.tab!, true)}>View</button> : null}
+                      {problem.href ? <Link className="text-link" href={problem.href}>View</Link> : null}
                     </li>
                   ))}
                 </ul>
@@ -669,7 +695,7 @@ export function WorkspaceDetailScreen({
       <Presence>{action === "pause" ? (
         <ReasonDialog
           title="Pause live automations"
-          intro="Stops every live automation in this workspace. People can still sign in, and you can resume them later."
+          intro="Stops every live automation in this workspace until you resume them. People can still sign in. Sequences and broadcasts keep going; suspend the workspace to stop those too."
           busy={busy}
           error={dialogError}
           confirmLabel="Pause live automations"
@@ -681,7 +707,7 @@ export function WorkspaceDetailScreen({
       <Presence>{action === "resume" ? (
         <ReasonDialog
           title="Resume paused automations"
-          intro="Turns back on the automations the last pause stopped, except any changed since."
+          intro="Turns on everything that was paused from here, however often. What the customer switched off themselves stays off."
           busy={busy}
           error={dialogError}
           confirmLabel="Resume paused automations"

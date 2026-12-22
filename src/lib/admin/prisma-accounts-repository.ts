@@ -164,12 +164,14 @@ export function createPrismaAdminAccountsRepository(
         },
       });
       if (!record) return null;
+      const liveAutomationCount = await client.automation.count({ where: { workspaceId: id, status: "ACTIVE" } });
       return {
         ...workspaceSummary({ ...record, status: record.status as WorkspaceStatus }),
         suspendedAt: record.suspendedAt?.toISOString(),
         suspendedReason: record.suspendedReason ?? undefined,
         deletionScheduledAt: record.deletionScheduledAt?.toISOString(),
         entitlementVersion: record.entitlement?.version,
+        liveAutomationCount,
         members: record.members.map((member) => ({ userId: member.userId ?? undefined, email: member.email, role: member.role })),
         instagramConnections: record.connections.map((connection) => ({ ...connection, status: String(connection.status), connectedAt: connection.connectedAt.toISOString(), tokenExpiresAt: connection.tokenExpiresAt?.toISOString() ?? null })),
         facebookConnections: record.facebookPages.map((connection) => ({ ...connection, status: String(connection.status), connectedAt: connection.connectedAt.toISOString(), tokenExpiresAt: connection.tokenExpiresAt?.toISOString() ?? null })),

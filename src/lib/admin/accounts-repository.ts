@@ -34,6 +34,7 @@ export type AdminWorkspaceDetail = AdminWorkspaceSummary & {
   suspendedReason?: string;
   deletionScheduledAt?: string;
   entitlementVersion?: number;
+  liveAutomationCount?: number;
   members?: Array<{ userId?: string; email: string; role: string }>;
   instagramConnections?: Array<{ id: string; igUserId: string; username: string; status: string; connectedAt: string; tokenExpiresAt?: string | null }>;
   facebookConnections?: Array<{ id: string; pageId: string; pageName: string; status: string; connectedAt: string; tokenExpiresAt?: string | null }>;

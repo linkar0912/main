@@ -17,7 +17,7 @@ export const adminOperationStatuses: Record<AdminOperationKind, readonly string[
   broadcast: ["PENDING", "RUNNING", "COMPLETED", "CANCELLED"],
   contact: ["ACTIVE", "SUPPRESSED"],
   tracked_link: ["ACTIVE", "DISABLED"],
-  delivery: ["PENDING", "CLAIMED", "SENT", "FAILED", "UNKNOWN", "CANCELLED"],
+  delivery: ["PENDING", "CLAIMED", "SENT", "FAILED", "SKIPPED", "UNKNOWN", "CANCELLED"],
   webhook: ["RECEIVED", "PROCESSED"],
 };
 
