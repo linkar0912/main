@@ -1314,6 +1314,16 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       }));
     },
 
+    async getPersonHolds(workspaceId, instagramAccountId, igScopedUserId) {
+      // One statement: it stands in front of every reply.
+      const person = Prisma.sql`"workspaceId" = ${workspaceId} AND "instagramAccountId" = ${instagramAccountId} AND "igScopedUserId" = ${igScopedUserId}`;
+      const [holds] = await client.$queryRaw<Array<{ paused: boolean; optedOut: boolean }>>(Prisma.sql`
+        SELECT EXISTS (SELECT 1 FROM "AutomationParticipant" WHERE ${person} AND "pausedAt" IS NOT NULL) AS "paused",
+               EXISTS (SELECT 1 FROM "MessagingOptOut" WHERE ${person}) AS "optedOut"
+      `);
+      return holds;
+    },
+
     async pauseContactAutomations(workspaceId, instagramAccountId, igScopedUserId, untilIso, reason) {
       const until = new Date(untilIso);
       const result = await client.automationContact.updateMany({
@@ -2870,6 +2880,9 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
     },
 
     async suppressContact(workspaceId, instagramAccountId, igScopedUserId, atIso) {
+      // Apart from the contact, which may be deleted one day, and before it: a
+      // retry looks at the contact to see whether this was done.
+      await this.recordMessagingOptOut({ workspaceId, instagramAccountId, igScopedUserId, source: "stop", optedOutAt: atIso });
       const current = await client.automationContact.findUniqueOrThrow({
         where: {
           workspaceId_instagramAccountId_igScopedUserId: { workspaceId, instagramAccountId, igScopedUserId },

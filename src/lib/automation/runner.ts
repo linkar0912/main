@@ -953,7 +953,7 @@ async function finishedFormBefore(
 async function processOptOut(
   event: NormalizedEvent,
   mapping: WorkspaceMapping,
-  contact: AutomationContactRecord | null,
+  optedOut: boolean,
   repository: AutomationRepository,
   options: RunnerOptions,
 ): Promise<RunnerResult | null> {
@@ -962,7 +962,7 @@ async function processOptOut(
   const wantsOut = dmSideText && isOptOutCommand(event.text);
   if (!wantsOut) return null;
 
-  if (contact?.suppressedAt) return { matched: 0, sent: 0, skipped: 0, failed: 0 }; // already opted out - stay silent
+  if (optedOut) return { matched: 0, sent: 0, skipped: 0, failed: 0 }; // already opted out - stay silent
 
   // First-ever interaction may be the opt-out itself; make sure a row exists.
   await repository.touchContact(mapping.workspaceId, event.accountId, event.recipientId, new Date(event.timestamp).toISOString());
@@ -1402,6 +1402,8 @@ type EventGatekeeping = {
   automations: AutomationRecord[];
   contact: AutomationContactRecord | null;
   isPaused: boolean;
+  /** They said STOP; holds also when their contact was deleted since. */
+  optedOut: boolean;
   /** Campaign participant already created for this comment (comment events with campaigns on). */
   sourceParticipant?: AutomationParticipantRecord | null;
   /** The commenter's other participants whose first message went out (same events). */
@@ -1419,15 +1421,15 @@ async function readEventGatekeeping(
   event: NormalizedEvent,
   readSourceParticipant: boolean,
 ): Promise<EventGatekeeping> {
-  const [workspaceStatus, automations, contact, isPaused, participants] = await Promise.all([
+  const [workspaceStatus, automations, contact, holds, participants] = await Promise.all([
     repository.getWorkspaceStatus(workspaceId),
     repository.listActiveAutomationsForInstagramAccount(workspaceId, event.accountId),
     event.recipientId
       ? repository.getContact(workspaceId, event.accountId, event.recipientId)
       : Promise.resolve(null),
     event.recipientId
-      ? repository.hasPausedParticipant(workspaceId, event.accountId, event.recipientId)
-      : Promise.resolve(false),
+      ? repository.getPersonHolds(workspaceId, event.accountId, event.recipientId)
+      : Promise.resolve(null),
     readSourceParticipant && event.commentId
       ? repository.listCommenterParticipants(workspaceId, event.accountId, event.commentId, event.recipientId)
       : Promise.resolve(undefined),
@@ -1436,7 +1438,8 @@ async function readEventGatekeeping(
     workspaceStatus,
     automations,
     contact,
-    isPaused,
+    isPaused: holds?.paused === true,
+    optedOut: Boolean(contact?.suppressedAt) || holds?.optedOut === true,
     ...(participants
       ? {
           sourceParticipant: participants.find(({ sourceCommentId }) => sourceCommentId === event.commentId) ?? null,
@@ -1519,7 +1522,7 @@ async function processEvent(
   const gatekeeping = speculative && hint === mapping.workspaceId
     ? unwrap(speculative)
     : await readEventGatekeeping(repository, mapping.workspaceId, event, readSourceParticipant);
-  const { workspaceStatus, automations, isPaused, sourceParticipant, reachedBefore } = gatekeeping;
+  const { workspaceStatus, automations, isPaused, optedOut, sourceParticipant, reachedBefore } = gatekeeping;
   let { contact } = gatekeeping;
   if (workspaceStatus !== "ACTIVE") {
     return { matched: 0, sent: 0, skipped: 0, failed: 0 };
@@ -1556,7 +1559,7 @@ async function processEvent(
   // sender and is answered once. Suppressed senders are invisible to every engine
   // (classic, campaign, capture, comments) from here on.
   if (event.recipientId) {
-    const optOut = await processOptOut(event, mapping, contact, repository, options);
+    const optOut = await processOptOut(event, mapping, optedOut, repository, options);
     if (optOut) return optOut;
   }
 
@@ -1611,7 +1614,7 @@ async function processEvent(
   }
 
   if (event.recipientId) {
-    if (contact?.suppressedAt) return { matched: 0, sent: 0, skipped: 0, failed: 0 };
+    if (optedOut) return { matched: 0, sent: 0, skipped: 0, failed: 0 };
     // Human handoff: if any active participant for this sender is paused, the
     // runner stays silent. The teammate can resume from the contact modal.
     if (isPaused) return { matched: 0, sent: 0, skipped: 1, failed: 0 };

@@ -48,8 +48,13 @@ export async function retryCampaignParticipant(
   if (participant.state !== "FAILED") return refused("Only failed deliveries can be retried.");
   if (!automationIsLive(automation)) return refused("Turn this automation on, then retry.");
   const { workspaceId, instagramAccountId, igScopedUserId } = participant;
-  const contact = igScopedUserId ? await repository.getContact(workspaceId, instagramAccountId, igScopedUserId) : null;
-  if (contact?.suppressedAt) return refused("This person asked not to get automated messages.");
+  const [contact, optOut] = igScopedUserId
+    ? await Promise.all([
+      repository.getContact(workspaceId, instagramAccountId, igScopedUserId),
+      repository.findMessagingOptOut(workspaceId, instagramAccountId, igScopedUserId),
+    ])
+    : [null, null];
+  if (contact?.suppressedAt || optOut) return refused("This person asked not to get automated messages.");
 
   const attempt = { ...options, activeAutomations: [automation], finalAttempt: true, ownerRetry: true };
   if (participant.openingStatus !== "SENT") {

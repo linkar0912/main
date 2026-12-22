@@ -972,6 +972,8 @@ export interface AutomationRepository {
   listPausedParticipantsByWorkspace(workspaceId: string, limit: number): Promise<AutomationParticipantRecord[]>;
   /** Hot-path handoff check for one exact Instagram sender. */
   hasPausedParticipant(workspaceId: string, instagramAccountId: string, igScopedUserId: string): Promise<boolean>;
+  /** The same check, together with whether they opted out: that holds also when their contact is gone. */
+  getPersonHolds(workspaceId: string, instagramAccountId: string, igScopedUserId: string): Promise<{ paused: boolean; optedOut: boolean }>;
   /**
    * Silences every automation for one person until `untilIso`. Never shortens
    * an existing pause. Returns false when there is no contact row to pause.

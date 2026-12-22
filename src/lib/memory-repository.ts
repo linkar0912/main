@@ -204,6 +204,12 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
     return latest ? { instagramUsername: latest.payload.senderUsername as string } : {};
   }
 
+  /** Mirrors the AutomationContact_opt_out_on_create trigger. */
+  function rememberedOptOut(workspaceId: string, accountId: string, recipientId: string): Partial<AutomationContactRecord> {
+    const optOut = messagingOptOuts.get(`${workspaceId}:${accountId}:${recipientId}`);
+    return optOut ? { suppressedAt: optOut.optedOutAt, tags: ["opted_out"] } : {};
+  }
+
   function rememberContactUsernames(workspaceId: string, entries: Array<{ instagramAccountId: string; igScopedUserId: string; username: string }>): void {
     for (const { instagramAccountId, igScopedUserId, username } of entries) {
       const id = contactIdsBySender.get(`${workspaceId}:${instagramAccountId}:${igScopedUserId}`);
@@ -625,6 +631,13 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
         && participant.instagramAccountId === instagramAccountId
         && participant.igScopedUserId === igScopedUserId
         && Boolean(participant.pausedAt));
+    },
+
+    async getPersonHolds(workspaceId, instagramAccountId, igScopedUserId) {
+      return {
+        paused: await this.hasPausedParticipant(workspaceId, instagramAccountId, igScopedUserId),
+        optedOut: messagingOptOuts.has(`${workspaceId}:${instagramAccountId}:${igScopedUserId}`),
+      };
     },
 
     async pauseContactAutomations(workspaceId, instagramAccountId, igScopedUserId, untilIso, reason) {
@@ -1788,6 +1801,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
         state: "NONE",
         attempts: 0,
         tags: [],
+        ...rememberedOptOut(workspaceId, instagramAccountId, igScopedUserId),
         score: 0,
         leadStatus: "NEW",
         inboxStatus: "OPEN",
@@ -1838,6 +1852,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
           state: "NONE",
           attempts: 0,
           tags: [],
+          ...rememberedOptOut(workspaceId, candidate.instagramAccountId, candidate.igScopedUserId),
           score: 0,
           leadStatus: "NEW",
           inboxStatus: "OPEN",
@@ -1994,6 +2009,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
     },
 
     async suppressContact(workspaceId, instagramAccountId, igScopedUserId, atIso) {
+      await this.recordMessagingOptOut({ workspaceId, instagramAccountId, igScopedUserId, source: "stop", optedOutAt: atIso });
       const id = contactIdsBySender.get(`${workspaceId}:${instagramAccountId}:${igScopedUserId}`);
       if (!id) throw new Error("Contact not found");
       const current = contacts.get(id)!;
