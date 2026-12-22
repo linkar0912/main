@@ -61,7 +61,7 @@ function analytics(days: number, overrides: Analytics = {}): Analytics {
   };
 }
 
-function stubApi({ insightsStatus = 200, failures = [] as unknown[], payload = analytics as (days: number) => Analytics } = {}) {
+function stubApi({ insightsStatus = 200, failures = [] as unknown[], failedLastWeek = {} as Record<string, number>, payload = analytics as (days: number) => Analytics } = {}) {
   const calls: string[] = [];
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
@@ -76,7 +76,7 @@ function stubApi({ insightsStatus = 200, failures = [] as unknown[], payload = a
       return new Response(JSON.stringify({ data: [{ id: "c1", igUserId: "ig_1", username: "studio", status: "CONNECTED", connectedAt: "" }] }));
     }
     if (url.includes("/api/facebook/connection")) return new Response(JSON.stringify({ data: [] }));
-    if (url.startsWith("/api/automations/deliveries")) return new Response(JSON.stringify({ data: failures }));
+    if (url.startsWith("/api/automations/deliveries")) return new Response(JSON.stringify({ data: failures, failedLastWeek }));
     if (url.startsWith("/api/automations/auto_1/activity")) {
       return new Response(JSON.stringify({ data: [{ id: "p1", instagramUsername: "riya", matchedKeyword: "PRICE", state: "LINK_SENT", createdAt: new Date().toISOString() }] }));
     }
@@ -193,6 +193,16 @@ describe("AutomationOverview", () => {
     render(<AutomationOverview automation={automation()} />);
     expect(await screen.findByText("Retry pending")).toBeTruthy();
     expect(screen.queryByRole("status")).toBeNull();
+    // It is from today, so nothing here is "older".
+    expect(screen.queryByText(/None in the last 7 days/)).toBeNull();
+  });
+
+  it("says when its last failure was more than a week ago", async () => {
+    const updatedAt = new Date(Date.now() - 8 * 24 * 60 * 60_000).toISOString();
+    stubApi({ failures: [{ kind: "CLASSIC_ACTION", state: "FAILED", attemptCount: 1, automationId: "auto_1", updatedAt }] });
+    render(<AutomationOverview automation={automation()} />);
+    expect(await screen.findByText("None in the last 7 days. Older ones are below.")).toBeTruthy();
+    expect(screen.queryByRole("status")).toBeNull();
   });
 
   it("adds link clicks, the funnel and top posts for a comment-to-link campaign", async () => {
@@ -286,12 +296,16 @@ describe("AutomationOverview", () => {
     expect(screen.getByRole("link", { name: "Review and turn on" }).getAttribute("href")).toBe("/automations/auto_1/edit");
   });
 
-  it("flags recent failures at the top and lists them", async () => {
-    stubApi({ failures: [{ kind: "CLASSIC_ACTION", state: "FAILED", attemptCount: 2, automationId: "auto_1", lastError: "(#4) Application request limit reached", updatedAt: new Date().toISOString() }] });
+  it("flags recent failures at the top and lists its own, however many another automation has", async () => {
+    const calls = stubApi({
+      failures: [{ kind: "CLASSIC_ACTION", state: "FAILED", attemptCount: 2, automationId: "auto_1", lastError: "(#4) Application request limit reached", updatedAt: new Date().toISOString() }],
+      failedLastWeek: { auto_1: 1, auto_2: 900 },
+    });
     render(<AutomationOverview automation={automation()} />);
 
     const status = await screen.findByRole("status");
     expect(status.textContent).toContain("1 message couldn't be sent in the last 7 days.");
+    expect(calls).toContain("/api/automations/deliveries?limit=100&automationId=auto_1");
     expect(within(status).getByRole("link", { name: "Review" }).getAttribute("href")).toBe("#automation-problems");
     expect(within(screen.getByRole("region", { name: "Delivery issues" })).getByText("Tried 2 times")).toBeTruthy();
   });

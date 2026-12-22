@@ -23,7 +23,7 @@ import { useRangePreference } from "./ui/use-range-preference";
 import { relativeTimeLabel } from "./workspace-primitives";
 import { StatusBadge, type StatusTone } from "./ui/status-badge";
 import type { AutomationRecord, ParticipantState } from "@/src/lib/repository";
-import { automationAttention, isFacebookAutomation, recentFailureCount } from "@/src/lib/automation-attention";
+import { automationAttention, isFacebookAutomation, isRecentFailure } from "@/src/lib/automation-attention";
 import {
   automationFigures,
   campaignFunnel,
@@ -258,7 +258,7 @@ export function AutomationOverview({ automation, basePath = "/automations", init
   const { range, setRange, ready } = useRangePreference(AUTOMATION_RANGE_KEY, initialRange);
   const analytics = useAutomationAnalytics(automation.id, range, ready);
   const connections = useWorkspaceConnections();
-  const deliveries = useDeliveryProblems();
+  const deliveries = useDeliveryProblems(true, automation.id);
   const { problems } = deliveries;
   const facebook = isFacebookAutomation(automation);
   const campaign = isCampaign(automation);
@@ -269,10 +269,10 @@ export function AutomationOverview({ automation, basePath = "/automations", init
   const attention = automationAttention(automation, {
     instagram: connections?.instagram ?? null,
     facebook: connections?.facebook ?? null,
-    failures: problems,
+    failures: deliveries.failedLastWeek,
   });
   const failures = (problems ?? []).filter((problem) => problem.automationId === automation.id);
-  const recentFailures = recentFailureCount(automation.id, problems);
+  const olderOnly = !failures.some((problem) => isRecentFailure(problem));
   const accountName = connections?.instagram.find((account) => account.igUserId === automation.instagramAccountId)?.username
     ?? (connections?.instagram.length === 1 && !automation.instagramAccountId ? connections.instagram[0].username : undefined);
   const pageName = connections?.facebook.find((page) => page.pageId === automation.facebookPageId)?.pageName;
@@ -440,7 +440,7 @@ export function AutomationOverview({ automation, basePath = "/automations", init
                 <p className="auto-quiet is-ok"><Check size={15} aria-hidden /> No messages waiting on a retry.</p>
               ) : (
                 <>
-                  {recentFailures === 0 ? <p className="auto-quiet">None in the last 7 days. Older ones are below.</p> : null}
+                  {olderOnly ? <p className="auto-quiet">None in the last 7 days. Older ones are below.</p> : null}
                   <ul className="failure-list">
                     {failures.slice(0, RECENT_COUNT).map((problem, index) => (
                       <DeliveryIssueRow

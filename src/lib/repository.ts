@@ -1295,7 +1295,10 @@ export interface AutomationRepository extends WorkspaceMembershipStore, Broadcas
   listOutboundDeliveryProblems(
     workspaceId: string,
     limit: number,
+    automationId?: string,
   ): Promise<OutboundDeliveryRecord[]>;
+  /** How many of them each automation has had since then, without those still being tried again. */
+  countDeliveryProblemsByAutomation(workspaceId: string, sinceIso: string): Promise<Record<string, number>>;
   claimAutomationSendSlots(
     automationId: string,
     utcDate: string,

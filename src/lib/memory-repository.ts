@@ -1483,11 +1483,23 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
         .slice(0, Math.max(0, limit)));
     },
 
-    async listOutboundDeliveryProblems(workspaceId, limit) {
+    async listOutboundDeliveryProblems(workspaceId, limit, automationId) {
       return copy([...outboundDeliveries.values()]
-        .filter((record) => record.workspaceId === workspaceId && (record.state === "FAILED" || record.state === "UNKNOWN") && !skipReason(record))
+        .filter((record) => record.workspaceId === workspaceId && (!automationId || record.automationId === automationId)
+          && (record.state === "FAILED" || record.state === "UNKNOWN") && !skipReason(record))
         .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
         .slice(0, Math.min(100, Math.max(0, limit))));
+    },
+
+    async countDeliveryProblemsByAutomation(workspaceId, sinceIso) {
+      const counts: Record<string, number> = {};
+      for (const record of outboundDeliveries.values()) {
+        const id = record.automationId;
+        if (!id || record.workspaceId !== workspaceId || record.updatedAt < sinceIso) continue;
+        if ((record.state !== "FAILED" && record.state !== "UNKNOWN") || skipReason(record) || isRetryComing(record)) continue;
+        counts[id] = (counts[id] ?? 0) + 1;
+      }
+      return counts;
     },
 
     async claimAutomationSendSlots(automationId, utcDate, amount, limit) {

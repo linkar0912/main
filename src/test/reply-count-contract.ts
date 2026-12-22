@@ -125,6 +125,31 @@ export function describeReplyCounts(store: Store) {
     expect((await repository.listRecentOutboundFailures(workspaceId, 50)).map((row) => row.lastError).sort()).toEqual(wrong.slice(1));
   });
 
+  it("finds one automation's failures behind a busier one's", async () => {
+    const { repository, workspaceId, automationId, newAutomation, message } = await world();
+    const busy = await newAutomation();
+    const since = new Date(Date.now() - 60 * 60_000).toISOString();
+    await message("CLASSIC_ACTION", { failed: "Refused" });
+    await message("LEAD_WEBHOOK", { unknown: "Lost" });
+    // Neither of these is a failure to look at: one is tried again, the other left out on purpose.
+    await message("CLASSIC_ACTION", { failed: "Instagram is busy", code: "RETRYABLE_REJECTION" });
+    await message("CLASSIC_ACTION", { failed: "Recipient is suppressed", code: "SUPPRESSED" });
+    // Belongs to no automation.
+    await message("BROADCAST_RECIPIENT", { failed: "Refused" }, { automationId: null });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    for (let index = 0; index < 4; index += 1) await message("CLASSIC_ACTION", { failed: "Refused" }, { automationId: busy });
+
+    expect((await repository.listOutboundDeliveryProblems(workspaceId, 4)).every((row) => row.automationId === busy)).toBe(true);
+    expect((await repository.listOutboundDeliveryProblems(workspaceId, 4, automationId)).map((row) => row.lastError).sort()).toEqual(["Instagram is busy", "Lost", "Refused"]);
+    expect(await repository.countDeliveryProblemsByAutomation(workspaceId, since)).toEqual({ [automationId]: 2, [busy]: 4 });
+    expect(await repository.countDeliveryProblemsByAutomation(await store.newWorkspace(), since)).toEqual({});
+
+    await store.age(workspaceId, 21);
+    expect(await repository.countDeliveryProblemsByAutomation(workspaceId, since)).toEqual({ [automationId]: 3, [busy]: 4 });
+    // What happened before the window is not counted.
+    expect(await repository.countDeliveryProblemsByAutomation(workspaceId, new Date(Date.now() + 1_000).toISOString())).toEqual({});
+  });
+
   it("calls a message failed only when no further try is coming", async () => {
     const { repository, workspaceId, automationId, message } = await world();
     await message("CLASSIC_ACTION", { failed: "Instagram is busy", code: "RETRYABLE_REJECTION" });

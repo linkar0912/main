@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { activeAccountPause, deriveAttentionItems, type AttentionInput } from "./home-attention";
+import { activeAccountPause, deriveAttentionItems, FAILURES_LISTED, type AttentionInput } from "./home-attention";
 import { formatDateParts } from "./format-date";
 import { accountPausedReason, accountSendHeldReason } from "./meta/errors";
 
@@ -118,6 +118,10 @@ describe("deriveAttentionItems", () => {
       action: { kind: "failures", label: "Review" },
     })]);
     expect(deriveAttentionItems(input({ failures: [{ updatedAt: new Date(NOW - 9 * DAY).toISOString() }] }))).toEqual([]);
+    // The answer ends at the newest 50. That is all of them only when it reaches back further than 7 days.
+    const newest = (days: number) => Array.from({ length: FAILURES_LISTED }, (_, index) => ({ updatedAt: new Date(NOW - days * index * DAY / 50).toISOString() }));
+    expect(deriveAttentionItems(input({ failures: newest(3) }))[0].text).toBe("50 or more messages couldn't be sent in the last 7 days.");
+    expect(deriveAttentionItems(input({ failures: newest(14) }))[0].text).toBe("26 messages couldn't be sent in the last 7 days.");
     // Nor one that is about to be tried again.
     expect(deriveAttentionItems(input({ failures: [{ updatedAt: new Date(NOW).toISOString(), retrying: true }] }))).toEqual([]);
   });

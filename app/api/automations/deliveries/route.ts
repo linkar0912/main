@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getValidatedSession } from "@/src/lib/auth/session";
 import { getRepository } from "@/src/lib/repository-provider";
 import { isRetryComing } from "@/src/lib/reply-counts";
+import { RECENT_FAILURE_WINDOW_MS } from "@/src/lib/home-attention";
 
 export const runtime = "nodejs";
 
@@ -17,13 +18,23 @@ function safeError(value: string | undefined): string | undefined {
     .slice(0, 500);
 }
 
+// GET /api/automations/deliveries - the newest messages that failed or are being
+// tried again, of the workspace or of one automation (`automationId`), and how
+// many each automation could not send in the last 7 days. The counts are asked
+// for apart, so a busy automation cannot push another one's failures out.
 export async function GET(request: Request) {
   const session = await getValidatedSession(request);
   if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  const requested = Number(new URL(request.url).searchParams.get("limit") ?? 25);
+  const params = new URL(request.url).searchParams;
+  const requested = Number(params.get("limit") ?? 25);
   const limit = Math.min(100, Math.max(1, Number.isFinite(requested) ? Math.floor(requested) : 25));
-  const records = await getRepository().listOutboundDeliveryProblems(session.workspaceId, limit);
+  const repository = getRepository();
+  const [records, failedLastWeek] = await Promise.all([
+    repository.listOutboundDeliveryProblems(session.workspaceId, limit, params.get("automationId") || undefined),
+    repository.countDeliveryProblemsByAutomation(session.workspaceId, new Date(Date.now() - RECENT_FAILURE_WINDOW_MS).toISOString()),
+  ]);
   return NextResponse.json({
+    failedLastWeek,
     data: records.map((record) => ({
       kind: record.kind,
       state: record.state,
