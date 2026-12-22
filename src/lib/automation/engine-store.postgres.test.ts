@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { testDatabaseUrl } from "@/src/test/postgres";
 import { createMemoryRepository } from "../memory-repository";
-import type { AutomationRepository, OutboundDeliveryKind } from "../repository";
+import type { AutomationRepository, CreateParticipantInput, OutboundDeliveryKind } from "../repository";
+import type { FlowDefinitionV2 } from "./types";
 
 vi.mock("server-only", () => ({}));
 
@@ -80,6 +81,127 @@ function describeEngineStore(name: string, store: () => AutomationRepository) {
         expect(await store().hasFinishedLeadForm({ ...asked, automationId: "automation_2", leadKeys: [leadKey] })).toBe(true);
         expect(await store().hasFinishedLeadForm({ ...asked, automationId: "automation_2", leadKeys: [leadKey], beforeIso: ago(HOUR) })).toBe(false);
       });
+    });
+
+    describe("campaigns", () => {
+      const definition: FlowDefinitionV2 = {
+        version: 2,
+        trigger: { type: "comment", source: "all_media", mediaIds: [], mediaSnapshots: [], match: "any", keywords: [] },
+        publicReplies: [],
+        openingMessage: { text: "Want it?", optInButtonLabel: "Send it" },
+        followGate: { required: false, notFollowingMessage: "", recheckButtonLabel: "" },
+        delivery: { text: "Here", url: "https://example.com" },
+      };
+      async function campaign() {
+        const workspaceId = await workspace();
+        const { id: automationId } = await store().createAutomation(workspaceId, { name: "Launch", definition });
+        const input = (person: string, extra: Partial<CreateParticipantInput> = {}): CreateParticipantInput => ({
+          workspaceId,
+          automationId,
+          instagramAccountId: ACCOUNT,
+          sourceCommentId: `comment_${randomUUID()}`,
+          sourceMediaId: "media_1",
+          sourceMediaSnapshot: { id: "media_1", mediaType: "IMAGE", permalink: "https://www.instagram.com/p/1/", timestamp: ago(HOUR) },
+          oncePerPersonKey: `${automationId}:${person}`,
+          ...extra,
+        });
+        return { workspaceId, automationId, input };
+      }
+
+      it("gives a person one turn, however many comments arrive together", async () => {
+        const { input } = await campaign();
+        const results = await Promise.all(Array.from({ length: 12 }, () => store().createParticipant(input("asha"))));
+        const [winner] = results.filter(({ created }) => created);
+        expect(results.filter(({ created }) => created)).toHaveLength(1);
+        expect(new Set(results.map(({ record }) => record.id))).toEqual(new Set([winner.record.id]));
+        // Somebody else, and campaigns that reply every time, are not held up.
+        expect((await store().createParticipant(input("ravi"))).created).toBe(true);
+        expect((await store().createParticipant(input("asha", { oncePerPersonKey: undefined }))).created).toBe(true);
+        expect((await store().createParticipant(input("asha", { oncePerPersonKey: undefined }))).created).toBe(true);
+      });
+
+      it("returns the comment's own row first when the comment comes in again", async () => {
+        const { input } = await campaign();
+        const held = await store().createParticipant(input("asha"));
+        const every = input("asha", { oncePerPersonKey: undefined });
+        const second = await store().createParticipant(every);
+        const again = await store().createParticipant({ ...every, oncePerPersonKey: held.record.oncePerPersonKey });
+        expect(again).toMatchObject({ created: false, record: { id: second.record.id } });
+      });
+
+      it("takes the turn back, and leaves it alone in every other change", async () => {
+        const { input } = await campaign();
+        const first = await store().createParticipant(input("asha", { username: "asha.crafts" }));
+        expect(first.record).toMatchObject({ username: "asha.crafts", oncePerPersonKey: input("asha").oncePerPersonKey });
+        const failed = await store().transitionParticipant(first.record.id, ["COMMENT_MATCHED"], { state: "FAILED", deliveryVariantLabel: "B" });
+        expect(failed).toMatchObject({ state: "FAILED", deliveryVariantLabel: "B", oncePerPersonKey: first.record.oncePerPersonKey });
+        const freed = await store().transitionParticipant(first.record.id, ["FAILED"], { oncePerPersonKey: null });
+        expect(freed?.oncePerPersonKey).toBeUndefined();
+        expect((await store().createParticipant(input("asha"))).created).toBe(true);
+      });
+
+      it("finds the comment's own row and the campaigns that reached the person", async () => {
+        const { workspaceId, input } = await campaign();
+        const reached = async (person: string, sentAt: string) => {
+          const { record } = await store().createParticipant(input(person, { oncePerPersonKey: undefined }));
+          await store().transitionParticipant(record.id, ["COMMENT_MATCHED"], {
+            state: "OPENING_SENT", openingStatus: "SENT", openingSentAt: sentAt, igScopedUserId: person,
+          });
+          return record;
+        };
+        const old = await reached("asha", ago(48 * HOUR));
+        const recent = await reached("asha", ago(HOUR));
+        await reached("ravi", ago(HOUR));
+        const waiting = await store().createParticipant(input("asha", { igScopedUserId: "asha" }));
+
+        const find = async (comment: string, person?: string) =>
+          (await store().listCommenterParticipants(workspaceId, ACCOUNT, comment, person)).map(({ id }) => id);
+        expect(await find("comment_new", "asha")).toEqual([recent.id, old.id]);
+        expect(await find(waiting.record.sourceCommentId, "asha")).toEqual([waiting.record.id, recent.id, old.id]);
+        expect(await find(old.sourceCommentId)).toEqual([old.id]);
+        expect(await find("comment_new")).toEqual([]);
+        expect(await store().listCommenterParticipants(await workspace(), ACCOUNT, old.sourceCommentId, "asha")).toEqual([]);
+      });
+
+      it("forgets a step only when it certainly never arrived", async () => {
+        const { workspaceId, automationId } = await campaign();
+        const step = async (state: "none" | "failed" | "sent" | "unknown" | "claimed") => {
+          const key = `campaign:${randomUUID()}`;
+          await store().claimExecution({ workspaceId, automationId, externalEventId: key, dedupeKey: key });
+          await store().completeExecution(workspaceId, key, { status: "FAILED", reason: "refused" });
+          if (state !== "none") {
+            const owner = randomUUID();
+            await store().ensureOutboundDelivery({ deliveryKey: key, workspaceId, automationId, kind: "CAMPAIGN_ACTION", payload: { text: "hi" } });
+            await store().claimOutboundDelivery(key, owner, new Date(Date.now() + 60_000).toISOString());
+            if (state === "failed") await store().failOutboundDelivery(key, owner, "refused", false, "PROVIDER_REJECTED");
+            if (state === "sent") await store().completeOutboundDelivery(key, owner, "mid_1", ago(0));
+            if (state === "unknown") await store().markOutboundDeliveryUnknown(key, owner, "no answer");
+          }
+          const cleared = await store().clearUndeliveredStep(workspaceId, key, key);
+          return {
+            cleared,
+            delivery: (await store().getOutboundDelivery(key))?.state,
+            execution: (await store().getExecution(workspaceId, key))?.status,
+          };
+        };
+        expect(await step("none")).toEqual({ cleared: true, delivery: undefined, execution: undefined });
+        expect(await step("failed")).toEqual({ cleared: true, delivery: undefined, execution: undefined });
+        expect(await step("sent")).toEqual({ cleared: false, delivery: "SENT", execution: "FAILED" });
+        expect(await step("unknown")).toEqual({ cleared: false, delivery: "UNKNOWN", execution: "FAILED" });
+        expect(await step("claimed")).toEqual({ cleared: false, delivery: "CLAIMED", execution: "FAILED" });
+      });
+    });
+
+    it("remembers when an automation last replied to a person", async () => {
+      const workspaceId = await workspace();
+      const last = (automationId: string, account: string | null, person: string) =>
+        store().lastClassicReplyAt(workspaceId, automationId, account, person);
+      expect(await last("automation_1", ACCOUNT, "asha")).toBeNull();
+      await deliver(workspaceId, `automation:automation_1:event:${workspaceId}:action:0`, "CLASSIC_ACTION", "automation_1", "asha");
+      expect(Date.now() - Date.parse((await last("automation_1", ACCOUNT, "asha"))!)).toBeLessThan(60_000);
+      expect(await last("automation_1", ACCOUNT, "ravi")).toBeNull();
+      expect(await last("automation_2", ACCOUNT, "asha")).toBeNull();
+      expect(await last("automation_1", null, "asha")).toBeNull();
     });
   });
 }

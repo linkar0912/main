@@ -105,6 +105,10 @@ export type AutomationParticipantRecord = {
   automationId: string;
   instagramAccountId: string;
   igScopedUserId?: string;
+  /** The commenter's Instagram name, as it came with the comment. */
+  username?: string;
+  /** Set while this row holds the person's one turn in a campaign that replies once per person. */
+  oncePerPersonKey?: string;
   sourceCommentId: string;
   sourceMediaId: string;
   sourceMediaSnapshot: MediaSnapshot;
@@ -130,6 +134,8 @@ export type AutomationParticipantRecord = {
   deliveryClickedAt?: string;
   /** A/B opening-message variant label recorded by campaign deliveries ("A", "B", ...). */
   variantLabel?: string;
+  /** The same for the link message. */
+  deliveryVariantLabel?: string;
   /** When a teammate took over the conversation; the runner skips while set. */
   pausedAt?: string;
   /** Free-form reason captured by the teammate who paused the participant. */
@@ -329,8 +335,11 @@ export type CreateParticipantInput = Pick<
 
 export type ParticipantPatch = Partial<Pick<
   AutomationParticipantRecord,
-  "igScopedUserId" | "matchedKeyword" | "state" | "publicReplyStatus" | "publicReplyProviderId" | "publicReplySentAt" | "publicReplyError" | "openingStatus" | "openingProviderId" | "openingSentAt" | "openingError" | "followStatus" | "followCheckedAt" | "followCheckError" | "finalDeliveryStatus" | "finalProviderId" | "finalDeliveredAt" | "finalDeliveryError" | "deliveryClickedAt" | "messagingWindowExpiresAt" | "recheckCount" | "variantLabel"
->>;
+  "igScopedUserId" | "matchedKeyword" | "state" | "publicReplyStatus" | "publicReplyProviderId" | "publicReplySentAt" | "publicReplyError" | "openingStatus" | "openingProviderId" | "openingSentAt" | "openingError" | "followStatus" | "followCheckedAt" | "followCheckError" | "finalDeliveryStatus" | "finalProviderId" | "finalDeliveredAt" | "finalDeliveryError" | "deliveryClickedAt" | "messagingWindowExpiresAt" | "recheckCount" | "variantLabel" | "deliveryVariantLabel"
+>> & {
+  /** Gives the person's one turn back. */
+  oncePerPersonKey?: null;
+};
 
 export type DailyCount = { day: string; count: number };
 export type MediaPerformance = { mediaId: string; matched: number; delivered: number; clicked: number };
@@ -898,6 +907,14 @@ export interface AutomationRepository {
     recipientId: string,
     excludeEventId: string,
   ): Promise<number>;
+  /** When such an automation last replied to this person. Campaigns: see listCommenterParticipants. */
+  lastClassicReplyAt(
+    workspaceId: string,
+    automationId: string,
+    /** Null for a Facebook Page: its replies carry no Instagram account. */
+    instagramAccountId: string | null,
+    recipientId: string,
+  ): Promise<string | null>;
   countExecutionsSentSince(automationId: string, sinceIso: string): Promise<number>;
   countParticipantsCreatedSince(workspaceId: string, sinceIso: string): Promise<number>;
   // Analytics helpers (UTC day buckets over the trailing window).
@@ -1105,6 +1122,13 @@ export interface AutomationRepository {
       | "SUPPRESSED"
       | "WINDOW_CLOSED",
   ): Promise<boolean>;
+  /**
+   * Forgets a step that certainly never reached the person - its ledger row
+   * and its execution - so that it can be tried again under the same keys.
+   * False, with nothing changed, when it was delivered, may have been, or is
+   * on its way.
+   */
+  clearUndeliveredStep(workspaceId: string, deliveryKey: string, executionKey: string): Promise<boolean>;
   markOutboundDeliveryUnknown(
     deliveryKey: string,
     owner: string | undefined,
@@ -1129,10 +1153,25 @@ export interface AutomationRepository {
     utcDate: string,
     amount: number,
   ): Promise<void>;
+  /**
+   * `created: false` returns the row that is there already: the one of this
+   * comment, or with `oncePerPersonKey` the one holding the person's turn.
+   */
   createParticipant(input: CreateParticipantInput): Promise<{ created: boolean; record: AutomationParticipantRecord }>;
   getParticipant(workspaceId: string, instagramAccountId: string, id: string): Promise<AutomationParticipantRecord | null>;
   findParticipantBySource(workspaceId: string, instagramAccountId: string, sourceCommentId: string): Promise<AutomationParticipantRecord | null>;
   findPendingParticipant(igAccountId: string, igScopedUserId: string): Promise<AutomationParticipantRecord | null>;
+  /**
+   * What campaigns know when a comment comes in: the row of the comment
+   * itself, and those of the person whose first message went out, newest
+   * first. At most 100.
+   */
+  listCommenterParticipants(
+    workspaceId: string,
+    instagramAccountId: string,
+    sourceCommentId: string,
+    igScopedUserId: string | undefined,
+  ): Promise<AutomationParticipantRecord[]>;
   transitionParticipant(id: string, expectedStates: ParticipantState[], patch: ParticipantPatch): Promise<AutomationParticipantRecord | null>;
   bindNextMedia(workspaceId: string, automationId: string, mediaId: string, publishedAt: string): Promise<boolean>;
   listParticipants(workspaceId: string, automationId: string, limit: number): Promise<AutomationParticipantRecord[]>;

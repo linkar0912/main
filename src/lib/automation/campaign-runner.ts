@@ -1,5 +1,7 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { matchCampaign, matchCampaignText, selectPublicReply } from "./campaign-match";
+import { ALREADY_REPLIED_REASON, startOncePerPerson } from "./campaign-person";
+import { cutText } from "./cut-text";
 import { OUTSIDE_SCHEDULE_REASON } from "./engine";
 import { readPost } from "./post-details";
 import { createInteractionPayload, decodeInteractionPayloadShape, readInteractionPayload } from "./postback";
@@ -12,6 +14,7 @@ import type {
   AutomationParticipantRecord,
   AutomationRecord,
   AutomationRepository,
+  CreateParticipantInput,
   ExecutionRecord,
   InstagramConnectionRecord,
   ParticipantState,
@@ -64,6 +67,14 @@ const INTERACTION_EVENT_TYPES = new Set<NormalizedEvent["type"]>([
   "optin.received",
   "referral.received",
 ]);
+
+const OPEN_STATES: ParticipantState[] = [
+  "COMMENT_MATCHED",
+  "OPENING_SENT",
+  "OPTED_IN",
+  "FOLLOW_REQUIRED",
+  "FOLLOW_VERIFIED",
+];
 
 const PUBLIC_REPLY_ACTION_STATES: ParticipantState[] = [
   "COMMENT_MATCHED",
@@ -136,6 +147,10 @@ export type CampaignRunnerOptions = {
   answeredElsewhere?: () => Promise<boolean>;
   /** Takes work nothing in this event waits for; the caller settles it before the job ends. */
   runAlongside?: (work: Promise<unknown>) => void;
+  /** The commenter's participants whose first message went out, newest first, when the caller has read them. */
+  reachedBefore?: AutomationParticipantRecord[];
+  /** The owner asked for this person's step again; the pause between two taps does not apply. */
+  ownerRetry?: boolean;
 };
 
 type FollowStatusRead =
@@ -212,16 +227,41 @@ function instagramProfileUrl(connection: InstagramConnectionRecord): string {
 }
 
 /**
- * Picks one message variant per participant deterministically-ish: a random
- * draw spread across the configured variants. Falls back to the base text.
- * The returned label ("A" for the base text, "B"/"C"... for variants) is
- * persisted per participant so A/B performance can be reported later.
+ * Picks one message variant per participant, spread evenly across the
+ * configured variants. The pick follows from the participant's id, so a retry
+ * makes the same one and the label always names the text that went out.
+ * `message` keeps the campaign's two tests apart: the draw for the link
+ * message does not follow the one for the opening. The returned label ("A"
+ * for the base text, "B"/"C"... for variants) is persisted per participant so
+ * A/B performance can be reported later.
  */
-function pickVariant(text: string, variants: string[] | undefined): { text: string; label: string } {
+function pickVariant(
+  participantId: string,
+  message: "opening" | "delivery",
+  text: string,
+  variants: string[] | undefined,
+): { text: string; label: string } {
   const options = [text, ...(variants ?? [])].filter((candidate) => candidate.trim().length > 0);
   if (options.length <= 1) return { text, label: "A" };
-  const index = Math.floor(Math.random() * options.length);
+  const index = createHash("sha256").update(`${message}:${participantId}`).digest().readUInt32BE(0) % options.length;
   return { text: options[index], label: String.fromCharCode(65 + Math.min(index, 25)) };
+}
+
+/** What the placeholders stand for in every message of a campaign, as in other automations. */
+function templateVars(participant: AutomationParticipantRecord): Record<string, string | undefined> {
+  return {
+    username: participant.username ?? "there",
+    keyword: participant.matchedKeyword,
+    media: "your post",
+    post_link: participant.sourceMediaSnapshot?.permalink,
+  };
+}
+
+/** Instagram takes 20 characters on a button. A name filled in must not push it over that. */
+const BUTTON_LABEL_LENGTH = 20;
+
+function renderButtonLabel(label: string, vars: Record<string, string | undefined>): string {
+  return cutText(renderTemplate(label, vars), Math.max(BUTTON_LABEL_LENGTH, label.length));
 }
 
 /** Wraps the delivery link through the click-tracking redirect. */
@@ -405,10 +445,6 @@ async function prepareDeliveryAction(
     });
     if (claimed) return { kind: "send", dispatchOwner };
   }
-}
-
-function isKnownNotSentRetryable(error: unknown): error is MetaApiError {
-  return error instanceof MetaApiError && error.status > 0 && error.retryable;
 }
 
 function looksLikeCampaignInteractionPayload(value: string): boolean {
@@ -634,13 +670,14 @@ type DeliveryContext = {
   dispatchLeaseMs: number;
   timingObserver?: DeliveryTimingObserver;
   sourceCommentTimestamp?: number;
+  /** Called when a message went out, or may have: the person has their place in today's limit. */
+  onReached?: () => void;
 };
 
 type GuardedDeliverySpec = {
   action: string;
   externalEventId: string;
   payload: Record<string, unknown>;
-  dailySendLimit?: number;
   allowedStates: ParticipantState[];
   /** Sends via Meta; throws on provider-side rejection or missing identifiers. */
   send: (payload: Record<string, unknown>) => Promise<{ messageId?: string; recipientId?: string }>;
@@ -686,16 +723,15 @@ function actionRateLimitBucket(action: string): SendRateLimitBucket {
 async function guardedDelivery(
   participant: AutomationParticipantRecord,
   spec: GuardedDeliverySpec,
-  ctx: Pick<DeliveryContext, "client" | "connection" | "repository" | "finalAttempt" | "dispatchLeaseMs" | "timingObserver">,
+  ctx: Pick<DeliveryContext, "client" | "connection" | "repository" | "finalAttempt" | "dispatchLeaseMs" | "timingObserver" | "onReached">,
 ): Promise<AutomationParticipantRecord> {
   const { repository } = ctx;
   const deliveryKey = deliveryKeys.campaignAction(participant.id, spec.action);
   for (; ;) {
     // The ledger read doesn't depend on the dispatch claim, so it rides along
     // with it instead of adding a serial round trip before the Meta call. A
-    // ledger row only ever moves forward (to SENT/FAILED/UNKNOWN), so reading
-    // it slightly early can at worst make us reserve a slot that
-    // executeOutboundDelivery - which stays authoritative - hands back.
+    // ledger row only ever moves forward (to SENT/FAILED/UNKNOWN), and
+    // executeOutboundDelivery stays authoritative.
     const [prepared, ledgerBefore] = await Promise.all([
       prepareDeliveryAction(
         participant,
@@ -755,9 +791,7 @@ async function guardedDelivery(
     if (needsProviderAttempt && spec.action === "public_reply") {
       // Public replies on a busy post are tapered and then skipped, never
       // deferred: posting them an hour later would still add to the same
-      // burst of identical public activity Meta's spam rules target. Checked
-      // before the daily slot is reserved, so a skipped public reply never
-      // holds the slot the concurrent private reply needs.
+      // burst of identical public activity Meta's spam rules target.
       const admission = await admitPublicReply(ctx.connection.igUserId, spec.externalEventId);
       if (!admission.allowed) {
         await releaseOwnedAction(participant, repository, spec.action, prepared.dispatchOwner);
@@ -770,48 +804,17 @@ async function guardedDelivery(
         return skipped ?? currentParticipant(participant, repository);
       }
     }
-    const reservation = needsProviderAttempt
-      ? await reserveDailySendSlots({
-        repository,
-        automationId: participant.automationId,
-        workspaceId: participant.workspaceId,
-        limit: spec.dailySendLimit,
-      }, 1)
-      : undefined;
-    if (reservation && !reservation.allowed) {
-      await releaseOwnedAction(participant, repository, spec.action, prepared.dispatchOwner);
-      const reason = "daily_send_limit_reached";
-      const limited = await repository.transitionParticipant(
-        participant.id,
-        spec.allowedStates,
-        spec.onLimit?.(reason) ?? spec.onFailure(reason),
-      );
-      return limited ?? currentParticipant(participant, repository);
-    }
-
-    // Idempotent slot release covering every exit below (return or throw) so a
-    // crash between reserving and sending can never leak a daily-send slot.
-    // A fresh SENT marks the slot consumed without refunding it.
-    let slotsReleased = !reservation?.allowed;
-    const releaseSlots = async () => {
-      if (slotsReleased || !reservation) return;
-      slotsReleased = true;
-      await releaseDailySendSlots({ repository, automationId: participant.automationId }, reservation);
-    };
-
     try {
       // Per-account send ceiling, checked only when Meta is actually about to
-      // be called (public replies were admitted above, before the daily slot
-      // was reserved). Quiet hours deliberately do not apply: every campaign send
-      // answers something the person just did (a comment, a button tap), and
-      // quiet hours only hold sends nobody is waiting for - sequences,
-      // broadcasts and follow-ups.
+      // be called (public replies were admitted above). Quiet hours
+      // deliberately do not apply: every campaign send answers something the
+      // person just did (a comment, a button tap), and quiet hours only hold
+      // sends nobody is waiting for - sequences, broadcasts and follow-ups.
       if (needsProviderAttempt && spec.action !== "public_reply") {
-        // Distinct from the daily send limit above, which is a product
+        // Distinct from the automation's daily limit, which is a product
         // setting: this one exists to keep the connected account under Meta's own
-        // throttling. A reserved slot is given back and the dispatch lease
-        // released (in the catch below, as for every hold) so the participant
-        // is retried rather than spending its budget.
+        // throttling. The dispatch lease is released (in the catch below, as for
+        // every hold) so the participant is retried rather than spending its budget.
         const rateLimit = await checkSendRateLimit(
           ctx.connection.igUserId,
           actionRateLimitBucket(spec.action),
@@ -839,16 +842,7 @@ async function guardedDelivery(
         return { id: sentIds.messageId };
       });
 
-      if (
-        reservation?.allowed
-        && (delivery.status === "FAILED" || delivery.status === "BUSY"
-          || (delivery.status === "SENT" && delivery.reused))
-      ) {
-        await releaseSlots();
-      }
-      if (delivery.status === "SENT" && !delivery.reused) {
-        slotsReleased = true;
-      }
+      if ((delivery.status === "SENT" || delivery.status === "UNKNOWN") && !delivery.reused) ctx.onReached?.();
 
       if (delivery.status === "BUSY") {
         await releaseOwnedAction(participant, repository, spec.action, prepared.dispatchOwner);
@@ -913,7 +907,6 @@ async function guardedDelivery(
       );
       return updated ?? currentParticipant(participant, repository);
     } catch (error) {
-      await releaseSlots();
       const deferral = findSendDeferral(error);
       if (deferral) {
         // A held send: the hourly ceiling above, or (from
@@ -970,8 +963,7 @@ async function deliverPublicReply(
     {
       action: "public_reply",
       externalEventId: participant.sourceCommentId,
-      payload: { commentId: participant.sourceCommentId, text },
-      dailySendLimit: definition.dailySendLimit,
+      payload: { commentId: participant.sourceCommentId, text: renderTemplate(text, templateVars(participant)) },
       allowedStates: PUBLIC_REPLY_ACTION_STATES,
       send: async (payload) => ({
         messageId: (await ctx.client.replyToComment(
@@ -1029,15 +1021,13 @@ async function deliverOpeningReply(
   definition: FlowDefinitionV2,
   ctx: DeliveryContext,
 ): Promise<AutomationParticipantRecord> {
-  const pickedOpening = pickVariant(definition.openingMessage.text, definition.openingMessage.textVariants);
-  const openingText = renderTemplate(pickedOpening.text, {
-    keyword: participant.matchedKeyword,
-  });
+  const pickedOpening = pickVariant(participant.id, "opening", definition.openingMessage.text, definition.openingMessage.textVariants);
+  const vars = templateVars(participant);
   const openingMessage = {
-    text: openingText,
+    text: renderTemplate(pickedOpening.text, vars),
     buttons: [{
       type: "postback" as const,
-      title: definition.openingMessage.optInButtonLabel,
+      title: renderButtonLabel(definition.openingMessage.optInButtonLabel, vars),
       payload: createInteractionPayload(
         { participantId: participant.id, action: "opt_in" },
         ctx.interactionSecret,
@@ -1051,7 +1041,6 @@ async function deliverOpeningReply(
       action: "opening_reply",
       externalEventId: participant.sourceCommentId,
       payload: { commentId: participant.sourceCommentId, message: openingMessage },
-      dailySendLimit: definition.dailySendLimit,
       allowedStates: ["COMMENT_MATCHED"],
       ...(commentAt !== undefined ? { sendDeadline: commentAt + PRIVATE_REPLY_WINDOW_MS } : {}),
       expiredReason: PRIVATE_REPLY_EXPIRED_ERROR,
@@ -1090,7 +1079,6 @@ async function deliverOpeningReply(
         variantLabel: pickedOpening.label,
       }),
       onFailure: (reason) => ({ state: "FAILED", openingStatus: "FAILED", openingError: reason }),
-      onLimit: (reason) => ({ openingStatus: "SKIPPED", openingError: reason }),
       onRetryablePending: () => ({
         openingStatus: "PENDING",
         openingError: "Meta opening reply temporarily failed",
@@ -1111,7 +1099,8 @@ async function promptForFollow(
   participant: AutomationParticipantRecord,
   definition: FlowDefinitionV2,
   event: NormalizedEvent,
-  actionPurpose: "opt_in" | "recheck",
+  /** How many times they asked to be checked again, this one included. */
+  recheckCount: number,
   ctx: DeliveryContext,
 ): Promise<AutomationParticipantRecord> {
   const followRequiredPatch = (): ParticipantPatch => ({
@@ -1120,17 +1109,18 @@ async function promptForFollow(
     followCheckedAt: new Date(event.timestamp).toISOString(),
     followCheckError: undefined,
     messagingWindowExpiresAt: new Date(event.timestamp + MESSAGING_WINDOW_MS).toISOString(),
-    recheckCount: participant.recheckCount + (actionPurpose === "recheck" ? 1 : 0),
+    recheckCount,
   });
 
+  const vars = templateVars(participant);
   const followMessage: MetaMessage = {
     type: "button_template",
-    text: definition.followGate.notFollowingMessage,
+    text: renderTemplate(definition.followGate.notFollowingMessage, vars),
     buttons: [
       { type: "web_url", title: "Visit Profile", url: ctx.profileUrl },
       {
         type: "postback",
-        title: definition.followGate.recheckButtonLabel,
+        title: renderButtonLabel(definition.followGate.recheckButtonLabel, vars),
         payload: createInteractionPayload(
           { participantId: participant.id, action: "recheck" },
           ctx.interactionSecret,
@@ -1148,7 +1138,6 @@ async function promptForFollow(
         recipientId: event.recipientId!,
         message: followMessage,
       },
-      dailySendLimit: definition.dailySendLimit,
       allowedStates: [participant.state],
       send: async (payload) => {
         const response = await ctx.client.sendDirectMessage(
@@ -1164,7 +1153,6 @@ async function promptForFollow(
       onRecordedSent: () => followRequiredPatch(),
       onSuccess: () => followRequiredPatch(),
       onFailure: (reason) => ({ state: "FAILED", finalDeliveryError: reason }),
-      onLimit: (reason) => ({ finalDeliveryStatus: "SKIPPED", finalDeliveryError: reason }),
       onRetryablePending: undefined,
       // The worker that wins the re-claim owns the follow-prompt outcome; no
       // terminal transition is forced here (matches historical behavior).
@@ -1215,79 +1203,49 @@ async function sendCooldownNotice(
   if (prepared.kind !== "send") return;
 
   const pauseTarget: SendPauseTarget = { channel: "instagram", accountId: participant.instagramAccountId };
-  const reservation = await reserveDailySendSlots({
-    repository: ctx.repository,
-    automationId: participant.automationId,
-    workspaceId: participant.workspaceId,
-    limit: definition.dailySendLimit,
-  }, 1);
-  if (!reservation.allowed) {
+  const rateLimit = await checkSendRateLimit(ctx.connection.igUserId, "direct_message");
+  if (!rateLimit.allowed) {
+    await releaseOwnedAction(participant, ctx.repository, action, prepared.dispatchOwner);
+    throw new SendDeferredError("Send rate limit reached for this Instagram account", rateLimit.retryAfterMs);
+  }
+
+  // The same account gate every other send passes in executeOutboundDelivery,
+  // checked after the hourly ceiling as guardedDelivery does, so a notice the
+  // ceiling holds never takes a slot of the slow restart's share. This notice
+  // only means something right now, so while Meta has the account paused,
+  // cooling down or restarting slowly it is skipped, not held.
+  if ((await checkAccountSendGate(pauseTarget)).status !== "open") {
     await releaseOwnedAction(participant, ctx.repository, action, prepared.dispatchOwner);
     return;
   }
 
-  let slotsReleased = false;
-  const releaseSlots = async () => {
-    if (slotsReleased) return;
-    slotsReleased = true;
-    await releaseDailySendSlots(
-      { repository: ctx.repository, automationId: participant.automationId },
-      reservation,
-    );
-  };
-
+  const providerStartedAt = performance.now();
+  ctx.timingObserver?.providerStarted();
   try {
-    const rateLimit = await checkSendRateLimit(ctx.connection.igUserId, "direct_message");
-    if (!rateLimit.allowed) {
-      await releaseSlots();
-      await releaseOwnedAction(participant, ctx.repository, action, prepared.dispatchOwner);
-      throw new SendDeferredError("Send rate limit reached for this Instagram account", rateLimit.retryAfterMs);
-    }
-
-    // The same account gate every other send passes in executeOutboundDelivery,
-    // checked after the hourly ceiling as guardedDelivery does, so a notice the
-    // ceiling holds never takes a slot of the slow restart's share. This notice
-    // only means something right now, so while Meta has the account paused,
-    // cooling down or restarting slowly it is skipped, not held.
-    if ((await checkAccountSendGate(pauseTarget)).status !== "open") {
-      await releaseSlots();
-      await releaseOwnedAction(participant, ctx.repository, action, prepared.dispatchOwner);
-      return;
-    }
-
-    const providerStartedAt = performance.now();
-    ctx.timingObserver?.providerStarted();
-    try {
-      const response = await ctx.client.sendDirectMessage(
-        ctx.connection,
-        event.recipientId!,
-        {
-          type: "button_template",
-          text: COOLDOWN_NOTICE_TEXT,
-          buttons: [{
-            type: "postback",
-            title: definition.followGate.recheckButtonLabel,
-            payload: createInteractionPayload(
-              { participantId: participant.id, action: "recheck" },
-              ctx.interactionSecret,
-              event.timestamp,
-            ),
-          }],
-        },
-      );
-      if (!response.message_id) throw new Error("Meta accepted the cooldown notice without a delivery identifier");
-      slotsReleased = true;
-      await completeOwnedAction(participant, ctx.repository, action, prepared.dispatchOwner, "SENT", response.message_id);
-    } catch (error) {
-      await releaseSlots();
-      const reason = await recordAccountSignal(ctx.repository, pauseTarget, error) ?? "Meta cooldown notice failed";
-      await completeOwnedAction(participant, ctx.repository, action, prepared.dispatchOwner, "FAILED", undefined, reason);
-    } finally {
-      ctx.timingObserver?.providerFinished(performance.now() - providerStartedAt);
-    }
+    const response = await ctx.client.sendDirectMessage(
+      ctx.connection,
+      event.recipientId!,
+      {
+        type: "button_template",
+        text: COOLDOWN_NOTICE_TEXT,
+        buttons: [{
+          type: "postback",
+          title: renderButtonLabel(definition.followGate.recheckButtonLabel, templateVars(participant)),
+          payload: createInteractionPayload(
+            { participantId: participant.id, action: "recheck" },
+            ctx.interactionSecret,
+            event.timestamp,
+          ),
+        }],
+      },
+    );
+    if (!response.message_id) throw new Error("Meta accepted the cooldown notice without a delivery identifier");
+    await completeOwnedAction(participant, ctx.repository, action, prepared.dispatchOwner, "SENT", response.message_id);
   } catch (error) {
-    await releaseSlots();
-    throw error;
+    const reason = await recordAccountSignal(ctx.repository, pauseTarget, error) ?? "Meta cooldown notice failed";
+    await completeOwnedAction(participant, ctx.repository, action, prepared.dispatchOwner, "FAILED", undefined, reason);
+  } finally {
+    ctx.timingObserver?.providerFinished(performance.now() - providerStartedAt);
   }
 }
 
@@ -1297,10 +1255,9 @@ async function deliverFinalMessage(
   event: NormalizedEvent,
   ctx: DeliveryContext,
 ): Promise<AutomationParticipantRecord> {
-  const deliveryText = renderTemplate(pickVariant(definition.delivery.text, definition.delivery.textVariants).text, {
-    keyword: verified.matchedKeyword,
-    post_link: verified.sourceMediaSnapshot?.permalink,
-  });
+  const picked = pickVariant(verified.id, "delivery", definition.delivery.text, definition.delivery.textVariants);
+  const vars = templateVars(verified);
+  const deliveryText = renderTemplate(picked.text, vars);
   // Deliveries point at the click-tracking redirect so link performance is
   // measurable per participant; the redirect forwards to the real target.
   const deliveryUrl = trackedDeliveryUrl(verified.id, definition.delivery.url);
@@ -1308,7 +1265,7 @@ async function deliverFinalMessage(
     ? {
       type: "button",
       text: deliveryText,
-      buttonLabel: definition.delivery.buttonLabel,
+      buttonLabel: renderButtonLabel(definition.delivery.buttonLabel, vars),
       url: deliveryUrl,
     }
     : { type: "link", text: deliveryText, url: deliveryUrl };
@@ -1319,7 +1276,6 @@ async function deliverFinalMessage(
       action: "final_delivery",
       externalEventId: event.id,
       payload: { recipientId: event.recipientId!, message },
-      dailySendLimit: definition.dailySendLimit,
       allowedStates: ["FOLLOW_VERIFIED"],
       send: async (payload) => {
         const response = await ctx.client.sendDirectMessage(
@@ -1338,6 +1294,7 @@ async function deliverFinalMessage(
         finalProviderId: execution.providerMessageId,
         finalDeliveredAt: execution.createdAt,
         finalDeliveryError: undefined,
+        deliveryVariantLabel: picked.label,
       }),
       validateRecordedExecution: (execution) =>
         !execution.providerMessageId
@@ -1349,14 +1306,11 @@ async function deliverFinalMessage(
         finalProviderId: ids.messageId,
         finalDeliveredAt: new Date().toISOString(),
         finalDeliveryError: undefined,
+        deliveryVariantLabel: picked.label,
       }),
       onFailure: (reason) => ({
         state: "FAILED",
         finalDeliveryStatus: "FAILED",
-        finalDeliveryError: reason,
-      }),
-      onLimit: (reason) => ({
-        finalDeliveryStatus: "SKIPPED",
         finalDeliveryError: reason,
       }),
       onRetryablePending: () => ({
@@ -1393,25 +1347,6 @@ async function verifyAndDeliver(
       finalDeliveryStatus: "PENDING",
     },
   );
-  if (!verified) return currentParticipant(participant, ctx.repository);
-  return deliverFinalMessage(verified, definition, event, ctx);
-}
-
-/** Opt-ins on ungated campaigns skip follower verification entirely. */
-async function deliverWithoutFollowGate(
-  participant: AutomationParticipantRecord,
-  definition: FlowDefinitionV2,
-  event: NormalizedEvent,
-  ctx: DeliveryContext,
-): Promise<AutomationParticipantRecord> {
-  const verified = await ctx.repository.transitionParticipant(participant.id, ["OPTED_IN"], {
-    state: "FOLLOW_VERIFIED",
-    followStatus: true,
-    followCheckedAt: new Date(event.timestamp).toISOString(),
-    followCheckError: undefined,
-    messagingWindowExpiresAt: new Date(event.timestamp + MESSAGING_WINDOW_MS).toISOString(),
-    finalDeliveryStatus: "PENDING",
-  });
   if (!verified) return currentParticipant(participant, ctx.repository);
   return deliverFinalMessage(verified, definition, event, ctx);
 }
@@ -1460,6 +1395,7 @@ export async function processExistingCampaignParticipant(
     return handledResult(participant.id, { failed: 1 });
   }
 
+  let reached = false;
   const ctx: DeliveryContext = {
     client: options.client,
     connection: metaConnection(mapping.connection, options.tokenEncryptionKey),
@@ -1470,7 +1406,32 @@ export async function processExistingCampaignParticipant(
     dispatchLeaseMs: options.dispatchLeaseMs ?? DEFAULT_DISPATCH_LEASE_MS,
     timingObserver: options.timingObserver,
     sourceCommentTimestamp: options.sourceCommentTimestamp,
+    onReached: () => { reached = true; },
   };
+
+  // The daily limit counts people: the public reply and the first DM share one
+  // place, and whoever has had either of them may finish, today or later.
+  const { dailySendLimit } = automation.definition;
+  const hasTheirPlace = participant.publicReplyStatus === "SENT" || participant.openingStatus === "SENT";
+  const place = hasTheirPlace
+    ? undefined
+    : await reserveDailySendSlots({
+      repository,
+      automationId: participant.automationId,
+      workspaceId: participant.workspaceId,
+      limit: dailySendLimit,
+      lastReplyAt: async () => options.reachedBefore?.find((reached) => reached.automationId === automation.id)?.openingSentAt,
+    }, 1);
+  if (place && !place.allowed) {
+    const reason = "daily_send_limit_reached";
+    await repository.transitionParticipant(participant.id, ["COMMENT_MATCHED"], {
+      publicReplyStatus: "SKIPPED",
+      publicReplyError: reason,
+      openingStatus: "SKIPPED",
+      openingError: reason,
+    });
+    return handledResult(participant.id, { skipped: 1 });
+  }
 
   const deliveries: Promise<AutomationParticipantRecord>[] = [];
   if (participant.publicReplyStatus !== "SENT" && participant.publicReplyStatus !== "SKIPPED") {
@@ -1484,6 +1445,7 @@ export async function processExistingCampaignParticipant(
   // for both to settle avoids retrying the queue job while its sibling send is
   // still in flight, while removing the public-reply round trip from DM latency.
   const deliveryResults = await Promise.allSettled(deliveries);
+  if (place && !reached) await releaseDailySendSlots({ repository, automationId: participant.automationId }, place);
   const failedDelivery = deliveryResults.find(
     (result): result is PromiseRejectedResult => result.status === "rejected",
   );
@@ -1570,6 +1532,20 @@ export async function processCampaignEvent(
       "Campaign comments require comment and media IDs",
     );
   }
+
+  // Someone who has this campaign's message keeps the comment here, as with
+  // "reply once per person" elsewhere: it was answered, nobody else takes it.
+  const oncePerPerson = campaign.definition.trigger.replyOncePerUser !== false ? event.recipientId : undefined;
+  const alreadyReplied = () =>
+    recordCampaignConfigurationResult(event, campaign, repository, "SKIPPED", ALREADY_REPLIED_REASON);
+  if (oncePerPerson) {
+    const reachedBefore = options.reachedBefore
+      ?? await repository.listCommenterParticipants(mapping.workspaceId, event.accountId, event.commentId, oncePerPerson);
+    if (reachedBefore.some(({ automationId, openingStatus }) => automationId === campaign.id && openingStatus === "SENT")) {
+      return alreadyReplied();
+    }
+  }
+
   if (!options.client) {
     return recordCampaignConfigurationResult(
       event,
@@ -1629,15 +1605,20 @@ export async function processCampaignEvent(
 
   if (await options.answeredElsewhere?.()) return emptyResult();
 
-  const created = await repository.createParticipant({
+  const participant: CreateParticipantInput = {
     workspaceId: mapping.workspaceId,
     automationId: campaign.id,
     instagramAccountId: event.accountId,
     sourceCommentId: event.commentId,
     sourceMediaId: event.mediaId,
     sourceMediaSnapshot: snapshot,
+    ...(event.senderUsername ? { username: event.senderUsername } : {}),
     ...(match.keyword ? { matchedKeyword: match.keyword } : {}),
-  });
+  };
+  const created = oncePerPerson
+    ? await startOncePerPerson(repository, participant, oncePerPerson)
+    : await repository.createParticipant(participant);
+  if (!created) return alreadyReplied();
   return processExistingCampaignParticipant(
     created.record,
     mapping,
@@ -1659,6 +1640,75 @@ async function failInteractionParticipant(
   return handledResult(participant.id, { failed: 1 });
 }
 
+/** Whether the 24 hours to answer someone had run out when they tapped. */
+function tappedLate(participant: AutomationParticipantRecord, tappedAt: number): boolean {
+  const windowEnd = participant.messagingWindowExpiresAt
+    ? Date.parse(participant.messagingWindowExpiresAt)
+    : Date.parse(participant.createdAt) + MESSAGING_WINDOW_MS;
+  return participant.state === "EXPIRED" || tappedAt >= windowEnd;
+}
+
+/**
+ * Opens a closed record again for someone who taps: one the hourly clean-up
+ * ended after a day, or one that failed on the way. Null when there is nothing
+ * left to send them, or when the link may have reached them after all.
+ */
+async function reopenForTap(
+  participant: AutomationParticipantRecord,
+  event: NormalizedEvent,
+  repository: AutomationRepository,
+  action: "opt_in" | "recheck",
+): Promise<AutomationParticipantRecord | null> {
+  if (participant.openingStatus !== "SENT" || participant.finalDeliveryStatus === "SENT") return null;
+  if (participant.finalDeliveryStatus === "FAILED" && !await reopenStep(participant, "final_delivery", repository)) return null;
+  return repository.transitionParticipant(participant.id, [participant.state], {
+    state: action === "recheck" || participant.followStatus !== undefined ? "FOLLOW_REQUIRED" : "OPENING_SENT",
+    messagingWindowExpiresAt: new Date(event.timestamp + MESSAGING_WINDOW_MS).toISOString(),
+    finalDeliveryStatus: "PENDING",
+    finalDeliveryError: undefined,
+    followCheckError: undefined,
+  });
+}
+
+/** Lets a step that certainly never reached the person be tried again; false when it did, or may have. */
+function reopenStep(
+  participant: AutomationParticipantRecord,
+  action: string,
+  repository: AutomationRepository,
+): Promise<boolean> {
+  return repository.clearUndeliveredStep(
+    participant.workspaceId,
+    deliveryKeys.campaignAction(participant.id, action),
+    actionDedupeKey(participant.id, action),
+  );
+}
+
+/**
+ * Claims the answer to a tap: number 0 for the first, then one for every time
+ * the person asks again. Two quick taps go for the same number, so one of them
+ * answers. A number whose answer failed, or led nowhere because the person is
+ * still where this tap found them, does not stand in the way of the next.
+ */
+async function claimTap(
+  participant: AutomationParticipantRecord,
+  repository: AutomationRepository,
+  kind: "follow_check" | "direct_delivery",
+  eventId: string,
+): Promise<{ action: string; number: number } | null> {
+  const first = participant.state === "OPTED_IN" ? participant.recheckCount : participant.recheckCount + 1;
+  for (let number = first; number <= MAX_RECHECKS; number += 1) {
+    const action = number === 0 ? `${kind}:opt_in` : `${kind}:recheck:${number}`;
+    if (await actionClaim(participant, repository, action, eventId)) return { action, number };
+    const [taken, now] = await Promise.all([
+      getActionExecution(participant, repository, action),
+      currentParticipant(participant, repository),
+    ]);
+    const hasMovedOn = now.state !== participant.state || now.followCheckedAt !== participant.followCheckedAt;
+    if (!taken || taken.status === "PROCESSING" || hasMovedOn) return null;
+  }
+  return null;
+}
+
 export async function processPendingCampaignInteraction(
   event: NormalizedEvent,
   mapping: CampaignMapping,
@@ -1677,11 +1727,7 @@ export async function processPendingCampaignInteraction(
       : { handled: false };
   }
 
-  const payload = readInteractionPayload(
-    event.interactionPayload,
-    options.interactionSecret,
-    event.timestamp,
-  );
+  const payload = readInteractionPayload(event.interactionPayload, options.interactionSecret);
   if (!payload) {
     return campaignPayload
       ? { handled: true, result: handledResult(undefined, { failed: 1 }) }
@@ -1703,6 +1749,26 @@ export async function processPendingCampaignInteraction(
   }
   const definition = automation.definition;
 
+  // Meta takes an answer to a tap for 24 hours. A tap that waited longer than
+  // that, on the way here or in the queue, is over; the next one starts anew.
+  if (Date.now() >= event.timestamp + MESSAGING_WINDOW_MS) {
+    await repository.transitionParticipant(participant.id, OPEN_STATES, {
+      state: "EXPIRED",
+      finalDeliveryError: "Messaging window expired",
+    });
+    return { handled: true, result: handledResult(participant.id, { failed: 1 }) };
+  }
+  // Someone in the middle of a campaign may finish after the owner switches it
+  // off. One who comes back days later finds it off.
+  if (tappedLate(participant, event.timestamp) && !automationIsLive(automation)) {
+    return { handled: true, result: handledResult(participant.id, { skipped: 1 }) };
+  }
+  if (participant.state === "EXPIRED" || participant.state === "FAILED") {
+    const reopened = await reopenForTap(participant, event, repository, payload.action);
+    if (!reopened) return { handled: true, result: handledResult(participant.id) };
+    participant = reopened;
+  }
+
   // Asking Meta whether the person follows is a read with no side effects, and
   // it is the slowest step before the final DM. For an opt-in tap, start it now
   // so it overlaps the OPTED_IN transition and the claim below instead of
@@ -1721,7 +1787,7 @@ export async function processPendingCampaignInteraction(
       );
     return followStatusRead;
   };
-  const followCheckNeeded = definition.followGate.required !== false || payload.action !== "opt_in";
+  const followCheckNeeded = definition.followGate.required !== false;
   const canCallMeta = Boolean(options.client && options.tokenEncryptionKey);
   if (
     payload.action === "opt_in"
@@ -1732,13 +1798,6 @@ export async function processPendingCampaignInteraction(
     startFollowStatusRead();
   }
 
-  const purposeAllowed = payload.action === "opt_in"
-    ? ["OPENING_SENT", "OPTED_IN", "FOLLOW_VERIFIED"].includes(participant.state)
-    : ["FOLLOW_REQUIRED", "FOLLOW_VERIFIED"].includes(participant.state);
-  if (!purposeAllowed) {
-    return { handled: true, result: handledResult(participant.id) };
-  }
-
   const verifiedAt = participant.followCheckedAt ? Date.parse(participant.followCheckedAt) : Number.NaN;
   if (
     participant.state === "FOLLOW_VERIFIED"
@@ -1746,16 +1805,6 @@ export async function processPendingCampaignInteraction(
     && Number.isFinite(verifiedAt)
     && verifiedAt === event.timestamp
   ) {
-    const expiresAt = participant.messagingWindowExpiresAt
-      ? Date.parse(participant.messagingWindowExpiresAt)
-      : Number.NaN;
-    if (!Number.isFinite(expiresAt) || event.timestamp >= expiresAt) {
-      await repository.transitionParticipant(participant.id, ["FOLLOW_VERIFIED"], {
-        state: "EXPIRED",
-        finalDeliveryError: "Messaging window expired",
-      });
-      return { handled: true, result: handledResult(participant.id, { failed: 1 }) };
-    }
     if (!options.client) {
       return {
         handled: true,
@@ -1795,38 +1844,27 @@ export async function processPendingCampaignInteraction(
     return { handled: true, result: handledResult(resumed.id) };
   }
 
-  if (payload.action === "opt_in") {
-    if (participant.state === "OPENING_SENT") {
-      const optedIn = await repository.transitionParticipant(participant.id, ["OPENING_SENT"], {
-        state: "OPTED_IN",
-        igScopedUserId: event.recipientId,
-        messagingWindowExpiresAt: new Date(event.timestamp + MESSAGING_WINDOW_MS).toISOString(),
-      });
-      if (!optedIn) return { handled: true, result: handledResult(participant.id) };
-      participant = optedIn;
-    } else if (participant.state !== "OPTED_IN" && participant.state !== "FOLLOW_VERIFIED") {
-      return { handled: true, result: handledResult(participant.id) };
-    }
-  } else {
-    if (participant.state !== "FOLLOW_REQUIRED" && participant.state !== "FOLLOW_VERIFIED") {
-      return { handled: true, result: handledResult(participant.id) };
-    }
-    const expiresAt = participant.messagingWindowExpiresAt
-      ? Date.parse(participant.messagingWindowExpiresAt)
-      : Number.NaN;
-    if (!Number.isFinite(expiresAt) || event.timestamp >= expiresAt) {
-      await repository.transitionParticipant(participant.id, [participant.state], {
-        state: "EXPIRED",
-        finalDeliveryError: "Messaging window expired",
-      });
-      return { handled: true, result: handledResult(participant.id, { failed: 1 }) };
-    }
+  if (participant.state === "OPENING_SENT") {
+    // Only the first message's own button starts the conversation.
+    if (payload.action !== "opt_in") return { handled: true, result: handledResult(participant.id) };
+    const optedIn = await repository.transitionParticipant(participant.id, ["OPENING_SENT", "EXPIRED"], {
+      state: "OPTED_IN",
+      igScopedUserId: event.recipientId,
+      messagingWindowExpiresAt: new Date(event.timestamp + MESSAGING_WINDOW_MS).toISOString(),
+    });
+    if (!optedIn) return { handled: true, result: handledResult(participant.id) };
+    participant = optedIn;
+  } else if (participant.state === "FOLLOW_REQUIRED" || participant.state === "FOLLOW_VERIFIED") {
+    // Asked to follow already, or cleared for a link that never went out: any
+    // of their buttons asks again.
     if (participant.recheckCount >= MAX_RECHECKS) {
       return { handled: true, result: handledResult(participant.id) };
     }
-    const checkedAt = participant.followCheckedAt ? Date.parse(participant.followCheckedAt) : Number.NaN;
-    if (Number.isFinite(checkedAt) && event.timestamp - checkedAt < RECHECK_COOLDOWN_MS) {
-      if (options.client && options.tokenEncryptionKey) {
+    const sinceLastCheck = event.timestamp - verifiedAt;
+    if (sinceLastCheck < RECHECK_COOLDOWN_MS && !options.ownerRetry) {
+      // The same tap coming in twice, and a double tap on the first button,
+      // have their answer already.
+      if (sinceLastCheck > 0 && payload.action === "recheck" && options.client && options.tokenEncryptionKey) {
         await sendCooldownNotice(participant, definition, event, {
           client: options.client,
           connection: metaConnection(mapping.connection, options.tokenEncryptionKey),
@@ -1840,6 +1878,8 @@ export async function processPendingCampaignInteraction(
       }
       return { handled: true, result: handledResult(participant.id) };
     }
+  } else if (participant.state !== "OPTED_IN") {
+    return { handled: true, result: handledResult(participant.id) };
   }
 
   if (!options.client) {
@@ -1863,10 +1903,6 @@ export async function processPendingCampaignInteraction(
     };
   }
 
-  const followCheckAction = payload.action === "recheck"
-    ? `follow_check:recheck:${participant.recheckCount + 1}`
-    : "follow_check:opt_in";
-
   const ctx: DeliveryContext = {
     client: options.client,
     connection: metaConnection(mapping.connection, options.tokenEncryptionKey),
@@ -1878,20 +1914,19 @@ export async function processPendingCampaignInteraction(
     timingObserver: options.timingObserver,
   };
 
-  // Ungated campaigns deliver straight after the opt-in tap - no follower
+  // Ungated campaigns deliver straight after the tap - no follower
   // verification call to Meta and no FOLLOW_REQUIRED detour.
-  if (definition.followGate.required === false && payload.action === "opt_in") {
-    if (!await actionClaim(participant, repository, "direct_delivery:opt_in", event.id)) {
-      return { handled: true, result: handledResult(participant.id) };
-    }
+  if (!followCheckNeeded) {
+    const claimed = await claimTap(participant, repository, "direct_delivery", event.id);
+    if (!claimed) return { handled: true, result: handledResult(participant.id) };
     let ungated: AutomationParticipantRecord;
     try {
-      ungated = await deliverWithoutFollowGate(participant, definition, event, ctx);
+      ungated = await verifyAndDeliver(participant, definition, event, ctx);
     } catch (error) {
-      await releaseAction(participant, repository, "direct_delivery:opt_in");
+      await releaseAction(participant, repository, claimed.action);
       throw error;
     }
-    await completeAction(participant, repository, "direct_delivery:opt_in", "SENT");
+    await completeAction(participant, repository, claimed.action, "SENT");
     if (ungated.state === "LINK_SENT") {
       return { handled: true, result: handledResult(ungated.id, { sent: 1 }) };
     }
@@ -1901,9 +1936,9 @@ export async function processPendingCampaignInteraction(
     return { handled: true, result: handledResult(ungated.id) };
   }
 
-  if (!await actionClaim(participant, repository, followCheckAction, event.id)) {
-    return { handled: true, result: handledResult(participant.id) };
-  }
+  const claimed = await claimTap(participant, repository, "follow_check", event.id);
+  if (!claimed) return { handled: true, result: handledResult(participant.id) };
+  const followCheckAction = claimed.action;
 
   let follows: boolean;
   try {
@@ -1924,7 +1959,9 @@ export async function processPendingCampaignInteraction(
       { channel: "instagram", accountId: participant.instagramAccountId },
       error,
     );
-    if (isKnownNotSentRetryable(error) && !options.finalAttempt) {
+    // Only a question, so it may always be asked again, also when no answer
+    // came back: unlike a message, it cannot arrive twice.
+    if (error instanceof MetaApiError && error.retryable && !options.finalAttempt) {
       await releaseAction(participant, repository, followCheckAction);
       throw error;
     }
@@ -1968,7 +2005,7 @@ export async function processPendingCampaignInteraction(
         ),
       };
     } else {
-      updated = await promptForFollow(participant, definition, event, payload.action, ctx);
+      updated = await promptForFollow(participant, definition, event, claimed.number, ctx);
     }
   } catch (error) {
     await releaseAction(participant, repository, followCheckAction);

@@ -9,6 +9,12 @@ export type SendLimitContext = {
   workspaceId?: string;
   /** Explicit IANA timezone (skips the workspace lookup). */
   timezone?: string;
+  /**
+   * When the automation last replied to this person. The limit counts people:
+   * someone who had a reply today has their place already. Asked only when
+   * there is a limit.
+   */
+  lastReplyAt?: () => Promise<string | null | undefined>;
 };
 
 export type SendLimitReservation =
@@ -57,7 +63,11 @@ export async function reserveDailySendSlots(
   if (!context.limit || context.limit <= 0) {
     return { allowed: true, utcDate: utcDate(now), amount: 0 };
   }
-  const date = bucketDate(now, await resolveTimezone(context));
+  const [timezone, lastReplyAt] = await Promise.all([resolveTimezone(context), context.lastReplyAt?.()]);
+  const date = bucketDate(now, timezone);
+  if (lastReplyAt && bucketDate(new Date(lastReplyAt), timezone) === date) {
+    return { allowed: true, utcDate: date, amount: 0 };
+  }
   const allowed = await context.repository.claimAutomationSendSlots(
     context.automationId,
     date,

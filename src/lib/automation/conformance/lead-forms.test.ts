@@ -343,6 +343,24 @@ describe("someone whose address is already known", () => {
   });
 });
 
+describe("a form with a daily limit", () => {
+  it("is finished by everyone who started it, also on a day that is already full", async () => {
+    turnEmailOn();
+    await addAutomation(repository, "Guide", { ...form("guide", [NAME]), dailySendLimit: 1 });
+    const [asha, ravi] = [person(), person()];
+    await say(asha, "guide");
+    await say(ravi, "guide");
+    expect(texts()).toEqual(["About the guide", "What's your email?"]);
+
+    await say(asha, "not an address");
+    await say(asha, "asha@example.com");
+    await say(asha, "Asha");
+    expect(texts().slice(2)).toEqual(["That doesn't look like an email", "Your name?", "The guide is on its way"]);
+    expect(guides()).toHaveLength(1);
+    expect(await contactOf(asha)).toMatchObject({ state: "CAPTURED", email: "asha@example.com" });
+  });
+});
+
 describe("a question somebody left open", () => {
   it("is dropped after 24 hours, and the message gets its normal answer", async () => {
     turnEmailOn();

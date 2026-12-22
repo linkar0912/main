@@ -276,7 +276,7 @@ describe("follow-gated campaign runner", () => {
     });
   });
 
-  it("counts campaign limits by outbound message rather than participant events", async () => {
+  it("lets someone who has started finish when the daily limit is reached", async () => {
     const limitedAutomation: AutomationRecord = {
       ...automation,
       id: "automation_campaign_limited",
@@ -300,24 +300,29 @@ describe("follow-gated campaign runner", () => {
     };
 
     await processCampaignEvent(commentEvent, limitedAutomation, mapping, repository, options);
-    await processPendingCampaignInteraction(
-      interactionEvent(openingPostbackPayload(client), NOW + 1_000),
+    const opening = openingPostbackPayload(client);
+    const second = await processCampaignEvent(
+      { ...commentEvent, id: "comment_2", commentId: "comment_2", recipientId: "commenter_2" },
+      limitedAutomation,
       mapping,
       repository,
       options,
     );
+    await processPendingCampaignInteraction(interactionEvent(opening, NOW + 1_000), mapping, repository, options);
 
+    // The day is full after one person: the second gets nothing, the first gets the link.
+    expect(second).toMatchObject({ handled: true, sent: 0, skipped: 1 });
     expect(client.sendPrivateReply).toHaveBeenCalledTimes(1);
-    expect(client.sendDirectMessage).not.toHaveBeenCalled();
-    const [participant] = await repository.listParticipants(
+    expect(client.sendDirectMessage).toHaveBeenCalledTimes(1);
+    const participants = await repository.listParticipants(
       limitedAutomation.workspaceId,
       limitedAutomation.id,
-      1,
+      2,
     );
-    expect(participant).toMatchObject({
-      finalDeliveryStatus: "SKIPPED",
-      finalDeliveryError: "daily_send_limit_reached",
-    });
+    expect(participants.map(({ state, openingError }) => ({ state, openingError }))).toEqual(expect.arrayContaining([
+      { state: "LINK_SENT", openingError: undefined },
+      { state: "COMMENT_MATCHED", openingError: "daily_send_limit_reached" },
+    ]));
   });
 
   it("creates one participant and records independent public and opening delivery results", async () => {
@@ -349,7 +354,7 @@ describe("follow-gated campaign runner", () => {
       text: definition.openingMessage.text,
       buttons: [{ type: "postback", title: definition.openingMessage.optInButtonLabel }],
     });
-    expect(readInteractionPayload(openingPostbackPayload(client), INTERACTION_SECRET, NOW)).toEqual({
+    expect(readInteractionPayload(openingPostbackPayload(client), INTERACTION_SECRET)).toEqual({
       participantId: participant.id,
       action: "opt_in",
     });
@@ -600,7 +605,7 @@ describe("follow-gated campaign runner", () => {
     const recheckButton = prompt?.type === "button_template"
       ? prompt.buttons.find((button) => button.type === "postback")
       : undefined;
-    expect(readInteractionPayload(recheckButton?.payload ?? "", INTERACTION_SECRET, event.timestamp)).toEqual({
+    expect(readInteractionPayload(recheckButton?.payload ?? "", INTERACTION_SECRET)).toEqual({
       participantId: harness.participant.id,
       action: "recheck",
     });
@@ -995,28 +1000,43 @@ describe("follow-gated campaign runner", () => {
     expect((await readParticipant(repository)).recheckCount).toBe(10);
   });
 
-  it("expires a valid recheck when the 24-hour messaging window is exactly closed", async () => {
+  it("answers a recheck tapped after the 24-hour messaging window closed: the tap opens a new one", async () => {
     const harness = await openParticipant();
-    vi.mocked(harness.client.getUserFollowStatus).mockResolvedValueOnce({ isUserFollowingBusiness: false });
+    vi.mocked(harness.client.getUserFollowStatus)
+      .mockResolvedValueOnce({ isUserFollowingBusiness: false })
+      .mockResolvedValueOnce({ isUserFollowingBusiness: true });
     const optInEvent = interactionEvent(harness.optInPayload, NOW + 1_000);
     await processPendingCampaignInteraction(optInEvent, harness.mapping, harness.repository, harness.options);
-    const expiresAt = optInEvent.timestamp + 24 * 60 * 60 * 1_000;
-    const validAtBoundaryPayload = createInteractionPayload(
-      { participantId: harness.participant.id, action: "recheck" },
-      INTERACTION_SECRET,
-      expiresAt - 1_000,
-    );
+    const closedAt = optInEvent.timestamp + 24 * 60 * 60 * 1_000;
 
     await processPendingCampaignInteraction(
-      interactionEvent(validAtBoundaryPayload, expiresAt),
+      interactionEvent(directPostbackPayload(harness.client), closedAt),
+      harness.mapping,
+      harness.repository,
+      harness.options,
+    );
+
+    expect(await readParticipant(harness.repository)).toMatchObject({
+      state: "LINK_SENT",
+      messagingWindowExpiresAt: new Date(closedAt + 24 * 60 * 60 * 1_000).toISOString(),
+    });
+    expect(harness.client.sendDirectMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not answer a tap that itself waited 24 hours", async () => {
+    const harness = await openParticipant();
+    vi.setSystemTime(NOW + 1_000 + 24 * 60 * 60 * 1_000);
+
+    await processPendingCampaignInteraction(
+      interactionEvent(harness.optInPayload, NOW + 1_000),
       harness.mapping,
       harness.repository,
       harness.options,
     );
 
     expect(await readParticipant(harness.repository)).toMatchObject({ state: "EXPIRED" });
-    expect(harness.client.getUserFollowStatus).toHaveBeenCalledTimes(1);
-    expect(harness.client.sendDirectMessage).toHaveBeenCalledTimes(1);
+    expect(harness.client.getUserFollowStatus).not.toHaveBeenCalled();
+    expect(harness.client.sendDirectMessage).not.toHaveBeenCalled();
   });
 
   it("accepts a valid recheck one millisecond before the messaging window closes", async () => {

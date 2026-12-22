@@ -400,7 +400,7 @@ describe("automation runner", () => {
       .toEqual(["first", "second", "second"]);
   });
 
-  it("caps concurrent classic events by outbound message count", async () => {
+  it("caps concurrent classic events by person, each with the whole reply", async () => {
     const key = randomBytes(32).toString("hex");
     const limitedFlow: FlowDefinition = {
       version: 1,
@@ -410,7 +410,7 @@ describe("automation runner", () => {
         { type: "send_text", text: "first" },
         { type: "send_text", text: "second" },
       ],
-      dailySendLimit: 3,
+      dailySendLimit: 2,
     };
     const repository = createMemoryRepository([{
       id: "automation_limited",
@@ -440,12 +440,12 @@ describe("automation runner", () => {
       timestamp: RECENT_COMMENT_AT,
     });
 
-    await Promise.all([
-      processNormalizedEvent(message("a"), repository, { client, tokenEncryptionKey: key }),
-      processNormalizedEvent(message("b"), repository, { client, tokenEncryptionKey: key }),
-    ]);
+    await Promise.all(["a", "b", "c"].map((id) =>
+      processNormalizedEvent(message(id), repository, { client, tokenEncryptionKey: key })));
 
-    expect(sendDirectMessage).toHaveBeenCalledTimes(3);
+    const perPerson = new Map<string, number>();
+    for (const [, recipientId] of sendDirectMessage.mock.calls) perPerson.set(recipientId, (perPerson.get(recipientId) ?? 0) + 1);
+    expect([...perPerson.values()]).toEqual([2, 2]);
   });
 
   it("records a retryable delivery failure only on the final queue attempt", async () => {

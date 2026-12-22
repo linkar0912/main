@@ -320,7 +320,7 @@ describe("processNormalizedFacebookEvent", () => {
       client,
       tokenEncryptionKey: TOKEN_KEY,
     });
-    const second = await processNormalizedFacebookEvent(commentEvent({ id: "evt_2", commentId: "comment_2" }), repository, {
+    const second = await processNormalizedFacebookEvent(commentEvent({ id: "evt_2", commentId: "comment_2", senderId: "user_2" }), repository, {
       client,
       tokenEncryptionKey: TOKEN_KEY,
     });
@@ -328,6 +328,13 @@ describe("processNormalizedFacebookEvent", () => {
     expect(first.sent).toBe(1);
     expect(second.skipped).toBe(1);
     expect(postCommentReply).toHaveBeenCalledTimes(1);
+
+    // The limit counts people: the first one still gets a second reply.
+    const again = await processNormalizedFacebookEvent(commentEvent({ id: "evt_3", commentId: "comment_3" }), repository, {
+      client,
+      tokenEncryptionKey: TOKEN_KEY,
+    });
+    expect(again.sent).toBe(1);
   });
 
   it("releases the daily quota reservation after a retryable provider failure", async () => {

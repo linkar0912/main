@@ -434,7 +434,7 @@ export async function processNormalizedFacebookEvent(
       }
     }
 
-    const reserved = await reserveSlots(repository, automation);
+    const reserved = await reserveSlots(repository, automation, event.senderId);
     if (!reserved.allowed) {
       if (replyOnce && replyRecipientClaimed) {
         await repository.releaseFacebookReplyRecipient(automation.id, replyOnce.pageId, replyOnce.senderId, event.id);
@@ -590,6 +590,7 @@ function matchesFacebookTrigger(definition: FlowDefinitionV1, event: FacebookNor
 async function reserveSlots(
   repository: AutomationRepository,
   automation: AutomationRecord,
+  senderId: string | undefined,
 ): Promise<SendLimitReservation> {
   return reserveDailySendSlots(
     {
@@ -597,6 +598,9 @@ async function reserveSlots(
       workspaceId: automation.workspaceId,
       repository,
       limit: automation.definition.dailySendLimit,
+      lastReplyAt: async () => senderId
+        ? repository.lastClassicReplyAt(automation.workspaceId, automation.id, null, senderId)
+        : null,
     },
     1,
   );

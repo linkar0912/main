@@ -373,6 +373,7 @@ const flowV2Schema = z
       mediaSnapshots: mediaIdList(mediaSnapshot),
       match: z.enum(["keyword", "any"]),
       keywords: keywordList,
+      replyOncePerUser: z.boolean().optional(),
     }),
     publicReplies: z.array(campaignText).max(5),
     openingMessage: z.object({
@@ -392,7 +393,7 @@ const flowV2Schema = z
       url: deliveryUrl,
       buttonLabel: z.string().trim().min(1).max(80).optional(),
     }),
-    // Optional per-automation daily cap on Meta sends; enforced by the runner.
+    // The most people it starts with in a day; enforced by the runner.
     dailySendLimit: z.number().int().min(1).max(1_000).optional(),
     schedule: scheduleSchema.optional(),
   })
@@ -645,6 +646,8 @@ function normalizeV2(parsed: z.output<typeof flowV2Schema>): FlowDefinitionV2 {
       })),
       match: parsed.trigger.match,
       keywords: normalizeKeywords(parsed.trigger.keywords),
+      // Campaigns reply once per person unless their owner says otherwise.
+      ...(parsed.trigger.replyOncePerUser === false ? { replyOncePerUser: false } : {}),
     },
     publicReplies: parsed.publicReplies.map((reply) => reply.trim()),
     openingMessage: {

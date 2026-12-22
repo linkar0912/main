@@ -567,6 +567,12 @@ model AutomationParticipant {
   automationId             String
   instagramAccountId       String
   igScopedUserId           String?
+  // The commenter's Instagram name, for {username} in the campaign's messages.
+  username                 String?
+  // "automation:person" while this row holds the person's one turn in a
+  // campaign that replies once per person. Null when the campaign does not, and
+  // once the row gave the turn back because nothing reached the person.
+  oncePerPersonKey         String?          @unique
   sourceCommentId          String
   sourceMediaId            String
   sourceMediaSnapshot      Json
@@ -590,6 +596,8 @@ model AutomationParticipant {
   deliveryClickedAt        DateTime?
   // A/B variant label recorded when the campaign opening message went out.
   variantLabel             String?
+  // The same for the link message.
+  deliveryVariantLabel     String?
   messagingWindowExpiresAt DateTime?
   // Set when a teammate takes over the conversation. The runner skips every
   // automated send while `pausedAt` is non-null.

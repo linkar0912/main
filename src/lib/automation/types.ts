@@ -225,6 +225,8 @@ export type FlowDefinitionV2 = {
     mediaSnapshots: MediaSnapshot[];
     match: "keyword" | "any";
     keywords: string[];
+    /** One message per person, however often they comment. On unless it is false. */
+    replyOncePerUser?: boolean;
   };
   publicReplies: string[];
   openingMessage: {
@@ -239,7 +241,7 @@ export type FlowDefinitionV2 = {
     notFollowingMessage: string;
     recheckButtonLabel: string;
   };
-  /** Optional per-automation daily cap on Meta sends, enforced by the runner. */
+  /** The most people it starts with in a day; whoever has started may finish. */
   dailySendLimit?: number;
   delivery: {
     text: string;

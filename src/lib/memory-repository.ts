@@ -442,6 +442,20 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
         && !delivery.deliveryKey.startsWith(excludedPrefix)).length;
     },
 
+    async lastClassicReplyAt(workspaceId, automationId, instagramAccountId, recipientId) {
+      return [...outboundDeliveries.values()]
+        .filter((delivery) =>
+          delivery.workspaceId === workspaceId
+          && delivery.automationId === automationId
+          && (delivery.instagramAccountId ?? null) === instagramAccountId
+          && delivery.recipientId === recipientId
+          && delivery.kind === "CLASSIC_ACTION"
+          && ["SENT", "CLAIMED", "UNKNOWN"].includes(delivery.state))
+        .map((delivery) => delivery.createdAt)
+        .sort()
+        .at(-1) ?? null;
+    },
+
     async countExecutionsSentSince(automationId, sinceIso) {
       return [...executions.values()].filter(
         (execution) => execution.automationId === automationId && execution.status === "SENT" && execution.createdAt >= sinceIso,
@@ -1474,6 +1488,16 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return true;
     },
 
+    async clearUndeliveredStep(workspaceId, deliveryKey, executionKey) {
+      const delivery = outboundDeliveries.get(deliveryKey);
+      if (delivery && delivery.state !== "FAILED") return false;
+      outboundDeliveries.delete(deliveryKey);
+      for (const [id, execution] of executions) {
+        if (execution.workspaceId === workspaceId && execution.dedupeKey === executionKey && execution.status === "FAILED") executions.delete(id);
+      }
+      return true;
+    },
+
     async markOutboundDeliveryUnknown(deliveryKey, owner, error) {
       const record = outboundDeliveries.get(deliveryKey);
       if (record?.state !== "CLAIMED" || (owner !== undefined && record.claimOwner !== owner)) {
@@ -1534,6 +1558,10 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
         const existing = participants.get(existingId);
         if (existing) return { created: false, record: copy(existing) };
       }
+      const holder = input.oncePerPersonKey
+        ? [...participants.values()].find((participant) => participant.oncePerPersonKey === input.oncePerPersonKey)
+        : undefined;
+      if (holder) return { created: false, record: copy(holder) };
       const timestamp = now();
       const record: AutomationParticipantRecord = {
         ...input,
@@ -1576,6 +1604,17 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return record ? copy(record) : null;
     },
 
+    async listCommenterParticipants(workspaceId, instagramAccountId, sourceCommentId, igScopedUserId) {
+      return copy([...participants.values()]
+        .filter((participant) =>
+          participant.workspaceId === workspaceId
+          && participant.instagramAccountId === instagramAccountId
+          && (participant.sourceCommentId === sourceCommentId
+            || (igScopedUserId !== undefined && participant.igScopedUserId === igScopedUserId && participant.openingStatus === "SENT")))
+        .sort((a, b) => (b.openingSentAt ?? "9").localeCompare(a.openingSentAt ?? "9"))
+        .slice(0, 100));
+    },
+
     async transitionParticipant(id, expectedStates: ParticipantState[], patch: ParticipantPatch) {
       // Compare-and-set: re-read after the local copy is taken so a
       // concurrent writer that ran during an await boundary cannot sneak
@@ -1584,7 +1623,12 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       // a second writer could see a stale state and overwrite the first.
       const current = participants.get(id);
       if (!current || !expectedStates.includes(current.state)) return null;
-      const updated: AutomationParticipantRecord = { ...current, ...patch, updatedAt: now() };
+      const updated: AutomationParticipantRecord = {
+        ...current,
+        ...patch,
+        oncePerPersonKey: patch.oncePerPersonKey === null ? undefined : current.oncePerPersonKey,
+        updatedAt: now(),
+      };
       // Re-check immediately before the write: a concurrent transition
       // (and subsequent set) would have already left the map holding a
       // record whose state no longer matches expectedStates. Drop the

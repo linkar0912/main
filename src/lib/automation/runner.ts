@@ -224,6 +224,9 @@ async function executeActionDelivery(
       automationId: request.automationId,
       workspaceId: request.workspaceId,
       limit: request.dailySendLimit,
+      lastReplyAt: async () => request.recipientId
+        ? repository.lastClassicReplyAt(request.workspaceId, request.automationId, request.instagramAccountId, request.recipientId)
+        : null,
     }, 1);
     if (!reservation.allowed) {
       return { status: "FAILED", retryable: false, error: DAILY_LIMIT_ERROR };
@@ -1083,7 +1086,6 @@ async function processEmailCaptureReply(
           kind: "EMAIL_CAPTURE",
           action: { type: "send_text", recipientId: senderId, text: renderTemplate(fieldQueue[0].question, vars) },
           claimLeaseMs: options.dispatchLeaseMs ?? DEFAULT_DELIVERY_CLAIM_LEASE_MS,
-          dailySendLimit: automation.definition.dailySendLimit,
           timingObserver: options.timingObserver,
         }, options.client, connection);
         const providerMessageId = requireSentDelivery(delivery, options.finalAttempt);
@@ -1115,7 +1117,6 @@ async function processEmailCaptureReply(
           kind: "EMAIL_CAPTURE",
           action: { type: "send_text", recipientId: senderId, text: renderTemplate(emailCapture.confirmationText, vars) },
         claimLeaseMs: options.dispatchLeaseMs ?? DEFAULT_DELIVERY_CLAIM_LEASE_MS,
-        dailySendLimit: automation.definition.dailySendLimit,
         timingObserver: options.timingObserver,
       }, options.client, connection);
       const providerMessageId = requireSentDelivery(delivery, options.finalAttempt);
@@ -1153,7 +1154,6 @@ async function processEmailCaptureReply(
         text: renderTemplate(emailCapture.retryText ?? emailCapture.promptText, vars),
       },
       claimLeaseMs: options.dispatchLeaseMs ?? DEFAULT_DELIVERY_CLAIM_LEASE_MS,
-      dailySendLimit: automation.definition.dailySendLimit,
       timingObserver: options.timingObserver,
     }, options.client, connection);
     const providerMessageId = requireSentDelivery(delivery, options.finalAttempt);
@@ -1173,13 +1173,6 @@ async function processEmailCaptureReply(
   } catch (error) {
     // Work started next to the message ends with the job.
     await handover;
-    if (error instanceof DailySendLimitError) {
-      await repository.completeExecution(mapping.workspaceId, dedupeKey, {
-        status: "SKIPPED",
-        reason: DAILY_LIMIT_ERROR,
-      });
-      return { matched: 1, sent: 0, skipped: 1, failed: 0 };
-    }
     if (followUpDelivered || findSendDeferral(error)) {
       // A deferral parks the whole event until it may send; it never fails it.
       await repository.releaseExecutionClaim(mapping.workspaceId, dedupeKey);
@@ -1277,7 +1270,6 @@ async function processFieldAnswer(
         kind: "EMAIL_CAPTURE",
         action: { type: "send_text", recipientId: senderId, text: renderTemplate(current.question, vars) },
         claimLeaseMs: options.dispatchLeaseMs ?? DEFAULT_DELIVERY_CLAIM_LEASE_MS,
-        dailySendLimit: automation.definition.dailySendLimit,
         timingObserver: options.timingObserver,
       }, options.client, connection);
       const providerMessageId = requireSentDelivery(delivery, options.finalAttempt);
@@ -1316,7 +1308,6 @@ async function processFieldAnswer(
       kind: "EMAIL_CAPTURE",
       action: { type: "send_text", recipientId: senderId, text: outgoing },
       claimLeaseMs: options.dispatchLeaseMs ?? DEFAULT_DELIVERY_CLAIM_LEASE_MS,
-      dailySendLimit: automation.definition.dailySendLimit,
       timingObserver: options.timingObserver,
     }, options.client, connection);
     const providerMessageId = requireSentDelivery(delivery, options.finalAttempt);
@@ -1358,13 +1349,6 @@ async function processFieldAnswer(
     });
     return { matched: 1, sent: 1, skipped: 0, failed: 0 };
   } catch (error) {
-    if (error instanceof DailySendLimitError) {
-      await repository.completeExecution(mapping.workspaceId, dedupeKey, {
-        status: "SKIPPED",
-        reason: DAILY_LIMIT_ERROR,
-      });
-      return { matched: 1, sent: 0, skipped: 1, failed: 0 };
-    }
     if (followUpDelivered || findSendDeferral(error)) {
       // A deferral parks the whole event until it may send; it never fails it.
       await repository.releaseExecutionClaim(mapping.workspaceId, dedupeKey);
@@ -1418,6 +1402,8 @@ type EventGatekeeping = {
   isPaused: boolean;
   /** Campaign participant already created for this comment (comment events with campaigns on). */
   sourceParticipant?: AutomationParticipantRecord | null;
+  /** The commenter's other participants whose first message went out (same events). */
+  reachedBefore?: AutomationParticipantRecord[];
 };
 
 /**
@@ -1431,7 +1417,7 @@ async function readEventGatekeeping(
   event: NormalizedEvent,
   readSourceParticipant: boolean,
 ): Promise<EventGatekeeping> {
-  const [workspaceStatus, automations, contact, isPaused, sourceParticipant] = await Promise.all([
+  const [workspaceStatus, automations, contact, isPaused, participants] = await Promise.all([
     repository.getWorkspaceStatus(workspaceId),
     repository.listActiveAutomationsForInstagramAccount(workspaceId, event.accountId),
     event.recipientId
@@ -1441,7 +1427,7 @@ async function readEventGatekeeping(
       ? repository.hasPausedParticipant(workspaceId, event.accountId, event.recipientId)
       : Promise.resolve(false),
     readSourceParticipant && event.commentId
-      ? repository.findParticipantBySource(workspaceId, event.accountId, event.commentId)
+      ? repository.listCommenterParticipants(workspaceId, event.accountId, event.commentId, event.recipientId)
       : Promise.resolve(undefined),
   ]);
   return {
@@ -1449,7 +1435,12 @@ async function readEventGatekeeping(
     automations,
     contact,
     isPaused,
-    ...(readSourceParticipant ? { sourceParticipant } : {}),
+    ...(participants
+      ? {
+          sourceParticipant: participants.find(({ sourceCommentId }) => sourceCommentId === event.commentId) ?? null,
+          reachedBefore: participants.filter(({ openingStatus }) => openingStatus === "SENT"),
+        }
+      : {}),
   };
 }
 
@@ -1526,7 +1517,7 @@ async function processEvent(
   const gatekeeping = speculative && hint === mapping.workspaceId
     ? unwrap(speculative)
     : await readEventGatekeeping(repository, mapping.workspaceId, event, readSourceParticipant);
-  const { workspaceStatus, automations, isPaused, sourceParticipant } = gatekeeping;
+  const { workspaceStatus, automations, isPaused, sourceParticipant, reachedBefore } = gatekeeping;
   let { contact } = gatekeeping;
   if (workspaceStatus !== "ACTIVE") {
     return { matched: 0, sent: 0, skipped: 0, failed: 0 };
@@ -1654,7 +1645,7 @@ async function processEvent(
   }
 
   if (options.campaignsEnabled === true) {
-    const campaignOptions = { ...options, activeAutomations: automations };
+    const campaignOptions = { ...options, activeAutomations: automations, reachedBefore };
     const interaction = await processPendingCampaignInteraction(
       event,
       mapping,
@@ -1707,6 +1698,7 @@ async function processEvent(
     const campaignOptions: CampaignRunnerOptions = {
       ...options,
       activeAutomations: automations,
+      reachedBefore,
       // The comment's participant lookup just ran above, so no campaign needs
       // to repeat it - that was one serial round trip per campaign.
       sourceParticipantChecked: true,
@@ -1929,9 +1921,11 @@ async function processEvent(
           kind: "CLASSIC_ACTION",
           action,
           claimLeaseMs: options.dispatchLeaseMs ?? DEFAULT_DELIVERY_CLAIM_LEASE_MS,
-          dailySendLimit: automation.definition.dailySendLimit,
           timingObserver: options.timingObserver,
           sourceEventTimestamp: event.timestamp,
+          // The limit counts people, at their first message: the rest of this
+          // reply, and a form somebody started, always go through.
+          ...(index === 0 ? { dailySendLimit: automation.definition.dailySendLimit } : {}),
           ...(index === 0 && firstDelivery ? { existingDelivery: firstDelivery } : {}),
         }, client, connection);
         if (delivery.status === "SENT" || delivery.status === "UNKNOWN" || delivery.status === "BUSY") {

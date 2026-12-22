@@ -337,6 +337,8 @@ function mapParticipant(record: {
   automationId: string;
   instagramAccountId: string;
   igScopedUserId: string | null;
+  username: string | null;
+  oncePerPersonKey: string | null;
   sourceCommentId: string;
   sourceMediaId: string;
   sourceMediaSnapshot: unknown;
@@ -361,6 +363,7 @@ function mapParticipant(record: {
   messagingWindowExpiresAt: Date | null;
   recheckCount: number;
   variantLabel: string | null;
+  deliveryVariantLabel: string | null;
   pausedAt: Date | null;
   pausedReason: string | null;
   pausedByUserId: string | null;
@@ -370,6 +373,8 @@ function mapParticipant(record: {
   return {
     ...record,
     igScopedUserId: record.igScopedUserId ?? undefined,
+    username: record.username ?? undefined,
+    oncePerPersonKey: record.oncePerPersonKey ?? undefined,
     sourceMediaSnapshot: record.sourceMediaSnapshot as AutomationParticipantRecord["sourceMediaSnapshot"],
     matchedKeyword: record.matchedKeyword ?? undefined,
     publicReplyProviderId: record.publicReplyProviderId ?? undefined,
@@ -387,6 +392,7 @@ function mapParticipant(record: {
     deliveryClickedAt: record.deliveryClickedAt?.toISOString(),
     messagingWindowExpiresAt: record.messagingWindowExpiresAt?.toISOString(),
     variantLabel: record.variantLabel ?? undefined,
+    deliveryVariantLabel: record.deliveryVariantLabel ?? undefined,
     pausedAt: record.pausedAt?.toISOString(),
     pausedReason: record.pausedReason ?? undefined,
     pausedByUserId: record.pausedByUserId ?? undefined,
@@ -590,7 +596,7 @@ const CLEARABLE_PARTICIPANT_ERROR_FIELDS = [
   "finalDeliveryError",
 ] as const;
 
-function mapParticipantPatch(patch: ParticipantPatch) {
+function mapParticipantPatch(patch: ParticipantPatch | CreateParticipantInput) {
   const clearedErrors: Partial<Record<typeof CLEARABLE_PARTICIPANT_ERROR_FIELDS[number], null>> = {};
   for (const field of CLEARABLE_PARTICIPANT_ERROR_FIELDS) {
     if (field in patch && patch[field] === undefined) clearedErrors[field] = null;
@@ -1098,6 +1104,22 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
           NOT: { deliveryKey: { startsWith: `automation:${automationId}:event:${excludeEventId}:` } },
         },
       });
+    },
+
+    async lastClassicReplyAt(workspaceId, automationId, instagramAccountId, recipientId) {
+      const last = await client.outboundDelivery.findFirst({
+        where: {
+          workspaceId,
+          instagramAccountId,
+          recipientId,
+          automationId,
+          kind: "CLASSIC_ACTION",
+          state: { in: ["SENT", "CLAIMED", "UNKNOWN"] },
+        },
+        orderBy: { createdAt: "desc" },
+        select: { createdAt: true },
+      });
+      return last?.createdAt.toISOString() ?? null;
     },
 
     async countExecutionsSentSince(automationId, sinceIso) {
@@ -2284,6 +2306,16 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       return updated.count === 1;
     },
 
+    async clearUndeliveredStep(workspaceId, deliveryKey, executionKey) {
+      const delivery = await client.outboundDelivery.findUnique({ where: { deliveryKey }, select: { state: true } });
+      if (delivery && delivery.state !== "FAILED") return false;
+      // The execution goes last: it is what keeps the step closed, so a crash
+      // in between leaves nothing half open.
+      await client.outboundDelivery.deleteMany({ where: { deliveryKey, workspaceId, state: "FAILED" } });
+      await client.automationExecution.deleteMany({ where: { workspaceId, dedupeKey: executionKey, status: "FAILED" } });
+      return true;
+    },
+
     async markOutboundDeliveryUnknown(deliveryKey, owner, error) {
       const updated = await client.outboundDelivery.updateMany({
         where: {
@@ -2361,13 +2393,14 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
         return { created: true, record: mapParticipant(record) };
       } catch (error) {
         if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P2002") throw error;
-        const record = await client.automationParticipant.findFirstOrThrow({
+        const { workspaceId, instagramAccountId, sourceCommentId, oncePerPersonKey } = input;
+        const records = await client.automationParticipant.findMany({
           where: {
-            workspaceId: input.workspaceId,
-            instagramAccountId: input.instagramAccountId,
-            sourceCommentId: input.sourceCommentId,
+            OR: [{ workspaceId, instagramAccountId, sourceCommentId }, ...(oncePerPersonKey ? [{ oncePerPersonKey }] : [])],
           },
         });
+        const record = records.find((row) => row.sourceCommentId === sourceCommentId) ?? records[0];
+        if (!record) throw error;
         return { created: false, record: mapParticipant(record) };
       }
     },
@@ -2396,6 +2429,19 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
         orderBy: { updatedAt: "desc" },
       });
       return record ? mapParticipant(record) : null;
+    },
+
+    async listCommenterParticipants(workspaceId, instagramAccountId, sourceCommentId, igScopedUserId) {
+      const records = await client.automationParticipant.findMany({
+        where: {
+          workspaceId,
+          instagramAccountId,
+          OR: [{ sourceCommentId }, ...(igScopedUserId ? [{ igScopedUserId, openingStatus: "SENT" }] : [])],
+        },
+        orderBy: { openingSentAt: { sort: "desc", nulls: "first" } },
+        take: 100,
+      });
+      return records.map(mapParticipant);
     },
 
     async transitionParticipant(id, expectedStates, patch) {
