@@ -118,6 +118,17 @@ describe("GET /api/meta/oauth/callback", () => {
     expect(deletesStateCookie(response)).toBe(true);
   });
 
+  it("keeps both of Meta's ids for the account", async () => {
+    mocks.getOwnProfile.mockResolvedValueOnce({ id: IG_USER_ID, username: "linkar", appScopedId: "app_1" });
+    await GET(returningWith());
+    expect(mocks.upsertConnection).toHaveBeenLastCalledWith(expect.objectContaining({ igUserId: IG_USER_ID, appScopedUserId: "app_1" }));
+
+    // Without it in the profile, the token answer names the account by the same id.
+    mocks.exchangeInstagramCode.mockResolvedValueOnce({ accessToken: "instagram-token", userId: "app_2", expiresIn: 5_184_000 });
+    await GET(returningWith());
+    expect(mocks.upsertConnection).toHaveBeenLastCalledWith(expect.objectContaining({ igUserId: IG_USER_ID, appScopedUserId: "app_2" }));
+  });
+
   it("still refuses a second, different account on the Free plan", async () => {
     mocks.listConnections.mockResolvedValue([
       { id: "ig_row_1", workspaceId: "w1", igUserId: "17841400000000999", username: "other", status: "CONNECTED" },

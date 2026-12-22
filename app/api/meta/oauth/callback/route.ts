@@ -91,7 +91,7 @@ export async function GET(request: Request) {
       : undefined;
     const bootstrapConnection = { igUserId: token.userId, accessToken: token.accessToken };
     const client = new MetaClient({ apiVersion: env.metaApiVersion });
-    let profile: { id: string; username: string };
+    let profile: { id: string; username: string; appScopedId?: string };
     try {
       profile = await client.getOwnProfile(bootstrapConnection);
     } catch (error) {
@@ -139,6 +139,8 @@ export async function GET(request: Request) {
     await repository.upsertConnection({
       workspaceId: responseState.workspaceId,
       igUserId: profile.id,
+      // Meta's token answer names the account by its app-scoped id as well.
+      appScopedUserId: profile.appScopedId ?? token.userId,
       username: profile.username,
       accessTokenEncrypted: sealSecret(token.accessToken, env.metaTokenEncryptionKey),
       tokenExpiresAt,

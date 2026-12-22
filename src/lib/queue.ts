@@ -317,6 +317,30 @@ export async function enqueueAdminDeletion(jobId: string): Promise<boolean> {
   return true;
 }
 
+/**
+ * Wakes the worker for a data deletion request from Meta. `request` carries it
+ * whole when it could not be written to the database first.
+ */
+export type DataDeletionJob = {
+  confirmationCode: string;
+  request?: { provider: "INSTAGRAM" | "FACEBOOK"; metaUserId: string; signedRequestHash: string };
+};
+
+export async function enqueueDataDeletion(job: DataDeletionJob): Promise<boolean> {
+  const queue = await readyQueue("webhooks");
+  if (!queue) return false;
+  await queue.add("data-deletion", job, {
+    jobId: `data-deletion_${job.confirmationCode}`,
+    priority: QUEUE_PRIORITY.MAINTENANCE,
+    // About 17 hours of tries, for a request that exists nowhere else yet.
+    attempts: 12,
+    backoff: { type: "exponential", delay: 30_000 },
+    removeOnComplete: true,
+    removeOnFail: false,
+  });
+  return true;
+}
+
 export async function deleteQueuedWorkspaceEvents(workspaceId: string): Promise<void> {
   return deleteQueuedWorkspaceEventsBatch([workspaceId]);
 }
@@ -372,45 +396,6 @@ export async function deleteQueuedWorkspaceEventsBatch(identifiers: readonly str
       if (active.some((job) => jobMatchesWorkspaceTargets(job, targets))) throw new Error("workspace_jobs_active");
       if (active.length < JOB_SCAN_PAGE_SIZE) break;
       activeStart += JOB_SCAN_PAGE_SIZE;
-    }
-  }
-}
-
-async function findJobsByAccount(queue: Queue, igUserId: string, includeActive: boolean): Promise<Job[]> {
-  const states: JobType[] = [
-    "waiting",
-    "delayed",
-    "prioritized",
-    "waiting-children",
-    "failed",
-    "completed",
-    ...(includeActive ? ["active" as const] : []),
-  ];
-  const matches: Job[] = [];
-  let start = 0;
-  for (; ;) {
-    const page = await queue.getJobs(states, start, start + JOB_SCAN_PAGE_SIZE - 1);
-    for (const job of page) {
-      // Follow-up / sequence / lead jobs carry the account as instagramAccountId.
-      if (job && (
-        job.data?.accountId === igUserId
-        || job.data?.igAccountId === igUserId
-        || job.data?.instagramAccountId === igUserId
-      )) matches.push(job);
-    }
-    if (page.length < JOB_SCAN_PAGE_SIZE) break;
-    start += JOB_SCAN_PAGE_SIZE;
-  }
-  return matches;
-}
-
-export async function deleteQueuedInstagramEvents(igUserId: string): Promise<void> {
-  for (const queue of await readyQueues()) {
-    const removable = await findJobsByAccount(queue, igUserId, false);
-    await Promise.all(removable.map((job) => job.remove()));
-    const remaining = await findJobsByAccount(queue, igUserId, true);
-    if (remaining.length > 0) {
-      throw new Error("Instagram deletion is waiting for an active queue job to finish");
     }
   }
 }

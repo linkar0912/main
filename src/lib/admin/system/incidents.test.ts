@@ -60,6 +60,24 @@ describe("system incident evaluation", () => {
     ]));
   });
 
+  it("raises data deletion requests from Meta that have been open for more than a day", () => {
+    const at = new Date("2026-09-05T06:00:30.000Z");
+    expect(evaluateSystemIncidents({ ...healthySnapshot, overdueDataDeletions: 2 }, at))
+      .toEqual([expect.objectContaining({ fingerprint: "deletions:meta:overdue", severity: "CRITICAL", detail: expect.stringContaining("2 requests from Meta have been open") })]);
+    expect(evaluateSystemIncidents({ ...healthySnapshot, overdueDataDeletions: 0 }, at)).toEqual([]);
+    // Unknown is not the same as none: an open incident must survive a failed probe.
+    expect(unobservedIncidentFingerprints({ ...healthySnapshot, overdueDataDeletions: null })).toContain("deletions:meta:overdue");
+  });
+
+  it("keeps an unmatched Meta callback open for a week after the last one", () => {
+    const incident = (lastSeenAt: string, status = "OPEN") => ({ source: "meta:callbacks", status, lastSeenAt });
+    const kept = (incidents: ReturnType<typeof incident>[]) => unobservedIncidentFingerprints({ ...healthySnapshot, incidents }).has("meta:callbacks:unmatched");
+    expect(kept([incident("2026-09-01T06:00:00.000Z")])).toBe(true);
+    expect(kept([incident("2026-08-28T05:00:00.000Z")])).toBe(false);
+    expect(kept([])).toBe(false);
+    expect(unobservedIncidentFingerprints({ ...healthySnapshot, operationalDataAvailable: false })).toContain("meta:callbacks:unmatched");
+  });
+
   it("flags a stale snapshot but leaves a healthy fresh snapshot empty", () => {
     expect(evaluateSystemIncidents(healthySnapshot, new Date("2026-09-05T06:00:30.000Z"))).toEqual([]);
     expect(evaluateSystemIncidents(healthySnapshot, new Date("2026-09-05T06:01:01.000Z")))

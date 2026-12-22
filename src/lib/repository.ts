@@ -144,12 +144,17 @@ export type InstagramConnectionRecord = {
   id: string;
   workspaceId: string;
   igUserId: string;
+  /** Meta's other id for the account, which its deauthorize and data deletion callbacks may use. */
+  appScopedUserId?: string;
   username: string;
   accessTokenEncrypted: string;
   tokenExpiresAt?: string;
   status: ConnectionStatus;
   connectedAt: string;
 };
+
+/** An Instagram account (igUserId) or Facebook Page behind an id from one of Meta's callbacks. */
+export type MetaAccountMatch = { accountId: string; connected: boolean };
 
 export class InstagramAccountOwnershipError extends Error {
   readonly code = "INSTAGRAM_ACCOUNT_ALREADY_CONNECTED";
@@ -780,6 +785,23 @@ export type DataDeletionRequestRecord = {
   status: "PENDING" | "COMPLETED";
   requestedAt: string;
   completedAt?: string;
+  /** Missing on requests from before they were recorded first and worked on afterwards. */
+  provider?: AutomationProvider;
+  /** Who asked, and the accounts or Pages found for them. Both are erased on completion. */
+  metaUserId?: string;
+  accountIds: string[];
+  /** How many accounts or Pages were found. Missing = not looked up yet. */
+  matchedAccounts?: number;
+  attempts: number;
+  lastAttemptAt?: string;
+  lastErrorCode?: string;
+};
+
+export type OpenDataDeletionInput = {
+  provider: AutomationProvider;
+  metaUserId: string;
+  confirmationCode: string;
+  signedRequestHash: string;
 };
 
 export type MemberRole = "OWNER" | "ADMIN" | "MEMBER";
@@ -1000,7 +1022,23 @@ export interface AutomationRepository {
   } | null>;
   deleteConnectionByInstagramAccount(igUserId: string): Promise<void>;
   deleteConnection(workspaceId: string, id: string): Promise<boolean>;
-  beginInstagramDataDeletion(igUserId: string, confirmationCode: string, signedRequestHash: string): Promise<DataDeletionRequestRecord>;
+  /** Connected accounts whose app-scoped id is not known yet. */
+  listConnectionsWithoutAppScopedId(): Promise<InstagramConnectionRecord[]>;
+  updateConnectionAppScopedId(id: string, appScopedUserId: string): Promise<void>;
+  /** What an id from one of Meta's callbacks stands for, still connected or not. */
+  findMetaAccounts(provider: AutomationProvider, metaId: string): Promise<MetaAccountMatch[]>;
+  /**
+   * An account or Page is connected again: switches back on what its disconnect
+   * paused, oldest first, up to the plan's limit (null = none).
+   */
+  resumeChannelAutomations(
+    workspaceId: string,
+    provider: AutomationProvider,
+    accountId: string,
+    automationLimit: number | null,
+  ): Promise<{ resumed: number; heldByPlan: number }>;
+  /** Deletes everything stored for one account or Page, in every workspace. Safe to repeat. */
+  deleteMetaAccountData(provider: AutomationProvider, accountId: string): Promise<void>;
   // Facebook Page connections (parallel to the IG block above; never the
   // two are bridged - an automation pins to either one or the other).
   listFacebookPages(workspaceId: string): Promise<FacebookPageConnectionRecord[]>;
@@ -1023,11 +1061,19 @@ export interface AutomationRepository {
     repliedAt: string,
   ): Promise<void>;
   releaseFacebookReplyRecipient(automationId: string, pageId: string, senderId: string, eventId: string): Promise<void>;
-  /** Page ids connected by an app-scoped Facebook user (for queued-job cleanup before deletion). */
-  listFacebookPageIdsByUserId(facebookUserId: string): Promise<string[]>;
-  beginFacebookDataDeletion(facebookUserId: string, confirmationCode: string, signedRequestHash: string): Promise<DataDeletionRequestRecord>;
   /** List the active automations pinned to a given Facebook Page. */
   listAutomationsForFacebookPage(workspaceId: string, pageId: string): Promise<AutomationRecord[]>;
+  /** Writes a deletion request down. The same signed request again returns the first one. */
+  openDataDeletion(input: OpenDataDeletionInput): Promise<DataDeletionRequestRecord>;
+  /**
+   * Takes an open request to work on it, or null when it is done or someone
+   * else is at it. An attempt that began before `staleBefore` counts as dead.
+   */
+  claimDataDeletion(confirmationCode: string, at: string, staleBefore: string): Promise<DataDeletionRequestRecord | null>;
+  /** Keeps what was found for a request, or why its last attempt failed. */
+  updateDataDeletion(confirmationCode: string, patch: { accountIds?: string[]; lastErrorCode?: string }): Promise<void>;
+  /** Open requests, oldest first. */
+  listOpenDataDeletions(limit: number): Promise<DataDeletionRequestRecord[]>;
   completeDataDeletion(confirmationCode: string): Promise<DataDeletionRequestRecord>;
   findDataDeletionByRequestHash(signedRequestHash: string): Promise<DataDeletionRequestRecord | null>;
   getDataDeletionRequest(confirmationCode: string): Promise<DataDeletionRequestRecord | null>;

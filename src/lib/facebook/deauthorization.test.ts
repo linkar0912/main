@@ -17,7 +17,9 @@ describe("processFacebookDeauthorization", () => {
       accessTokenEncrypted: "sealed", status: "CONNECTED",
     });
     await expect(processFacebookDeauthorization(signedRequest("fb_user_1", "secret"), "secret", repository))
-      .resolves.toEqual({ ok: true, facebookUserId: "fb_user_1" });
+      .resolves.toEqual({ ok: true, facebookUserId: "fb_user_1", matchedPages: 1 });
     await expect(repository.listFacebookPages("ws_1")).resolves.toEqual([]);
+    await expect(processFacebookDeauthorization(signedRequest("fb_user_2", "secret"), "secret", repository))
+      .resolves.toEqual({ ok: true, facebookUserId: "fb_user_2", matchedPages: 0 });
   });
 });

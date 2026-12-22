@@ -2,7 +2,7 @@ import type { AutomationRepository } from "../repository";
 import { parseSignedRequest } from "./data-deletion";
 
 export type DeauthorizationResult =
-  | { ok: true; instagramUserId: string }
+  | { ok: true; instagramUserId: string; matchedAccounts: number }
   | { ok: false; reason: "invalid-signed-request" };
 
 export async function processDeauthorization(
@@ -13,7 +13,12 @@ export async function processDeauthorization(
   const payload = parseSignedRequest(signedRequest, appSecret);
   if (!payload) return { ok: false, reason: "invalid-signed-request" };
 
-  await repository.expireParticipantsByInstagramAccount(payload.user_id, "Instagram account deauthorized");
-  await repository.deleteConnectionByInstagramAccount(payload.user_id);
-  return { ok: true, instagramUserId: payload.user_id };
+  // Meta has two ids for an Instagram account and does not say which one this is.
+  const accounts = await repository.findMetaAccounts("INSTAGRAM", payload.user_id);
+  for (const { accountId, connected } of accounts) {
+    if (!connected) continue;
+    await repository.expireParticipantsByInstagramAccount(accountId, "Instagram account deauthorized");
+    await repository.deleteConnectionByInstagramAccount(accountId);
+  }
+  return { ok: true, instagramUserId: payload.user_id, matchedAccounts: accounts.length };
 }

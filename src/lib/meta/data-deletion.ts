@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHmac, timingSafeEqual } from "node:crypto";
 
 export type DeletionPayload = { user_id: string; issued_at: number };
 
@@ -32,8 +32,13 @@ export function isFreshDeletionRequest(payload: DeletionPayload, now = Date.now(
   return ageSeconds >= -300 && ageSeconds <= 24 * 60 * 60;
 }
 
-export function createDeletionConfirmationCode(): string {
-  return `linkar_delete_${randomBytes(12).toString("hex")}`;
+/**
+ * The code Meta shows the person, who can follow the request with it. The same
+ * signed request always gets the same code, so a repeat needs no lookup, and
+ * only the app's secret can produce it.
+ */
+export function createDeletionConfirmationCode(signedRequestHash: string, appSecret: string): string {
+  return `linkar_delete_${createHmac("sha256", appSecret).update(`confirmation:${signedRequestHash}`).digest("hex").slice(0, 24)}`;
 }
 
 export function createDeletionResponse(confirmationCode: string, statusUrl: string) {

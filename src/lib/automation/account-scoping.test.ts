@@ -125,7 +125,7 @@ describe("automation account scoping", () => {
     await repository.upsertConnection({ workspaceId: "workspace_a", igUserId: "ig_target", username: "target", accessTokenEncrypted: "t", status: "CONNECTED" });
     await repository.upsertConnection({ workspaceId: "workspace_a", igUserId: "ig_sibling", username: "sibling", accessTokenEncrypted: "s", status: "CONNECTED" });
 
-    await repository.beginInstagramDataDeletion("ig_target", "linkar_delete_pin", "hash_pin");
+    await repository.deleteMetaAccountData("INSTAGRAM", "ig_target");
 
     const remaining = await repository.listAutomations("workspace_a");
     expect(remaining.map((automation) => automation.id)).toEqual([unpinned.id]);

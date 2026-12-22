@@ -20,6 +20,9 @@ import { reconcileExpiredDeliveryClaims } from "./lib/automation/delivery-reconc
 import { reconcileStaleExecutions } from "./lib/automation/execution-reconciliation";
 import { processLeadDelivery } from "./lib/automation/lead-delivery";
 import { processFlowFollowUp, type FlowFollowUpRunnerOptions } from "./lib/automation/followup-runner";
+import { processDataDeletionJob, sweepDataDeletions } from "./lib/meta/deletion-requests";
+import { fillAppScopedIds } from "./lib/meta/app-scoped-ids";
+import type { DataDeletionJob } from "./lib/queue";
 import type { FlowFollowUpJob } from "./lib/queue";
 import {
   consumersProcessing,
@@ -43,6 +46,7 @@ const DELIVERY_RECONCILIATION_INTERVAL_MS = 5 * 60 * 1_000;
 const SYSTEM_MONITOR_INTERVAL_MS = 5 * 60 * 1_000;
 const INBOX_RECONCILE_INTERVAL_MS = 2 * 60 * 1_000;
 const INBOX_RECONCILE_WINDOW_MS = 10 * 60 * 1_000;
+const DATA_DELETION_SWEEP_INTERVAL_MS = 5 * 60 * 1_000;
 const SEQUENCE_SWEEP_INTERVAL_MS = 60 * 1_000;
 /** Caps one tick at 20 batches (500 steps) so a huge backlog can't pin the worker. */
 const SEQUENCE_MAX_ROUNDS_PER_TICK = 20;
@@ -106,6 +110,7 @@ if (!env.redisUrl) {
         throw new Error("unknown_admin_maintenance_action");
       }
       if (job.name === "admin-deletion") return processAdminDeletion((job.data as { jobId: string }).jobId);
+      if (job.name === "data-deletion") return processDataDeletionJob(job.data as DataDeletionJob, getRepository());
       if (job.name === "lead-delivery") {
         const result = await processLeadDelivery(
           job.data as LeadDeliveryJob,
@@ -311,8 +316,17 @@ if (!env.redisUrl) {
       if (result.refreshed || result.failed) {
         logger.info("Instagram token refresh", { refreshed: result.refreshed, failed: result.failed });
       }
+      const client = new MetaClient({ apiVersion: env.metaApiVersion, requestTimeoutMs: env.providerRequestTimeoutMs });
+      const ids = await fillAppScopedIds(getRepository(), env.metaTokenEncryptionKey!, (connection) => client.getOwnProfile(connection));
+      if (ids.filled || ids.failed) logger.info("Instagram app-scoped ids", ids);
     }, { firstRunDelayMs: SWEEP_FIRST_RUN_DELAY_MS });
   }
+
+  // Requests that failed, were cut off by a restart, or never reached the queue.
+  background.every("Data deletion requests", DATA_DELETION_SWEEP_INTERVAL_MS, async () => {
+    const result = await sweepDataDeletions(getRepository());
+    if (result.completed || result.failed) logger.info("Data deletion requests", result);
+  }, { firstRunDelayMs: 60_000 });
 
   background.every("Participant retention sweep", 60 * 60 * 1_000, async () => {
     const result = await sweepStaleParticipants(getRepository());

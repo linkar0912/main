@@ -1,5 +1,6 @@
 import "server-only";
 
+import { UNMATCHED_CALLBACK_FINGERPRINT, UNMATCHED_CALLBACK_SOURCE } from "@/src/lib/meta/unmatched-callback";
 import { prisma } from "@/src/lib/prisma";
 
 export type IncidentSeverity = "WARNING" | "CRITICAL";
@@ -45,6 +46,10 @@ type IncidentSnapshot = {
   }>;
   stuckClaims: number | null;
   deletionJobs: { failed: number | null };
+  /** Data deletion requests from Meta that have been open for more than a day. */
+  overdueDataDeletions?: number | null;
+  operationalDataAvailable?: boolean;
+  incidents?: Array<{ source: string; status: string; lastSeenAt: string }>;
   billing: { configured: boolean; failedWebhooksLastHour: number | null; driftedSubscriptions: number | null };
 };
 
@@ -107,6 +112,10 @@ export function evaluateSystemIncidents(snapshot: IncidentSnapshot, now = new Da
   if ((snapshot.deletionJobs.failed ?? 0) > 0) {
     incidents.push(candidate("deletions:failed", "deletions", "Deletion jobs failed", `${snapshot.deletionJobs.failed} deletion jobs need operator review.`, "WARNING"));
   }
+  const overdue = snapshot.overdueDataDeletions ?? 0;
+  if (overdue > 0) {
+    incidents.push(candidate("deletions:meta:overdue", "deletions", "Data deletion requests are overdue", `${overdue} ${overdue === 1 ? "request" : "requests"} from Meta ${overdue === 1 ? "has" : "have"} been open for more than a day. The Meta deletion requests page says what went wrong.`, "CRITICAL"));
+  }
   if (!snapshot.billing.configured) {
     incidents.push(candidate("billing:configuration", "billing", "Razorpay is not configured", "Required production billing values are missing.", "CRITICAL"));
   }
@@ -127,8 +136,20 @@ export interface IncidentRepository {
   resolve(id: string, now: Date): Promise<Record<string, unknown> & { id: string }>;
 }
 
+/** How long an unmatched callback from Meta stays open after the last one. */
+const UNMATCHED_CALLBACK_OPEN_MS = 7 * 24 * 60 * 60_000;
+
 export function unobservedIncidentFingerprints(snapshot: IncidentSnapshot): Set<string> {
   const unknown = new Set<string>();
+  if (snapshot.overdueDataDeletions === null) unknown.add("deletions:meta:overdue");
+  // The callback raises this one itself (meta/unmatched-callback.ts), so it is
+  // never among the candidates here and must not be closed for that.
+  const openSince = Date.parse(snapshot.generatedAt) - UNMATCHED_CALLBACK_OPEN_MS;
+  if (
+    snapshot.operationalDataAvailable === false
+    || snapshot.incidents?.some((incident) => incident.source === UNMATCHED_CALLBACK_SOURCE
+      && incident.status !== "RESOLVED" && Date.parse(incident.lastSeenAt) >= openSince)
+  ) unknown.add(UNMATCHED_CALLBACK_FINGERPRINT);
   if (snapshot.stuckClaims === null) unknown.add("deliveries:expired-claims");
   if (snapshot.deletionJobs.failed === null) unknown.add("deletions:failed");
   if (snapshot.billing.failedWebhooksLastHour === null) unknown.add("billing:webhooks:failed");
