@@ -12,6 +12,7 @@ import { FacebookGlyph } from "./facebook-glyph";
 import { InstagramGlyph } from "./instagram-glyph";
 import { PageHeader, SectionCard } from "./page-header";
 import { PerformanceFigure, PeriodChangeNote } from "./performance-figures";
+import { LoadFailed } from "./load-failed";
 import { InsightsContentSkeleton } from "./skeleton";
 import { TrackedLinksPanel } from "./tracked-links-panel";
 import { useHashSection } from "./use-hash-section";
@@ -211,7 +212,9 @@ export function InsightsScreen() {
   const [shownKey, setShownKey] = useState<string | null>(() => readCache(cacheKey(14, "")) ? cacheKey(14, "") : null);
   const [error, setError] = useState("");
   const [drawn, setDrawn] = useState(false);
-  const { automations } = useAutomations();
+  const { automations, loading: automationsLoading, error: automationsError, reload: reloadAutomations } = useAutomations();
+  // Without them, "no automations" would be a guess.
+  const automationsUnknown = automations.length === 0 && (automationsLoading || automationsError !== "");
 
   const load = useCallback(async (nextRange: Range, nextAutomation: string, signal?: AbortSignal) => {
     const nextKey = cacheKey(nextRange, nextAutomation);
@@ -357,7 +360,7 @@ export function InsightsScreen() {
                 Once your automations start replying, this page shows replies per day, how far people get from comment to link,
                 and which posts bring in the most comments.
               </p>
-              {automations.length > 0 ? (
+              {automations.length > 0 || automationsUnknown ? (
                 <Link className="button button-secondary" href="/automations">Check your automations</Link>
               ) : (
                 <CreateAutomationButton className="button button-primary"><Plus size={16} aria-hidden /> Create an automation</CreateAutomationButton>
@@ -424,6 +427,8 @@ export function InsightsScreen() {
                 >
                   <AutomationTable rows={rows} days={days} />
                 </SectionCard>
+              ) : automationsUnknown && !automationsLoading ? (
+                <LoadFailed onRetry={() => void reloadAutomations()}>Your automations didn’t load, so what each one sent is missing here.</LoadFailed>
               ) : null}
             </>
           )}

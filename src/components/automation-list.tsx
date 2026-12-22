@@ -5,7 +5,7 @@ import Link from "next/link";
 import { Activity, ChevronDown, Copy, History, Pencil, Trash2, Workflow } from "lucide-react";
 import { FacebookGlyph } from "./facebook-glyph";
 import { InstagramGlyph } from "./instagram-glyph";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { CreateAutomationButton } from "./create-automation-button";
 import { AutomationOverflowMenu, deleteQuestion, type OverflowMenuItem } from "./automation-overflow-menu";
 import { AutomationVersionsModal } from "./automation-versions-modal";
@@ -72,6 +72,13 @@ export function removeAutomationFromCache(id: string): void {
   automationsCache.value = automationsCache.value.filter((item) => item.id !== id);
 }
 
+/**
+ * Rows from the server that were on screen before. Back opens a page with the
+ * rows it was first given, however long ago that was; the cache then knows
+ * better, because every change made since went through it.
+ */
+const shownBefore = new WeakSet<AutomationRecord[]>();
+
 export function useAutomations(initialData?: AutomationRecord[]) {
   // Server-provided rows win for the first render. The module cache lives for
   // the whole server process during SSR and is shared by every request, so it
@@ -80,13 +87,13 @@ export function useAutomations(initialData?: AutomationRecord[]) {
   // initialData.
   const [automations, setAutomations] = useState<AutomationRecord[]>(() => {
     const inBrowser = typeof window !== "undefined";
+    if (initialData && inBrowser && shownBefore.has(initialData)) return automationsCache.value ?? initialData;
     if (initialData) {
       if (inBrowser) seedAutomations(initialData);
       return initialData;
     }
     return inBrowser ? automationsCache.value ?? [] : [];
   });
-  const seededFromServer = useRef(initialData !== undefined);
   const [loading, setLoading] = useState(() =>
     initialData === undefined && (typeof window === "undefined" || readFreshAutomations() === undefined));
   const [error, setError] = useState("");
@@ -95,7 +102,9 @@ export function useAutomations(initialData?: AutomationRecord[]) {
     // A fresh cache (seeded by the server-rendered page or a recent visit)
     // needs no request at all; a stale one keeps its rows on screen while the
     // refresh happens in the background.
-    if (seededFromServer.current || readFreshAutomations() !== undefined) return;
+    const newFromServer = initialData !== undefined && !shownBefore.has(initialData);
+    if (newFromServer) shownBefore.add(initialData);
+    if (newFromServer || readFreshAutomations() !== undefined) return;
     // AbortController + signal both cancel the in-flight fetch and gate the
     // setters; the `mounted` flag covers the synchronous render path where
     // the fetch is still in flight.
@@ -120,7 +129,7 @@ export function useAutomations(initialData?: AutomationRecord[]) {
       mounted = false;
       controller.abort();
     };
-  }, []);
+  }, [initialData]);
 
   async function reload() {
     setLoading(true);

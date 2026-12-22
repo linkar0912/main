@@ -7554,7 +7554,7 @@ th[aria-sort="none"] .ins-sort svg { opacity: .5; }
 /* ── Disclosures ───────────────────────────────────────────────────────── */
 /* React-driven ones (<Collapse>): a one-row grid from 0fr to 1fr. */
 .collapse { display: grid; grid-template-rows: 1fr; opacity: 1; transition: grid-template-rows var(--dur-3) var(--ease-emph), opacity var(--dur-2) var(--ease-out); }
-@starting-style { .collapse { grid-template-rows: 0fr; opacity: 0; } }
+@starting-style { .collapse:not([data-from-start]) { grid-template-rows: 0fr; opacity: 0; } }
 .collapse[data-state="closing"] {
   grid-template-rows: 0fr;
   opacity: 0;

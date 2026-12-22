@@ -12,7 +12,7 @@ vi.mock("next/navigation", () => ({
 
 const { AutomationsScreen } = await import("./automations-screen");
 const { AutomationSectionsShell } = await import("./automation-sections-shell");
-const { clearAutomationsCache } = await import("./automation-list");
+const { clearAutomationsCache, syncAutomationInCache } = await import("./automation-list");
 const { clearAutomationStatsCache } = await import("./automation-signals");
 const { clearWorkspaceDataCache } = await import("@/src/lib/client/workspace-data");
 
@@ -92,6 +92,68 @@ describe("AutomationsScreen", () => {
     expect(within(attention).getByText("Welcome DMs")).toBeTruthy();
     expect(within(attention).getByRole("link", { name: "Fix Welcome DMs" }).getAttribute("href")).toBe("/automations/a_broken");
     expect(await screen.findByText("126 replies in 7 days")).toBeTruthy();
+  });
+
+  it("asks for the reply counts again after a minute, with the old ones on screen until then", async () => {
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    stubApi();
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    let sent = 126;
+    let asked = 0;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (!String(input).startsWith("/api/insights")) return answer(input, init);
+      asked += 1;
+      return Response.json({ automations: [{ automationId: "a_live", sent, failed: 0, skipped: 0 }] });
+    });
+    const first = render(<AutomationsScreen />);
+    expect(await screen.findByText("126 replies in 7 days")).toBeTruthy();
+    first.unmount();
+
+    now += 30_000;
+    render(<AutomationsScreen />).unmount();
+    expect(asked).toBe(1);
+
+    now += 3 * 60 * 60_000;
+    sent = 140;
+    render(<AutomationsScreen />);
+    expect(screen.getByText("126 replies in 7 days")).toBeTruthy();
+    expect(await screen.findByText("140 replies in 7 days")).toBeTruthy();
+    expect(asked).toBe(2);
+    vi.mocked(Date.now).mockRestore();
+  });
+
+  it("shows on Back what was changed since, and not the rows it was first opened with", async () => {
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const paused = LIST.map((item) => item.id === "a_live" ? { ...item, status: "PAUSED" as const } : item);
+    stubApi({ automations: paused });
+    const live = () => screen.queryByRole("button", { name: "Pause Price list" });
+
+    // Next hands a page that Back returns to the very same props.
+    const fromServer = [...LIST];
+    const first = render(<AutomationsScreen initialAutomations={fromServer} />);
+    expect(live()).toBeTruthy();
+    first.unmount();
+
+    // Paused on its own page, a moment later.
+    syncAutomationInCache(paused[0]);
+    const back = render(<AutomationsScreen initialAutomations={fromServer} />);
+    expect(live()).toBeNull();
+    expect(screen.getByRole("button", { name: "Activate Price list" })).toBeTruthy();
+    expect(vi.mocked(fetch).mock.calls.filter(([url]) => url === "/api/automations")).toEqual([]);
+    back.unmount();
+
+    // Ten minutes later somebody else may have changed something too.
+    now += 600_000;
+    render(<AutomationsScreen initialAutomations={fromServer} />);
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.filter(([url]) => url === "/api/automations")).toHaveLength(1));
+
+    // Rows that are new from the server win over anything kept.
+    cleanup();
+    render(<AutomationsScreen initialAutomations={[...LIST]} />);
+    expect(live()).toBeTruthy();
+    vi.mocked(Date.now).mockRestore();
   });
 
   it("says when the delivery issues did not load, and finds them on Try again", async () => {

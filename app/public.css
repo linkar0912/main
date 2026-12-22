@@ -1074,7 +1074,7 @@ select:where(:not([multiple]):not([size])):disabled { cursor: not-allowed; opaci
 :is(.form-error, .form-success, .field-error, .builder-field-error, .ibx-banner, .notice-banner, .demo-banner) { animation: motion-fade-down var(--dur-2) var(--ease-out) both; }
 :is(.field, .builder-field, .ibx-composer-field) :is(input, select, textarea),
 .keyword-input { transition: border-color var(--dur-1) var(--ease-out), box-shadow var(--dur-1) var(--ease-out), background-color var(--dur-1) var(--ease-out); }
-@starting-style { .collapse { grid-template-rows: 0fr; opacity: 0; } }
+@starting-style { .collapse:not([data-from-start]) { grid-template-rows: 0fr; opacity: 0; } }
 :is(.status-summary, .builder-disclosure, .row-detail, .admin-audit-details) { interpolate-size: allow-keywords; }
 :is(.status-summary, .builder-disclosure, .row-detail, .admin-audit-details)::details-content {
   block-size: 0;

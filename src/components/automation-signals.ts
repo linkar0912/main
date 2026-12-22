@@ -54,8 +54,10 @@ export function useDeliveryProblems(enabled = true): DeliveryProblems {
 type InsightsOutcomes = { automations?: Array<{ automationId: string; sent: number; failed: number }> };
 
 // One request per range answers every row; switching back to a range already
-// seen paints from here instead of blanking the stats line.
-const statsByRange = new Map<number, Map<string, AutomationRowStats>>();
+// seen paints from here instead of blanking the stats line. After a minute
+// they are asked for again, with the old ones on screen meanwhile.
+const STATS_FRESH_FOR_MS = 60_000;
+const statsByRange = new Map<number, { stats: Map<string, AutomationRowStats>; fetchedAt: number }>();
 
 /** Test isolation helper. */
 export function clearAutomationStatsCache(): void {
@@ -69,17 +71,19 @@ export function clearAutomationStatsCache(): void {
 export function useAutomationStats(days: number, enabled = true): { days: number; stats: Map<string, AutomationRowStats> } | null {
   const [loaded, setLoaded] = useState<{ days: number; stats: Map<string, AutomationRowStats> } | null>(() => {
     const cached = statsByRange.get(days);
-    return cached ? { days, stats: cached } : null;
+    return cached ? { days, stats: cached.stats } : null;
   });
   useEffect(() => {
-    if (!enabled || statsByRange.has(days)) return;
+    if (!enabled) return;
+    const known = statsByRange.get(days);
+    if (known && Date.now() - known.fetchedAt < STATS_FRESH_FOR_MS) return;
     const controller = new AbortController();
     fetch(`/api/insights?days=${days}`, { signal: timeLimit(controller.signal) })
       .then(async (response) => {
         if (!response.ok) throw new Error("Insights unavailable");
         const payload = (await response.json()) as InsightsOutcomes;
         const stats = new Map((payload.automations ?? []).map((row) => [row.automationId, { sent: row.sent, failed: row.failed }]));
-        statsByRange.set(days, stats);
+        statsByRange.set(days, { stats, fetchedAt: Date.now() });
         setLoaded({ days, stats });
       })
       .catch(() => undefined);
@@ -88,6 +92,6 @@ export function useAutomationStats(days: number, enabled = true): { days: number
   // A range seen before paints straight from the cache; otherwise the previous
   // range's numbers (labelled with their own range) stay until the new ones land.
   const cached = statsByRange.get(days);
-  if (cached && loaded?.days !== days) return { days, stats: cached };
+  if (cached && loaded?.days !== days) return { days, stats: cached.stats };
   return loaded;
 }
