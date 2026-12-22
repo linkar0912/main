@@ -6,6 +6,7 @@ import { LinkarMark } from "../linkar-mark";
 import { FooterDirectory, type FooterDirectoryGroup } from "./footer-directory";
 import styles from "./marketing-footer.module.css";
 import { TrustLockups } from "./trust-lockups";
+import { facebookPagesWaiting } from "./facebook-availability";
 
 const columns = [
   {
@@ -158,7 +159,7 @@ export function MarketingFooter({ compact = false, siteOrigin }: MarketingFooter
 
         <div className={styles.legalLine}>
           <p>© {year} {copyrightLine()}</p>
-          <p>Linkar uses Meta’s supported Instagram and Facebook interfaces. Availability and limits depend on the connected account, Page, and platform policies.</p>
+          <p>Linkar works through Meta’s official APIs. It is not affiliated with, endorsed by, or sponsored by Meta. What you can use depends on your account and Meta’s rules.{facebookPagesWaiting ? ` ${facebookPagesWaiting}` : null}</p>
         </div>
       </div>
     </footer>

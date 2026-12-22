@@ -1,4 +1,5 @@
 import { BILLING_PLANS, FREE_BILLING_PLAN } from "@/src/lib/billing/catalog";
+import { facebookPagesWaiting } from "./facebook-availability";
 
 export type StoryChapter = {
   id: string;
@@ -173,7 +174,7 @@ export const faqItems: FaqItem[] = [
     id: "allowed",
     question: "Is Instagram DM automation allowed?",
     answer:
-      "Yes, when it runs through Meta’s official Instagram API. Linkar passed Meta App Review, uses only that API, and replies within Meta’s messaging rules.",
+      "Yes, when it runs through Meta’s official Instagram API. Linkar uses only that API, Meta has reviewed and approved its access to Instagram, and it replies within Meta’s messaging rules.",
   },
   {
     id: "price",
@@ -186,6 +187,13 @@ export const faqItems: FaqItem[] = [
     question: "Which Instagram accounts can I connect?",
     answer:
       "Professional accounts, either Business or Creator. Meta’s API does not support personal accounts, so switch to a professional account in the Instagram app first. It is free.",
+  },
+  {
+    id: "facebook-pages",
+    question: "Does Linkar work with Facebook Pages?",
+    answer: facebookPagesWaiting
+      ? "Not yet for new Pages. Linkar can answer comments on a Page’s posts in public, but Meta has not approved the last permission this needs, so a new Page cannot be connected. Instagram is approved and works today."
+      : "Yes. Linkar can answer comments on your Page’s posts in public. It does not send Messenger messages.",
   },
   {
     id: "followers-only",

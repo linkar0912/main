@@ -1,3 +1,4 @@
+import { facebookPagesWaiting } from "@/src/components/marketing/facebook-availability";
 import { publicSiteOrigin } from "@/src/lib/site-url";
 import { featurePages } from "./features";
 import { solutionPages } from "./solutions";
@@ -134,7 +135,7 @@ export const topicGuides: Record<SeoTopic, { title: string; paragraphs: readonly
 export function seoRecipeMarkdown(page: SeoPage, origin: string = publicSiteOrigin()): string {
   return [
     `# ${page.label}`, page.intro,
-    `## Channel\n\n${page.topic === "facebook" ? "Facebook Page: public comment replies" : "Instagram: supported incoming interactions"}`,
+    `## Channel\n\n${page.topic === "facebook" ? `Facebook Page: public comment replies${facebookPagesWaiting ? `. ${facebookPagesWaiting}` : ""}` : "Instagram: supported incoming interactions"}`,
     "## Setup", ...page.steps.map(([title, body], index) => `${index + 1}. ${title}\n\n${body}`),
     `## Example incoming request\n\n${page.example.incoming}`,
     `## Sample reply to customise\n\n${page.example.reply}`,

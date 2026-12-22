@@ -336,8 +336,9 @@ describe("PricingPage billing sections", () => {
     const cheapest = Math.min(...Object.values(BILLING_PLANS).map((plan) => plan.monthlyPaise)) / 100;
     expect(answer).toContain(`${FREE_BILLING_PLAN.monthlyDeliveryLimit.toLocaleString("en-IN")} deliveries (messages Linkar sends) a month`);
     expect(answer).toContain(`${FREE_BILLING_PLAN.automationLimit} automations`);
-    expect(answer).toContain(`${FREE_BILLING_PLAN.instagramConnectionLimit} Instagram account `);
-    expect(answer).toContain(`${FREE_BILLING_PLAN.facebookConnectionLimit} Facebook Page.`);
+    expect(answer).toContain(`${FREE_BILLING_PLAN.instagramConnectionLimit} Instagram account.`);
+    // Not part of the offer until Meta approves Facebook Pages.
+    expect(answer).not.toContain("Facebook");
     expect(answer).toContain("₹0");
     expect(answer).toContain("no card");
     expect(answer).toContain(`₹${cheapest} a month, including applicable GST`);

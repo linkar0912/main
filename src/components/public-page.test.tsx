@@ -2,6 +2,7 @@
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import HomePage, { generateMetadata } from "@/app/page";
+import { FACEBOOK_PAGES_OPEN } from "@/src/lib/facebook/availability";
 import { PublicPage } from "./public-page";
 
 describe("PublicPage", () => {
@@ -57,7 +58,7 @@ describe("PublicPage", () => {
     expect(navigation.getByRole("link", { name: "Data deletion" }).getAttribute("href")).toBe("/data-deletion");
   });
 
-  it("names both supported channels in public page copy and metadata", async () => {
+  it("names both channels on the page, and in search results only what Meta has approved", async () => {
     const metadata = await generateMetadata();
     const page = render(<HomePage />);
     const publicMain = page.container.querySelector("main");
@@ -66,6 +67,6 @@ describe("PublicPage", () => {
     expect(publicMain?.textContent ?? "").toMatch(/instagram/i);
     expect(publicMain?.textContent ?? "").toMatch(/facebook/i);
     expect(`${metadata.title} ${metadata.description}`).toMatch(/instagram/i);
-    expect(`${metadata.title} ${metadata.description}`).toMatch(/facebook/i);
+    expect(/facebook/i.test(`${metadata.title} ${metadata.description}`)).toBe(FACEBOOK_PAGES_OPEN);
   });
 });

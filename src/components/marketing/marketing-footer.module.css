@@ -145,3 +145,11 @@
     inline-size: max-content;
   }
 }
+
+/* Here the links start beside the brand column, too close for one row. */
+@media (min-width: 1024px) and (max-width: 1279px) {
+  .trust {
+    flex-wrap: wrap;
+    inline-size: auto;
+  }
+}

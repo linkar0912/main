@@ -6,7 +6,7 @@ import { seoBreadcrumbs } from "../../seo-layout";
 import shell from "../../seo-section.module.css";
 import styles from "./centered.module.css";
 import base from "./hero.module.css";
-import { HeroActions, HeroBreadcrumb, HeroTitle, HeroWidgets } from "./shared";
+import { HeroActions, HeroBreadcrumb, HeroTitle, HeroWaiting, HeroWidgets } from "./shared";
 
 /**
  * Centred copy on the accent block, then the photo in stacked tilted frames with a two-step example.
@@ -21,6 +21,7 @@ export function HeroCentered({ page }: { page: SeoPage }) {
           <HeroBreadcrumb crumbs={seoBreadcrumbs(page)} parentsOnly className={styles.crumbs} />
           <HeroTitle text={page.headline} kicker={page.label} className={styles.title} kickerClassName={base.kickerCentered} />
           <p className={`${base.description} ${styles.description}`}>{page.description}</p>
+          <HeroWaiting page={page} />
           <HeroActions secondaryHref="#how-it-works" secondaryLabel="See how it works" className={styles.actions} />
           <TrustLockups className={`${base.trust} ${styles.trust}`} channel={page.topic === "facebook" ? "facebook" : "instagram"} />
         </div>

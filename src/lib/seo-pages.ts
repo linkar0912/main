@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { facebookPagesWaiting } from "@/src/components/marketing/facebook-availability";
 import { faqItems } from "@/src/components/marketing/marketing-content";
 import { getSeoPages, SEO_CONTENT_UPDATED, SEO_HERO_IMAGE, seoCollections, seoPagePath, seoTopics, type SeoCollection, type SeoPage, type SeoTopic } from "@/src/content/seo";
 import { BILLING_PLANS, FREE_BILLING_PLAN } from "./billing/catalog";
@@ -15,7 +16,7 @@ type ImageAsset = { readonly src: string; readonly alt: string; readonly width: 
  * their sitemap lastmod and their WebPage dateModified. Move it forward in the
  * same change as the copy; never derive it from the build or request time.
  */
-export const MARKETING_PAGES_UPDATED = "2026-10-15";
+export const MARKETING_PAGES_UPDATED = "2026-12-23";
 
 /** When /contact and /support last changed. */
 export const HELP_PAGES_UPDATED = "2026-12-23";
@@ -31,7 +32,7 @@ export const ORGANIZATION_DESCRIPTION = `${PRODUCT_NAME} is Instagram comment an
  * so the Organization says which one this is. No sameAs, founder or
  * alternateName until real profiles and legal facts exist.
  */
-export const ORGANIZATION_DISAMBIGUATION = `Instagram and Facebook Page automation software for creators and businesses in India, at ${MARKETING_HOST}.`;
+export const ORGANIZATION_DISAMBIGUATION = `Instagram automation software for creators and businesses in India, at ${MARKETING_HOST}.`;
 
 /** The homepage hero photograph, as hero-section.tsx renders it; the homepage's primary image. */
 export const HOME_HERO_IMAGE = {
@@ -254,7 +255,8 @@ export function homeStructuredData(name: string, description: string) {
       operatingSystem: "Web",
       description,
       image: `${origin}/opengraph-image`,
-      featureList: getSeoPages("features").map((page) => page.label),
+      // Facebook Page features join the list once Meta has approved them.
+      featureList: getSeoPages("features").filter((page) => page.topic !== "facebook" || !facebookPagesWaiting).map((page) => page.label),
       publisher: { "@id": organizationId(origin) },
       offers: [
         ...plans.map((plan) => planOffer(origin, `${plan.name} plan`, plan.monthlyPaise, "month")),
