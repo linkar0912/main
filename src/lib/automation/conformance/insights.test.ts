@@ -237,6 +237,45 @@ describe("numbers on the screens", () => {
     expect((await insights(`include=automation&automationId=${automation.id}&days=7`)).clicks).toBe(12);
   });
 
+  it("has the same replies, people and clicks in the CSV, for Instagram, Facebook and campaigns alike", async () => {
+    await seedFacebookPage(repository);
+    await addAutomation(repository, "Price", PRICE);
+    await addAutomation(repository, "दिवाली ऑफर", campaign({ followGate: NO_GATE }));
+    await repository.createAutomation(WORKSPACE_ID, {
+      provider: "FACEBOOK",
+      name: "Page replies",
+      definition: { version: 1, trigger: { type: "comment", match: "keyword", keywords: ["price"], mediaIds: [] }, conditions: [], actions: [{ type: "private_reply", text: "Rs 499" }] },
+      status: "ACTIVE",
+      facebookPageId: PAGE_ID,
+      activatedAt: new Date(Date.now() - 60_000).toISOString(),
+    });
+    const [asha, ravi] = [person(), person()];
+    for (const from of [asha, asha, ravi]) await deliverInstagram(messagePayload({ from, text: "price" }));
+    await deliverFacebook(facebookCommentPayload({ from: person(), text: "price" }));
+    await deliverInstagram(commentPayload({ from: asha, username: "asha.k", text: "link", mediaId: MEDIA.id }));
+    await deliverInstagram(postbackPayload({ from: asha, payload: lastButton("private_reply") }));
+    const [{ id }] = await repository.listRecentParticipants(WORKSPACE_ID, 1);
+    const { GET: openLink } = await import("@/app/api/t/[id]/route");
+    await openLink(new Request(`https://app.linkar.test/api/t/${id}`, { headers: { "user-agent": "Mozilla/5.0 (iPhone)" } }), { params: Promise.resolve({ id }) });
+    await settle();
+
+    const { GET } = await import("@/app/api/insights/export/route");
+    const bytes = await (await GET(new Request("https://app.linkar.test/api/insights/export"))).arrayBuffer();
+    // Without this mark Excel shows Hindi as noise.
+    expect([...new Uint8Array(bytes).slice(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
+    const [header, ...lines] = new TextDecoder().decode(bytes).trimEnd().split("\n").map((line) => line.split(","));
+    const rows = lines.map((cells) => Object.fromEntries(cells.map((cell, index) => [header[index], cell])));
+    const people = (some: typeof rows) => new Set(some.map((row) => row.person_id)).size;
+
+    const shown = await insights("days=7");
+    expect(sumPoints(shown.timeseries.sentPerDay)).toBe(fakeMeta.sends().length);
+    expect(rows.reduce((sum, row) => sum + Number(row.replies_sent), 0)).toBe(sumPoints(shown.timeseries.sentPerDay));
+    expect(people(rows.filter((row) => Number(row.replies_sent)))).toBe(shown.reached);
+    expect(people(rows.filter((row) => row.clicked_at))).toBe(shown.clicks);
+    expect(rows.map((row) => row.automation_name).sort()).toEqual(["Page replies", "Price", "Price", "Price", "दिवाली ऑफर"]);
+    expect(rows.find((row) => row.state === "LINK_SENT")).toMatchObject({ person_id: `'${asha}`, instagram_username: "asha.k", matched_keyword: "link", time_zone: "Asia/Kolkata" });
+  });
+
   it("puts a reply on the workspace's own date", async () => {
     await addAutomation(repository, "Price", PRICE);
     // 2 am on 23 December in India, still the 22nd in UTC.

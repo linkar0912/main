@@ -55,6 +55,7 @@ import type {
 } from "./repository";
 import { broadcastSegmentCutoff, InstagramAccountOwnershipError, FacebookPageOwnershipError, AUTOMATIC_CONTACT_TAGS, LEAD_STATUS_SCORE_DELTA, resolveSnapshotProvider } from "./repository";
 import { createPrismaBroadcastStartStore } from "./broadcast-store";
+import { createPrismaReplyExportStore } from "./reply-export";
 import { EXECUTION_CLAIM_LEASE_MS } from "./repository";
 import { containsPattern, type ContactSearch } from "./repository";
 import type { EmailCaptureField } from "./automation/types";
@@ -1142,10 +1143,13 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
     async countReplies(workspaceId, dayStarts, automationId) {
       // The day a reply was sent in, 1 for the first. Rows are found by when
       // they were created, which the index knows, and that is never long before.
+      // A campaign's first messages name only the comment; once that is deleted
+      // with its automation, a later message to the same person still tells who.
+      // The days are read in a SELECT of their own: once, not for every reply.
       const rows = await client.$queryRaw<Array<{ day: number | null; recent: boolean | null; sent: number; people: number }>>(Prisma.sql`
         WITH reply AS (
-          SELECT width_bucket(d."sentAt" AT TIME ZONE 'UTC', ${dayStarts}::timestamptz[]) AS "day",
-            COALESCE(d."recipientId", p."igScopedUserId", d."participantId", d."id") AS "person"
+          SELECT width_bucket(d."sentAt" AT TIME ZONE 'UTC', (SELECT ${dayStarts}::timestamptz[])) AS "day",
+            COALESCE(d."recipientId", p."igScopedUserId", MAX(d."recipientId") OVER (PARTITION BY COALESCE(d."participantId", d."id")), d."participantId", d."id") AS "person"
           FROM "OutboundDelivery" d
           LEFT JOIN "AutomationParticipant" p ON d."recipientId" IS NULL AND p."id" = d."participantId"
           WHERE d."workspaceId" = ${workspaceId}
@@ -3685,6 +3689,7 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
     },
 
     ...createPrismaBroadcastStartStore(client, mapBroadcastRow),
+    ...createPrismaReplyExportStore(client),
 
     async getBroadcast(workspaceId, id) {
       const record = await client.broadcast.findFirst({ where: { workspaceId, id } });

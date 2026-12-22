@@ -8,9 +8,9 @@ const EXPORT_WINDOW_MS = 10 * 60 * 1_000;
 let limiter: LoginRateLimitStore | undefined;
 
 /**
- * Exports read up to 10,000 rows plus the recent event log in one request.
- * A loop of them is the cheapest way to load the database from a single
- * account, so each workspace gets a generous but finite budget.
+ * An export reads everything the workspace has, a page at a time. A loop of
+ * them is the cheapest way to load the database from a single account, so each
+ * workspace gets a generous but finite budget.
  */
 export async function consumeWorkspaceExport(workspaceId: string): Promise<boolean> {
   limiter ??= new LoginRateLimitStore(getServerEnv().redisUrl, EXPORTS_PER_WINDOW, EXPORT_WINDOW_MS, "export");

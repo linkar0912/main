@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import type { FlowDefinition } from "@/src/lib/automation/types";
+import { replyExportRows } from "@/src/lib/reply-export";
 import type { AutomationRepository, CreateParticipantInput, OutboundDeliveryKind } from "@/src/lib/repository";
 import { recentDays } from "@/src/lib/workspace-day";
 
@@ -89,6 +90,74 @@ export function describeReplyCounts(store: Store) {
     expect((await repository.countReplies(workspaceId, starts, other)).recent).toEqual({ sent: 1, people: 1 });
     expect((await repository.countReplies(workspaceId, starts, automationId)).recent).toEqual({ sent: 6, people: 2 });
     expect((await repository.countReplies(await store.newWorkspace(), starts)).recent).toEqual({ sent: 0, people: 0 });
+  });
+
+  it("still knows who is who after the automation is deleted", async () => {
+    const { repository, workspaceId, automationId, message, comment } = await world();
+    const participantId = await comment("asha");
+    await message("CAMPAIGN_ACTION", { sentAt: at(3) }, { participantId });
+    await message("CAMPAIGN_ACTION", { sentAt: at(3) }, { participantId, recipientId: "asha" });
+    // Never tapped the button, so only the comment was ever theirs.
+    await message("CAMPAIGN_ACTION", { sentAt: at(3) }, { participantId: await comment("ravi") });
+    // A reply that names nobody at all is not taken for somebody else's.
+    await message("CLASSIC_ACTION", { sentAt: at(3) }, { recipientId: "meera" });
+    await message("CLASSIC_ACTION", { sentAt: at(3) });
+    const before = (await repository.countReplies(workspaceId, starts)).recent;
+    expect(before).toEqual({ sent: 5, people: 4 });
+    await repository.deleteAutomation(workspaceId, automationId);
+    expect(await repository.countParticipantFunnel(workspaceId)).toMatchObject({ commented: 0 });
+    expect((await repository.countReplies(workspaceId, starts)).recent).toEqual(before);
+  });
+
+  it("lists every comment and reply once for the file, a page at a time, with the same sums", async () => {
+    const { repository, workspaceId, automationId, newAutomation, message, comment } = await world();
+    const other = await newAutomation();
+    const gone = await newAutomation();
+    const lines = async (pageSize: number, only?: string) => {
+      const rows = [];
+      for await (const row of replyExportRows(repository, workspaceId, { automationId: only, pageSize })) rows.push(row);
+      return rows;
+    };
+    const asha = await comment("asha", { matchedKeyword: "guide" });
+    await message("CAMPAIGN_ACTION", { sentAt: at(3) }, { participantId: asha });
+    await message("CAMPAIGN_ACTION", { sentAt: at(3) }, { participantId: asha, recipientId: "asha" });
+    await message("CAMPAIGN_ACTION", { failed: "Refused" }, { participantId: asha, recipientId: "asha" });
+    // A comment that was not answered, one by nobody known, and one whose automation is deleted.
+    await comment("meera", { state: "FAILED" });
+    const nameless = await comment(undefined);
+    await message("CAMPAIGN_ACTION", { sentAt: at(3) }, { participantId: nameless });
+    const ravi = await comment("ravi", { automationId: gone });
+    // The first and the last message name only the comment.
+    for (const recipientId of [undefined, "ravi", undefined]) {
+      await message("CAMPAIGN_ACTION", { sentAt: at(3) }, { participantId: ravi, recipientId, automationId: gone });
+      await new Promise((resolve) => setTimeout(resolve, 2));
+    }
+    await repository.deleteAutomation(workspaceId, gone);
+    for (let index = 0; index < 5; index += 1) await message("CLASSIC_ACTION", { sentAt: at(3) }, { recipientId: "asha", automationId: other });
+    await message("BROADCAST_RECIPIENT", { sentAt: at(3) }, { recipientId: "asha", automationId: null });
+
+    const rows = await lines(5_000);
+    expect(rows.map((row) => row.createdAt)).toEqual(rows.map((row) => row.createdAt).sort().reverse());
+    const comments = rows.filter((row) => row.type === "comment");
+    expect(comments.map((row) => [row.id === asha, row.personId, row.repliesSent, row.state, row.matchedKeyword, row.mediaId]).sort((a, b) => Number(b[2]) - Number(a[2]))).toEqual([
+      [true, "asha", 2, "COMMENT_MATCHED", "guide", "media_1"],
+      [false, nameless, 1, "COMMENT_MATCHED", undefined, "media_1"],
+      [false, "meera", 0, "FAILED", undefined, "media_1"],
+    ]);
+    const replies = rows.filter((row) => row.type === "reply");
+    expect(replies.map((row) => [row.personId, row.automationId === gone ? "gone" : row.automationId === other, row.repliesSent, row.deliveredAt]).sort()).toEqual([
+      ...Array.from({ length: 5 }, () => ["asha", true, 1, at(3)]),
+      ...Array.from({ length: 3 }, () => ["ravi", "gone", 1, at(3)]),
+    ]);
+
+    const shown = (await repository.countReplies(workspaceId, starts)).recent;
+    expect(rows.reduce((sum, row) => sum + row.repliesSent, 0)).toBe(shown.sent);
+    expect(new Set(rows.filter((row) => row.repliesSent).map((row) => row.personId)).size).toBe(shown.people);
+
+    for (const pageSize of [1, 2, 3, 7]) expect(await lines(pageSize)).toEqual(rows);
+    expect((await lines(2, other)).map((row) => row.personId)).toEqual(Array.from({ length: 5 }, () => "asha"));
+    expect((await lines(2, automationId)).map((row) => row.repliesSent).sort()).toEqual([0, 1, 2]);
+    expect(await lines(2, "another automation")).toEqual([]);
   });
 
   it("starts a day at its first millisecond", async () => {
