@@ -4,7 +4,8 @@ vi.mock("@/src/lib/auth/session", () => ({ getValidatedSession: mocks.session })
 vi.mock("@/src/lib/repository-provider", () => ({ getRepository: () => ({ getMemberRole: mocks.role, listConnections: mocks.connections, getWorkspaceOnboarding: mocks.workspaceOnboarding, getMemberOnboarding: mocks.memberOnboarding }) }));
 vi.mock("@/src/lib/entitlements/service", () => ({ getEntitlementService: () => ({ getEffectiveEntitlements: mocks.entitlements }) }));
 vi.mock("@/src/lib/meta/profile-picture", () => ({ loadProfilePictureUrl: mocks.avatar, peekProfilePictureUrl: mocks.peekAvatar }));
-vi.mock("@/src/lib/env", () => ({ getServerEnv: () => ({ supportEmail: "help@linkar.in", platformOwnerUserIds: [], databaseUrl: "postgres://x" }) }));
+const mail: { emailApiKey?: string; emailFrom?: string } = {};
+vi.mock("@/src/lib/env", () => ({ getServerEnv: () => ({ supportEmail: "help@linkar.in", platformOwnerUserIds: [], databaseUrl: "postgres://x", ...mail }) }));
 vi.mock("@/src/lib/health", () => ({ getRuntimeMode: () => "configured" }));
 const { GET } = await import("./route");
 describe("workspace bootstrap plan", () => { beforeEach(() => { mocks.session.mockResolvedValue({ userId: "u1", email: "owner@acme.test", workspaceId: "w1" }); mocks.role.mockResolvedValue("OWNER"); mocks.connections.mockResolvedValue([]); mocks.entitlements.mockResolvedValue({ planKey: "growth", planName: "Growth" }); mocks.workspaceOnboarding.mockResolvedValue(null); mocks.memberOnboarding.mockResolvedValue(null); }); it("returns the persisted effective plan instead of a hard-coded free label", async () => { const response = await GET(new Request("https://app.linkar.in/api/workspace/bootstrap")); expect(await response.json()).toMatchObject({ data: { plan: "growth", planName: "Growth" } }); });
@@ -21,6 +22,15 @@ describe("workspace bootstrap plan", () => { beforeEach(() => { mocks.session.mo
   it("carries the runtime support email and deployment mode so /help and Home need no extra request", async () => {
     const response = await GET(new Request("https://app.linkar.in/api/workspace/bootstrap"));
     expect(await response.json()).toMatchObject({ data: { supportEmail: "help@linkar.in", mode: "configured" } });
+  });
+
+  it("says whether emails can be sent, so nothing promises one that cannot go out", async () => {
+    const request = () => new Request("https://app.linkar.in/api/workspace/bootstrap");
+    expect((await (await GET(request())).json()).data.emailReady).toBe(false);
+    mail.emailApiKey = "test-key";
+    expect((await (await GET(request())).json()).data.emailReady).toBe(false);
+    mail.emailFrom = "Linkar <hello@example.com>";
+    expect((await (await GET(request())).json()).data.emailReady).toBe(true);
   });
 
   it("sends a new workspace owner into onboarding through the shell payload", async () => {

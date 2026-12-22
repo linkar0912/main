@@ -65,6 +65,8 @@ export async function GET(request: Request) {
             // Read at request time (never baked into the image build) so the
             // help centre can render statically and still show the deployment value.
             supportEmail: env.supportEmail,
+            // Without a mail key no email an automation promises can go out.
+            emailReady: Boolean(env.emailApiKey && env.emailFrom),
             // Config-only, no I/O. Home and Settings used to call /api/health
             // for this one field, paying a Redis connect plus a `SELECT 1` on
             // every mount and every window focus.

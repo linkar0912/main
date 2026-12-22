@@ -22,6 +22,7 @@ import {
   Wrench,
 } from "lucide-react";
 import { useAccountIdentity } from "./app-shell";
+import { useCanSendEmail } from "./automation-builder/email-not-ready";
 import { FacebookGlyph } from "./facebook-glyph";
 import { InstagramGlyph } from "./instagram-glyph";
 import { helpArticleMatchesQuery, normalizeHelpQuery } from "@/src/lib/help-search";
@@ -34,6 +35,12 @@ type Topic = {
   icon: React.ComponentType<{ size?: number; strokeWidth?: number }>;
   articles: { q: string; a: React.ReactNode }[];
 };
+
+/** Added to an answer that promises an email while this server cannot send any. */
+function UntilEmailIsReady() {
+  if (useCanSendEmail()) return null;
+  return <>Linkar can’t send emails yet, so for now put the link in your thank-you message.</>;
+}
 
 const TOPICS: Topic[] = [
   {
@@ -375,7 +382,7 @@ const TOPICS: Topic[] = [
           <>
             Yes. Set a delivery subject, message, and optional link, and the fulfillment email goes out
             the moment the address is stored - so the promise you made in the DM is kept without you
-            touching anything.
+            touching anything. <UntilEmailIsReady />
           </>
         ),
       },
