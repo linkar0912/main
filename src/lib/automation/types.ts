@@ -174,6 +174,8 @@ export type EmailDelivery = {
   linkUrl?: string;
   /** Label shown before the link; requires `linkUrl`. */
   linkLabel?: string;
+  /** Where answers to the email go. Everybody who gets it can see this address. */
+  replyTo?: string;
 };
 
 /**

@@ -627,7 +627,7 @@ function buildLeadDeliveryEmail(
     "",
     `-\nYou're receiving this because you messaged our Instagram and requested it. To stop automated messages, reply STOP to our DM.`,
   );
-  return { to, subject: delivery.subject, body: lines.join("\n") };
+  return { to, ...(delivery.replyTo ? { replyTo: delivery.replyTo } : {}), subject: delivery.subject, body: lines.join("\n") };
 }
 
 /**
@@ -679,7 +679,7 @@ async function queueOrDeliverLead(
   leadEmail: string,
   capturedAt: string,
   options: {
-    delivery?: { subject: string; message: string; linkUrl?: string; linkLabel?: string };
+    delivery?: { subject: string; message: string; linkUrl?: string; linkLabel?: string; replyTo?: string };
     notifyUrl?: string;
     fields?: Record<string, string>;
     /** "captured" goes out once per person and automation; any other stage is an update with later answers. */
