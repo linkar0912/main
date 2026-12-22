@@ -2,11 +2,11 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const navigation = vi.hoisted(() => ({ search: "", replace: vi.fn() }));
+const navigation = vi.hoisted(() => ({ search: "" }));
 vi.mock("next/navigation", () => ({
   usePathname: () => "/contacts",
   useSearchParams: () => new URLSearchParams(navigation.search),
-  useRouter: () => ({ replace: navigation.replace, push: vi.fn() }),
+  useRouter: () => ({ replace: vi.fn(), push: vi.fn() }),
 }));
 const { CONTACTS_RECONCILED_AT_KEY, ContactsScreen, stagePageOffset } = await import("./contacts-screen");
 
@@ -72,7 +72,6 @@ describe("ContactsScreen", () => {
     vi.useRealTimers();
     window.sessionStorage.clear();
     navigation.search = "";
-    navigation.replace.mockReset();
   });
 
   it("uses the page-shaped Contacts loader while the contact list is pending", () => {
@@ -164,17 +163,19 @@ describe("ContactsScreen", () => {
     await waitFor(() => expect(screen.queryByText("maya@example.com")).toBeNull());
   });
 
-  it("opens the drawer for ?contact=<id> and drops the parameter when it closes", async () => {
+  it("opens the drawer for ?contact=<id> and takes the parameter out of the address", async () => {
     const { fetchMock } = contactsApi(contacts, (url) => (url.includes("/api/contacts/contact_2")
       ? new Response(JSON.stringify({ data: { contact: contacts[1], timeline: [] } }))
       : undefined));
     vi.stubGlobal("fetch", fetchMock);
-    navigation.search = "contact=contact_2";
+    navigation.search = "contact=contact_2&q=mansi";
+    window.history.replaceState({}, "", "/contacts?contact=contact_2&q=mansi");
     render(<ContactsScreen />);
 
     expect(await screen.findByRole("dialog", { name: "Contact details" })).toBeTruthy();
+    await waitFor(() => expect(window.location.search).toBe("?q=mansi"));
     fireEvent.click(await screen.findByRole("button", { name: "Close @probablymansi" }));
-    expect(navigation.replace).toHaveBeenCalledWith("/contacts", { scroll: false });
+    expect(screen.queryByRole("dialog", { name: "Contact details" })).toBeNull();
   });
 
   it("loads the list first, then adds contacts from historical activity", async () => {

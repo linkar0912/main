@@ -103,6 +103,22 @@ describe("processNormalizedFacebookEvent", () => {
     vi.useRealTimers();
   });
 
+  it("fails the job when the comment could not be kept, and the retry does not reply twice", async () => {
+    const repository = createMemoryRepository();
+    await seedConnection(repository, "page_1");
+    await seedActiveAutomation(repository, "Guide", { match: "any", keywords: [] });
+    vi.spyOn(repository, "recordWebhookEvent").mockRejectedValueOnce(new Error("database unavailable"));
+    const { client, postCommentReply } = fakeClient();
+    const event = commentEvent({ text: "guide \ud83d please\u0000" });
+
+    const failure = await processNormalizedFacebookEvent(event, repository, { client, tokenEncryptionKey: TOKEN_KEY }).catch((error: unknown) => error);
+    expect(isRetryableFacebookError(failure)).toBe(true);
+    await processNormalizedFacebookEvent(event, repository, { client, tokenEncryptionKey: TOKEN_KEY });
+
+    expect(postCommentReply).toHaveBeenCalledTimes(1);
+    expect(await repository.listRecentWebhookEvents("workspace_a", 5)).toMatchObject([{ providerEventId: "evt_1", payload: { text: "guide \ufffd please" } }]);
+  });
+
   it("returns zero counts when the page is not connected to any workspace", async () => {
     const repository = createMemoryRepository();
     const result = await processNormalizedFacebookEvent(commentEvent(), repository);

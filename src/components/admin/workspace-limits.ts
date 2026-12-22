@@ -4,7 +4,7 @@
 // entitlement API has always taken (EntitlementOverridesSchema): a key left
 // out uses the plan's value, `null` is unlimited, a number is a custom limit,
 // and a boolean switches a feature on or off for this workspace only.
-import { featureKeys, limitKeys } from "@/src/lib/entitlements/types";
+import { featureKeys, limitKeys, MAX_PLAN_LIMIT } from "@/src/lib/entitlements/types";
 
 export type LimitKey = (typeof limitKeys)[number];
 export type FeatureKey = (typeof featureKeys)[number];
@@ -134,6 +134,9 @@ export function overridesFrom(form: LimitsForm): OverridesResult {
     if (!text) continue;
     if (!/^\d+$/.test(text) || !Number.isSafeInteger(Number(text))) {
       return { ok: false, key, message: `${LIMITS[key].label}: enter a whole number of 0 or more, or leave it blank to use the plan's limit.` };
+    }
+    if (Number(text) > MAX_PLAN_LIMIT) {
+      return { ok: false, key, message: `${LIMITS[key].label}: the largest limit is ${formatCount(MAX_PLAN_LIMIT)}. For more, tick Unlimited.` };
     }
     overrides[key] = Number(text);
   }

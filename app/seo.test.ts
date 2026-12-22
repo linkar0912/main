@@ -18,6 +18,7 @@ const { metadata: rootMetadata } = await import("./layout");
 const { getSeoPages, SEO_CONTENT_UPDATED, seoCollections, seoPagePath } = await import("@/src/content/seo");
 const { BILLING_PLANS, FREE_BILLING_PLAN } = await import("@/src/lib/billing/catalog");
 const { LEGAL_ENTITY } = await import("@/src/lib/legal-entity");
+const { LEGAL_PAGE_DATES, isoLegalDate } = await import("@/src/lib/legal-page-dates");
 const { HELP_PAGES_UPDATED, MARKETING_PAGES_UPDATED } = await import("@/src/lib/seo-pages");
 
 afterEach(() => {
@@ -104,16 +105,13 @@ describe("sitemap.xml", () => {
     expect(lastModified("/pricing")).toBe(MARKETING_PAGES_UPDATED);
     expect(lastModified("/support")).toBe(HELP_PAGES_UPDATED);
     expect(lastModified("/contact")).toBe(HELP_PAGES_UPDATED);
-    // The legal pages carry LEGAL_ENTITY.effectiveDate ("10 October 2026"),
-    // except the three that gained the analytics disclosures on 13 October.
-    expect(LEGAL_ENTITY.effectiveDate).toBe("10 October 2026");
-    for (const path of ["/terms", "/refund-policy", "/acceptable-use", "/data-processing", "/data-deletion"]) {
-      expect(lastModified(path), path).toBe("2026-10-10");
-    }
-    for (const path of ["/privacy", "/cookies", "/service-providers"]) {
-      expect(lastModified(path), path).toBe("2026-10-13");
-    }
-    expect(resolveSitemap(core)).toContain("<loc>https://linkar.in/terms</loc>\n<lastmod>2026-10-10</lastmod>");
+    // Every legal page has the effective date it shows at the top.
+    expect(isoLegalDate("10 October 2026")).toBe("2026-10-10");
+    expect(isoLegalDate("3 January 2027")).toBe("2027-01-03");
+    expect(() => isoLegalDate("2026-10-10")).toThrow("Unreadable legal date");
+    for (const [path, date] of Object.entries(LEGAL_PAGE_DATES)) expect(lastModified(path), path).toBe(isoLegalDate(date));
+    expect(Object.keys(LEGAL_PAGE_DATES).sort()).toEqual(corePaths.slice(4).sort());
+    expect(resolveSitemap(core)).toContain(`<loc>https://linkar.in/terms</loc>\n<lastmod>${isoLegalDate(LEGAL_PAGE_DATES["/terms"])}</lastmod>`);
   });
 
   it("never takes a date from the build or request time", () => {
@@ -165,8 +163,8 @@ describe("llms.txt", () => {
 
     expect(facts).toContain("include applicable GST");
     expect(facts).toContain("Razorpay");
-    expect(facts).toMatch(/UPI, cards or netbanking/);
-    expect(facts).toContain("tax invoice");
+    // Named only once the owner has confirmed them: recurring UPI and netbanking at Razorpay, and invoices.
+    expect(facts).not.toMatch(/\bUPI\b|netbanking|invoice/i);
     const paid = Object.values(BILLING_PLANS);
     for (const plan of paid) expect(facts).toContain(`${plan.name} ₹${(plan.annualPaise / 100).toLocaleString("en-IN")}`);
     expect(facts).toContain(`The ${FREE_BILLING_PLAN.name} plan costs ₹0 and needs no card`);
@@ -177,6 +175,9 @@ describe("llms.txt", () => {
     expect(facts).toContain("Cancel any time.");
     expect(facts).toContain("Instagram professional accounts (Business or Creator)");
     expect(facts).toContain("- Linkar is not affiliated with, endorsed by, or sponsored by Meta Platforms, Inc.\n");
+    // Meta's own time limits, each with the page it comes from.
+    expect(lines.find((line) => line.includes("one private reply"))).toMatch(/seven days.*https:\/\/developers\.facebook\.com\/docs\/instagram-platform\/private-replies\//);
+    expect(lines.find((line) => line.includes("24 hours after"))).toMatch(/https:\/\/developers\.facebook\.com\//);
     expect(facts).toContain(`Support: ${LEGAL_ENTITY.supportEmail}`);
     const lastUpdated = [SEO_CONTENT_UPDATED, MARKETING_PAGES_UPDATED].sort().at(-1);
     expect(lines.at(-1)).toBe(`- Last updated: ${lastUpdated}`);

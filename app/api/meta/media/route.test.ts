@@ -129,21 +129,20 @@ describe("GET /api/meta/media", () => {
     expect(JSON.stringify(body)).not.toContain("accessTokenEncrypted");
   });
 
-  it("maps provider failures to a controlled response", async () => {
-    mocks.listMedia.mockRejectedValue(new Error("provider unavailable"));
+  it.each([
+    ["an answer that cannot be read", new MetaApiError("Meta did not return valid media", 502), 502, "Instagram did not send your posts. Try again in a moment."],
+    ["an answer that never came", new MetaApiError("Meta request timed out", 0, false), 502, "Instagram did not send your posts. Try again in a moment."],
+    ["a request Instagram refused", new MetaApiError("Instagram rejected the request (error 100).", 400, true, false, 100), 502, "Instagram did not send your posts. Try again in a moment."],
+    ["a fault of our own", new Error("connect ECONNREFUSED 10.0.0.5:5432"), 502, "Instagram did not send your posts. Try again in a moment."],
+    ["too many requests", new MetaApiError("Instagram is limiting how fast messages can go out right now. It will be retried.", 400, true, true, 4), 429, "Instagram is limiting how often your posts can be loaded. Try again in a few minutes."],
+    ["a connection that ended", new MetaApiError("The Instagram connection expired. Reconnect the account in Settings.", 401, true, false, 190), 502, "The Instagram connection expired. Reconnect the account in Settings."],
+    ["a permission that is missing", new MetaApiError("Linkar is missing an Instagram permission for this. Reconnect the account in Settings to grant it.", 403, true, false, 10), 502, "Linkar is missing an Instagram permission for this. Reconnect the account in Settings to grant it."],
+  ])("answers in words a customer can act on: %s", async (_case, error, status, message) => {
+    mocks.listMedia.mockRejectedValue(error);
 
     const response = await GET(new Request("http://localhost/api/meta/media"));
 
-    expect(response.status).toBe(502);
-    await expect(response.json()).resolves.toEqual({ error: "Unable to load media" });
-  });
-
-  it("preserves a valid MetaApiError HTTP status", async () => {
-    mocks.listMedia.mockRejectedValue(new MetaApiError("Meta rate limit", 429));
-
-    const response = await GET(new Request("http://localhost/api/meta/media"));
-
-    expect(response.status).toBe(429);
-    await expect(response.json()).resolves.toEqual({ error: "Meta rate limit" });
+    expect(response.status).toBe(status);
+    await expect(response.json()).resolves.toEqual({ error: message });
   });
 });

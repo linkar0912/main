@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getValidatedSession } from "@/src/lib/auth/session";
 import { getRepository } from "@/src/lib/repository-provider";
+import { isRetryComing } from "@/src/lib/reply-counts";
 
 export const runtime = "nodejs";
 
@@ -26,6 +27,7 @@ export async function GET(request: Request) {
     data: records.map((record) => ({
       kind: record.kind,
       state: record.state,
+      ...(isRetryComing(record) ? { retrying: true } : {}),
       attemptCount: record.attemptCount,
       ...(record.automationId ? { automationId: record.automationId } : {}),
       ...(record.broadcastId ? { broadcastId: record.broadcastId } : {}),

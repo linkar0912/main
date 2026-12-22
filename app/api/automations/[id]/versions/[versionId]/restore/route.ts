@@ -3,6 +3,9 @@ import { getValidatedSession } from "@/src/lib/auth/session";
 import { getRepository } from "@/src/lib/repository-provider";
 import { resolveSnapshotProvider } from "@/src/lib/repository";
 import { checkConnectedPin, checkDefinitionForTarget } from "@/src/lib/automation/activation-readiness";
+import { entitlementErrorResponse } from "@/src/lib/entitlements/http";
+import { getEntitlementService } from "@/src/lib/entitlements/service";
+import { postKeptByRestore } from "@/src/lib/automation/next-post";
 
 export const runtime = "nodejs";
 
@@ -42,12 +45,20 @@ export async function POST(request: Request, context: RouteContext) {
     }, { status: 409 });
   }
 
-  const restored = await repository.restoreAutomationVersion(
-    session.workspaceId,
-    id,
-    versionId,
-    session.userId,
-  );
+  let restored;
+  try {
+    // A version that was live comes back live, so it has to fit the plan.
+    const activeLimit = version.status === "ACTIVE"
+      ? await getEntitlementService().assertEntitled(session.workspaceId, "automations", 0)
+      : undefined;
+    restored = await repository.restoreAutomationVersion(session.workspaceId, id, versionId, session.userId, { activeLimit });
+  } catch (error) {
+    const refusal = entitlementErrorResponse(error);
+    if (refusal) return refusal;
+    throw error;
+  }
   if (!restored) return NextResponse.json({ error: "Version or automation not found" }, { status: 404 });
-  return NextResponse.json({ data: restored });
+  const keptPost = postKeptByRestore(automation, restored);
+  if (!keptPost) return NextResponse.json({ data: restored });
+  return NextResponse.json({ data: await repository.updateAutomation(session.workspaceId, id, { boundMediaId: keptPost }) ?? restored });
 }

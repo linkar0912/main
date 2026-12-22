@@ -7,6 +7,7 @@ import type { AutomationParticipantRecord } from "@/src/lib/repository";
 import { cachedInstagramUsername, resolveInstagramUsernames } from "@/src/lib/meta/username-resolver";
 import {
   computeFunnelSummary,
+  reachedSteps,
   type ParticipantActivitySummary,
   type ParticipantFunnelSummary,
 } from "@/src/lib/automation/activity-summary";
@@ -39,6 +40,7 @@ const SAFE_FACEBOOK_ACTIVITY_CODES = new Set([
   "facebook_api_error",
   "facebook_delivery_failed",
   "daily_send_limit",
+  "monthly_limit",
   // Deliberate skips on a busy Page (see admitPublicReply), not failures.
   "public_reply_hourly_limit",
   "public_reply_tapered",
@@ -97,6 +99,7 @@ function toActivitySummary(
     deliveryClickedAt,
     variantLabel,
     createdAt,
+    optedIn: reachedSteps(participant).optedIn,
   };
 }
 

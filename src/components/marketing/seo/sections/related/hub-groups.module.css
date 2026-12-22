@@ -52,6 +52,8 @@
   text-wrap: balance;
 }
 
+.waiting { max-inline-size: 60ch; margin: 16px 0 0; color: var(--marketing-text); font-size: 1rem; font-weight: 600; line-height: 1.5; }
+
 /* What the topic does, as trigger and result chips joined by an arrow. */
 .flow { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; margin: 0; }
 .flowStep {

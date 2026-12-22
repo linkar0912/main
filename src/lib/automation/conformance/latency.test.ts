@@ -67,7 +67,8 @@ import type { FlowDefinitionV1, FlowDefinitionV2 } from "../types";
  * - plus Graph lookups made before replying. Production pays ~150-250 ms per
  * round trip (worker in Germany, database in Singapore), so each extra serial
  * round trip here is a visibly slower reply. Loosen a bound only with a
- * measured reason.
+ * measured reason. The totals include one write after the reply went out: the
+ * event is marked as handled (event-job.ts), which nobody waits for.
  */
 const SEND_KINDS = new Set<MetaCallKind>(["private_reply", "direct_message", "public_reply"]);
 
@@ -167,8 +168,8 @@ describe("reply latency budget (serial database round trips before the first Met
     // claim, ledger read, a 7-statement ledger claim + usage reservation).
     expect(result.firstSend.private_reply).toBeLessThanOrEqual(3);
     expect(result.metaCallsBeforeReply).toBe(0);
-    expect(result.databaseCalls).toBeLessThanOrEqual(13);
-    expect(result.totalRoundTrips).toBeLessThanOrEqual(7);
+    expect(result.databaseCalls).toBeLessThanOrEqual(14);
+    expect(result.totalRoundTrips).toBeLessThanOrEqual(8);
   });
 
   it("DM keyword -> reply: 3 round trips", async () => {
@@ -186,8 +187,8 @@ describe("reply latency budget (serial database round trips before the first Met
     // Was 14.
     expect(result.firstSend.direct_message).toBeLessThanOrEqual(3);
     expect(result.metaCallsBeforeReply).toBe(0);
-    expect(result.databaseCalls).toBeLessThanOrEqual(13);
-    expect(result.totalRoundTrips).toBeLessThanOrEqual(7);
+    expect(result.databaseCalls).toBeLessThanOrEqual(14);
+    expect(result.totalRoundTrips).toBeLessThanOrEqual(8);
   });
 
   it("comment -> campaign public reply and opening DM: 4 round trips each, sent side by side", async () => {
@@ -200,8 +201,8 @@ describe("reply latency budget (serial database round trips before the first Met
     expect(result.firstSend.public_reply).toBeLessThanOrEqual(4);
     expect(result.firstSend.private_reply).toBeLessThanOrEqual(4);
     expect(result.metaCallsBeforeReply).toBe(0);
-    expect(result.databaseCalls).toBeLessThanOrEqual(22);
-    expect(result.totalRoundTrips).toBeLessThanOrEqual(12);
+    expect(result.databaseCalls).toBeLessThanOrEqual(23);
+    expect(result.totalRoundTrips).toBeLessThanOrEqual(13);
   });
 
   it("campaign opt-in tap -> follower check -> link DM", async () => {

@@ -5,7 +5,11 @@ import { InstagramGlyph } from "./instagram-glyph";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
+import { fetchMedia } from "@/src/lib/client/media-pages";
 import { basicAutomationTemplates } from "@/src/lib/automation/templates";
+import { useAutomations } from "./automation-list";
+import { PlanNotice, usePlanRefusal } from "./plan-notice";
 import { QuickReelsContentSkeleton } from "./skeleton";
 import { PageHeader } from "./page-header";
 import { prefersReducedMotion } from "./ui/use-presence";
@@ -29,6 +33,8 @@ type MediaPage = {
 };
 
 const REELS_FRESH_FOR_MS = 120_000;
+/** How many pages of 25 posts one look goes through. */
+const PAGES_PER_LOOK = 5;
 /** /api/meta/media answers 409 when no Instagram account is connected: a setup
  * step, not a failure, so it gets its own calm "connect" state. */
 const NOT_CONNECTED = "not_connected";
@@ -62,24 +68,34 @@ export function QuickAutomationScreen() {
   const [reachedEnd, setReachedEnd] = useState(false);
   const [error, setError] = useState("");
   const flowStageRef = useRef<HTMLElement>(null);
+  const { automations } = useAutomations();
+  const refusal = usePlanRefusal("automations", automations.length);
 
-  const loadPage = useCallback(async (after?: string, signal?: AbortSignal): Promise<{ added: number; after?: string }> => {
-    const url = after ? `/api/meta/media?after=${encodeURIComponent(after)}` : "/api/meta/media";
-    const response = await fetch(url, { signal });
-    const payload = (await response.json().catch(() => ({}))) as MediaPage;
-    if (response.status === 409) throw new Error(NOT_CONNECTED);
-    if (!response.ok) throw new Error(payload.error ?? "Could not load your Reels");
-    if (signal?.aborted) return { added: 0 };
-    const nextReels = (payload.data ?? []).filter((media) => media.mediaProductType === "REELS");
-    if (!after) reelsCache = { data: nextReels, after: payload.paging?.after, fetchedAt: Date.now(), fetcher: fetch };
+  /**
+   * Instagram mixes Reels with photos and carousels, and hands out a next-page
+   * cursor even when nothing is left. So one look goes on until a Reel turns up
+   * or the posts run out, a few pages at most.
+   */
+  const lookForReels = useCallback(async (from?: string, signal?: AbortSignal) => {
+    let after = from;
+    let found: QuickMedia[] = [];
+    for (let page = 0; page < PAGES_PER_LOOK && found.length === 0 && (page === 0 || after); page += 1) {
+      const { ok, status, payload } = await fetchMedia<MediaPage>(after ? `/api/meta/media?after=${encodeURIComponent(after)}` : "/api/meta/media", signal);
+      if (status === 409) throw new Error(NOT_CONNECTED);
+      if (!ok) throw new Error(toReadableApiError(payload.error, "Could not load your Reels"));
+      if (signal?.aborted) return;
+      found = (payload.data ?? []).filter((media) => media.mediaProductType === "REELS");
+      after = payload.paging?.after;
+    }
+    if (!from) reelsCache = { data: found, after, fetchedAt: Date.now(), fetcher: fetch };
     setReels((current) => {
       const byId = new Map(current.map((item) => [item.id, item]));
-      for (const reel of nextReels) byId.set(reel.id, reel);
+      for (const reel of found) byId.set(reel.id, reel);
       return [...byId.values()];
     });
-    setCursor(payload.paging?.after);
+    setCursor(after);
+    setReachedEnd(found.length === 0 && !after);
     setError("");
-    return { added: nextReels.length, after: payload.paging?.after };
   }, []);
 
   useEffect(() => {
@@ -87,9 +103,9 @@ export function QuickAutomationScreen() {
     if (cached && Date.now() - cached.fetchedAt < REELS_FRESH_FOR_MS) return;
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
-      void loadPage(undefined, controller.signal)
+      void lookForReels(undefined, controller.signal)
         .catch((caught: unknown) => {
-          if (!controller.signal.aborted) setError(caught instanceof Error ? caught.message : "Could not load your Reels");
+          if (!controller.signal.aborted) setError(requestErrorMessage(caught, "Could not load your Reels"));
         })
         .finally(() => {
           if (!controller.signal.aborted) setLoading(false);
@@ -99,7 +115,7 @@ export function QuickAutomationScreen() {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [loadPage]);
+  }, [lookForReels]);
 
   const selectedReel = useMemo(() => reels.find((reel) => reel.id === selectedId), [reels, selectedId]);
 
@@ -113,9 +129,9 @@ export function QuickAutomationScreen() {
     setError("");
     setReels([]);
     try {
-      await loadPage();
+      await lookForReels();
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not load your Reels");
+      setError(requestErrorMessage(caught, "Could not load your Reels"));
     } finally {
       setLoading(false);
     }
@@ -125,18 +141,9 @@ export function QuickAutomationScreen() {
     if (!cursor || loadingMore) return;
     setLoadingMore(true);
     try {
-      // Instagram pages mix Reels with photos and carousels, and returns a
-      // next-page cursor even when nothing is left. Keep going (a few pages at
-      // most) until new Reels turn up, instead of a click that silently adds
-      // nothing and makes the button vanish.
-      let next: string | undefined = cursor;
-      let added = 0;
-      for (let page = 0; page < 5 && next && added === 0; page += 1) {
-        ({ added, after: next } = await loadPage(next));
-      }
-      if (added === 0 && !next) setReachedEnd(true);
+      await lookForReels(cursor);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not load more Reels");
+      setError(requestErrorMessage(caught, "Could not load more Reels"));
     } finally {
       setLoadingMore(false);
     }
@@ -159,7 +166,7 @@ export function QuickAutomationScreen() {
           description="Pick a published Reel, then choose what happens when someone comments on it."
         />
 
-        <section className="surface quick-automation-stage" aria-labelledby="choose-reel-heading">
+        {refusal ? <section className="surface quick-automation-stage" aria-label="New automation"><PlanNotice refusal={refusal} /></section> : <section className="surface quick-automation-stage" aria-labelledby="choose-reel-heading">
           <div className="quick-stage-heading">
             <span className="quick-stage-number">1</span>
             <div><h2 id="choose-reel-heading">Choose a Reel</h2><p>Your latest published Reels appear first.</p></div>
@@ -183,6 +190,15 @@ export function QuickAutomationScreen() {
                 <button type="button" className="button button-primary" onClick={() => void retry()}><RefreshCw size={15} aria-hidden /> Try again</button>
                 <Link className="button button-secondary" href="/settings">Check Instagram connection</Link>
               </div>
+            </div>
+          ) : reels.length === 0 && cursor ? (
+            <div className="empty-state quick-empty">
+              <Film size={24} />
+              <h3>No Reels among your newest posts</h3>
+              <p>Your older posts may have some.</p>
+              <button type="button" className="button button-primary" disabled={loadingMore} onClick={() => void loadMore()}>
+                {loadingMore ? "Looking…" : "Look further back"}
+              </button>
             </div>
           ) : reels.length === 0 ? (
             <div className="empty-state quick-empty">
@@ -231,9 +247,9 @@ export function QuickAutomationScreen() {
               ) : null}
             </>
           )}
-        </section>
+        </section>}
 
-        {selectedReel && (
+        {selectedReel && !refusal && (
           <section ref={flowStageRef} className="surface quick-automation-stage quick-flow-stage" aria-labelledby="choose-flow-heading">
             <div className="quick-stage-heading">
               <span className="quick-stage-number">2</span>
@@ -241,7 +257,7 @@ export function QuickAutomationScreen() {
             </div>
             <div className="quick-flow-grid">
               <button type="button" className="quick-flow-card is-featured" onClick={() => openFlow("campaign")}>
-                <span><strong>Send a link after someone follows you</strong><small>Reply to their comment, ask permission in a message, check that they follow you, then send the link.</small></span>
+                <span><strong>Write your own comment campaign</strong><small>Reply to their comment, ask permission in a message, then send the link. You can also ask them to follow you first.</small></span>
                 <ArrowRight size={18} />
               </button>
               {commentTemplates.map((template) => (

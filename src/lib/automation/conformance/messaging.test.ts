@@ -341,6 +341,45 @@ describe("offer + timed follow-up", () => {
     expect(dms().at(-1)).toMatchObject({ recipient: { id: sender }, text: "Still interested?" });
   });
 
+  it("drops the follow-up once the person writes back", async () => {
+    await addAutomation(repository, "Offer", dmFlow(["offer"], [{ type: "send_text", text: "20% off" }], {
+      followUps: [{ delayMinutes: 60, text: "Still interested?" }],
+    }));
+    const sender = person();
+    await deliverInstagram(messagePayload({ from: sender, text: "offer" }));
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.now() + 20 * 60_000);
+      await deliverInstagram(messagePayload({ from: sender, text: "Thanks, I just bought it!" }));
+      vi.setSystemTime(Date.now() + 41 * 60_000);
+      const { drain } = await import("./harness");
+      await drain();
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(dms().some((call) => call.text === "Still interested?")).toBe(false);
+  });
+
+  it("sends the corrected words when the owner fixed the follow-up after it was scheduled", async () => {
+    const wrong = dmFlow(["offer"], [{ type: "send_text", text: "20% off" }], {
+      followUps: [{ delayMinutes: 60, text: "Your {keyword}: 20% off ends tonight!" }],
+    });
+    const automation = await addAutomation(repository, "Offer", wrong);
+    await deliverInstagram(messagePayload({ from: person(), text: "offer" }));
+    await repository.updateAutomation(WORKSPACE_ID, automation.id, {
+      definition: { ...wrong, followUps: [{ delayMinutes: 60, text: "Your {keyword}: 10% off ends tonight!" }] } as typeof wrong,
+    });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.now() + 61 * 60_000);
+      const { drain } = await import("./harness");
+      await drain();
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(dms().map((call) => call.text)).toEqual(["20% off", "Your offer: 10% off ends tonight!"]);
+  });
+
   it("skips the follow-up once the person opted out", async () => {
     await addAutomation(repository, "Offer", dmFlow(["offer"], [{ type: "send_text", text: "20% off" }], {
       followUps: [{ delayMinutes: 30, text: "Still interested?" }],

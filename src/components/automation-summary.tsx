@@ -11,6 +11,7 @@ import {
 import type { AutomationRecord } from "@/src/lib/repository";
 import type { FlowAction, FlowDefinitionV1, FlowDefinitionV2 } from "@/src/lib/automation/types";
 import { keywordPhrases } from "@/src/lib/automation/keyword-phrases";
+import { reminderReachProblem } from "@/src/lib/automation/reminder";
 import { formatDateTime } from "@/src/lib/format-date";
 
 /**
@@ -125,10 +126,11 @@ function ClassicStory({ automation, definition, facebook, place }: {
     ? facebook ? "Your Page replies under their comment:" : "Linkar sends them a private DM:"
     : actions.length === 1 ? "Linkar replies with:" : `Linkar replies with ${actions.length} messages, in order:`;
   const followUps = (definition.followUps ?? []).filter((followUp) => followUp.text.trim());
+  const reminderNote = reminderReachProblem(...followUps.map((followUp) => followUp.delayMinutes));
   const reminders = followUps.length > 0
     ? `Then ${followUps.length} reminder message${followUps.length === 1 ? " follows" : "s follow"}, ${followUps
       .map((followUp) => describeDelay(Math.max(1, Math.min(10_080, followUp.delayMinutes || 60))))
-      .join(" and ")} later.`
+      .join(" and ")} later.${reminderNote ? ` ${reminderNote}` : ""}`
     : null;
   const capture = trigger.type !== "comment" ? definition.emailCapture : undefined;
   return (
@@ -165,7 +167,7 @@ function ClassicStory({ automation, definition, facebook, place }: {
   );
 }
 
-function CampaignStory({ automation, definition, place }: { automation: AutomationRecord; definition: FlowDefinitionV2; place: string }) {
+function CampaignStory({ automation, definition, place, nextPost }: { automation: AutomationRecord; definition: FlowDefinitionV2; place: string; nextPost?: ReactNode }) {
   const trigger = definition.trigger;
   const keywords = trigger.match === "keyword" ? trigger.keywords.filter((word) => word.trim()) : [];
   const replies = definition.publicReplies.filter((reply) => reply.trim());
@@ -179,7 +181,7 @@ function CampaignStory({ automation, definition, place }: { automation: Automati
   return (
     <ReviewStory title={<>“{automation.name}” on {place}</>}>
       <ReviewBeat icon={<Film size={17} />}>
-        <p>Linkar watches {source}.</p>
+        {trigger.source === "next_media" && nextPost ? nextPost : <p>Linkar watches {source}.</p>}
       </ReviewBeat>
       <ReviewBeat icon={<MessageCircle size={17} />}>
         <p>
@@ -226,17 +228,19 @@ function CampaignStory({ automation, definition, place }: { automation: Automati
   );
 }
 
-export function AutomationSummary({ automation, accountName, pageName }: {
+export function AutomationSummary({ automation, accountName, pageName, nextPost }: {
   automation: AutomationRecord;
   /** @username it is pinned to, when known. */
   accountName?: string;
   /** Facebook Page name, when known. */
   pageName?: string;
+  /** What to say about a "My next post" campaign instead of its setting (next-post-beat.tsx). */
+  nextPost?: ReactNode;
 }) {
   const facebook = automation.provider === "FACEBOOK" || Boolean(automation.facebookPageId);
   // The builder's unnamed-Page phrase points at its step 1; here there is no step 1.
   const place = facebook && !pageName ? "your Facebook Page" : channelPhrase(facebook ? "FACEBOOK" : "INSTAGRAM", facebook ? pageName : accountName);
   const definition = automation.definition;
-  if (definition.version === 2) return <CampaignStory automation={automation} definition={definition} place={place} />;
+  if (definition.version === 2) return <CampaignStory automation={automation} definition={definition} place={place} nextPost={nextPost} />;
   return <ClassicStory automation={automation} definition={definition} facebook={facebook} place={place} />;
 }

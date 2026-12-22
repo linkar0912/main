@@ -1,9 +1,9 @@
 import "server-only";
 
-import type { User } from "@supabase/supabase-js";
-
 import { createSupabaseAdminClient } from "@/src/lib/supabase/admin";
 import { getServerEnv } from "@/src/lib/env";
+import { bestOfPlans, customRestrictions, parseCustomExtras } from "@/src/lib/entitlements/effective";
+import { parseStoredOverrides, type PlanEntitlements } from "@/src/lib/entitlements/types";
 import { prisma } from "@/src/lib/prisma";
 import type { PlatformUserStatus, WorkspaceStatus } from "@/src/lib/repository";
 import {
@@ -13,7 +13,26 @@ import {
   type AdminUserSummary,
   type AdminWorkspaceSummary,
 } from "./accounts-repository";
+import { searchStoredAccounts, type AuthAccount } from "./account-search";
 import { AdminCursorError, decodeAdminCursor, encodeAdminCursor } from "./cursor";
+import { readAdminUserId } from "./ids";
+
+const withPlans = { include: { plan: true, grantPlan: true } } as const;
+
+/** The plan's name as the customer sees it, and what the owner should know about their payments. */
+function planInList(record: { entitlement: { plan: PlanEntitlements; grantPlan: PlanEntitlements | null; overrides: unknown; overrideFloors: unknown } | null; billingSubscription?: { status: string } | null }) {
+  const { entitlement } = record;
+  if (!entitlement) return { planKey: "unassigned", planName: "Unassigned" };
+  const plan = bestOfPlans(entitlement.plan, [entitlement.grantPlan]);
+  const status = record.billingSubscription?.status ?? "";
+  const custom = parseStoredOverrides(entitlement.overrides).data ?? {};
+  return {
+    planKey: plan.key,
+    planName: plan.name,
+    ...(["PENDING", "HALTED"].includes(status) ? { paymentFailed: true } : {}),
+    ...(status === "ACTIVE" && customRestrictions(plan, custom, parseCustomExtras(entitlement.overrideFloors)).length ? { heldBack: true } : {}),
+  };
+}
 
 function workspaceSummary(record: {
   id: string;
@@ -23,7 +42,8 @@ function workspaceSummary(record: {
   createdAt: Date;
   updatedAt: Date;
   version: number;
-  entitlement: { plan: { key: string; name: string } } | null;
+  entitlement: Parameters<typeof planInList>[0]["entitlement"];
+  billingSubscription?: { status: string } | null;
   _count: { members: number; automations: number; connections: number; facebookPages: number };
 }): AdminWorkspaceSummary {
   return {
@@ -34,8 +54,7 @@ function workspaceSummary(record: {
     createdAt: record.createdAt.toISOString(),
     updatedAt: record.updatedAt.toISOString(),
     version: record.version,
-    planKey: record.entitlement?.plan.key ?? "unassigned",
-    planName: record.entitlement?.plan.name ?? "Unassigned",
+    ...planInList(record),
     memberCount: record._count.members,
     automationCount: record._count.automations,
     instagramConnectionCount: record._count.connections,
@@ -43,12 +62,13 @@ function workspaceSummary(record: {
   };
 }
 
-function authCreatedAt(user: User): string {
+function authCreatedAt(user: AuthAccount): string {
   return new Date(user.created_at).toISOString();
 }
 
-// A search reads Auth one page at a time and stops after this many pages, so a
-// large identity table cannot turn one admin page view into a full scan.
+// Where the database cannot be searched (account-search.ts), a search reads Auth
+// one page at a time and stops after this many pages, so a large identity table
+// cannot turn one admin page view into a full scan.
 const SEARCH_PAGE_SIZE = 1_000;
 const MAX_SEARCH_PAGES = 5;
 const MEMBER_SEARCH_LIMIT = 50;
@@ -78,9 +98,17 @@ export function createPrismaAdminAccountsRepository(
     };
   }
 
+  async function authUserWithId(id: string) {
+    const result = await authAdmin.auth.admin.getUserById(id);
+    if (result.error && result.error.status !== 404) throw result.error;
+    return { users: result.data.user?.email ? [result.data.user] : [], nextCursor: null, searchLimited: false };
+  }
+
   async function searchAuthUsers(search: string, limit: number, cursorValue: string | null | undefined) {
     const cursor = cursorValue ? decodeAdminCursor(cursorValue, cursorSecret) : null;
-    const found = new Map<string, User>();
+    const stored = await searchStoredAccounts(client, { text: search, limit: limit + 1, after: cursor });
+    if (stored) return searchPage(stored, limit, false);
+    const found = new Map<string, AuthAccount>();
     let exhausted = false;
     for (let page = 1; page <= MAX_SEARCH_PAGES; page += 1) {
       const result = await authAdmin.auth.admin.listUsers({ page, perPage: SEARCH_PAGE_SIZE });
@@ -111,12 +139,16 @@ export function createPrismaAdminAccountsRepository(
     const filtered = [...found.values()]
       .filter((user) => !cursor || authCreatedAt(user) < cursor.createdAt || (authCreatedAt(user) === cursor.createdAt && user.id > cursor.id))
       .sort((a, b) => authCreatedAt(b).localeCompare(authCreatedAt(a)) || a.id.localeCompare(b.id));
-    const users = filtered.slice(0, limit);
+    return searchPage(filtered, limit, !exhausted);
+  }
+
+  function searchPage(found: AuthAccount[], limit: number, searchLimited: boolean) {
+    const users = found.slice(0, limit);
     const last = users.at(-1);
     return {
       users,
-      nextCursor: filtered.length > limit && last ? encodeAdminCursor({ id: last.id, createdAt: authCreatedAt(last) }, cursorSecret) : null,
-      searchLimited: !exhausted,
+      nextCursor: found.length > limit && last ? encodeAdminCursor({ id: last.id, createdAt: authCreatedAt(last) }, cursorSecret) : null,
+      searchLimited,
     };
   }
 
@@ -132,6 +164,9 @@ export function createPrismaAdminAccountsRepository(
               { name: { contains: search, mode: "insensitive" as const } },
               { slug: { contains: search, mode: "insensitive" as const } },
               { id: { contains: search, mode: "insensitive" as const } },
+              // From a payment in the Razorpay dashboard to the customer.
+              { billingSubscription: { is: { providerSubscriptionId: search } } },
+              { billingCheckoutAttempts: { some: { providerSubscriptionId: search } } },
             ] }] : []),
             ...(cursor ? [{ OR: [
               { createdAt: { lt: new Date(cursor.createdAt) } },
@@ -142,7 +177,8 @@ export function createPrismaAdminAccountsRepository(
         orderBy: [{ createdAt: "desc" }, { id: "asc" }],
         take: limit + 1,
         include: {
-          entitlement: { select: { plan: { select: { key: true, name: true } } } },
+          entitlement: withPlans,
+          billingSubscription: { select: { status: true } },
           _count: { select: { members: true, automations: true, connections: true, facebookPages: true } },
         },
       });
@@ -156,7 +192,7 @@ export function createPrismaAdminAccountsRepository(
       const record = await client.workspace.findUnique({
         where: { id },
         include: {
-          entitlement: { include: { plan: { select: { key: true, name: true } } } },
+          entitlement: withPlans,
           members: { orderBy: [{ role: "asc" }, { email: "asc" }], select: { userId: true, email: true, role: true } },
           connections: { orderBy: { connectedAt: "desc" }, select: { id: true, igUserId: true, username: true, status: true, connectedAt: true, tokenExpiresAt: true } },
           facebookPages: { orderBy: { connectedAt: "desc" }, select: { id: true, pageId: true, pageName: true, status: true, connectedAt: true, tokenExpiresAt: true } },
@@ -164,12 +200,14 @@ export function createPrismaAdminAccountsRepository(
         },
       });
       if (!record) return null;
+      const liveAutomationCount = await client.automation.count({ where: { workspaceId: id, status: "ACTIVE" } });
       return {
         ...workspaceSummary({ ...record, status: record.status as WorkspaceStatus }),
         suspendedAt: record.suspendedAt?.toISOString(),
         suspendedReason: record.suspendedReason ?? undefined,
         deletionScheduledAt: record.deletionScheduledAt?.toISOString(),
         entitlementVersion: record.entitlement?.version,
+        liveAutomationCount,
         members: record.members.map((member) => ({ userId: member.userId ?? undefined, email: member.email, role: member.role })),
         instagramConnections: record.connections.map((connection) => ({ ...connection, status: String(connection.status), connectedAt: connection.connectedAt.toISOString(), tokenExpiresAt: connection.tokenExpiresAt?.toISOString() ?? null })),
         facebookConnections: record.facebookPages.map((connection) => ({ ...connection, status: String(connection.status), connectedAt: connection.connectedAt.toISOString(), tokenExpiresAt: connection.tokenExpiresAt?.toISOString() ?? null })),
@@ -179,9 +217,10 @@ export function createPrismaAdminAccountsRepository(
     async listAdminUsers(query) {
       const limit = boundedAdminLimit(query.limit);
       const search = query.search?.trim().toLowerCase();
-      const { users: selected, nextCursor, searchLimited } = search
-        ? await searchAuthUsers(search, limit, query.cursor)
-        : await pageAuthUsers(limit, query.cursor);
+      const id = search ? readAdminUserId(search) : null;
+      const { users: selected, nextCursor, searchLimited } = !search
+        ? await pageAuthUsers(limit, query.cursor)
+        : id ? await authUserWithId(id) : await searchAuthUsers(search, limit, query.cursor);
       const ids = selected.map((user) => user.id);
       const [controls, memberships] = await Promise.all([
         client.platformUserControl.findMany({ where: { userId: { in: ids } }, select: { userId: true, status: true } }),
@@ -196,6 +235,7 @@ export function createPrismaAdminAccountsRepository(
         createdAt: authCreatedAt(user),
         lastSignInAt: user.last_sign_in_at ? new Date(user.last_sign_in_at).toISOString() : null,
         workspaceCount: countById.get(user.id) ?? 0,
+        authBannedUntil: activeBanUntil(user),
       }));
       return { items, nextCursor, ...(searchLimited ? { searchLimited } : {}) };
     },

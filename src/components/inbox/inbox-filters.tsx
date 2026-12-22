@@ -4,7 +4,7 @@ import { Check, Search, SlidersHorizontal, X } from "lucide-react";
 import { useState } from "react";
 import { Collapse } from "@/src/components/ui/collapse";
 import { slidingThumbRef } from "@/src/components/ui/use-sliding-thumb";
-import type { InboxFiltersValue } from "./types";
+import type { InboxAccount, InboxFiltersValue } from "./types";
 
 const STATUS_OPTIONS: { value: InboxFiltersValue["status"]; label: string }[] = [
   { value: "all", label: "All" },
@@ -14,11 +14,11 @@ const STATUS_OPTIONS: { value: InboxFiltersValue["status"]; label: string }[] = 
 
 /** How many of the tucked-away filters are narrowing the list right now. */
 function advancedCount(value: InboxFiltersValue): number {
-  return Number(value.assignment !== "all") + Number(Boolean(value.label)) + Number(value.reminder !== "all") + Number(value.sort !== "newest");
+  return Number(value.assignment !== "all") + Number(Boolean(value.label)) + Number(value.reminder !== "all") + Number(Boolean(value.account)) + Number(value.sort !== "newest");
 }
 
 /** The toolbar between the channel tabs and the conversations: search, everyday filters, the rest on demand. */
-export function InboxFilters({ value, labels, onChange }: { value: InboxFiltersValue; labels: string[]; onChange: (value: InboxFiltersValue) => void }) {
+export function InboxFilters({ value, labels, accounts = [], onChange }: { value: InboxFiltersValue; labels: string[]; accounts?: InboxAccount[]; onChange: (value: InboxFiltersValue) => void }) {
   const [expanded, setExpanded] = useState(false);
   const set = <K extends keyof InboxFiltersValue>(key: K, next: InboxFiltersValue[K]) => onChange({ ...value, [key]: next });
   const hidden = advancedCount(value);
@@ -49,6 +49,7 @@ export function InboxFilters({ value, labels, onChange }: { value: InboxFiltersV
       <label><span>Owner</span><select aria-label="Assignment" value={value.assignment} onChange={(event) => set("assignment", event.target.value as InboxFiltersValue["assignment"])}><option value="all">Anyone</option><option value="mine">Assigned to me</option><option value="unassigned">Unassigned</option></select></label>
       <label><span>Label</span><select aria-label="Label" value={value.label} onChange={(event) => set("label", event.target.value)}><option value="">Any label</option>{labels.map((label) => <option key={label} value={label}>{label}</option>)}</select></label>
       <label><span>Reminder</span><select aria-label="Reminder filter" value={value.reminder} onChange={(event) => set("reminder", event.target.value as InboxFiltersValue["reminder"])}><option value="all">Any time</option><option value="due">Due now</option><option value="scheduled">Scheduled</option></select></label>
+      {accounts.length > 1 && <label><span>Account</span><select aria-label="Instagram account" value={value.account} onChange={(event) => set("account", event.target.value)}><option value="">All accounts</option>{accounts.map((account) => <option key={account.id} value={account.id}>{account.username ? `@${account.username}` : "Instagram account"}</option>)}</select></label>}
     </div>}</Collapse>
   </div>;
 }

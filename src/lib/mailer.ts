@@ -4,6 +4,8 @@ import { getServerEnv } from "./env";
 export type OutboundEmail = {
   /** One address, or several people who get the same email together and see each other. */
   to: string | string[];
+  /** Where an answer goes. Without it, to the address the email comes from. */
+  replyTo?: string;
   subject: string;
   body: string;
   idempotencyKey?: string;
@@ -53,7 +55,13 @@ export function createMailer(configuration: {
             "User-Agent": "Linkar/1.0 production-alerts",
             ...(email.idempotencyKey ? { "Idempotency-Key": email.idempotencyKey.slice(0, 256) } : {}),
           },
-          body: JSON.stringify({ from: configuration.from, to: [email.to].flat(), subject: email.subject, text: email.body }),
+          body: JSON.stringify({
+            from: configuration.from,
+            to: [email.to].flat(),
+            ...(email.replyTo ? { reply_to: email.replyTo } : {}),
+            subject: email.subject,
+            text: email.body,
+          }),
           signal: AbortSignal.timeout(configuration.timeoutMs ?? 10_000),
         });
         if (!response.ok) {

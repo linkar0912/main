@@ -93,12 +93,10 @@ export function labelIndexes(count: number, maxLabels: number): number[] {
  * once; a background refresh of the same window never redraws. Reduced
  * motion turns both off in CSS.
  */
-export function WindowTrendChart({ days, sentPerDay, reachedPerDay, reachedLabel = "people reached" }: {
+export function WindowTrendChart({ days, sentPerDay, reachedPerDay }: {
   days: number;
   sentPerDay: DayPoint[];
   reachedPerDay: DayPoint[];
-  /** Plural noun for the second line, e.g. "comments answered" on a Facebook Page automation. */
-  reachedLabel?: string;
 }) {
   const [drawnDays, setDrawnDays] = useState<number | null>(null);
   const [firstDays] = useState(days);
@@ -108,12 +106,12 @@ export function WindowTrendChart({ days, sentPerDay, reachedPerDay, reachedLabel
         // A new window remounts the plot so it cross-fades and draws in once.
         key={days}
         className={days !== firstDays ? "is-switching" : ""}
-        label={`Daily replies sent and ${reachedLabel} for the last ${days} days`}
+        label={`Daily replies sent and people reached for the last ${days} days`}
         animate={drawnDays !== days}
         maxLabels={chartLabelCount(days)}
         series={[
           { key: "sent", label: "replies sent", points: sentPerDay, tone: "primary" },
-          { key: "reached", label: reachedLabel, points: reachedPerDay, tone: "secondary" },
+          { key: "reached", label: "people reached", points: reachedPerDay, tone: "secondary" },
         ]}
       />
     </div>

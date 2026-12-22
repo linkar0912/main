@@ -261,31 +261,6 @@ describe("memory repository", () => {
     expect(await repository.updateAutomation("workspace_b", created.id, { status: "PAUSED" })).toBeNull();
   });
 
-  it("counts distinct people a reply was sent to, once per person per day, scoped to the automation", async () => {
-    const repository = createMemoryRepository();
-    const send = (id: string, recipient: string | undefined, automationId = "automation_1", status: "SENT" | "FAILED" = "SENT") => repository.recordExecution({
-      workspaceId: "workspace_a",
-      automationId,
-      externalEventId: id,
-      dedupeKey: `${automationId}:${id}`,
-      status,
-      reason: "test",
-      ...(recipient ? { providerRecipientId: recipient } : {}),
-    });
-    await send("m1", "person_1");
-    await send("m2", "person_1");
-    await send("m3", "person_2");
-    await send("m4", "person_3", "automation_1", "FAILED");
-    await send("m5", "person_4", "automation_2");
-    await send("m6", undefined);
-
-    const days = await repository.countRecipientsPerDay("workspace_a", 7, "automation_1");
-    expect(days.reduce((total, point) => total + point.count, 0)).toBe(2);
-    const everyone = await repository.countRecipientsPerDay("workspace_a", 7);
-    expect(everyone.reduce((total, point) => total + point.count, 0)).toBe(3);
-    expect((await repository.countRecipientsPerDay("workspace_b", 7)).every((point) => point.count === 0)).toBe(true);
-  });
-
   it("rejects a duplicate execution dedupe key", async () => {
     const repository = createMemoryRepository();
     const first = await repository.recordExecution({
@@ -773,11 +748,13 @@ describe("memory repository", () => {
     expect((await repository.countParticipantsByMedia("workspace_a", "automation_1")).map((row) => row.mediaId).sort())
       .toEqual(["media_1", "media_2"]);
     expect(await repository.countParticipantFunnel("workspace_a", "automation_1")).toEqual({
+      comments: 2,
       commented: 2,
       openingSent: 2,
       optedIn: 2,
       followed: 1,
       linkSent: 1,
+      clicked: 1,
     });
   });
 
@@ -792,12 +769,12 @@ describe("memory repository", () => {
 
       const since = "2026-09-05T00:00:00.000Z";
       expect(await repository.countParticipantFunnel("workspace_a", "automation_1", since)).toEqual({
-        commented: 1, openingSent: 1, optedIn: 0, followed: 0, linkSent: 0,
+        comments: 1, commented: 1, openingSent: 1, optedIn: 0, followed: 0, linkSent: 0, clicked: 0,
       });
       expect(await repository.countParticipantsByMedia("workspace_a", "automation_1", since)).toEqual([
         { mediaId: "media_new", matched: 1, delivered: 0, clicked: 0 },
       ]);
-      // No window = all time, as before.
+      // No window = everyone still on record.
       expect((await repository.countParticipantFunnel("workspace_a", "automation_1")).commented).toBe(2);
       expect(await repository.countParticipantsByMedia("workspace_a", "automation_1")).toHaveLength(2);
     } finally {
@@ -864,7 +841,7 @@ describe("memory repository", () => {
     expect(await repository.listConnections("workspace_b")).toHaveLength(1);
   });
 
-  it("pauses and unpins Facebook automations when their Page is disconnected", async () => {
+  it("pauses a disconnected Page's automations, keeps their Page, and resumes them when it is back", async () => {
     const repository = createMemoryRepository();
     const page = await repository.upsertFacebookPage({
       workspaceId: "workspace_a",
@@ -885,9 +862,52 @@ describe("memory repository", () => {
     expect(await repository.listFacebookPages("workspace_a")).toEqual([]);
     expect(await repository.getAutomation("workspace_a", automation.id)).toMatchObject({
       provider: "FACEBOOK",
-      facebookPageId: undefined,
+      facebookPageId: "page_1",
       status: "PAUSED",
+      pausedReason: "channel_disconnected",
     });
+
+  });
+
+  it("pauses only what was on for the disconnected account", async () => {
+    const seed = (id: string, rest: object = {}) => ({
+      id, workspaceId: "workspace_a", name: id, status: "ACTIVE" as const, version: 1, definition, priority: 0,
+      provider: "INSTAGRAM" as const, instagramAccountId: "ig_1", createdAt: "2026-08-01T09:00:00.000Z", updatedAt: "2026-08-01T09:00:00.000Z", ...rest,
+    });
+    const repository = createMemoryRepository([
+      seed("on"),
+      seed("switched_off", { status: "PAUSED", pausedReason: "customer" }),
+      seed("draft", { status: "DRAFT" }),
+      seed("other_account", { instagramAccountId: "ig_2" }),
+    ]);
+    const connection = await repository.upsertConnection({ workspaceId: "workspace_a", igUserId: "ig_1", username: "one", accessTokenEncrypted: "sealed", status: "CONNECTED" });
+
+    expect(await repository.deleteConnection("workspace_a", connection.id)).toBe(true);
+    expect(Object.fromEntries((await repository.listAutomations("workspace_a"))
+      .map((automation) => [automation.id, [automation.status, automation.pausedReason, automation.instagramAccountId]]))).toEqual({
+      on: ["PAUSED", "channel_disconnected", "ig_1"],
+      switched_off: ["PAUSED", "customer", "ig_1"],
+      draft: ["DRAFT", undefined, "ig_1"],
+      other_account: ["ACTIVE", undefined, "ig_2"],
+    });
+  });
+
+  it("lists accounts and Pages in the order they were connected", async () => {
+    vi.useFakeTimers();
+    try {
+      const repository = createMemoryRepository();
+      for (const [index, id] of ["b", "a"].entries()) {
+        vi.setSystemTime(new Date(Date.UTC(2026, 7, 1 + index)));
+        await repository.upsertConnection({ workspaceId: "workspace_a", igUserId: `ig_${id}`, username: id, accessTokenEncrypted: "sealed", status: "CONNECTED" });
+        await repository.upsertFacebookPage({ workspaceId: "workspace_a", pageId: `page_${id}`, pageName: id, accessTokenEncrypted: "sealed", status: "CONNECTED" });
+      }
+      // Renewing the first one must not move it to the end.
+      await repository.upsertConnection({ workspaceId: "workspace_a", igUserId: "ig_b", username: "b", accessTokenEncrypted: "renewed", status: "CONNECTED" });
+      expect((await repository.listConnections("workspace_a")).map((connection) => connection.igUserId)).toEqual(["ig_b", "ig_a"]);
+      expect((await repository.listFacebookPages("workspace_a")).map((page) => page.pageId)).toEqual(["page_b", "page_a"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("deletes Instagram-derived workspace data and persists a confirmation status", async () => {
@@ -896,7 +916,8 @@ describe("memory repository", () => {
     await repository.upsertConnection({ workspaceId: "workspace_a", igUserId: "ig_123", username: "creator", accessTokenEncrypted: "sealed-token", status: "CONNECTED" });
     await repository.recordExecution({ workspaceId: "workspace_a", automationId: automation.id, externalEventId: "comment_1", dedupeKey: "dedupe_1", status: "SENT" });
 
-    await repository.beginInstagramDataDeletion("ig_123", "linkar_delete_123", "signed-request-hash");
+    await repository.openDataDeletion({ provider: "INSTAGRAM", metaUserId: "ig_123", confirmationCode: "linkar_delete_123", signedRequestHash: "signed-request-hash" });
+    await repository.deleteMetaAccountData("INSTAGRAM", "ig_123", "ig_123");
 
     expect(await repository.listAutomations("workspace_a")).toEqual([]);
     expect(await repository.listConnections("workspace_a")).toEqual([]);
@@ -921,7 +942,7 @@ describe("memory repository", () => {
     await repository.recordExecution({ workspaceId: "workspace_a", automationId: igAutomation.id, externalEventId: "comment_1", dedupeKey: "dedupe_ig", status: "SENT" });
     await repository.recordExecution({ workspaceId: "workspace_a", automationId: fbAutomation.id, externalEventId: "comment_2", dedupeKey: "dedupe_fb", status: "SENT" });
 
-    await repository.beginInstagramDataDeletion("ig_123", "linkar_delete_456", "signed-request-hash-2");
+    await repository.deleteMetaAccountData("INSTAGRAM", "ig_123", "ig_123");
 
     const remaining = await repository.listAutomations("workspace_a");
     expect(remaining.map((automation) => automation.id)).toEqual([fbAutomation.id]);
@@ -941,7 +962,7 @@ describe("memory repository", () => {
       payload: { text: "Here's the guide" },
     });
 
-    await repository.beginInstagramDataDeletion("ig_123", "linkar_delete_789", "signed-request-hash-3");
+    await repository.deleteMetaAccountData("INSTAGRAM", "ig_123", "ig_123");
 
     expect(await repository.getOutboundDelivery("delivery_1")).toBeNull();
   });
@@ -958,7 +979,7 @@ describe("memory repository", () => {
     await repository.recordExecution({ workspaceId: "workspace_a", automationId: shared.id, externalEventId: "evt_deleted", dedupeKey: "dedupe_deleted", status: "SENT" });
     await repository.recordExecution({ workspaceId: "workspace_a", automationId: shared.id, externalEventId: "evt_kept", dedupeKey: "dedupe_kept", status: "SENT" });
 
-    await repository.beginInstagramDataDeletion("ig_123", "linkar_delete_sibling", "signed-request-hash-sibling");
+    await repository.deleteMetaAccountData("INSTAGRAM", "ig_123", "ig_123");
 
     const events = await repository.listRecentWebhookEvents("workspace_a", 10);
     expect(events.map((event) => event.providerEventId)).toEqual(["evt_kept"]);
@@ -982,8 +1003,9 @@ describe("memory repository", () => {
     await repository.recordWebhookEvent("workspace_a", { providerEventId: "fb_evt_1", eventType: "facebook.comment.created", receivedAt: at, payload: { pageId: "page_1", senderName: "Visitor" } });
     await repository.recordWebhookEvent("workspace_a", { providerEventId: "fb_evt_2", eventType: "facebook.comment.created", receivedAt: at, payload: { pageId: "page_2", senderName: "Visitor" } });
 
-    expect(await repository.listFacebookPageIdsByUserId("fb_user_1")).toEqual(["page_1"]);
-    await repository.beginFacebookDataDeletion("fb_user_1", "linkar_delete_fb", "signed-request-hash-fb");
+    expect(await repository.findMetaAccounts("FACEBOOK", "fb_user_1")).toEqual([{ accountId: "page_1", connected: true }]);
+    await repository.deleteFacebookPagesByUserId("fb_user_1");
+    await repository.deleteMetaAccountData("FACEBOOK", "page_1", "fb_user_1");
 
     expect((await repository.listFacebookPages("workspace_a")).map((page) => page.pageId)).toEqual(["page_2"]);
     expect(await repository.getAutomation("workspace_a", automation.id)).toBeNull();

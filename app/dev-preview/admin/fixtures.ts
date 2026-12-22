@@ -5,6 +5,8 @@ import type { AdminIntegrationItem } from "@/src/lib/admin/integrations/types";
 import type { AdminOperationItem } from "@/src/lib/admin/operations/types";
 import type { AdminOverviewDTO } from "@/src/lib/admin/overview";
 import type { AdminSystemSnapshot } from "@/src/lib/admin/system/types";
+import type { AdminBillingSummary } from "@/src/lib/admin/billing-words";
+import type { WorkspaceBilling } from "@/src/lib/admin/workspace-billing";
 
 const MINUTE = 60_000;
 export function ago(minutes: number): string {
@@ -31,7 +33,7 @@ export const overview: AdminOverviewDTO = {
   users: { active: 214 },
   connections: { instagram: 97, facebook: 41 },
   automations: { active: 362 },
-  health: { status: "ok", release: RELEASE, database: "ok", redis: "ok", instagram: "configured", facebook: "configured" },
+  health: { status: "ok", problems: [], release: RELEASE, database: "ok", redis: "ok", worker: "ok", instagram: "configured", facebook: "configured" },
   queue: { state: "ok", waiting: 4, active: 2, delayed: 1, failed: 3 },
   operatorTape: [
     { id: "a1", kind: "audit", at: ago(6), title: "security.factor.verify", detail: "Daily sign-in", status: "success", workspaceId: null, workspaceName: null, actor: OWNER_EMAIL, targetId: "factor" },
@@ -48,8 +50,8 @@ export const workspaces: CursorPage<AdminWorkspaceSummary> = {
   nextCursor: "next",
   items: [
     { id: W.acme, name: "Acme Studio", slug: "acme-studio", status: "ACTIVE", createdAt: ago(60 * 24 * 120), updatedAt: ago(40), version: 7, planKey: "growth", planName: "Growth", memberCount: 4, automationCount: 18, instagramConnectionCount: 2, facebookConnectionCount: 1 },
-    { id: W.bloom, name: "Bloom Skincare", slug: "bloom-skincare", status: "ACTIVE", createdAt: ago(60 * 24 * 64), updatedAt: ago(300), version: 3, planKey: "creator", planName: "Creator", memberCount: 2, automationCount: 6, instagramConnectionCount: 1, facebookConnectionCount: 0 },
-    { id: W.chai, name: "Chai Point Studio", slug: "chai-point", status: "ACTIVE", createdAt: ago(60 * 24 * 30), updatedAt: ago(60 * 20), version: 2, planKey: "agency", planName: "Agency", memberCount: 9, automationCount: 41, instagramConnectionCount: 5, facebookConnectionCount: 3 },
+    { id: W.bloom, name: "Bloom Skincare", slug: "bloom-skincare", status: "ACTIVE", createdAt: ago(60 * 24 * 64), updatedAt: ago(300), version: 3, planKey: "creator", planName: "Creator", paymentFailed: true, memberCount: 2, automationCount: 6, instagramConnectionCount: 1, facebookConnectionCount: 0 },
+    { id: W.chai, name: "Chai Point Studio", slug: "chai-point", status: "ACTIVE", createdAt: ago(60 * 24 * 30), updatedAt: ago(60 * 20), version: 2, planKey: "agency", planName: "Agency", heldBack: true, memberCount: 9, automationCount: 41, instagramConnectionCount: 5, facebookConnectionCount: 3 },
     { id: W.dhruv, name: "Dhruv Makes", slug: "dhruv-makes", status: "ACTIVE", createdAt: ago(60 * 24 * 9), updatedAt: ago(60 * 48), version: 1, planKey: "free", planName: "Free", memberCount: 1, automationCount: 2, instagramConnectionCount: 1, facebookConnectionCount: 0 },
     { id: W.ember, name: "Ember Fitness", slug: "ember-fitness", status: "SUSPENDED", createdAt: ago(60 * 24 * 200), updatedAt: ago(180), version: 12, planKey: "growth", planName: "Growth", memberCount: 3, automationCount: 11, instagramConnectionCount: 1, facebookConnectionCount: 1 },
   ],
@@ -123,6 +125,7 @@ export const users: CursorPage<AdminUserSummary> = {
     { id: "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d", email: "meera@bloomskincare.com", status: "ACTIVE", createdAt: ago(60 * 24 * 64), lastSignInAt: ago(60 * 24 * 4), workspaceCount: 1 },
     { id: "2f3e4d5c-6b7a-4980-a1b2-c3d4e5f6a7b8", email: "coach@emberfitness.in", status: "SUSPENDED", createdAt: ago(60 * 24 * 200), lastSignInAt: ago(60 * 24 * 40), workspaceCount: 1 },
     { id: "5c6d7e8f-9a0b-4c1d-8e2f-3a4b5c6d7e8f", email: "invited.person@gmail.com", status: "ACTIVE", createdAt: ago(60 * 3), lastSignInAt: null, workspaceCount: 0 },
+    { id: "7d8e9f0a-1b2c-4d3e-8f4a-5b6c7d8e9f0a", email: "blocked.person@example.com", status: "ACTIVE", createdAt: ago(60 * 24 * 12), lastSignInAt: ago(60 * 24 * 2), workspaceCount: 1, authBannedUntil: ahead(60 * 24 * 365) },
   ],
 };
 
@@ -175,15 +178,15 @@ export const systemSnapshot: AdminSystemSnapshot = {
   redis: { state: "healthy" },
   worker: { state: "healthy", release: RELEASE, lastSeenAt: ago(0.4) },
   queues: [
-    { name: "webhooks", configured: true, paused: false, waiting: 3, active: 2, delayed: 0, completed: 18234, failed: 2, oldestWaitingAgeMs: 4_000, lastFailedCode: "PROVIDER_REJECTED" },
-    { name: "bulk", configured: true, paused: false, waiting: 0, active: 0, delayed: 1, completed: 4120, failed: 0, oldestWaitingAgeMs: null, lastFailedCode: null },
+    { name: "webhooks", configured: true, paused: false, waiting: 3, active: 2, delayed: 0, completed: 18234, failed: 2, failedLastHour: 1, completedLastHour: 940, oldestWaitingAgeMs: 4_000, lastFailedCode: "PROVIDER_REJECTED" },
+    { name: "bulk", configured: true, paused: false, waiting: 0, active: 0, delayed: 1, completed: 4120, failed: 0, failedLastHour: 0, completedLastHour: 118, oldestWaitingAgeMs: null, lastFailedCode: null },
   ],
   stuckClaims: 0,
   webhookThroughput: { lastHour: 1284 },
   deletionJobs: { queued: 0, running: 1, failed: 0 },
   billing: { configured: true, failedWebhooksLastHour: 0, driftedSubscriptions: 1 },
   incidents: [
-    { id: "inc_1", severity: "WARNING", status: "RESOLVED", source: "queue:webhooks", title: "Message queue backed up", detail: "More than 500 events were waiting for over 5 minutes.", firstSeenAt: ago(60 * 9), lastSeenAt: ago(60 * 8.6), resolvedAt: ago(60 * 8.6), occurrenceCount: 3 },
+    { id: "inc_1", fingerprint: "queue:webhooks:backlog", severity: "WARNING", status: "RESOLVED", source: "queue:webhooks", title: "webhooks queue backlog", detail: "212 jobs are waiting, one for 11 minutes.", firstSeenAt: ago(60 * 9), lastSeenAt: ago(60 * 8.6), resolvedAt: ago(60 * 8.6), occurrenceCount: 3 },
   ],
   operationalDataAvailable: true,
   configurationPresence: [
@@ -194,7 +197,7 @@ export const systemSnapshot: AdminSystemSnapshot = {
     { requirement: "Token encryption", present: true },
     { requirement: "Platform owner allowlist", present: true },
     { requirement: "Razorpay billing", present: true },
-    { requirement: "Owner email alerts", present: false, fix: "Set EMAIL_API_KEY, EMAIL_FROM and PLATFORM_ALERT_EMAILS (a comma-separated list of owner addresses) on the web server, then redeploy." },
+    { requirement: "Owner email alerts", present: false, fix: "No email is sent when something breaks. Missing: EMAIL_API_KEY, EMAIL_FROM, PLATFORM_ALERT_EMAILS (the owner's addresses, separated by commas). Set them for the web app and the worker, then redeploy." },
   ],
   capabilities: { followGatedCampaigns: "enabled" },
   reconciliation: { expiredDeliveryClaims: 0 },
@@ -227,11 +230,11 @@ export const systemSnapshotWithProblems: AdminSystemSnapshot = {
   overall: "degraded",
   worker: { state: "degraded", detail: "No heartbeat for 3 minutes", release: "9b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c", lastSeenAt: ago(3) },
   queues: [
-    { ...systemSnapshot.queues[0], waiting: 642, active: 0, failed: 14, oldestWaitingAgeMs: 340_000 },
+    { ...systemSnapshot.queues[0], waiting: 642, active: 0, failed: 14, failedLastHour: 9, completedLastHour: 210, oldestWaitingAgeMs: 340_000 },
     { ...systemSnapshot.queues[1], paused: true },
   ],
   incidents: [
-    { id: "inc_2", severity: "CRITICAL", status: "OPEN", source: "queue:webhooks", title: "Message queue backed up", detail: "642 events have been waiting for over 5 minutes.", firstSeenAt: ago(12), lastSeenAt: ago(1), resolvedAt: null, occurrenceCount: 4 },
+    { id: "inc_2", fingerprint: "queue:webhooks:backlog", severity: "CRITICAL", status: "OPEN", source: "queue:webhooks", title: "webhooks queue backlog", detail: "642 jobs are waiting, one for 5 minutes.", firstSeenAt: ago(12), lastSeenAt: ago(1), resolvedAt: null, occurrenceCount: 4 },
     ...systemSnapshot.incidents,
   ],
   configurationPresence: systemSnapshot.configurationPresence.map((item) =>
@@ -245,7 +248,7 @@ export const systemSnapshotAllNormal: AdminSystemSnapshot = {
   incidents: [],
   configurationPresence: systemSnapshot.configurationPresence.map((item) => ({ requirement: item.requirement, present: true })),
   billing: { configured: true, failedWebhooksLastHour: 0, driftedSubscriptions: 0 },
-  queues: systemSnapshot.queues.map((queue) => ({ ...queue, failed: 0, lastFailedCode: null })),
+  queues: systemSnapshot.queues.map((queue) => ({ ...queue, failed: 0, failedLastHour: 0, lastFailedCode: null })),
 };
 
 // ── Edge cases (?state=empty | long) ─────────────────────────────────────────
@@ -312,7 +315,7 @@ export const overviewEmpty: AdminOverviewDTO = {
   connections: { instagram: 0, facebook: 0 },
   automations: { active: 0 },
   queue: { state: "not_configured", waiting: 0, active: 0, delayed: 0, failed: 0 },
-  health: { ...overview.health, release: null, redis: "not_configured", instagram: "not_configured", facebook: "not_configured" },
+  health: { ...overview.health, status: "degraded", problems: ["Job queue (Redis) is down", "Instagram app is not set up", "Facebook app is not set up"], release: null, redis: "not_configured", worker: "unknown", instagram: "not_configured", facebook: "not_configured" },
   operatorTape: [],
 };
 export const overviewLong: AdminOverviewDTO = {
@@ -345,3 +348,21 @@ export const deletionJobsLong = [
   ...deletionJobs,
   ...deletionJobs.map((job, index) => ({ ...job, id: `${job.id}_more_${index}`, terminalErrorCode: index === 1 ? "auth_provider_unavailable_after_many_retries_please_check_supabase" : job.terminalErrorCode })),
 ];
+
+// ── A customer's payments (?billing=active | failed | ending | attention | gift | none | unreadable) ──
+const subscription: AdminBillingSummary = {
+  subscriptionId: "sub_QxT7mB2kLr9Wzc", status: "ACTIVE", live: true, planName: "Growth", interval: "MONTHLY", pricePaise: 49_900,
+  nextPaymentAt: ahead(60 * 24 * 12), paidThroughAt: ahead(60 * 24 * 12), cancelAtPeriodEnd: false, nextPlanName: null, paymentMethod: "upi", unconfirmedAction: null, lastCheckedAt: ago(190),
+};
+export const workspacePayments: Record<string, WorkspaceBilling | null> = {
+  active: { subscription, problems: [] },
+  failed: { subscription: { ...subscription, status: "HALTED", nextPaymentAt: null, paidThroughAt: ago(60 * 24 * 4), paymentMethod: "card" }, problems: [] },
+  ending: { subscription: { ...subscription, cancelAtPeriodEnd: true, nextPaymentAt: null }, problems: [] },
+  attention: { subscription: { ...subscription, nextPlanName: "Creator", unconfirmedAction: "cancel" }, problems: [{ code: "paid_second_subscription", subscriptionId: "sub_QxTa01PfYh3Nde", at: ago(300) }] },
+  gift: { subscription: { ...subscription, planName: "Creator", pricePaise: 19_900 }, problems: [] },
+  none: { subscription: null, problems: [] },
+  unreadable: null,
+};
+const paidCreator = { id: "plan_creator", key: "creator", name: "Creator" };
+/** Pays for Creator, was given Growth, and one custom limit holds them back. */
+export const workspaceEntitlementGift = { ...workspaceEntitlement, plan: paidCreator, paidPlan: paidCreator, grantPlan: workspaceEntitlement.plan, restrictions: ["exportsEnabled"] };

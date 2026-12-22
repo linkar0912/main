@@ -1,16 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { recentDays } from "@/src/lib/workspace-day";
 
 const mocks = vi.hoisted(() => ({
   getValidatedSession: vi.fn(),
   getAutomation: vi.fn(),
   countParticipantsByState: vi.fn(),
-  countParticipantsPerDay: vi.fn(),
-  countExecutionsSentPerDay: vi.fn(),
-  countRecipientsPerDay: vi.fn(),
+  getSavedTimeZone: vi.fn(),
+  countReplies: vi.fn(),
+  countReplyOutcomes: vi.fn(),
   countParticipantsByMedia: vi.fn(),
   countParticipantFunnel: vi.fn(),
-  countExecutionsByStatusPerAutomation: vi.fn(),
-  countParticipantsCreatedSince: vi.fn(),
   countCapturedContacts: vi.fn(),
   countEmailCaptureFunnel: vi.fn(),
   countSuppressedContacts: vi.fn(),
@@ -27,13 +26,11 @@ vi.mock("@/src/lib/repository-provider", () => ({
   getRepository: () => ({
     getAutomation: mocks.getAutomation,
     countParticipantsByState: mocks.countParticipantsByState,
-    countParticipantsPerDay: mocks.countParticipantsPerDay,
-    countExecutionsSentPerDay: mocks.countExecutionsSentPerDay,
-    countRecipientsPerDay: mocks.countRecipientsPerDay,
+    getSavedTimeZone: mocks.getSavedTimeZone,
+    countReplies: mocks.countReplies,
+    countReplyOutcomes: mocks.countReplyOutcomes,
     countParticipantsByMedia: mocks.countParticipantsByMedia,
     countParticipantFunnel: mocks.countParticipantFunnel,
-    countExecutionsByStatusPerAutomation: mocks.countExecutionsByStatusPerAutomation,
-    countParticipantsCreatedSince: mocks.countParticipantsCreatedSince,
     countCapturedContacts: mocks.countCapturedContacts,
     countEmailCaptureFunnel: mocks.countEmailCaptureFunnel,
     countSuppressedContacts: mocks.countSuppressedContacts,
@@ -43,6 +40,12 @@ vi.mock("@/src/lib/repository-provider", () => ({
 
 let GET: typeof import("./route").GET;
 
+const nobody = { comments: 0, commented: 0, openingSent: 0, optedIn: 0, followed: 0, linkSent: 0, clicked: 0 };
+const none = { sent: 0, people: 0 };
+const noReplies = async (_workspace: string, dayStarts: string[]) => ({ days: dayStarts.map(() => none), recent: none, before: none });
+/** When a window of that many days began for a workspace that has not chosen a time zone. */
+const sinceFor = (days: number) => recentDays(days, "Asia/Kolkata")[0].startsAt;
+
 describe("GET /api/insights", () => {
   beforeEach(async () => {
     // A fresh route module per test: the 30-second result cache lives in it.
@@ -51,15 +54,13 @@ describe("GET /api/insights", () => {
     mocks.getValidatedSession.mockReset().mockResolvedValue({ workspaceId: "workspace_1", userId: "user_1" });
     mocks.getAutomation.mockReset().mockResolvedValue({ id: "automation_1", definition: { version: 2, trigger: { type: "comment" } } });
     mocks.countParticipantsByState.mockReset().mockResolvedValue({});
-    mocks.countParticipantsPerDay.mockReset().mockResolvedValue([]);
-    mocks.countRecipientsPerDay.mockReset().mockResolvedValue([]);
-    mocks.countExecutionsSentPerDay.mockReset().mockResolvedValue([]);
+    mocks.getSavedTimeZone.mockReset().mockResolvedValue(null);
+    mocks.countReplies.mockReset().mockImplementation(noReplies);
+    mocks.countReplyOutcomes.mockReset().mockResolvedValue([]);
     mocks.countParticipantsByMedia.mockReset().mockResolvedValue([]);
-    mocks.countParticipantFunnel.mockReset().mockResolvedValue({ commented: 0, openingSent: 0, optedIn: 0, followed: 0, linkSent: 0 });
-    mocks.countExecutionsByStatusPerAutomation.mockReset().mockResolvedValue([]);
-    mocks.countParticipantsCreatedSince.mockReset().mockResolvedValue(0);
+    mocks.countParticipantFunnel.mockReset().mockResolvedValue(nobody);
     mocks.countCapturedContacts.mockReset().mockResolvedValue(0);
-    mocks.countEmailCaptureFunnel.mockReset().mockResolvedValue({ messaged: 0, asked: 0, captured: 0 });
+    mocks.countEmailCaptureFunnel.mockReset().mockResolvedValue({ asked: 0, captured: 0 });
     mocks.countSuppressedContacts.mockReset().mockResolvedValue(0);
     mocks.getWorkspaceUsage.mockReset().mockResolvedValue({ deliveriesReserved: 0, broadcastsCreated: 0 });
     mocks.getMonthlyDeliveryLimit.mockReset().mockResolvedValue(null);
@@ -72,55 +73,65 @@ describe("GET /api/insights", () => {
     expect(mocks.getAutomation).toHaveBeenCalledWith("workspace_1", "automation_1");
     expect(mocks.countParticipantsByState).toHaveBeenCalledWith("workspace_1", "automation_1");
     // Twice the 14-day window: the older half is the comparison period.
-    expect(mocks.countParticipantsPerDay).toHaveBeenCalledWith("workspace_1", 28, "automation_1");
-    expect(mocks.countExecutionsSentPerDay).toHaveBeenCalledWith("workspace_1", 28, "automation_1");
+    expect(mocks.countReplies).toHaveBeenCalledWith("workspace_1", recentDays(28, "Asia/Kolkata").map((day) => day.startsAt), "automation_1");
+    expect(mocks.countReplyOutcomes).toHaveBeenCalledWith("workspace_1", sinceFor(14), "automation_1");
     expect(mocks.countParticipantsByMedia).toHaveBeenCalledWith("workspace_1", "automation_1");
     expect(mocks.countParticipantFunnel).toHaveBeenCalledWith("workspace_1", "automation_1");
   });
 
-  it("splits the doubled series into this window and the previous window's totals", async () => {
-    const series = (counts: number[]) => counts.map((count, index) => ({ day: `2026-09-${String(index + 1).padStart(2, "0")}`, count }));
-    mocks.countExecutionsSentPerDay.mockResolvedValue(series([1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2]));
-    mocks.countParticipantsPerDay.mockResolvedValue(series([0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1]));
+  it("shows the newer half of the days, with each half's totals, link clicks included", async () => {
+    mocks.countReplies.mockResolvedValue({
+      days: Array.from({ length: 14 }, (_, index) => ({ sent: index < 7 ? 1 : 3, people: index < 7 ? 1 : 2 })),
+      recent: { sent: 21, people: 5 },
+      before: { sent: 7, people: 4 },
+    });
+    mocks.countParticipantFunnel.mockImplementation(async (_workspace: string, _automation: string | undefined, since?: string, until?: string) =>
+      ({ ...nobody, clicked: !since ? 90 : until ? 6 : 12 }));
 
-    const response = await GET(new Request("http://localhost/api/insights?days=7"));
-    const body = await response.json();
+    const body = await (await GET(new Request("http://localhost/api/insights?days=7"))).json();
 
-    expect(mocks.countExecutionsSentPerDay).toHaveBeenCalledWith("workspace_1", 14, undefined);
-    expect(body.timeseries.days).toBe(7);
-    expect(body.timeseries.sentPerDay).toHaveLength(7);
-    expect(body.timeseries.sentPerDay[0]).toEqual({ day: "2026-09-08", count: 2 });
-    expect(body.previous).toEqual({ sent: 7, reached: 0 });
+    const days = recentDays(7, "Asia/Kolkata").map((day) => day.day);
+    expect(body.timeseries).toEqual({
+      days: 7,
+      timeZone: "Asia/Kolkata",
+      participantsPerDay: days.map((day) => ({ day, count: 2 })),
+      sentPerDay: days.map((day) => ({ day, count: 3 })),
+    });
+    // Five people over the week, although two were reached on each of its days.
+    expect(body).toMatchObject({ reached: 5, clicks: 12, previous: { sent: 7, reached: 4, clicks: 6 } });
+    expect(mocks.countParticipantFunnel).toHaveBeenCalledWith("workspace_1", undefined, sinceFor(7));
+    expect(mocks.countParticipantFunnel).toHaveBeenCalledWith("workspace_1", undefined, sinceFor(14), sinceFor(7));
+  });
+
+  it("counts days by the workspace's own clock", async () => {
+    mocks.getSavedTimeZone.mockResolvedValue("America/New_York");
+    const body = await (await GET(new Request("http://localhost/api/insights?days=7"))).json();
+    expect(body.timeseries.timeZone).toBe("America/New_York");
+    expect(mocks.countReplies).toHaveBeenCalledWith("workspace_1", recentDays(14, "America/New_York").map((day) => day.startsAt), undefined);
   });
 
   it("ignores a window the range control doesn't offer", async () => {
-    await GET(new Request("http://localhost/api/insights?days=365"));
-    expect(mocks.countParticipantsPerDay).toHaveBeenCalledWith("workspace_1", 28, undefined);
+    const body = await (await GET(new Request("http://localhost/api/insights?days=365"))).json();
+    expect(body.timeseries.sentPerDay).toHaveLength(14);
   });
 
-  it("reports send outcomes per automation from the start of the window, narrowed by the filter", async () => {
-    mocks.countExecutionsByStatusPerAutomation.mockResolvedValue([
-      { automationId: "automation_1", sent: 9, failed: 1, skipped: 0 },
-      { automationId: "automation_2", sent: 4, failed: 0, skipped: 2 },
-    ]);
-
-    const all = await (await GET(new Request("http://localhost/api/insights?days=30"))).json();
-    expect(all.automations).toHaveLength(2);
-    const [, since] = mocks.countExecutionsByStatusPerAutomation.mock.calls[0];
-    const expectedSince = new Date();
-    expectedSince.setUTCHours(0, 0, 0, 0);
-    expectedSince.setUTCDate(expectedSince.getUTCDate() - 29);
-    expect(since).toBe(expectedSince.toISOString());
-
-    const one = await (await GET(new Request("http://localhost/api/insights?automationId=automation_1"))).json();
-    expect(one.automations).toEqual([{ automationId: "automation_1", sent: 9, failed: 1, skipped: 0 }]);
+  it("reports what became of each automation's replies from the start of the window", async () => {
+    const outcomes = [
+      { automationId: "automation_1", sent: 9, failed: 1, tooLate: 0, notNeeded: 0 },
+      { automationId: "automation_2", sent: 4, failed: 0, tooLate: 2, notNeeded: 0 },
+    ];
+    mocks.countReplyOutcomes.mockResolvedValue(outcomes);
+    const body = await (await GET(new Request("http://localhost/api/insights?days=30"))).json();
+    expect(body.automations).toEqual(outcomes);
+    expect(mocks.countReplyOutcomes).toHaveBeenCalledWith("workspace_1", sinceFor(30), undefined);
   });
 
   it("returns the workspace-wide cumulative journey when no automation is selected", async () => {
-    mocks.countParticipantFunnel.mockResolvedValue({ commented: 10, openingSent: 8, optedIn: 5, followed: 4, linkSent: 4 });
+    const everyone = { comments: 14, commented: 10, openingSent: 8, optedIn: 5, followed: 4, linkSent: 4, clicked: 3 };
+    mocks.countParticipantFunnel.mockResolvedValue(everyone);
     const body = await (await GET(new Request("http://localhost/api/insights"))).json();
     expect(mocks.countParticipantFunnel).toHaveBeenCalledWith("workspace_1", undefined);
-    expect(body.journey).toEqual({ commented: 10, openingSent: 8, optedIn: 5, followed: 4, linkSent: 4 });
+    expect(body.journey).toEqual(everyone);
   });
 
   it("include=usage reports this month's deliveries against the plan's delivery limit", async () => {
@@ -134,74 +145,57 @@ describe("GET /api/insights", () => {
     expect(mocks.getWorkspaceUsage).toHaveBeenCalledWith("workspace_1", expect.stringMatching(/^\d{4}-\d{2}-01$/));
     expect(mocks.getMonthlyDeliveryLimit).toHaveBeenCalledWith("workspace_1");
     expect(mocks.countParticipantsByState).not.toHaveBeenCalled();
-    expect(mocks.countParticipantsPerDay).not.toHaveBeenCalled();
+    expect(mocks.countReplies).not.toHaveBeenCalled();
   });
 
   it("include=overview returns the dashboard's fields and skips the ones it never renders", async () => {
-    mocks.countParticipantsPerDay.mockResolvedValue([{ day: "2026-08-31", count: 3 }]);
-    mocks.countExecutionsSentPerDay.mockResolvedValue([{ day: "2026-08-31", count: 5 }]);
+    mocks.countReplies.mockResolvedValue({
+      days: Array.from({ length: 28 }, (_, index) => index === 27 ? { sent: 5, people: 3 } : none),
+      recent: { sent: 5, people: 3 },
+      before: { sent: 2, people: 1 },
+    });
     mocks.countCapturedContacts.mockResolvedValue(11);
     mocks.countSuppressedContacts.mockResolvedValue(2);
 
     const response = await GET(new Request("http://localhost/api/insights?include=overview"));
 
     expect(response.status).toBe(200);
+    const days = recentDays(14, "Asia/Kolkata").map((day) => day.day);
     expect(await response.json()).toEqual({
-      timeseries: { days: 14, participantsPerDay: [{ day: "2026-08-31", count: 3 }], sentPerDay: [{ day: "2026-08-31", count: 5 }] },
-      previous: { sent: 0, reached: 0 },
+      timeseries: {
+        days: 14,
+        timeZone: "Asia/Kolkata",
+        participantsPerDay: days.map((day, index) => ({ day, count: index === 13 ? 3 : 0 })),
+        sentPerDay: days.map((day, index) => ({ day, count: index === 13 ? 5 : 0 })),
+      },
+      reached: 3,
+      previous: { sent: 2, reached: 1 },
       capturedEmails: 11,
       optedOut: 2,
       contactTotalsScope: "workspace",
     });
     // Home shows neither the funnel, per-post performance, nor plan usage, so
-    // those three queries must not run for it.
+    // those queries must not run for it.
     expect(mocks.countParticipantsByState).not.toHaveBeenCalled();
     expect(mocks.countParticipantsByMedia).not.toHaveBeenCalled();
-    expect(mocks.countParticipantsCreatedSince).not.toHaveBeenCalled();
     expect(mocks.countParticipantFunnel).not.toHaveBeenCalled();
-    expect(mocks.countExecutionsByStatusPerAutomation).not.toHaveBeenCalled();
+    expect(mocks.countReplyOutcomes).not.toHaveBeenCalled();
   });
 
   it.each([7, 30])("include=overview follows a %i-day window for Home's range switch", async (days) => {
-    const series = Array.from({ length: days * 2 }, (_, index) => ({ day: `d${String(index).padStart(2, "0")}`, count: index < days ? 1 : 2 }));
-    mocks.countExecutionsSentPerDay.mockResolvedValue(series);
-    mocks.countParticipantsPerDay.mockResolvedValue(series);
-
     const body = await (await GET(new Request(`http://localhost/api/insights?include=overview&days=${days}`))).json();
-
-    expect(mocks.countExecutionsSentPerDay).toHaveBeenCalledWith("workspace_1", days * 2, undefined);
-    expect(mocks.countParticipantsPerDay).toHaveBeenCalledWith("workspace_1", days * 2, undefined);
+    expect(mocks.countReplies).toHaveBeenCalledWith("workspace_1", recentDays(days * 2, "Asia/Kolkata").map((day) => day.startsAt), undefined);
     expect(body.timeseries.days).toBe(days);
     expect(body.timeseries.sentPerDay).toHaveLength(days);
-    expect(body.previous).toEqual({ sent: days, reached: days });
   });
 
   it("include=overview falls back to 14 days for a window Home doesn't offer", async () => {
     const body = await (await GET(new Request("http://localhost/api/insights?include=overview&days=90"))).json();
-    expect(mocks.countExecutionsSentPerDay).toHaveBeenCalledWith("workspace_1", 28, undefined);
     expect(body.timeseries.days).toBe(14);
+    expect(body.timeseries.sentPerDay).toHaveLength(14);
   });
 
   describe("include=automation", () => {
-    function sinceFor(days: number): string {
-      const since = new Date();
-      since.setUTCHours(0, 0, 0, 0);
-      since.setUTCDate(since.getUTCDate() - (days - 1));
-      return since.toISOString();
-    }
-
-    it("counts a classic automation's reach as the people its replies were sent to", async () => {
-      mocks.getAutomation.mockResolvedValue({ id: "automation_1", definition: { version: 1, trigger: { type: "keyword" } } });
-      mocks.countRecipientsPerDay.mockResolvedValue(Array.from({ length: 14 }, (_, index) => ({ day: `d${String(index).padStart(2, "0")}`, count: index < 7 ? 1 : 2 })));
-
-      const body = await (await GET(new Request("http://localhost/api/insights?include=automation&automationId=automation_1&days=7"))).json();
-
-      expect(mocks.countRecipientsPerDay).toHaveBeenCalledWith("workspace_1", 14, "automation_1");
-      expect(mocks.countParticipantsPerDay).not.toHaveBeenCalled();
-      expect(body.timeseries.participantsPerDay.reduce((total: number, point: { count: number }) => total + point.count, 0)).toBe(14);
-      expect(body.previous.reached).toBe(7);
-    });
-
     it("needs an automation", async () => {
       const response = await GET(new Request("http://localhost/api/insights?include=automation&days=7"));
       expect(response.status).toBe(400);
@@ -214,45 +208,35 @@ describe("GET /api/insights", () => {
       expect(response.status).toBe(404);
       expect(mocks.getAutomation).toHaveBeenCalledWith("workspace_1", "foreign");
       expect(mocks.countParticipantFunnel).not.toHaveBeenCalled();
-      expect(mocks.countExecutionsByStatusPerAutomation).not.toHaveBeenCalled();
+      expect(mocks.countReplyOutcomes).not.toHaveBeenCalled();
     });
 
-    it("windows every measure and derives the previous window from twice the window", async () => {
-      const series = (counts: number[]) => counts.map((count, index) => ({ day: `2026-09-${String(index + 1).padStart(2, "0")}`, count }));
-      mocks.countExecutionsSentPerDay.mockResolvedValue(series([1, 1, 1, 1, 1, 1, 1, 3, 3, 3, 3, 3, 3, 3]));
-      mocks.countParticipantsPerDay.mockResolvedValue(series([0, 0, 0, 0, 0, 0, 0, 2, 2, 2, 2, 2, 2, 2]));
-      mocks.countExecutionsByStatusPerAutomation.mockImplementation(async (_workspace: string, since: string) => since === sinceFor(7)
-        ? [{ automationId: "automation_1", sent: 21, failed: 2, skipped: 1 }, { automationId: "other", sent: 99, failed: 9, skipped: 0 }]
-        : [{ automationId: "automation_1", sent: 28, failed: 5, skipped: 1 }]);
-      mocks.countParticipantFunnel.mockImplementation(async (_workspace: string, _automation: string, since: string) => since === sinceFor(7)
-        ? { commented: 10, openingSent: 9, optedIn: 6, followed: 5, linkSent: 5 }
-        : { commented: 16, openingSent: 14, optedIn: 9, followed: 7, linkSent: 7 });
-      mocks.countParticipantsByMedia.mockImplementation(async (_workspace: string, _automation: string, since: string) => since === sinceFor(7)
-        ? [{ mediaId: "small", matched: 2, delivered: 1, clicked: 1 }, { mediaId: "big", matched: 8, delivered: 4, clicked: 3 }]
-        : [{ mediaId: "big", matched: 13, delivered: 6, clicked: 6 }]);
+    it("keeps every measure inside the window, next to the window before it", async () => {
+      const journey = { comments: 12, commented: 10, openingSent: 9, optedIn: 6, followed: 5, linkSent: 5, clicked: 4 };
+      const journeyBefore = { comments: 6, commented: 6, openingSent: 5, optedIn: 3, followed: 2, linkSent: 2, clicked: 2 };
+      mocks.countReplies.mockResolvedValue({ days: Array.from({ length: 14 }, () => ({ sent: 3, people: 2 })), recent: { sent: 21, people: 8 }, before: { sent: 7, people: 5 } });
+      mocks.countReplyOutcomes.mockImplementation(async (_workspace: string, since: string) => since === sinceFor(7)
+        ? [{ automationId: "automation_1", sent: 21, failed: 2, tooLate: 3, notNeeded: 1 }]
+        : [{ automationId: "automation_1", sent: 28, failed: 5, tooLate: 3, notNeeded: 1 }]);
+      mocks.countParticipantFunnel.mockImplementation(async (_workspace: string, _automation: string, _since: string, until?: string) => until ? journeyBefore : journey);
+      mocks.countParticipantsByMedia.mockResolvedValue([{ mediaId: "small", matched: 2, delivered: 1, clicked: 1 }, { mediaId: "big", matched: 8, delivered: 4, clicked: 3 }]);
 
       const response = await GET(new Request("http://localhost/api/insights?include=automation&automationId=automation_1&days=7"));
       expect(response.status).toBe(200);
       const body = await response.json();
 
       expect(mocks.countParticipantFunnel).toHaveBeenCalledWith("workspace_1", "automation_1", sinceFor(7));
-      expect(mocks.countParticipantFunnel).toHaveBeenCalledWith("workspace_1", "automation_1", sinceFor(14));
+      expect(mocks.countParticipantFunnel).toHaveBeenCalledWith("workspace_1", "automation_1", sinceFor(14), sinceFor(7));
       expect(mocks.countParticipantsByMedia).toHaveBeenCalledWith("workspace_1", "automation_1", sinceFor(7));
-      expect(mocks.countExecutionsSentPerDay).toHaveBeenCalledWith("workspace_1", 14, "automation_1");
+      expect(mocks.countReplies).toHaveBeenCalledWith("workspace_1", recentDays(14, "Asia/Kolkata").map((day) => day.startsAt), "automation_1");
       expect(body.timeseries.days).toBe(7);
       expect(body.timeseries.sentPerDay).toHaveLength(7);
-      expect(body.outcome).toEqual({ sent: 21, failed: 2, skipped: 1 });
-      expect(body.journey).toEqual({ commented: 10, openingSent: 9, optedIn: 6, followed: 5, linkSent: 5 });
+      expect(body.reached).toBe(8);
+      expect(body.outcome).toEqual({ sent: 21, failed: 2, tooLate: 3, notNeeded: 1 });
+      expect(body.journey).toEqual(journey);
       expect(body.clicks).toBe(4);
       expect(body.mediaPerformance.map((row: { mediaId: string }) => row.mediaId)).toEqual(["big", "small"]);
-      expect(body.previous).toEqual({
-        sent: 7,
-        reached: 0,
-        failed: 3,
-        clicks: 2,
-        captured: 0,
-        journey: { commented: 6, openingSent: 5, optedIn: 3, followed: 2, linkSent: 2 },
-      });
+      expect(body.previous).toEqual({ sent: 7, reached: 5, failed: 3, clicks: 2, captured: 0, journey: journeyBefore });
       // A campaign never asks for an email, so the capture queries are skipped.
       expect(body.capture).toBeNull();
       expect(mocks.countEmailCaptureFunnel).not.toHaveBeenCalled();
@@ -265,7 +249,7 @@ describe("GET /api/insights", () => {
     it("reads zero outcomes for an automation that sent nothing", async () => {
       const body = await (await GET(new Request("http://localhost/api/insights?include=automation&automationId=automation_1&days=30"))).json();
       expect(body.timeseries.days).toBe(30);
-      expect(body.outcome).toEqual({ sent: 0, failed: 0, skipped: 0 });
+      expect(body.outcome).toEqual({ sent: 0, failed: 0, tooLate: 0, notNeeded: 0 });
       expect(body.previous.failed).toBe(0);
       expect(mocks.countParticipantFunnel).toHaveBeenCalledWith("workspace_1", "automation_1", sinceFor(30));
     });
@@ -276,8 +260,9 @@ describe("GET /api/insights", () => {
         definition: { version: 1, trigger: { type: "keyword" }, emailCapture: { promptText: "Email?", confirmationText: "Thanks" } },
       });
       mocks.countEmailCaptureFunnel.mockImplementation(async (_workspace: string, _automation: string, since: string) => since === sinceFor(14)
-        ? { messaged: 40, asked: 30, captured: 12 }
-        : { messaged: 70, asked: 52, captured: 20 });
+        ? { asked: 30, captured: 12 }
+        : { asked: 52, captured: 20 });
+      mocks.countReplies.mockImplementation(async (workspace: string, dayStarts: string[]) => ({ ...await noReplies(workspace, dayStarts), recent: { sent: 90, people: 40 } }));
 
       const body = await (await GET(new Request("http://localhost/api/insights?include=automation&automationId=automation_1&days=14"))).json();
 
@@ -315,7 +300,7 @@ describe("GET /api/insights", () => {
       expect(second).toEqual(first);
       expect(second.capturedEmails).toBe(11);
       expect(mocks.countCapturedContacts).toHaveBeenCalledTimes(1);
-      expect(mocks.countParticipantsPerDay).toHaveBeenCalledTimes(1);
+      expect(mocks.countReplies).toHaveBeenCalledTimes(1);
 
       // Another window, view or workspace is its own entry.
       await GET(new Request("http://localhost/api/insights?include=overview&days=30"));
@@ -377,11 +362,10 @@ describe("GET /api/insights", () => {
       return value;
     };
     mocks.countParticipantsByState.mockImplementation(slow({}));
-    mocks.countParticipantFunnel.mockImplementation(slow({ commented: 0, openingSent: 0, optedIn: 0, followed: 0, linkSent: 0 }));
-    mocks.countParticipantsPerDay.mockImplementation(slow([]));
-    mocks.countExecutionsSentPerDay.mockImplementation(slow([]));
+    mocks.countParticipantFunnel.mockImplementation(slow(nobody));
+    mocks.countReplies.mockImplementation(slow({ days: Array.from({ length: 28 }, () => none), recent: none, before: none }));
     mocks.countParticipantsByMedia.mockImplementation(slow([]));
-    mocks.countExecutionsByStatusPerAutomation.mockImplementation(slow([]));
+    mocks.countReplyOutcomes.mockImplementation(slow([]));
     mocks.countCapturedContacts.mockImplementation(slow(3));
     mocks.countSuppressedContacts.mockImplementation(slow(1));
     mocks.getWorkspaceUsage.mockImplementation(slow({ deliveriesReserved: 9, broadcastsCreated: 0 }));
@@ -395,8 +379,8 @@ describe("GET /api/insights", () => {
 
   it("include=automation counts send outcomes for that automation only", async () => {
     await GET(new Request("http://localhost/api/insights?include=automation&automationId=automation_1&days=7"));
-    expect(mocks.countExecutionsByStatusPerAutomation).toHaveBeenCalledTimes(2);
-    for (const call of mocks.countExecutionsByStatusPerAutomation.mock.calls) {
+    expect(mocks.countReplyOutcomes).toHaveBeenCalledTimes(2);
+    for (const call of mocks.countReplyOutcomes.mock.calls) {
       expect(call[2]).toBe("automation_1");
     }
   });

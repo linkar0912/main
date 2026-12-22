@@ -57,5 +57,7 @@ describe("AdminAccountsRepository", () => {
     const page = await repository.listAdminUsers({ limit: 500, search: "OWNER" });
     expect(page.items).toHaveLength(1);
     expect(JSON.stringify(page)).not.toMatch(/app_metadata|user_metadata|token/i);
+    expect((await repository.listAdminUsers({ search: " U1 " })).items).toEqual(page.items);
+    expect((await repository.listAdminUsers({ search: "u" })).items).toEqual([]);
   });
 });

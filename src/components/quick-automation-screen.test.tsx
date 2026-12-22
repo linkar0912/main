@@ -67,7 +67,7 @@ describe("QuickAutomationScreen", () => {
     fireEvent.click(reel);
 
     expect(screen.getByRole("heading", { name: /choose what happens next/i })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /send a link after someone follows you/i })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /write your own comment campaign/i })).toBeTruthy();
     expect(screen.getByRole("button", { name: /send a link when someone comments/i })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /conversation starters/i })).toBeNull();
     expect(scrollIntoView).toHaveBeenCalled();
@@ -103,6 +103,46 @@ describe("QuickAutomationScreen", () => {
 
     expect(await screen.findByRole("button", { name: /select reel launch reel/i })).toBeTruthy();
     await waitFor(() => expect(selected.getAttribute("aria-pressed")).toBe("true"));
+  });
+
+  /** An account whose posts come in pages; each page says how many Reels it holds. */
+  function stubPages(reelsPerPage: number[]) {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "http://localhost");
+      if (url.pathname !== "/api/meta/media") return Response.json({ data: [] });
+      const page = Number(url.searchParams.get("after") ?? 0);
+      const photos = page < reelsPerPage.length ? [{ ...reelOne, id: `photo_${page}`, caption: "Photo", mediaType: "IMAGE", mediaProductType: "FEED" }] : [];
+      const reels = Array.from({ length: reelsPerPage[page] ?? 0 }, (_, index) => ({ ...reelOne, id: `reel_${page}_${index}`, caption: `Reel ${page}-${index}` }));
+      // Like Instagram: a cursor for as long as the page held anything.
+      return Response.json({ data: [...photos, ...reels], paging: photos.length + reels.length > 0 ? { after: String(page + 1) } : {} });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    return () => fetchMock.mock.calls.filter(([url]) => String(url).startsWith("/api/meta/media")).length;
+  }
+
+  it("goes past the newest posts until a Reel turns up", async () => {
+    const pages = stubPages([0, 0, 2]);
+    render(<QuickAutomationScreen />);
+    expect(await screen.findByRole("button", { name: "Select Reel Reel 2-0" })).toBeTruthy();
+    expect(pages()).toBe(3);
+    expect(screen.queryByText("No published Reels yet")).toBeNull();
+  });
+
+  it("says there are no Reels only once the posts have run out", async () => {
+    stubPages([0, 0]);
+    render(<QuickAutomationScreen />);
+    expect(await screen.findByRole("heading", { name: "No published Reels yet" })).toBeTruthy();
+  });
+
+  it("offers to look further back when five pages held none", async () => {
+    const pages = stubPages([0, 0, 0, 0, 0, 0, 1]);
+    render(<QuickAutomationScreen />);
+    expect(await screen.findByRole("heading", { name: "No Reels among your newest posts" })).toBeTruthy();
+    expect(pages()).toBe(5);
+
+    fireEvent.click(screen.getByRole("button", { name: "Look further back" }));
+    expect(await screen.findByRole("button", { name: "Select Reel Reel 6-0" })).toBeTruthy();
+    expect(pages()).toBe(7);
   });
 
   it("asks to connect Instagram, not to retry, when no account is connected", async () => {

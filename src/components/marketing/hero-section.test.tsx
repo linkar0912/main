@@ -37,7 +37,7 @@ describe("HeroSection", () => {
     expect(screen.getByText(
       "Choose what someone says or does, write the reply once, and let Linkar answer Instagram comments, DMs and Story mentions for you.",
     )).toBeTruthy();
-    expect(screen.getByText("Free to start. Paid plans from ₹199 a month, GST included.")).toBeTruthy();
+    expect(screen.getByText("Free to start. Paid plans from ₹199 a month, including applicable GST.")).toBeTruthy();
   });
 
   it("reads the proof line's price from the Creator plan", () => {
@@ -142,7 +142,9 @@ describe("HeroSection", () => {
     expect(action.getAttribute("data-contrast")).toBe("white-on-magenta");
     expect(action.parentElement?.getAttribute("data-action-visibility")).toBe("persistent");
     expect(action.parentElement?.getAttribute("data-motion-reduced")).toBe("final");
-    expect(action.querySelectorAll('[aria-hidden="true"]')).toHaveLength(2);
+    // The primary label is the accessible one; only the copy that rolls in is decoration.
+    expect(action.textContent).toBe("Create your first reply");
+    expect(action.querySelectorAll('[aria-hidden="true"][data-label="Create your first reply"]')).toHaveLength(1);
   });
 
   it("uses the approved local hero asset as a described, eagerly loaded background", () => {

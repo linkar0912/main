@@ -50,4 +50,19 @@ describe("GET /api/automations/deliveries", () => {
     expect(JSON.stringify(body)).not.toContain("person-secret");
     expect(JSON.stringify(body)).not.toContain("never-return");
   });
+
+  it("says which ones are going to be tried again", async () => {
+    mocks.getValidatedSession.mockResolvedValue({ workspaceId: "workspace_a", userId: "user_1" });
+    const failed = { kind: "CLASSIC_ACTION", state: "FAILED", attemptCount: 1, retryable: true };
+    const [recent, longAgo] = [60_000, 60 * 60_000].map((age) => new Date(Date.now() - age).toISOString());
+    mocks.listOutboundDeliveryProblems.mockResolvedValue([
+      { ...failed, updatedAt: recent },
+      { ...failed, updatedAt: longAgo },
+      { ...failed, updatedAt: recent, retryable: false },
+      // A person sends their own message again, or not.
+      { ...failed, updatedAt: recent, kind: "MANUAL_INBOX" },
+    ]);
+    const { data } = await (await GET(new Request("http://localhost/api/automations/deliveries"))).json();
+    expect(data.map((problem: { retrying?: boolean }) => problem.retrying)).toEqual([true, undefined, undefined, undefined]);
+  });
 });

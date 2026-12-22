@@ -11,6 +11,21 @@ declare global {
 }
 
 /**
+ * The address the visitor came from, without its query and fragment: an
+ * invitation code or an email address can be in there. Empty when there is
+ * none. Never left out, because Google's script then reads document.referrer
+ * itself and sends all of it.
+ */
+function previousAddress(): string {
+  try {
+    const { protocol, origin, pathname } = new URL(document.referrer);
+    return protocol === "https:" || protocol === "http:" ? `${origin}${redactAnalyticsPath(pathname)}` : "";
+  } catch {
+    return "";
+  }
+}
+
+/**
  * Sends the page_view that gtag's own automatic tracking is turned off for.
  *
  * Doing it by hand is what lets the path be redacted first - GA's built-in
@@ -50,17 +65,18 @@ export function SiteAnalyticsRoutes({ enabled }: { enabled: boolean }) {
       }
 
       const location = `${window.location.origin}${path}`;
+      // Same treatment for the page before this one: an in-app address on any
+      // navigation after the first, whatever led here on the first.
+      const referrer = previous.current ? `${window.location.origin}${previous.current}` : previousAddress();
 
       // Applies to every later event, including ones GA sends on its own.
-      window.gtag("set", { page_path: path, page_location: location, page_title: document.title });
+      window.gtag("set", { page_path: path, page_location: location, page_title: document.title, page_referrer: referrer });
 
       window.gtag("event", "page_view", {
         page_path: path,
         page_location: location,
         page_title: document.title,
-        // Same treatment for the referrer, which is a full in-app URL on any
-        // navigation after the first.
-        page_referrer: previous.current ? `${window.location.origin}${previous.current}` : undefined,
+        page_referrer: referrer,
       });
 
       previous.current = path;

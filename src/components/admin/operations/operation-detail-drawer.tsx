@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { X } from "lucide-react";
 
 import { IdChip } from "@/src/components/ui/id-chip";
@@ -19,13 +19,19 @@ function attributeLabel(key: string): string {
   return `${text[0]?.toUpperCase() ?? ""}${text.slice(1)}`;
 }
 
-function attributeValue(value: string | number | boolean | null): string {
+function attributeValue(value: string | number | boolean | null): ReactNode {
   if (value === null || value === "") return "None";
   if (typeof value === "boolean") return value ? "Yes" : "No";
   if (typeof value === "number") return value.toLocaleString("en-IN");
+  if (/^\d{4}-\d{2}-\d{2}T/.test(value)) return <RelativeTime value={value} />;
   // Enum values (AUTOMATION_DM, PROVIDER_REJECTED) read as words.
   if (/^[A-Z][A-Z0-9_]+$/.test(value)) return humanizeAdminCode(value.toLowerCase());
   return value;
+}
+
+/** Some reasons are stored as a code (daily_send_limit_reached), most as a sentence. */
+function reasonText(reason: string): string {
+  return /^[a-z0-9_]+$/.test(reason) ? humanizeAdminCode(reason) : reason;
 }
 
 const providerNames = { instagram: "Instagram", facebook: "Facebook" } as const;
@@ -79,6 +85,24 @@ export function OperationDetailDrawer({
               <div key={key}><dt>{attributeLabel(key)}</dt><dd>{attributeValue(value)}</dd></div>
             ))}
           </dl>
+          {detail.steps ? (
+            <div>
+              <h3>What happened</h3>
+              {detail.steps.length === 0 ? <p className="admin-hint">No automation has answered this event.</p> : (
+                <ul className="admin-list">
+                  {detail.steps.map((step, index) => (
+                    <li key={index}>
+                      <div className="admin-list-main">
+                        <strong>{step.automation}</strong>
+                        <span className="admin-hint">{step.reason ? `${step.step}: ${reasonText(step.reason)}` : step.step}</span>
+                      </div>
+                      <StatusPill status={step.outcome} />
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          ) : null}
           <OperationActions detail={detail} onComplete={onComplete} onPendingChange={setActionOpen} />
         </>
       ) : null}

@@ -1,5 +1,6 @@
 import { getServerEnv } from "@/src/lib/env";
 import { processDeauthorization } from "@/src/lib/meta/deauthorization";
+import { reportUnmatchedMetaCallback } from "@/src/lib/meta/unmatched-callback";
 import { getRepository } from "@/src/lib/repository-provider";
 import { payloadTooLargeResponse, readBoundedFormData, RequestBodyTooLargeError } from "@/src/lib/security/request-body";
 import { ReplayGuard, SIGNED_CALLBACK_REPLAY_TTL_MS, screenSignedCallback } from "@/src/lib/security/replay-guard";
@@ -38,6 +39,9 @@ export async function POST(request: Request) {
   try {
     const result = await processDeauthorization(signedRequest, env.metaAppSecret, getRepository());
     if (!result.ok) return new Response("Invalid signed request", { status: 403 });
+    if (result.matchedAccounts === 0) {
+      await reportUnmatchedMetaCallback({ provider: "INSTAGRAM", callback: "deauthorize", reference: result.instagramUserId });
+    }
   } catch (error) {
     // Let Meta's retry of this same request through.
     await replayGuard.release(screened.key);

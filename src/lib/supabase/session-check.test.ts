@@ -7,6 +7,7 @@ import { createServerClient } from "@supabase/ssr";
 import { AuthRetryableFetchError } from "@supabase/supabase-js";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { SESSION_CHECK_DEADLINE_MS, SessionCheckDeadlineError, createSessionCheck } from "./session-check";
+import { forgetRefreshes } from "./token-refresh";
 
 type TokenAnswer = { status: number; body?: unknown };
 
@@ -95,6 +96,7 @@ describe("createSessionCheck against a local Supabase Auth", () => {
     await fake.close();
   });
   beforeEach(() => {
+    forgetRefreshes();
     fake.hits.length = 0;
   });
 

@@ -251,12 +251,13 @@ function describeEngineStore(name: string, store: () => AutomationRepository) {
         row("skipped", "SKIPPED", "daily_send_limit_reached"),
       ]);
       const inAMinute = new Date(Date.now() + 60_000).toISOString();
-      // A test database is shared, so other workspaces may have some as well.
-      expect(await store().deleteUnmatchedExecutions(ago(HOUR), 100)).toBe(0);
+      const left = async () => (await store().listAutomationExecutions(workspaceId, automationId, 20)).map((execution) => execution.externalEventId).sort();
+      // A test database is shared, so other workspaces may have some as well, older ones too.
+      while (await store().deleteUnmatchedExecutions(ago(HOUR), 100) > 0);
+      expect(await left()).toHaveLength(8);
       expect(await store().deleteUnmatchedExecutions(inAMinute, 2)).toBe(2);
       while (await store().deleteUnmatchedExecutions(inAMinute, 100) > 0);
-      expect((await store().listAutomationExecutions(workspaceId, automationId, 20)).map((execution) => execution.externalEventId).sort())
-        .toEqual(["failed", "sent", "skipped"]);
+      expect(await left()).toEqual(["failed", "sent", "skipped"]);
     });
 
     it("keeps an answer that is cut at an emoji", async () => {

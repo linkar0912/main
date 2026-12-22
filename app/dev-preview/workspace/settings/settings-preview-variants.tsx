@@ -7,6 +7,9 @@ import type { ReactNode } from "react";
  *   ?variant=attention  an account that needs a reconnect, a Page Meta could
  *                       not check, deliveries near the limit, every seat used
  *   ?variant=long       very long handles, Page names and emails
+ *   ?variant=payment-failed | payment-pending | plan-change | plan-ending |
+ *            plan-unconfirmed | plan-room | own-plan    (with ?section=billing;
+ *            plan-room also shows an account over the plan under connections)
  * Anything not listed here falls through to the shared fixture shim.
  */
 const INSTALLED = Symbol.for("linkar.devPreview.settingsVariants");
@@ -16,8 +19,32 @@ const DAY = 24 * 60 * 60 * 1000;
 const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
 const ahead = (ms: number) => new Date(Date.now() + ms).toISOString();
 
+const BILLING_VARIANTS: Record<string, { subscription?: object } & Record<string, unknown>> = {
+  "payment-failed": { subscription: { status: "HALTED", currentPeriodEnd: ahead(27 * DAY), paidThroughAt: ago(3 * DAY), accessEndsAt: ahead(2 * DAY) } },
+  "payment-pending": { paymentProcessing: true },
+  "plan-change": { subscription: { pendingPlanId: "plan_creator", pendingPlanName: "Creator", pendingInterval: "MONTHLY" } },
+  "plan-ending": { subscription: { cancelAtPeriodEnd: true, accessEndsAt: ahead(20 * DAY) } },
+  "plan-unconfirmed": { subscription: { pendingPlanId: "plan_agency", pendingPlanName: "Agency", pendingInterval: "MONTHLY", unconfirmedAction: "change_now" } },
+  "plan-room": {
+    inviteAccess: { planName: "Growth", expiresAt: ahead(12 * DAY) },
+    waiting: { accounts: [{ id: "conn_ig_drops", name: "@kavya.drops" }], automations: [{ id: "auto_sale", name: "Festive sale" }, { id: "auto_size", name: "Size guide" }], sequences: [] },
+  },
+  "own-plan": { entitlementPlanKey: "studio_deal", entitlementPlanName: "Studio deal", limits: { monthlyDeliveryLimit: null, instagramConnectionLimit: 7, facebookConnectionLimit: 7, memberLimit: 12 } },
+};
+
 function variantBody(variant: string, path: string, body: unknown): unknown {
   const data = (body as { data?: unknown })?.data;
+  if (path === "/api/billing" && BILLING_VARIANTS[variant]) {
+    const billing = data as { subscription: object | null };
+    const { subscription, ...rest } = BILLING_VARIANTS[variant];
+    return { data: { ...billing, ...rest, subscription: billing.subscription && { ...billing.subscription, ...subscription } } };
+  }
+  if (variant === "plan-room" && path === "/api/meta/connection") {
+    return { data: [
+      ...(data as unknown[]),
+      { id: "conn_ig_drops", igUserId: "17841400000000001", username: "kavya.drops", status: "CONNECTED", planLimited: true, connectedAt: ago(20 * DAY), profilePictureUrl: null },
+    ] };
+  }
   if (variant === "attention") {
     if (path === "/api/meta/connection") {
       return { data: [

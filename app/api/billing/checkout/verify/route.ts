@@ -24,7 +24,7 @@ export async function POST(request: Request): Promise<NextResponse> {
       subscriptionId: parsed.data.razorpay_subscription_id,
       signature: parsed.data.razorpay_signature,
     });
-    return NextResponse.json(data);
+    return NextResponse.json(data, { status: data.status === "active" ? 200 : 202 });
   } catch (error) {
     return billingErrorResponse(error);
   }

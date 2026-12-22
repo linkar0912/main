@@ -5,6 +5,7 @@ import { detailLayout } from "../../seo-layout";
 import shell from "../../seo-section.module.css";
 import { finalCtaTone, topicVisuals } from "../../seo-theme";
 import { notesEyebrow, notesGuideEyebrow, recipeDownload, recipeHref } from "./copy";
+import { MetaRuleNote } from "./meta-rule";
 import { ScribbleTitle } from "./scribble";
 import styles from "./statement.module.css";
 
@@ -73,6 +74,7 @@ export function NotesStatement({ page }: { page: SeoPage }) {
               </li>
             ))}
           </ul>
+          <MetaRuleNote page={page} className={styles.rule} />
         </div>
       </div>
     </section>

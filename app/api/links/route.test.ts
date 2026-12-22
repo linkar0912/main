@@ -3,11 +3,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   getValidatedSession: vi.fn(),
   createTrackedLink: vi.fn(),
+  countTrackedLinks: vi.fn(),
   assertEntitled: vi.fn(),
 }));
 
 vi.mock("@/src/lib/auth/session", () => ({ getValidatedSession: mocks.getValidatedSession }));
-vi.mock("@/src/lib/repository-provider", () => ({ getRepository: () => ({ createTrackedLink: mocks.createTrackedLink }) }));
+vi.mock("@/src/lib/repository-provider", () => ({ getRepository: () => ({ createTrackedLink: mocks.createTrackedLink, countTrackedLinks: mocks.countTrackedLinks }) }));
 vi.mock("@/src/lib/entitlements/service", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/src/lib/entitlements/service")>()),
   getEntitlementService: () => ({ assertEntitled: mocks.assertEntitled }),
@@ -19,7 +20,36 @@ describe("POST /api/links", () => {
   beforeEach(() => {
     mocks.getValidatedSession.mockReset().mockResolvedValue({ userId: "u1", workspaceId: "w1" });
     mocks.createTrackedLink.mockReset();
+    mocks.countTrackedLinks.mockReset().mockResolvedValue({ inUse: 0, deleted: 0 });
     mocks.assertEntitled.mockReset().mockResolvedValue(undefined);
+  });
+
+  const create = (slug: string) => POST(new Request("https://app.linkar.in/api/links", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ slug, destination: "https://example.com/guide" }),
+  }));
+
+  it("creates sixty links an hour for a workspace, and asks to wait after that", async () => {
+    mocks.createTrackedLink.mockImplementation(async (_workspaceId: string, input: { slug: string }) => ({ id: input.slug, slug: input.slug }));
+    mocks.getValidatedSession.mockResolvedValue({ userId: "u1", workspaceId: "busy" });
+    const answers = [];
+    for (let index = 0; index < 61; index += 1) answers.push(await create(`link-${index}`));
+    expect(answers.slice(0, 60).every((answer) => answer.status === 200)).toBe(true);
+    expect(answers[60].status).toBe(429);
+    expect((await answers[60].json()).error).toBe("That is a lot of new links in one hour. Wait a while, then try again.");
+    expect(mocks.createTrackedLink).toHaveBeenCalledTimes(60);
+    // Another workspace is not held up by it.
+    mocks.getValidatedSession.mockResolvedValue({ userId: "u2", workspaceId: "calm" });
+    expect((await create("other")).status).toBe(200);
+  });
+
+  it("counts deleted links too, because they stay for their clicks", async () => {
+    mocks.countTrackedLinks.mockResolvedValue({ inUse: 4_000, deleted: 6_000 });
+    const response = await create("one-more");
+    expect(response.status).toBe(403);
+    expect((await response.json()).error).toBe("This workspace has made 10,000 links, which is the most it can hold. Write to support if you need more.");
+    expect(mocks.createTrackedLink).not.toHaveBeenCalled();
   });
 
   it("returns the literal tracked-link feature contract", async () => {
@@ -33,8 +63,26 @@ describe("POST /api/links", () => {
     }));
 
     expect(response.status).toBe(403);
-    await expect(response.json()).resolves.toEqual({ error: "entitlement_required", capability: "tracked_links" });
+    await expect(response.json()).resolves.toEqual({ error: "entitlement_required", capability: "tracked_links", plan: { key: "creator", name: "Creator" } });
     expect(mocks.createTrackedLink).not.toHaveBeenCalled();
+  });
+
+  it("refuses an expiry that has passed, and keeps one still to come", async () => {
+    mocks.createTrackedLink.mockResolvedValue({ id: "link_1" });
+    const create = (expiresAt: string) => POST(new Request("https://app.linkar.in/api/links", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ slug: "guide", destination: "https://example.com/guide", expiresAt }),
+    }));
+
+    const late = await create(new Date(Date.now() - 60_000).toISOString());
+    expect(late.status).toBe(400);
+    await expect(late.json()).resolves.toEqual({ error: "Choose an expiry time in the future." });
+    expect(mocks.createTrackedLink).not.toHaveBeenCalled();
+
+    const expiresAt = new Date(Date.now() + 60_000).toISOString();
+    expect((await create(expiresAt)).status).toBe(200);
+    expect(mocks.createTrackedLink).toHaveBeenCalledWith("w1", expect.objectContaining({ expiresAt }));
   });
 
   it("maps a slug taken by any workspace to 409", async () => {

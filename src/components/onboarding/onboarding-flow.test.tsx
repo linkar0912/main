@@ -6,7 +6,7 @@ import type { OnboardingView } from "@/src/lib/onboarding/view";
 import { onboardingKnownNotRequired, readOnboardingDeferral } from "@/src/lib/onboarding/redirect";
 import type { OnboardingClient, OnboardingSave } from "./onboarding-client";
 import { createSaveQueue, OnboardingFlow, prefillName, SAVE_MAX_ATTEMPTS } from "./onboarding-flow";
-import { NAME_MAX } from "@/src/lib/onboarding/answers";
+import { DAILY_VOLUME_LABELS, NAME_MAX } from "@/src/lib/onboarding/answers";
 
 function ownerView(patch: Partial<OnboardingView> = {}): OnboardingView {
   return {
@@ -179,6 +179,39 @@ describe("OnboardingFlow (owner)", () => {
     expect(client.save).toHaveBeenCalledWith({ action: "complete" });
   });
 
+  it("asks for the setup only once the last answers are saved", async () => {
+    const view = ownerView({ step: 6, answers: { dailyVolume: "under_10", replyMode: "myself" } });
+    const client = fakeClient(view);
+    let finishSave: ((value: OnboardingView) => void) | undefined;
+    client.save.mockImplementationOnce(() => new Promise<OnboardingView>((resolve) => { finishSave = resolve; }));
+    render(<OnboardingFlow view={view} client={client} />);
+
+    fireEvent.click(screen.getByRole("button", { name: DAILY_VOLUME_LABELS["200_1000"] }));
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    fireEvent.click(await screen.findByRole("button", { name: "I’ll do this later" }));
+    await screen.findByText("Building your setup…");
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    expect(client.save).toHaveBeenCalledTimes(1);
+    expect(client.save).toHaveBeenCalledWith({ step: 7, answers: { dailyVolume: "200_1000", replyMode: "myself" } });
+    // Asked for now, it would be worked out from "under 10 a day".
+    expect(client.loadPlan).not.toHaveBeenCalled();
+
+    await act(async () => { finishSave?.(view); });
+    expect(await screen.findByRole("region", { name: "Time Linkar can take off you" })).toBeTruthy();
+    expect(client.loadPlan).toHaveBeenCalledTimes(1);
+  });
+
+  it("says so in a sentence when the connection drops while choosing a Page", async () => {
+    const view = ownerView({ step: 7 });
+    const client = fakeClient(view);
+    client.selectFacebookPage.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    render(<OnboardingFlow view={view} client={client} connectReturn={{ facebook: "select-page" }} />);
+    const connectPage = await screen.findByRole("button", { name: "Connect this Page" });
+    await waitFor(() => expect((screen.getByLabelText("Which Page should Linkar reply on?") as HTMLSelectElement).value).toBe("page_1"));
+    await act(async () => { fireEvent.click(connectPage); });
+    expect((await screen.findByRole("alert")).textContent).toBe("Could not connect that Page. Check your connection and try again.");
+  });
+
   it("finishes with a confirmation and a way into Home", async () => {
     const view = ownerView({ step: 8 });
     const client = fakeClient(view);
@@ -288,6 +321,34 @@ describe("OnboardingFlow when a save fails", () => {
     await flush();
     expect(client.save).toHaveBeenCalledTimes(2);
     expect(client.save).toHaveBeenLastCalledWith({ step: 2, answers: { name: "Priya" } });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("makes no setup from old answers when the last ones cannot be saved, and Try again does both", async () => {
+    vi.useFakeTimers();
+    const view = ownerView({ step: 6, answers: { dailyVolume: "10_50", replyMode: "myself" } });
+    const client = fakeClient(view);
+    client.save.mockRejectedValue(new Error("Bad gateway"));
+    render(<OnboardingFlow view={view} client={client} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: "I’ll do this later" }));
+    await flush();
+    expect(screen.getByText("Building your setup…")).toBeTruthy();
+    // It gives up on resending by itself after about a minute and a half.
+    await flush(5 * 60_000);
+    expect(client.loadPlan).not.toHaveBeenCalled();
+    const failed = screen.getAllByRole("alert").find((alert) => alert.textContent?.includes("Your setup couldn’t be built just now."))!;
+    expect(screen.getByText("Your answers didn’t save.", { exact: false })).toBeTruthy();
+
+    client.save.mockClear();
+    client.save.mockResolvedValue(view);
+    fireEvent.click(within(failed).getByRole("button", { name: "Try again" }));
+    await flush();
+    expect(client.save).toHaveBeenCalledWith({ step: 8, answers: { dailyVolume: "10_50", replyMode: "myself" } });
+    expect(client.loadPlan).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("region", { name: "Time Linkar can take off you" })).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
@@ -462,6 +523,30 @@ describe("createSaveQueue", () => {
     calls[1].result.resolve(ownerView());
     await expect(second).resolves.toBe(true);
     expect(onFailing).toHaveBeenLastCalledWith(false);
+  });
+
+  it("settles once every queued save is through, and says whether all answers are stored", async () => {
+    const saves: Array<ReturnType<typeof deferred>> = [];
+    const save = vi.fn(() => { const result = deferred(); saves.push(result); return result.promise; });
+    const queue = createSaveQueue({ save, onSaved: () => undefined, onFailing: () => undefined });
+    await expect(queue.settled()).resolves.toBe(true);
+
+    void queue.enqueue({ step: 7, answers: { dailyVolume: "10_50" } });
+    const settled = vi.fn();
+    void queue.settled().then(settled);
+    await vi.waitFor(() => expect(saves).toHaveLength(1));
+    // One more is queued while it waits: it waits for that one too.
+    void queue.enqueue({ step: 8 });
+    saves[0].resolve(ownerView());
+    await vi.waitFor(() => expect(saves).toHaveLength(2));
+    expect(settled).not.toHaveBeenCalled();
+    saves[1].resolve(ownerView());
+    await vi.waitFor(() => expect(settled).toHaveBeenCalledWith(true));
+
+    void queue.enqueue({ answers: { replyMode: "myself" } });
+    await vi.waitFor(() => expect(saves).toHaveLength(3));
+    saves[2].reject(new Error("Bad gateway"));
+    await expect(queue.settled()).resolves.toBe(false);
   });
 
   it("keeps a failed save's answers for the next one and reports the failure", async () => {

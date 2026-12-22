@@ -3,6 +3,7 @@ import { matchCampaign, matchCampaignText, selectPublicReply } from "./campaign-
 import { ALREADY_REPLIED_REASON, startOncePerPerson } from "./campaign-person";
 import { cutText } from "./cut-text";
 import { OUTSIDE_SCHEDULE_REASON } from "./engine";
+import { isOnMedia } from "./match";
 import { readPost } from "./post-details";
 import { createInteractionPayload, decodeInteractionPayloadShape, readInteractionPayload } from "./postback";
 import type { FlowDefinitionV2, MediaSnapshot, NormalizedEvent } from "./types";
@@ -21,7 +22,7 @@ import type {
 } from "../repository";
 import type { ParticipantPatch } from "../repository";
 import { unsealSecret } from "../security/secrets";
-import { personalize } from "./personalize";
+import { personalize, personalizeAboveButton } from "./personalize";
 import { releaseDailySendSlots, renderTemplate, reserveDailySendSlots } from "./send-limits";
 import { deliveryKeys, executeOutboundDelivery, providerAccountSignal } from "./outbound-delivery";
 import {
@@ -39,6 +40,7 @@ import {
 import { MESSAGING_WINDOW_MS } from "../messaging-window";
 import { ACCOUNT_RECOVERING_REASON } from "../meta/errors";
 import { findSendDeferral, SendDeferredError } from "./send-deferral";
+import { recordNotice } from "./sent-notice";
 import { logger } from "../logger";
 import type { DeliveryTimingObserver } from "./delivery-timing";
 
@@ -541,7 +543,7 @@ async function resolveNextMedia(
   if (event.type !== "comment.created" || !mediaId) return null;
 
   if (automation.boundMediaId) {
-    if (automation.boundMediaId !== mediaId) return null;
+    if (!isOnMedia(event, [automation.boundMediaId])) return null;
     return {
       automation: {
         ...automation,
@@ -834,7 +836,8 @@ async function guardedDelivery(
         automationId: participant.automationId,
         participantId: participant.id,
         instagramAccountId: participant.instagramAccountId,
-        recipientId: participant.igScopedUserId,
+        // Everyone can read a public reply; it is no part of their conversation.
+        recipientId: spec.action === "public_reply" ? undefined : participant.igScopedUserId,
         kind: "CAMPAIGN_ACTION",
         payload: spec.payload,
         claimLeaseMs: ctx.dispatchLeaseMs,
@@ -842,7 +845,7 @@ async function guardedDelivery(
         timingObserver: ctx.timingObserver,
       }, async (payload) => {
         sentIds = await spec.send(payload);
-        return { id: sentIds.messageId };
+        return { id: sentIds.messageId, recipient_id: sentIds.recipientId };
       });
 
       if ((delivery.status === "SENT" || delivery.status === "UNKNOWN") && !delivery.reused) ctx.onReached?.();
@@ -1027,7 +1030,7 @@ async function deliverOpeningReply(
   const pickedOpening = pickVariant(participant.id, "opening", definition.openingMessage.text, definition.openingMessage.textVariants);
   const vars = templateVars(participant);
   const openingMessage = {
-    text: personalize(pickedOpening.text, vars),
+    text: personalizeAboveButton(pickedOpening.text, vars),
     buttons: [{
       type: "postback" as const,
       title: renderButtonLabel(definition.openingMessage.optInButtonLabel, vars),
@@ -1118,7 +1121,7 @@ async function promptForFollow(
   const vars = templateVars(participant);
   const followMessage: MetaMessage = {
     type: "button_template",
-    text: personalize(definition.followGate.notFollowingMessage, vars),
+    text: personalizeAboveButton(definition.followGate.notFollowingMessage, vars),
     buttons: [
       { type: "web_url", title: "Visit Profile", url: ctx.profileUrl },
       {
@@ -1244,6 +1247,17 @@ async function sendCooldownNotice(
     );
     if (!response.message_id) throw new Error("Meta accepted the cooldown notice without a delivery identifier");
     await completeOwnedAction(participant, ctx.repository, action, prepared.dispatchOwner, "SENT", response.message_id);
+    await recordNotice(ctx.repository, {
+      deliveryKey: deliveryKeys.campaignAction(participant.id, action),
+      workspaceId: participant.workspaceId,
+      automationId: participant.automationId,
+      participantId: participant.id,
+      instagramAccountId: participant.instagramAccountId,
+      recipientId: event.recipientId!,
+      kind: "CAMPAIGN_ACTION",
+      payload: { type: "text", text: COOLDOWN_NOTICE_TEXT },
+      providerMessageId: response.message_id,
+    });
   } catch (error) {
     const reason = await recordAccountSignal(ctx.repository, pauseTarget, error) ?? "Meta cooldown notice failed";
     await completeOwnedAction(participant, ctx.repository, action, prepared.dispatchOwner, "FAILED", undefined, reason);
@@ -1260,7 +1274,7 @@ async function deliverFinalMessage(
 ): Promise<AutomationParticipantRecord> {
   const picked = pickVariant(verified.id, "delivery", definition.delivery.text, definition.delivery.textVariants);
   const vars = templateVars(verified);
-  const deliveryText = personalize(picked.text, vars);
+  const deliveryText = personalizeAboveButton(picked.text, vars);
   // Deliveries point at the click-tracking redirect so link performance is
   // measurable per participant; the redirect forwards to the real target.
   const deliveryUrl = trackedDeliveryUrl(verified.id, definition.delivery.url);
@@ -1430,7 +1444,7 @@ export async function processExistingCampaignParticipant(
     const reason = DAILY_LIMIT_REASON;
     await repository.transitionParticipant(participant.id, ["COMMENT_MATCHED"], {
       publicReplyStatus: "SKIPPED",
-      publicReplyError: reason,
+      ...(automation.definition.publicReplies.length ? { publicReplyError: reason } : {}),
       openingStatus: "SKIPPED",
       openingError: reason,
     });

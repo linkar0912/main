@@ -206,7 +206,7 @@ export const topicVisuals: Record<SeoTopic, TopicVisual> = {
       "Make a followers-only offer feel fair from the start.",
     ],
     statementLines: [
-      "Followers first, with no fine print.",
+      "Followers first, and said out loud.",
       "A clear check, then the thing they asked for.",
       "Not following yet? Give them a clear next step.",
     ],

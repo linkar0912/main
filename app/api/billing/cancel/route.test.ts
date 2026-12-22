@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ guard: vi.fn(), cancel: vi.fn() }));
 vi.mock("@/src/lib/billing/authorization", () => ({ requireBillingOwner: mocks.guard }));
-vi.mock("@/src/lib/billing/service", () => ({ getBillingService: () => ({ cancelAtCycleEnd: mocks.cancel }) }));
+vi.mock("@/src/lib/billing/service", () => ({ getBillingService: () => ({ cancelRenewal: mocks.cancel }) }));
 const { POST } = await import("./route");
 
 describe("POST /api/billing/cancel", () => {

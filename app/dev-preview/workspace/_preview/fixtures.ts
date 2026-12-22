@@ -9,6 +9,7 @@
  */
 import type { AutomationRecord } from "@/src/lib/repository";
 import { BILLING_PLANS } from "@/src/lib/billing/catalog";
+import { DEFAULT_TIME_ZONE, recentDays } from "@/src/lib/workspace-day";
 import { peopleAnswer } from "./people-fixtures";
 import { buildOnboardingPlan } from "@/src/lib/onboarding/build-plan";
 
@@ -29,7 +30,7 @@ const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
 const WORKSPACE_ID = "ws_studio_kavya";
-const OWNER_EMAIL = "tejastelkar9@gmail.com";
+const OWNER_EMAIL = "kavya@studiokavya.in";
 const IG_USER_ID = "17841405822304914";
 const IG_USERNAME = "studio.kavya";
 const FB_PAGE_ID = "104829377551203";
@@ -65,12 +66,9 @@ function reelCover(from: string, to: string, accent: string): string {
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 }
 
-/** Oldest-first UTC day keys, matching countParticipantsPerDay's output. */
-function series(counts: number[], now = Date.now()): Array<{ day: string; count: number }> {
-  return counts.map((count, index) => ({
-    day: new Date(now - (counts.length - 1 - index) * DAY).toISOString().slice(0, 10),
-    count,
-  }));
+/** The last days in India, oldest first, as /api/insights returns them. */
+function series(counts: number[]): Array<{ day: string; count: number }> {
+  return recentDays(counts.length, DEFAULT_TIME_ZONE).map(({ day }, index) => ({ day, count: counts[index] }));
 }
 
 const SENT_14 = [38, 44, 31, 52, 47, 61, 57, 72, 66, 85, 93, 78, 104, 121];
@@ -182,8 +180,8 @@ function teamMembers(scenario: PreviewScenario) {
 }
 
 function messagingSettings(scenario: PreviewScenario) {
-  if (scenario === "empty") return { data: null };
-  return { data: { startHour: 23, endHour: 8, timezone: "Asia/Kolkata" } };
+  if (scenario === "empty") return { data: null, timezone: null };
+  return { data: { startHour: 23, endHour: 8, timezone: "Asia/Kolkata" }, timezone: "Asia/Kolkata" };
 }
 
 function billing(scenario: PreviewScenario) {
@@ -194,14 +192,26 @@ function billing(scenario: PreviewScenario) {
       canManage: true,
       billingConfigured: true,
       entitlementPlanKey: empty ? "free" : "growth",
+      entitlementPlanName: empty ? "Free" : "Growth",
+      waiting: { accounts: [], automations: [], sequences: [] },
+      inviteAccess: null,
+      paymentProcessing: false,
       deliveriesUsed: empty ? 0 : 6_482,
       subscription: empty ? null : {
         status: "ACTIVE",
         planId: "plan_growth",
+        planName: "Growth",
         interval: "MONTHLY",
+        pricePaise: BILLING_PLANS.growth.monthlyPaise,
+        currentPeriodStart: ago(11 * DAY),
         currentPeriodEnd: ahead(19 * DAY),
+        paidThroughAt: ahead(19 * DAY),
+        accessEndsAt: null,
         cancelAtPeriodEnd: false,
         pendingPlanId: null,
+        pendingInterval: null,
+        unconfirmedAction: null,
+        paymentMethod: "card",
       },
     },
   };
@@ -364,7 +374,7 @@ function deliveries() {
   const now = Date.now();
   return {
     data: [
-      { kind: "CLASSIC_ACTION", state: "FAILED", attemptCount: 2, automationId: "auto_price_list", lastError: "(#4) Application request limit reached", updatedAt: ago(25 * MINUTE, now) },
+      { kind: "CLASSIC_ACTION", state: "FAILED", retrying: true, attemptCount: 2, automationId: "auto_price_list", lastError: "(#4) Application request limit reached", updatedAt: ago(5 * MINUTE, now) },
       { kind: "BROADCAST_RECIPIENT", state: "UNKNOWN", attemptCount: 1, broadcastId: "bc_dhanteras", lastError: "Meta did not confirm delivery before the request timed out", updatedAt: ago(3 * HOUR, now) },
       { kind: "SEQUENCE_STEP", state: "FAILED", attemptCount: 1, sequenceEnrollmentId: "enr_7781", lastError: "(#10) This message is sent outside of allowed window.", updatedAt: ago(20 * HOUR, now) },
       { kind: "EMAIL_CAPTURE", state: "FAILED", attemptCount: 3, automationId: "auto_kurta_waitlist", lastError: "(#551) This person isn't available right now.", updatedAt: ago(2 * DAY, now) },
@@ -408,9 +418,12 @@ function windowDays(url: URL): number {
 function windowSeries(full: number[], days: number, scale: number) {
   const scaled = full.map((count) => Math.round(count * scale));
   const current = scaled.slice(-days);
-  const previous = scaled.slice(-2 * days, -days).reduce((total, count) => total + count, 0);
-  return { current: series(current), previous };
+  const sum = (counts: number[]) => counts.reduce((total, count) => total + count, 0);
+  return { current: series(current), total: sum(current), previous: sum(scaled.slice(-2 * days, -days)) };
 }
+
+/** Someone reached on several days is one person over the whole window. */
+const people = (daily: number) => Math.round(daily * 0.84);
 
 function insightsOverview(scenario: PreviewScenario, url?: URL) {
   const empty = scenario === "empty";
@@ -420,8 +433,9 @@ function insightsOverview(scenario: PreviewScenario, url?: URL) {
   const sent = windowSeries(SENT_60, days, scale);
   const reached = windowSeries(REACHED_60, days, scale);
   return {
-    timeseries: { days, participantsPerDay: reached.current, sentPerDay: sent.current },
-    previous: { sent: sent.previous, reached: reached.previous },
+    timeseries: { days, timeZone: DEFAULT_TIME_ZONE, participantsPerDay: reached.current, sentPerDay: sent.current },
+    reached: people(reached.total),
+    previous: { sent: sent.previous, reached: people(reached.previous) },
     capturedEmails: empty ? 0 : 186,
     optedOut: empty ? 0 : 4,
     contactTotalsScope: "workspace",
@@ -447,13 +461,15 @@ function insightsFull(scenario: PreviewScenario, url: URL) {
     ...overview,
     funnel: empty || !campaignScope ? {} : { COMMENT_MATCHED: 58, OPENING_SENT: 376, OPTED_IN: 194, FOLLOW_REQUIRED: 24, FOLLOW_VERIFIED: 24, LINK_SENT: 588 },
     journey: empty || !campaignScope
-      ? { commented: 0, openingSent: 0, optedIn: 0, followed: 0, linkSent: 0 }
-      : { commented: 1_240, openingSent: 1_182, optedIn: 806, followed: 612, linkSent: 588 },
+      ? { comments: 0, commented: 0, openingSent: 0, optedIn: 0, followed: 0, linkSent: 0, clicked: 0 }
+      : { comments: 1_381, commented: 1_240, openingSent: 1_182, optedIn: 806, followed: 612, linkSent: 588, clicked: 241 },
+    clicks: campaignScope ? Math.round(overview.reached * 0.07) : 0,
+    previous: { ...overview.previous, clicks: campaignScope ? Math.round(overview.previous.reached * 0.06) : 0 },
     automations: empty ? [] : Object.entries(AUTOMATION_SHARE)
       .filter(([id]) => !automationId || id === automationId)
       .map(([id, { share, failRate }]) => {
         const sent = Math.round((automationId ? windowSent : totalSent) * (automationId ? 1 : share));
-        return { automationId: id, sent, failed: Math.round(sent * failRate), skipped: Math.round(sent * 0.03) };
+        return { automationId: id, sent, failed: Math.round(sent * failRate), tooLate: Math.round(sent * 0.02), notNeeded: Math.round(sent * 0.01) };
       }),
     mediaPerformance: empty || !campaignScope ? [] : [
       { mediaId: "18101928374650011", matched: 412, delivered: 371, clicked: 149 },
@@ -488,18 +504,16 @@ function automationAnalytics(scenario: PreviewScenario, url: URL) {
     const optedIn = Math.round(openingSent * 0.68);
     const followed = Math.round(optedIn * 0.76);
     const linkSent = Math.round(followed * 0.96);
-    return { commented, openingSent, optedIn, followed, linkSent };
+    return { comments: Math.round(commented * 1.1), commented, openingSent, optedIn, followed, linkSent, clicked: Math.round(linkSent * 0.41) };
   };
-  const journey = funnelFor(campaign ? Math.round(reached.current.reduce((total, point) => total + point.count, 0) * 1.6) : 0);
-  const previousJourney = funnelFor(campaign ? Math.round(reached.previous * 1.6) : 0);
-  const clicksFor = (linkSent: number) => Math.round(linkSent * 0.41);
+  const journey = funnelFor(campaign ? Math.round(people(reached.total) * 1.1) : 0);
+  const previousJourney = funnelFor(campaign ? Math.round(people(reached.previous) * 1.1) : 0);
   // Email-capture automations: people messaged, asked for an email, and who gave one.
-  const captureFor = (sentCount: number) => {
-    const messaged = Math.round(sentCount * 0.8);
+  const captureFor = (messaged: number) => {
     const asked = Math.round(messaged * 0.86);
     return { messaged, asked, captured: Math.round(asked * 0.38) };
   };
-  const capture = share?.capture ? captureFor(windowSent) : null;
+  const capture = share?.capture ? captureFor(people(reached.total)) : null;
   const posts = campaign ? [
     { mediaId: "18101928374650011", weight: 0.46, clickRate: 0.4 },
     { mediaId: "18042217893305561", weight: 0.27, clickRate: 0.33 },
@@ -511,18 +525,19 @@ function automationAnalytics(scenario: PreviewScenario, url: URL) {
     return { mediaId, matched, delivered, clicked: Math.round(delivered * clickRate) };
   }) : [];
   return {
-    timeseries: { days, participantsPerDay: reached.current, sentPerDay: sent.current },
-    outcome: { sent: windowSent, failed, skipped: Math.round(windowSent * 0.03) },
+    timeseries: { days, timeZone: DEFAULT_TIME_ZONE, participantsPerDay: reached.current, sentPerDay: sent.current },
+    reached: people(reached.total),
+    outcome: { sent: windowSent, failed, tooLate: Math.round(windowSent * 0.02), notNeeded: Math.round(windowSent * 0.01) },
     journey,
-    clicks: clicksFor(journey.linkSent),
+    clicks: journey.clicked,
     mediaPerformance: posts,
     capture,
     previous: {
       sent: sent.previous,
-      reached: reached.previous,
+      reached: people(reached.previous),
       failed: Math.round(sent.previous * (share?.failRate ?? 0)),
-      clicks: clicksFor(previousJourney.linkSent),
-      captured: share?.capture ? captureFor(sent.previous).captured : 0,
+      clicks: previousJourney.clicked,
+      captured: share?.capture ? captureFor(people(reached.previous)).captured : 0,
       journey: previousJourney,
     },
   };
@@ -596,10 +611,15 @@ function abTests(scenario: PreviewScenario) {
 
 // --------------------------------------------------------------------- links
 
-function links(scenario: PreviewScenario) {
-  if (scenario === "empty") return { data: [] };
+function links(scenario: PreviewScenario, url: URL) {
+  if (scenario === "empty") return { data: [], total: 0, deletedCount: 0 };
   const now = Date.now();
+  if (url.searchParams.get("deleted") === "1") {
+    return { data: [{ id: "lnk_rakhi", slug: "rakhi-edit", destination: "https://studiokavya.in/collections/rakhi-edit", createdAt: ago(120 * DAY, now), deletedAt: ago(20 * DAY, now) }], total: 1, deletedCount: 1 };
+  }
   return {
+    total: 4,
+    deletedCount: 1,
     data: [
       { id: "lnk_diwali", slug: "diwali-edit", destination: "https://studiokavya.in/collections/diwali-edit", utmSource: "instagram", utmMedium: "dm", utmCampaign: "diwali_2026", createdAt: ago(4 * DAY, now) },
       { id: "lnk_price", slug: "price-list", destination: "https://studiokavya.in/price-list", utmSource: "instagram", utmMedium: "dm", utmCampaign: "price_keyword", createdAt: ago(41 * DAY, now) },
@@ -661,7 +681,7 @@ const CONTACTS: PreviewContact[] = [
   { id: "ct_ishita", handle: "ishita.banerjee", initials: "IB", colors: ["#ec4899", "#8b5cf6"], email: "ishita.b@yahoo.co.in", state: "CAPTURED", tags: ["diwali", "repeat-buyer"], score: 48, leadStatus: "CUSTOMER", lastSeenAgo: 2 * DAY, createdAgo: 88 * DAY },
   { id: "ct_siddharth", handle: "siddharth.rao", initials: "SR", colors: ["#3b82f6", "#06b6d4"], state: "NONE", tags: [], score: 2, leadStatus: "NEW", lastSeenAgo: 3 * DAY, createdAgo: 3 * DAY },
   { id: "ct_pooja", handle: "pooja.patel_23", initials: "PP", colors: ["#f97316", "#facc15"], email: "pooja.patel23@gmail.com", state: "CAPTURED", tags: ["restock"], score: 18, leadStatus: "ENGAGED", lastSeenAgo: 4 * DAY, createdAgo: 30 * DAY, sourceAutomationId: "auto_kurta_waitlist" },
-  { id: "ct_vikram", handle: "vikram.singh.photo", initials: "VS", colors: ["#64748b", "#0f172a"], state: "NONE", tags: ["collab"], score: 12, leadStatus: "ENGAGED", lastSeenAgo: 5 * DAY, createdAgo: 18 * DAY },
+  { id: "ct_vikram", handle: "vikram.singh.photo", initials: "VS", colors: ["#64748b", "#0f172a"], state: "NONE", tags: ["collab", "opted_out"], score: 12, leadStatus: "ENGAGED", suppressed: true, lastSeenAgo: 5 * DAY, createdAgo: 18 * DAY },
   { id: "ct_sneha", handle: "sneha.desai", initials: "SD", colors: ["#10b981", "#84cc16"], email: "sneha.desai@gmail.com", state: "CAPTURED", tags: ["opted_out"], score: 5, leadStatus: "NEW", suppressed: true, lastSeenAgo: 9 * DAY, createdAgo: 40 * DAY },
   { id: "ct_tanvi", handle: "tanvi.mehta", initials: "TM", colors: ["#d946ef", "#f43f5e"], email: "tanvi.mehta@icloud.com", state: "CAPTURED", tags: ["bridal"], score: 36, leadStatus: "CUSTOMER", assigneeUserId: "user_riya_ops", lastSeenAgo: 12 * DAY, createdAgo: 70 * DAY },
 ];
@@ -730,7 +750,12 @@ function contactDetail(id: string) {
         ...row,
         ...(contact.notes ? { notes: contact.notes } : {}),
         ...(contact.sourceAutomationId ? { sourceAutomationId: contact.sourceAutomationId } : {}),
-        automationsPaused: id === "ct_meera",
+        automationsPaused: Boolean(pauseOf(id, now)),
+        pause: pauseOf(id, now),
+        ...(id === "ct_priya" ? { answers: [
+          { question: "Which size do you wear?", answer: "M", at: ago(63 * DAY, now) },
+          { question: "Your phone number, so we can confirm the order?", answer: "+919800000142", at: ago(63 * DAY, now) },
+        ] } : {}),
       },
       timeline,
     },
@@ -738,6 +763,13 @@ function contactDetail(id: string) {
 }
 
 // --------------------------------------------------------------------- inbox
+
+/** Somebody handed over, and somebody a teammate answered by hand. */
+function pauseOf(id: string, now: number) {
+  if (id === "ct_meera") return { kind: "handoff", since: ago(5 * HOUR, now), byUserId: "user_riya_ops", reason: "Wants a bridal consult before ordering" };
+  if (id === "ct_priya") return { kind: "manual_reply", since: ago(28 * MINUTE, now), until: ahead(12 * HOUR - 28 * MINUTE, now), byUserId: "user_owner_tejas" };
+  return undefined;
+}
 
 type ThreadLine = [direction: "inbound" | "outbound", text: string, minutesAgo: number];
 
@@ -787,6 +819,16 @@ const THREADS: Record<string, ThreadLine[]> = {
     ["inbound", "Got my order today, the fabric is so soft ✨", 2 * 24 * 60],
     ["outbound", "Yay! So happy you love it, Ishita 🧡 Tag us when you wear it!", 2 * 24 * 60 - 15],
   ],
+  // Opted out: one has written again since, the other has not.
+  ct_sneha: [
+    ["inbound", "STOP", 9 * 24 * 60],
+    ["outbound", "Got it - you won't receive any more automated messages from us. Reply START if you change your mind. 🙏", 9 * 24 * 60],
+  ],
+  ct_vikram: [
+    ["inbound", "please stop", 5 * 24 * 60],
+    ["outbound", "Got it - you won't receive any more automated messages from us. Reply START if you change your mind. 🙏", 5 * 24 * 60],
+    ["inbound", "Can someone tell me where my order is?", 95],
+  ],
 };
 
 function inboxContacts(scenario: PreviewScenario) {
@@ -804,6 +846,7 @@ function inboxContacts(scenario: PreviewScenario) {
       preview: last[1],
       lastMessageAt: ago(last[2] * MINUTE, now),
       canMessage: minutesSinceInbound < 24 * 60,
+      ...(id === "ct_sneha" || id === "ct_vikram" ? { optedOut: true } : {}),
       unread: last[0] === "inbound" && last[2] < 6 * 60,
       lastMessageDirection: last[0],
       leadStatus: contact.leadStatus,
@@ -813,10 +856,11 @@ function inboxContacts(scenario: PreviewScenario) {
       ...(id === "ct_neha" ? { reminderAt: ahead(20 * HOUR, now) } : {}),
       ...(id === "ct_kabir" ? { reminderAt: ago(1 * HOUR, now) } : {}),
       ...(contact.assigneeUserId ? { assigneeUserId: contact.assigneeUserId } : {}),
-      ...(id === "ct_meera" ? { automationsPausedUntil: ahead(9 * HOUR, now) } : {}),
+      accountId: IG_USER_ID,
+      pause: pauseOf(id, now),
     };
   }).sort((a, b) => b.lastMessageAt.localeCompare(a.lastMessageAt));
-  return { data: { contacts, members: MEMBERS } };
+  return { data: { contacts, members: MEMBERS, accounts: [{ id: IG_USER_ID, username: "studio.kavya" }] } };
 }
 
 function inboxThread(id: string) {
@@ -824,6 +868,7 @@ function inboxThread(id: string) {
   const now = Date.now();
   return {
     data: {
+      contact: inboxContacts("populated").data.contacts.find((contact) => contact.id === id),
       messages: lines.map(([direction, text, minutesAgo], index) => ({
         id: `msg_${id}_${index}`,
         direction,
@@ -903,6 +948,8 @@ function sequences(scenario: PreviewScenario) {
         status: "ACTIVE",
         sourceAutomationId: "auto_kurta_waitlist",
         enrolledCount: 142,
+        finishedCount: 61,
+        stoppedCount: 78,
         steps: [
           { id: "st_1", delayHours: 0, text: "Thanks for joining the waitlist! Here's a sneak peek of the new indigo prints 👀" },
           { id: "st_2", delayHours: 6, text: "Quick heads-up: waitlist members get first dibs + free shipping on the restock." },
@@ -939,7 +986,23 @@ function broadcasts(scenario: PreviewScenario) {
       { id: "bc_diwali_early", name: "Diwali early access - waitlist", status: "COMPLETED", segment: "captured_email", total: 186, sent: 179, failed: 3, skipped: 4 },
       { id: "bc_navratri", name: "Navratri restock alert", status: "COMPLETED", segment: "all_contacts", total: 344, sent: 331, failed: 5, skipped: 8 },
       { id: "bc_monsoon", name: "Monsoon sale last call", status: "CANCELLED", segment: "captured_email", total: 120, sent: 41, failed: 0, skipped: 0 },
+      { id: "bc_newyear", name: "New Year preview", status: "PENDING", segment: "all_contacts", total: 0, sent: 0, failed: 0, skipped: 0, startsAt: new Date(Date.now() + 26 * HOUR).toISOString() },
+      { id: "bc_empty", name: "Weekday reminder", status: "COMPLETED", segment: "captured_email", total: 0, sent: 0, failed: 0, skipped: 0, usageReleasedAt: new Date().toISOString() },
     ],
+  };
+}
+
+/** What the confirm step reads before a broadcast is sent. */
+function broadcastAudience(scenario: PreviewScenario, url: URL) {
+  const startAt = url.searchParams.get("startAt");
+  const startsAt = startAt ? new Date(startAt) : new Date();
+  const people = scenario === "empty" ? 0 : 612;
+  return {
+    data: {
+      startsLater: Boolean(startAt), startsAt: startsAt.toISOString(), people, maximum: 500, willMessage: Math.min(people, 446), outOfTime: people ? 54 : 0,
+      endsAt: new Date(startsAt.getTime() + (people ? 13 * HOUR : 0)).toISOString(), heldByQuietHours: people > 0,
+      messagesLeft: 1_518, messagesLimit: BILLING_PLANS.growth.monthlyDeliveryLimit, broadcastsLeft: 7, broadcastsLimit: 10,
+    },
   };
 }
 
@@ -989,7 +1052,7 @@ function activity(id: string, scenario: PreviewScenario) {
       })),
     };
   }
-  if (scenario === "empty") return { data: [], summary: { commented: 0, openingSent: 0, optedIn: 0, followed: 0, linkSent: 0 } };
+  if (scenario === "empty") return { data: [], summary: { comments: 0, commented: 0, openingSent: 0, optedIn: 0, followed: 0, linkSent: 0, clicked: 0 } };
   const now = Date.now();
   const data = PARTICIPANTS.map(([handle, keyword, state, minutesAgo, reel, extra = {}], index) => {
     const opened = state !== "COMMENT_MATCHED";
@@ -1009,7 +1072,7 @@ function activity(id: string, scenario: PreviewScenario) {
       createdAt: ago(minutesAgo * MINUTE, now),
     };
   });
-  return { data, summary: { commented: 1_240, openingSent: 1_182, optedIn: 806, followed: 612, linkSent: 588 } };
+  return { data, summary: { comments: 1_381, commented: 1_240, openingSent: 1_182, optedIn: 806, followed: 612, linkSent: 588, clicked: 241 } };
 }
 
 // ------------------------------------------------------------------- routing
@@ -1109,12 +1172,13 @@ export function answer(method: string, url: URL, requested: PreviewScenario, raw
       case "/api/automations": return json({ data: scenario === "empty" ? [] : automations() });
       case "/api/automations/deliveries": return json(scenario === "empty" ? { data: [] } : deliveries());
       case "/api/automations/suggest-keywords": return json({ data: ["PRICE", "LINK", "DIWALI", "SIZE", "COD"] });
-      case "/api/links": return json(links(scenario));
+      case "/api/links": return json(links(scenario, url));
       case "/api/contacts": return json(contactsList(scenario, url));
       case "/api/inbox": return json(inboxContacts(scenario));
       case "/api/activity": return json(facebookActivity(scenario));
       case "/api/sequences": return json(sequences(scenario));
       case "/api/broadcasts": return json(broadcasts(scenario));
+      case "/api/broadcasts/audience": return json(broadcastAudience(scenario, url));
       case "/api/meta/media": {
         const page = media(scenario);
         return page ? json(page) : json({ error: "Connect Instagram first" }, 409);
@@ -1128,6 +1192,9 @@ export function answer(method: string, url: URL, requested: PreviewScenario, raw
     if (contactMatch) {
       const detail = contactDetail(decodeURIComponent(contactMatch[1]));
       return detail ? json(detail) : json({ error: "Contact not found" }, 404);
+    }
+    if (path === "/api/inbox/assigned") {
+      return json({ data: scenario === "empty" ? [] : [{ contactId: "ct_neha", username: "neha.kapoor.designs", by: "riya.ops@studiokavya.in", reason: "Collab enquiry, please send our rates", createdAt: ago(2 * HOUR) }] });
     }
     const threadMatch = /^\/api\/inbox\/([^/]+)$/.exec(path);
     if (threadMatch) return json(inboxThread(decodeURIComponent(threadMatch[1])));
@@ -1182,15 +1249,25 @@ export function answer(method: string, url: URL, requested: PreviewScenario, raw
   if (/^\/api\/links\/[^/]+$/.test(path) && verb === "DELETE") return json({ deleted: true });
   if (path === "/api/contacts" && verb === "POST") return json({ data: { reconciled: 0 } });
   const contactMatch = /^\/api\/contacts\/([^/]+)$/.exec(path);
-  if (contactMatch && verb === "PATCH") return json({ data: { ...body } });
-  if (/^\/api\/contacts\/[^/]+\/handoff$/.test(path)) return json({ data: { ok: true } });
+  if (contactMatch && verb === "PATCH") return json({ data: { ...contactDetail(contactMatch[1])?.data.contact, ...body } });
+  const handoffMatch = /^\/api\/contacts\/([^/]+)\/handoff$/.exec(path);
+  if (handoffMatch && verb === "DELETE") return json({ data: { resumedCount: 1, contactResumed: true } });
+  if (handoffMatch) {
+    const contact = { ...contactDetail(handoffMatch[1])?.data.contact, ...("assigneeUserId" in body ? { assigneeUserId: body.assigneeUserId } : {}) };
+    const pause = body.pauseAutomations ? { kind: "handoff", since: new Date().toISOString(), byUserId: "user_owner_tejas", reason: body.reason } : undefined;
+    return json({ data: { contact, automationsPaused: Boolean(pause), pause, noteAdded: true } });
+  }
   const threadMatch = /^\/api\/inbox\/([^/]+)$/.exec(path);
   if (threadMatch && verb === "PATCH") return json({ data: {} });
   if (threadMatch && verb === "POST") {
     const text = typeof body.text === "string" ? body.text : "";
-    return json({ data: { message: { id: `msg_sent_${Date.now()}`, direction: "outbound", text, at: new Date().toISOString(), status: "sent" } } });
+    const at = new Date().toISOString();
+    return json({ data: {
+      message: { id: `msg_sent_${Date.now()}`, direction: "outbound", text, at, status: "sent" },
+      pause: { kind: "manual_reply", since: at, until: ahead(12 * HOUR), byUserId: "user_owner_tejas" },
+    } });
   }
-  if (path === "/api/workspace/messaging" && verb === "PATCH") return json({ data: rawBody === "null" ? null : body });
+  if (path === "/api/workspace/messaging" && verb === "PATCH") return json({ data: "startHour" in body ? body : null, timezone: body.timezone ?? null });
   if (path === "/api/team/invitations" && verb === "POST") {
     return json({ invitation: { id: `inv_${Date.now()}`, email: body.email, role: body.role ?? "MEMBER", expiresAt: ahead(7 * DAY) } }, 201);
   }
@@ -1203,7 +1280,9 @@ export function answer(method: string, url: URL, requested: PreviewScenario, raw
   }
   if (/^\/api\/sequences\/[^/]+$/.test(path) && verb === "DELETE") return json({ deleted: true });
   if (path === "/api/broadcasts" && verb === "POST") {
-    return json({ data: { broadcast: { id: `bc_${Date.now()}`, status: "PENDING", ...body }, audience: { eligible: 64, queued: 64, truncated: false } } }, 201);
+    return body.scheduleStart
+      ? json({ data: { id: `bc_${Date.now()}`, total: 0, sent: 0, failed: 0, skipped: 0, ...body, status: "PENDING", startsAt: body.scheduleStart } }, 201)
+      : json({ data: { id: `bc_${Date.now()}`, total: 64, sent: 0, failed: 0, skipped: 0, ...body, status: "RUNNING" }, audience: { eligible: 64, queued: 64, truncated: false } }, 201);
   }
   if (/^\/api\/broadcasts\/[^/]+$/.test(path)) return json({ data: { status: "CANCELLED" } });
   return null;

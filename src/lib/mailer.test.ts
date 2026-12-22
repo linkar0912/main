@@ -40,6 +40,13 @@ describe("Resend mail transport", () => {
     });
   });
 
+  it("sends the answers to the address it is given", async () => {
+    const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ id: "email_1" }), { status: 200 }));
+    const mailer = createMailer({ apiKey: "re_secret", from: "Linkar <alerts@linkar.in>", fetch });
+    await mailer.send({ to: "jane.doe@example.com", replyTo: "hello@acme.test", subject: "Your guide", body: "Body" });
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toMatchObject({ to: ["jane.doe@example.com"], reply_to: "hello@acme.test" });
+  });
+
   it("puts several people on one email", async () => {
     const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ id: "email_1" }), { status: 200 }));
     const mailer = createMailer({ apiKey: "re_secret", from: "Linkar <alerts@linkar.in>", fetch });

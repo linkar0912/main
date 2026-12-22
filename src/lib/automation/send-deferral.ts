@@ -1,7 +1,20 @@
 import { MetaApiError } from "../meta/client";
 
-/** Spread a burst deferred to the same boundary (quiet-hours end, a new rate window). */
-const DEFERRAL_JITTER_MS = 60_000;
+const MIN_SPREAD_MS = 60_000;
+const MAX_SPREAD_MS = 30 * 60_000;
+
+/**
+ * The wait plus a random share of it on top, so sends held back until the same
+ * moment (quiet hours end, a new hourly window) go out one after another
+ * instead of all at once: up to a quarter of the wait, at least a minute and
+ * at most half an hour. `latestMs` is the longest wait that still helps, such
+ * as the end of the person's 24-hour window; the spread stays inside it.
+ */
+export function spreadWait(waitMs: number, latestMs = Infinity, random: () => number = Math.random): number {
+  const wait = Math.max(1_000, Math.ceil(waitMs));
+  const spread = Math.min(Math.max(MIN_SPREAD_MS, wait / 4), MAX_SPREAD_MS, Math.max(0, latestMs - wait));
+  return wait + Math.floor(random() * spread);
+}
 
 /**
  * A send that must wait rather than fail: the workspace's quiet hours are
@@ -15,10 +28,10 @@ const DEFERRAL_JITTER_MS = 60_000;
 export class SendDeferredError extends MetaApiError {
   readonly delayMs: number;
 
-  constructor(message: string, delayMs: number, random: () => number = Math.random) {
+  constructor(message: string, delayMs: number, random: () => number = Math.random, latestMs = Infinity) {
     super(message, 429, true, true);
     this.name = "SendDeferredError";
-    this.delayMs = Math.max(1_000, Math.ceil(delayMs)) + Math.floor(random() * DEFERRAL_JITTER_MS);
+    this.delayMs = spreadWait(delayMs, latestMs, random);
   }
 }
 

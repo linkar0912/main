@@ -104,6 +104,12 @@ describe("mintAdminMcpKey", () => {
     expect(error).toMatchObject({ status: 409, code: "mcp_key_limit" });
     expect(mocks.create).not.toHaveBeenCalled();
   });
+
+  it("counts only keys that still work", async () => {
+    mocks.controlState.mockResolvedValue({ status: "ACTIVE", sessionInvalidBefore: "2026-10-21T00:00:00.000Z" });
+    await mintAdminMcpKey({ owner, label: "Laptop", scope: "WRITE", ttlDays: 30 }, NOW);
+    expect(mocks.count).toHaveBeenCalledWith({ where: { ownerUserId: OWNER, revokedAt: null, expiresAt: { gt: NOW }, createdAt: { gte: new Date("2026-10-21T00:00:00.000Z") } } });
+  });
 });
 
 describe("authenticateAdminMcpKey", () => {
@@ -155,16 +161,18 @@ describe("authenticateAdminMcpKey", () => {
 
 describe("listAdminMcpKeys", () => {
   it("lists the owner's keys newest first with their status", async () => {
-    mocks.findMany.mockResolvedValue([
+    mocks.controlState.mockResolvedValue({ status: "ACTIVE", sessionInvalidBefore: "2026-10-19T00:00:00.000Z" });
+    mocks.findMany.mockResolvedValueOnce([
       keyRow({ id: "mcpkey_3", revokedAt: new Date("2026-10-24T00:00:00.000Z") }),
       keyRow({ id: "mcpkey_2", expiresAt: new Date("2026-10-21T00:00:00.000Z") }),
       keyRow(),
-    ]);
+      keyRow({ id: "mcpkey_0", createdAt: new Date("2026-10-18T00:00:00.000Z") }),
+    ]).mockResolvedValueOnce([keyRow()]);
 
     const keys = await listAdminMcpKeys(OWNER, NOW);
 
     expect(mocks.findMany).toHaveBeenCalledWith({ where: { ownerUserId: OWNER }, orderBy: { createdAt: "desc" }, take: 50 });
-    expect(keys.map((key) => [key.id, key.status])).toEqual([["mcpkey_3", "REVOKED"], ["mcpkey_2", "EXPIRED"], ["mcpkey_1", "ACTIVE"]]);
+    expect(keys.map((key) => [key.id, key.status])).toEqual([["mcpkey_3", "REVOKED"], ["mcpkey_2", "EXPIRED"], ["mcpkey_1", "ACTIVE"], ["mcpkey_0", "SIGNED_OUT"]]);
   });
 });
 

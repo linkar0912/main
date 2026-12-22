@@ -3,7 +3,6 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { ChevronDown, Plus } from "lucide-react";
-import { FREE_BILLING_PLAN, getBillingPlan } from "@/src/lib/billing/catalog";
 import {
   getFacebookPages,
   getInstagramConnections,
@@ -12,6 +11,8 @@ import {
   type FacebookPageSummary,
   type InstagramConnectionSummary,
 } from "@/src/lib/client/workspace-data";
+import { refusalFor, type WorkspaceLimits } from "@/src/lib/entitlements/refusal";
+import { canUseFacebookPages } from "@/src/lib/facebook/availability";
 import { Collapse } from "./ui/collapse";
 
 /** Accounts shown before "Show all". */
@@ -28,24 +29,25 @@ export type SidebarAccount = {
 
 /** Connected accounts as the sidebar lists them: problems first, then by channel. */
 export function sidebarAccounts(instagram: readonly InstagramConnectionSummary[], facebook: readonly FacebookPageSummary[]): SidebarAccount[] {
-  const tone = (status: string): SidebarAccount["tone"] => (status === "CONNECTED" ? "ok" : status === "EXPIRED" ? "danger" : "warning");
-  const label = (status: string) => (status === "CONNECTED" ? "Connected" : status === "EXPIRED" ? "Expired - reconnect" : "Disconnected - reconnect");
+  type State = { status: string; planLimited?: boolean };
+  const tone = ({ status, planLimited }: State): SidebarAccount["tone"] => (status === "CONNECTED" ? planLimited ? "warning" : "ok" : status === "EXPIRED" ? "danger" : "warning");
+  const label = ({ status, planLimited }: State) => (status === "CONNECTED" ? planLimited ? "Over your plan - not replying" : "Connected" : status === "EXPIRED" ? "Expired - reconnect" : "Disconnected - reconnect");
   const accounts: SidebarAccount[] = [
     ...instagram.map((account) => ({
       id: account.id,
       channel: "instagram" as const,
       name: `@${account.username}`,
       avatarUrl: account.profilePictureUrl ?? undefined,
-      tone: tone(account.status),
-      statusLabel: label(account.status),
+      tone: tone(account),
+      statusLabel: label(account),
     })),
     ...facebook.map((page) => ({
       id: page.id,
       channel: "facebook" as const,
       name: page.pageName,
       avatarUrl: page.avatarUrl,
-      tone: tone(page.status),
-      statusLabel: label(page.status),
+      tone: tone(page),
+      statusLabel: label(page),
     })),
   ];
   const weight = { danger: 0, warning: 1, ok: 2 } as const;
@@ -54,10 +56,10 @@ export function sidebarAccounts(instagram: readonly InstagramConnectionSummary[]
     .map((entry) => entry.account);
 }
 
-/** True while the plan has room for another Instagram account or Facebook Page. */
-export function canConnectMore(plan: string, instagramCount: number, facebookCount: number): boolean {
-  const limits = getBillingPlan(plan) ?? FREE_BILLING_PLAN;
-  return instagramCount < limits.instagramConnectionLimit || facebookCount < limits.facebookConnectionLimit;
+/** True while the plan has room for another account of a kind that can be connected. */
+export function canConnectMore(limits: WorkspaceLimits, instagramCount: number, facebookCount: number): boolean {
+  return !refusalFor(limits, "instagram", instagramCount)
+    || (canUseFacebookPages({ hasPage: facebookCount > 0 }) && !refusalFor(limits, "facebook", facebookCount));
 }
 
 function AccountAvatar({ account }: { account: SidebarAccount }) {
@@ -78,7 +80,11 @@ function AccountAvatar({ account }: { account: SidebarAccount }) {
  * Facebook Page with a quiet status dot (amber/red with a halo when it needs a
  * reconnect). Each opens Settings → Connections focused on that account.
  */
-export function SidebarAccountsSection({ plan, onNavigate }: { plan: string; onNavigate: () => void }) {
+export function SidebarAccountsSection({ limits, onNavigate }: {
+  /** What the plan allows; null while unknown, or for someone who may not connect accounts. */
+  limits: WorkspaceLimits | null;
+  onNavigate: () => void;
+}) {
   const [instagram, setInstagram] = useState<InstagramConnectionSummary[] | null>(null);
   const [facebook, setFacebook] = useState<FacebookPageSummary[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -118,7 +124,7 @@ export function SidebarAccountsSection({ plan, onNavigate }: { plan: string; onN
   const accounts = sidebarAccounts(instagram ?? [], facebook ?? []);
   const visible = accounts.slice(0, SIDEBAR_ACCOUNT_LIMIT);
   const hidden = accounts.slice(SIDEBAR_ACCOUNT_LIMIT);
-  const roomForMore = !loading && !failed && canConnectMore(plan, instagram?.length ?? 0, facebook?.length ?? 0);
+  const roomForMore = !loading && !failed && limits !== null && canConnectMore(limits, instagram?.length ?? 0, facebook?.length ?? 0);
 
   const row = (account: SidebarAccount) => (
     <li key={`${account.channel}:${account.id}`}>

@@ -342,6 +342,14 @@ describe("Meta message payloads", () => {
     await expect(client.getOwnProfile({ igUserId: "ig_1", accessToken: "secret" })).resolves.toEqual({ id: "ig_1", username: "creator" });
   });
 
+  it("reads Meta's app-scoped id beside the professional account id", async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify({ id: "app_1", user_id: "ig_1", username: "creator" }), { status: 200 }));
+    const client = new MetaClient({ apiVersion: "v25.0", fetcher });
+
+    await expect(client.getOwnProfile({ igUserId: "ig_1", accessToken: "secret" })).resolves.toEqual({ id: "ig_1", username: "creator", appScopedId: "app_1" });
+    expect(new URL(String(fetcher.mock.calls[0][0])).searchParams.get("fields")).toBe("id,user_id,username");
+  });
+
   it("unsubscribes the professional account from webhooks", async () => {
     const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify({ success: true }), { status: 200 }));
     const client = new MetaClient({ apiVersion: "v25.0", fetcher });

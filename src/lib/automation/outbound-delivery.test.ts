@@ -169,7 +169,7 @@ describe("outbound delivery coordinator", () => {
     const deferral = await executeOutboundDelivery(request, vi.fn().mockRejectedValue(error)).catch((thrown: unknown) => thrown);
     expect(deferral).toBeInstanceOf(SendDeferredError);
     expect((deferral as SendDeferredError).message).toBe(ACCOUNT_THROTTLED_REASON);
-    // The first throttled attempt waits a minute (plus up to a minute of jitter).
+    // The first throttled attempt waits a minute (plus up to a minute, to spread a burst).
     expect((deferral as SendDeferredError).delayMs).toBeGreaterThanOrEqual(60_000);
     expect((deferral as SendDeferredError).delayMs).toBeLessThanOrEqual(120_000);
     expect(await repository.getOutboundDelivery(request.deliveryKey)).toMatchObject({
@@ -196,7 +196,8 @@ describe("outbound delivery coordinator", () => {
     expect(waits[0]).toBeGreaterThanOrEqual(60_000);
     expect(waits[1]).toBeGreaterThanOrEqual(5 * 60_000);
     expect(waits[2]).toBeGreaterThanOrEqual(15 * 60_000);
-    expect(waits.every((wait, index) => wait <= [60_000, 5 * 60_000, 15 * 60_000][index] + 60_000)).toBe(true);
+    // Plus up to a minute, or a quarter of a longer wait, to spread a burst.
+    expect(waits.every((wait, index) => wait <= [2 * 60_000, 6.25 * 60_000, 18.75 * 60_000][index])).toBe(true);
 
     vi.setSystemTime(start + 60 * 60_000);
     await expect(executeOutboundDelivery(request, send)).resolves.toEqual({
@@ -367,7 +368,7 @@ describe("outbound delivery coordinator", () => {
     await expect(executeOutboundDelivery({ ...request, kind: "CAMPAIGN_ACTION", deliveryKey: "campaign:1" }, send))
       .resolves.toMatchObject({ status: "SENT" });
 
-    // The next comment's DM waits for 11:00 (plus up to a minute of jitter).
+    // The next comment's DM waits for 11:00 (plus up to a quarter of that, to spread a burst).
     // Nothing is reserved or recorded for it, so the parked job sends it then.
     const prepare = vi.spyOn(repository, "prepareOutboundDelivery");
     const held = await executeOutboundDelivery({ ...request, kind: "CAMPAIGN_ACTION", deliveryKey: "campaign:2" }, send)
@@ -375,7 +376,7 @@ describe("outbound delivery coordinator", () => {
     expect(held).toBeInstanceOf(SendDeferredError);
     expect((held as SendDeferredError).message).toBe(ACCOUNT_RECOVERING_REASON);
     expect((held as SendDeferredError).delayMs).toBeGreaterThanOrEqual(44 * 60_000);
-    expect((held as SendDeferredError).delayMs).toBeLessThanOrEqual(45 * 60_000);
+    expect((held as SendDeferredError).delayMs).toBeLessThanOrEqual(55 * 60_000);
     expect(prepare).not.toHaveBeenCalled();
     expect(await repository.getOutboundDelivery("campaign:2")).toBeNull();
 

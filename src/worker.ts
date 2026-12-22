@@ -5,22 +5,28 @@ import { logger } from "./lib/logger";
 import { MetaClient } from "./lib/meta/client";
 import { FacebookClient } from "./lib/facebook/client";
 import { getRepository } from "./lib/repository-provider";
-import { BULK_QUEUE_NAME, WEBHOOK_QUEUE_NAME } from "./lib/queue";
+import { BULK_QUEUE_NAME, forgetOldJobs, removeQueuedMessage, WEBHOOK_QUEUE_NAME } from "./lib/queue";
 import { processNormalizedEvent } from "./lib/automation/runner";
 import { processManualReplyEcho, type ManualReplyEcho } from "./lib/automation/manual-reply";
 import { processNormalizedFacebookEvent } from "./lib/facebook/runner";
 import type { QueuedFacebookEvent, QueuedInstagramEvent } from "./lib/queue";
 import { refreshInstagramToken } from "./lib/meta/oauth";
 import { refreshExpiringInstagramTokens } from "./lib/meta/token-refresh";
-import { sweepStaleParticipants } from "./lib/automation/participant-retention";
+import { PARTICIPANT_RETENTION_MS, sweepStaleParticipants } from "./lib/automation/participant-retention";
 import { processDueSequences, SEQUENCE_BATCH_SIZE } from "./lib/automation/sequence-runner";
 import { processBroadcastSend, type BroadcastRunnerOptions } from "./lib/automation/broadcast-runner";
+import { startDueBroadcasts } from "./lib/automation/broadcast-start";
 import type { BroadcastSendJob, LeadDeliveryJob } from "./lib/queue";
 import { reconcileExpiredDeliveryClaims } from "./lib/automation/delivery-reconciliation";
 import { reconcileStaleExecutions } from "./lib/automation/execution-reconciliation";
 import { clearUnmatchedRuns } from "./lib/automation/run-history-cleanup";
 import { processLeadDelivery } from "./lib/automation/lead-delivery";
 import { processFlowFollowUp, type FlowFollowUpRunnerOptions } from "./lib/automation/followup-runner";
+import { processDataDeletionJob, sweepDataDeletions } from "./lib/meta/deletion-requests";
+import { fillAppScopedIds } from "./lib/meta/app-scoped-ids";
+import { forgetUnsentMessage } from "./lib/meta/unsent-messages";
+import type { UnsentMessage } from "./lib/repository";
+import type { DataDeletionJob } from "./lib/queue";
 import type { FlowFollowUpJob } from "./lib/queue";
 import {
   consumersProcessing,
@@ -33,8 +39,12 @@ import {
 } from "./lib/worker-health";
 import { reconcileUsageReservations } from "./lib/admin/system/usage-reconciliation";
 import { sweepLapsedBillingEntitlements } from "./lib/billing/expiry-sweep";
+import { answerFromFreedRoom } from "./lib/billing/freed-accounts";
+import { reconcileProductionBilling } from "./lib/billing/reconcile";
 import { processAdminDeletion } from "./lib/admin/deletion/processor";
+import { sweepClosedWorkspaces } from "./lib/admin/deletion/closed-workspaces";
 import { createDeliveryTiming, instrumentRepository } from "./lib/automation/delivery-timing";
+import { runEventJob, type ReplayedEvent } from "./lib/automation/event-job";
 import { createSystemMonitor } from "./lib/admin/system/monitor";
 import { reportDatabaseLatency } from "./lib/database-latency";
 import { runWithSendDeferral } from "./lib/automation/job-deferral";
@@ -42,10 +52,13 @@ import { createBackgroundTasks } from "./lib/automation/background-tasks";
 
 const DELIVERY_RECONCILIATION_INTERVAL_MS = 5 * 60 * 1_000;
 const SYSTEM_MONITOR_INTERVAL_MS = 5 * 60 * 1_000;
+const BILLING_CHECK_INTERVAL_MS = 5 * 60 * 1_000;
 const INBOX_RECONCILE_INTERVAL_MS = 2 * 60 * 1_000;
 const INBOX_RECONCILE_WINDOW_MS = 10 * 60 * 1_000;
+const DATA_DELETION_SWEEP_INTERVAL_MS = 5 * 60 * 1_000;
 const RUN_HISTORY_CLEANUP_INTERVAL_MS = 15 * 60 * 1_000;
 const SEQUENCE_SWEEP_INTERVAL_MS = 60 * 1_000;
+const BROADCAST_START_INTERVAL_MS = 30 * 1_000;
 /** Caps one tick at 20 batches (500 steps) so a huge backlog can't pin the worker. */
 const SEQUENCE_MAX_ROUNDS_PER_TICK = 20;
 /** How long shutdown waits for a running sweep before closing connections anyway. */
@@ -108,6 +121,7 @@ if (!env.redisUrl) {
         throw new Error("unknown_admin_maintenance_action");
       }
       if (job.name === "admin-deletion") return processAdminDeletion((job.data as { jobId: string }).jobId);
+      if (job.name === "data-deletion") return processDataDeletionJob(job.data as DataDeletionJob, getRepository());
       if (job.name === "lead-delivery") {
         const result = await processLeadDelivery(
           job.data as LeadDeliveryJob,
@@ -146,48 +160,53 @@ if (!env.redisUrl) {
           tokenEncryptionKey: env.metaTokenEncryptionKey,
           finalAttempt: job.attemptsMade + 1 >= Number(job.opts.attempts ?? 1),
           claimLeaseMs: env.dispatchLeaseMs,
+          queuedAt: job.timestamp,
         };
         return processFlowFollowUp(payload, getRepository(), options);
       }
 
       if (job.name === "facebook-event") {
-        const { linkarIngestedAt, linkarReceivedAt, ...event } = job.data as QueuedFacebookEvent;
+        const { linkarIngestedAt, linkarReceivedAt, linkarReplay, ...event } = job.data as QueuedFacebookEvent & ReplayedEvent;
         const client = env.facebookAppId ? new FacebookClient({
           apiVersion: env.facebookApiVersion,
           requestTimeoutMs: env.providerRequestTimeoutMs,
           appSecret: env.facebookAppSecret,
         }) : undefined;
         const timed = { id: job.id, eventType: "comment.created", ingestedAt: linkarIngestedAt, receivedAt: linkarReceivedAt };
-        return processTimedRealtimeJob(timed, "facebook", (timing, repository) =>
+        return runEventJob({ id: event.id, linkarReplay }, getRepository(), (onEventStored) => processTimedRealtimeJob(timed, "facebook", (timing, repository) =>
           processNormalizedFacebookEvent(event, repository, {
             client,
             tokenEncryptionKey: env.facebookTokenEncryptionKey ?? env.metaTokenEncryptionKey,
             timingObserver: timing,
             claimLeaseMs: env.dispatchLeaseMs,
-          }));
+            onEventStored,
+          })));
       }
 
       if (job.name === "instagram-echo") {
-        const outcome = await processManualReplyEcho(job.data as ManualReplyEcho, getRepository());
-        // An automated send is still settling; look again shortly. On the last
-        // attempt leave automations running - never pause on a guess.
-        if (outcome === "undecided" && job.attemptsMade + 1 < Number(job.opts.attempts ?? 1)) {
-          throw new Error("manual_reply_undecided");
-        }
+        const outcome = await processManualReplyEcho(job.data as ManualReplyEcho, getRepository(), {
+          finalAttempt: job.attemptsMade + 1 >= Number(job.opts.attempts ?? 1),
+        });
+        // An automated send is still settling; look again shortly.
+        if (outcome === "undecided") throw new Error("manual_reply_undecided");
         if (outcome === "paused") {
           logger.info("Automations paused after a manual reply", { jobId: job.id ?? "unknown" });
         }
         return { outcome };
       }
 
+      if (job.name === "instagram-unsent") {
+        return forgetUnsentMessage(job.data as UnsentMessage, getRepository(), removeQueuedMessage);
+      }
+
       if (job.name === "instagram-event") {
-        const { linkarIngestedAt, linkarReceivedAt, ...event } = job.data as QueuedInstagramEvent;
+        const { linkarIngestedAt, linkarReceivedAt, linkarReplay, ...event } = job.data as QueuedInstagramEvent & ReplayedEvent;
         const client = env.metaAppId ? new MetaClient({
           apiVersion: env.metaApiVersion,
           requestTimeoutMs: env.providerRequestTimeoutMs,
         }) : undefined;
         const timed = { id: job.id, eventType: event.type, ingestedAt: linkarIngestedAt, receivedAt: linkarReceivedAt };
-        return processTimedRealtimeJob(timed, "instagram", (timing, repository) =>
+        return runEventJob({ id: event.id, linkarReplay }, getRepository(), (onEventStored) => processTimedRealtimeJob(timed, "instagram", (timing, repository) =>
           processNormalizedEvent(event, repository, {
             client,
             tokenEncryptionKey: env.metaTokenEncryptionKey,
@@ -197,7 +216,8 @@ if (!env.redisUrl) {
             dispatchLeaseMs: env.dispatchLeaseMs,
             timingObserver: timing,
             receivedAt: linkarReceivedAt ?? linkarIngestedAt,
-          }));
+            onEventStored,
+          })));
       }
 
       throw new Error("unknown_job");
@@ -315,25 +335,40 @@ if (!env.redisUrl) {
       if (result.refreshed || result.failed) {
         logger.info("Instagram token refresh", { refreshed: result.refreshed, failed: result.failed });
       }
+      const client = new MetaClient({ apiVersion: env.metaApiVersion, requestTimeoutMs: env.providerRequestTimeoutMs });
+      const ids = await fillAppScopedIds(getRepository(), env.metaTokenEncryptionKey!, (connection) => client.getOwnProfile(connection));
+      if (ids.filled || ids.failed) logger.info("Instagram app-scoped ids", ids);
     }, { firstRunDelayMs: SWEEP_FIRST_RUN_DELAY_MS });
   }
 
+  // Requests that failed, were cut off by a restart, or never reached the queue.
+  background.every("Data deletion requests", DATA_DELETION_SWEEP_INTERVAL_MS, async () => {
+    const result = await sweepDataDeletions(getRepository());
+    if (result.completed || result.failed) logger.info("Data deletion requests", result);
+  }, { firstRunDelayMs: 60_000 });
+
   background.every("Participant retention sweep", 60 * 60 * 1_000, async () => {
     const result = await sweepStaleParticipants(getRepository());
-    if (result.expired || result.deleted) {
-      logger.info("Participant retention sweep", { expired: result.expired, deleted: result.deleted });
+    const jobs = await forgetOldJobs(PARTICIPANT_RETENTION_MS);
+    if (result.expired || result.deleted || jobs) {
+      logger.info("Participant retention sweep", { expired: result.expired, deleted: result.deleted, jobs });
     }
   }, { firstRunDelayMs: SWEEP_FIRST_RUN_DELAY_MS });
 
-  // Razorpay sends no event when a cancelled/halted subscription's paid period
-  // ends, so lapsed paid plans are downgraded here (within 15 minutes).
+  // Razorpay's events can be late or lost, and it sends none when a paid period
+  // simply ends. So ask it about whatever is due first, then end what is over.
   if (env.databaseUrl) {
-    const sweepLapsedBilling = async () => {
+    background.every("Billing check", BILLING_CHECK_INTERVAL_MS, async () => {
+      const asked = await reconcileProductionBilling({}, env).catch((error) => {
+        logger.error("Billing reconciliation failed", { error: error instanceof Error ? error.message : String(error) });
+        return null;
+      });
+      if (asked && (asked.changed || asked.problems || asked.unavailable)) logger.info("Billing reconciliation", asked);
       const result = await sweepLapsedBillingEntitlements();
       if (result.downgraded || result.conflicts) logger.info("Billing paid-through sweep", result);
-    };
-    void sweepLapsedBilling().catch((error) => logger.error("Billing paid-through sweep failed", { error: error instanceof Error ? error.message : String(error) }));
-    setInterval(() => void sweepLapsedBilling().catch((error) => logger.error("Billing paid-through sweep failed", { error: error instanceof Error ? error.message : String(error) })), 15 * 60 * 1_000).unref();
+      const freed = await answerFromFreedRoom();
+      if (freed.accounts) logger.info("Accounts answer again after a disconnect made room", freed);
+    });
   }
 
   // Closes the rare window where an inbound event and its new contact commit at
@@ -378,6 +413,15 @@ if (!env.redisUrl) {
     }
   });
 
+  // Scheduled broadcasts choose their people and start here, within half a
+  // minute of their time.
+  background.every("Broadcast start", BROADCAST_START_INTERVAL_MS, async () => {
+    const totals = await startDueBroadcasts(getRepository());
+    if (totals.started || totals.nobody || totals.closed || totals.failed || totals.givenBack) {
+      logger.info("Broadcast start", totals);
+    }
+  }, { firstRunDelayMs: BROADCAST_START_INTERVAL_MS });
+
   // Sequence scheduler: delivers drip steps that are due. Runs shortly after boot and
   // then every minute, so a step lands within a minute of its delay instead of up
   // to 15 minutes late. A full batch means more steps are waiting, so the sweep
@@ -406,4 +450,12 @@ if (!env.redisUrl) {
       logger.info("Sequence sweep", totals);
     }
   }, { firstRunDelayMs: 45_000 });
+
+  // Workspaces their owners closed: the data goes once that can't be undone any more.
+  if (env.databaseUrl) {
+    background.every("Closed workspaces", 15 * 60 * 1_000, async () => {
+      const totals = await sweepClosedWorkspaces();
+      if (totals.disconnected || totals.deletions || totals.failed) logger.info("Closed workspaces", totals);
+    }, { firstRunDelayMs: 60_000 });
+  }
 }

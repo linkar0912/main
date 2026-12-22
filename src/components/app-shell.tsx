@@ -20,9 +20,12 @@ import {
   X,
   Zap,
 } from "lucide-react";
+import { requestErrorMessage } from "@/src/lib/api-error-message";
 import { PRODUCT_NAME } from "@/src/lib/branding";
 import { friendlyFirstName } from "@/src/lib/display-name";
 import { LinkarMark } from "@/src/components/linkar-mark";
+import { forgetPrivateMemory, keepPrivateMemoryFor } from "@/src/lib/client/private-memory";
+import { useSessionEnded, watchSession } from "@/src/lib/client/session";
 import { getWorkspaceBootstrap, peekWorkspaceBootstrap, refreshWorkspaceBootstrap, WORKSPACE_CHANGE_EVENT, type WorkspaceBootstrap } from "@/src/lib/client/workspace-data";
 import {
   adoptOnboardingIdentity,
@@ -35,19 +38,26 @@ import {
 } from "@/src/lib/onboarding/redirect";
 import { planIntentRedirectPath } from "@/src/lib/billing/plan-intent";
 import type { OnboardingSummary } from "@/src/lib/onboarding/status";
+import type { WorkspaceLimits } from "@/src/lib/entitlements/refusal";
 import { WORKSPACE_RECENT_KEY, workspaceActions, workspacePages } from "./command-palette-items";
 import { workspaceSources } from "./command-palette-sources";
 import { SidebarAccountsSection } from "./sidebar-accounts";
+import { InboxBadge } from "./inbox/inbox-badge";
+import { hashSection } from "./use-hash-section";
+import { SignedOutNotice } from "./signed-out-notice";
 import { DashboardSkeleton, ScreenSkeleton } from "./skeleton";
 import { AccountMenuButton, AccountMenuHead, MenuDivider, NewMenu, SearchTrigger, menuItemProps, usePaletteHotkey } from "./top-bar";
 import { Presence, usePresence } from "./ui/use-presence";
 import { slidingThumbRef } from "./ui/use-sliding-thumb";
 import { ThemeMenuSwitch } from "./theme-toggle";
+import { WorkspaceMenuRows, WorkspaceTabGuard, workspaceName } from "./workspace-switcher";
 
 const TemplatePickerModal = dynamic(() => import("./template-picker-modal").then((module) => module.TemplatePickerModal));
 // Only rendered once someone opens search (button or the keyboard shortcut),
 // so it stays out of every screen's first load.
 const CommandPalette = dynamic(() => import("./command-palette").then((module) => module.CommandPalette));
+
+if (typeof window !== "undefined") watchSession();
 
 /** Workspace destinations in the sidebar, grouped by job. */
 const workspaceNavigation = [
@@ -90,13 +100,17 @@ type AccountIdentityState = Omit<AccountIdentity, "role"> & {
   role: AccountIdentity["role"] | "";
   /** Runtime SUPPORT_EMAIL from the shell bootstrap; "" until it resolves. */
   supportEmail: string;
+  /** Whether the server can send emails (useCanSendEmail reads it); null until known. */
+  emailReady: boolean | null;
   /** "" until the bootstrap resolves, so callers can tell "unknown" from "live". */
   mode: "demo" | "configured" | "";
   /** First-time onboarding from the bootstrap (Home cards, saved goals, name); null until known. */
   onboarding: OnboardingSummary | null;
+  /** What the plan allows (usePlanRefusal in plan-notice.tsx reads it); null until known. */
+  limits: WorkspaceLimits | null;
 };
 
-const AccountIdentityContext = createContext<AccountIdentityState>({ email: "", plan: "free", role: "", supportEmail: "", mode: "", onboarding: null });
+const AccountIdentityContext = createContext<AccountIdentityState>({ email: "", plan: "free", role: "", supportEmail: "", emailReady: null, mode: "", onboarding: null, limits: null });
 
 export function useAccountIdentity(): AccountIdentityState {
   return useContext(AccountIdentityContext);
@@ -178,11 +192,16 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<AccountIdentity["role"] | "">("");
   const [plan, setPlan] = useState("free");
+  const [limits, setLimits] = useState<WorkspaceLimits | null>(null);
   const [supportEmail, setSupportEmail] = useState("");
+  const [emailReady, setEmailReady] = useState<boolean | null>(null);
   const [mode, setMode] = useState<AccountIdentityState["mode"]>("");
   const [igAvatarUrl, setIgAvatarUrl] = useState("");
   const [platformOwner, setPlatformOwner] = useState(false);
   const [identityError, setIdentityError] = useState("");
+  const [workspaceId, setWorkspaceId] = useState("");
+  const [workspaces, setWorkspaces] = useState<NonNullable<WorkspaceBootstrap["workspaces"]>>([]);
+  const sessionEnded = useSessionEnded();
   const [onboarding, setOnboarding] = useState<OnboardingSummary | null>(null);
   const [toOnboarding, setToOnboarding] = useState(false);
   // True only while hydrating server HTML. Server-rendered content always
@@ -199,7 +218,10 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
   const drawer = usePresence(drawerOpen);
 
   const palettePages = useMemo(() => workspacePages({ platformOwner }), [platformOwner]);
-  const paletteActions = useMemo(() => workspaceActions(), []);
+  const paletteActions = useMemo(
+    () => workspaceActions({ canManage: role !== "MEMBER", canExport: limits?.exportsEnabled !== false }),
+    [role, limits],
+  );
   const paletteSearch = useMemo(() => workspaceSources(), []);
   usePaletteHotkey(paletteOpen, setPaletteOpen);
 
@@ -236,9 +258,22 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
     menuButtonRef.current?.focus();
   }, [drawerOpen]);
 
+  // Back and Forward, once nothing is left to ask about (unsaved-changes.ts).
+  const cameBackTo = useRef<string | null>(null);
+  useEffect(() => {
+    const onPopState = () => { cameBackTo.current = window.location.pathname; };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
   // Instant, not smooth: html has scroll-behavior: smooth for in-page anchors,
   // and animating back to the top on every navigation made pages feel slow.
+  // Back returns to the place the page was left at (the browser sees to it),
+  // and an address with a section in it (#tracked-links) opens at that section.
   useEffect(() => {
+    const cameBack = cameBackTo.current === pathname;
+    cameBackTo.current = null;
+    if (cameBack || hashSection()) return;
     window.scrollTo({ top: 0, left: 0, behavior: "instant" });
   }, [pathname]);
 
@@ -257,6 +292,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
     // A different account signed in on this tab: the deferral and the
     // "not required" flag were someone else's.
     adoptOnboardingIdentity(data.email ?? "");
+    keepPrivateMemoryFor(data.email ?? "");
     if (data.onboarding) rememberOnboardingNotRequired(!data.onboarding.required);
     // A deferral (onboarding could not load, or a skip could not be saved)
     // lets people use the app instead of bouncing them straight back.
@@ -286,10 +322,14 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
         setEmail(data.email ?? "");
         setRole(data.role ?? "");
         setPlan(data.plan ?? "free");
+        setLimits(data.limits ?? null);
         setSupportEmail(data.supportEmail ?? "");
+        setEmailReady(data.emailReady ?? null);
         setMode(data.mode ?? "");
         setIgAvatarUrl(data.igAvatarUrl ?? "");
         setPlatformOwner(data.platformOwner ?? false);
+        setWorkspaceId(data.workspaceId ?? "");
+        setWorkspaces(data.workspaces ?? []);
         setIdentityError("");
         routeOnboarding(data, true);
       })
@@ -297,7 +337,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
         if (!mounted) return;
         // Surface a recoverable error so the top bar can say so instead of
         // silently rendering the empty default identity forever.
-        setIdentityError(caught instanceof Error ? caught.message : "Could not load the workspace session");
+        setIdentityError(requestErrorMessage(caught, "Could not load the workspace session"));
         // Never redirect on an error: show the page.
         setHoldContent(false);
       });
@@ -321,10 +361,14 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
           setEmail(data.email ?? "");
           setRole(data.role ?? "");
           setPlan(data.plan ?? "free");
+          setLimits(data.limits ?? null);
           setSupportEmail(data.supportEmail ?? "");
+          setEmailReady(data.emailReady ?? null);
           setMode(data.mode ?? "");
           setIgAvatarUrl(data.igAvatarUrl ?? "");
           setPlatformOwner(data.platformOwner ?? false);
+          setWorkspaceId(data.workspaceId ?? "");
+          setWorkspaces(data.workspaces ?? []);
           setIdentityError("");
           // Never a redirect from here (see routeOnboarding).
           routeOnboarding(data, false);
@@ -392,7 +436,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
   );
 
   return (
-    <AccountIdentityContext.Provider value={{ email, role, plan, supportEmail, mode, onboarding }}>
+    <AccountIdentityContext.Provider value={{ email, role, plan, supportEmail, emailReady, mode, onboarding, limits }}>
       <a className="skip-link" href="#main-content">Skip to content</a>
       <div className="app-frame">
       {drawer.mounted && (
@@ -423,6 +467,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
             </button>
           ) : null}
         </div>
+        {workspaces.length > 1 ? <p className="sidebar-workspace" title={workspaceName(workspaces, workspaceId) ?? undefined}>{workspaceName(workspaces, workspaceId)}</p> : null}
 
         <nav ref={slidingThumbRef} className="sidebar-nav" aria-label="Workspace sections">
           {[...workspaceNavigation, ...automateNavigation].map(({ href, label, icon: Icon }, index) => (
@@ -436,12 +481,13 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
               >
                 <Icon size={17} strokeWidth={1.9} />
                 {label}
+                {href === "/activity" ? <InboxBadge pathname={pathname} /> : null}
               </Link>
             </Fragment>
           ))}
         </nav>
 
-        <SidebarAccountsSection plan={plan} onNavigate={closeDrawer} />
+        <SidebarAccountsSection limits={role === "MEMBER" ? null : limits} onNavigate={closeDrawer} />
 
         <span className="sidebar-spacer" />
 
@@ -508,6 +554,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
                       meta={`${displayRole(role)} · ${planLabel(plan)} plan`}
                     />
                     <MenuDivider />
+                    <WorkspaceMenuRows currentId={workspaceId} workspaces={workspaces} onClose={close} />
                     {accountMenuLinks.map(({ href, label, icon: Icon }) => (
                       <Fragment key={href}>
                         {/* The theme switch sits between Billing and Help. */}
@@ -525,8 +572,8 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
                       </Fragment>
                     ))}
                     <MenuDivider />
-                    {/* The next account on this tab must not inherit this one's onboarding flags. */}
-                    <form action="/api/auth/logout" method="post" onSubmit={() => clearOnboardingTabFlags()}>
+                    {/* The next account on this tab must not inherit this one's onboarding flags or half-typed replies. */}
+                    <form action="/api/auth/logout" method="post" onSubmit={() => { clearOnboardingTabFlags(); forgetPrivateMemory(); }}>
                       <button className="menu-item is-danger" type="submit" {...menuItemProps}>
                         <LogOut size={16} strokeWidth={1.9} aria-hidden />
                         <span className="menu-item-label">Sign out</span>
@@ -546,6 +593,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
         </div>
       </div>
 
+      <Presence>{sessionEnded ? <SignedOutNotice /> : null}</Presence>
       <Presence>
         {paletteOpen ? (
           <CommandPalette
@@ -555,6 +603,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
             actions={paletteActions}
             sources={paletteSearch.sources}
             recentKey={WORKSPACE_RECENT_KEY}
+            recentOwner={email}
             onAction={(action) => {
               if (action === "template") setTemplateOpen(true);
             }}
@@ -562,6 +611,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
           />
         ) : null}
       </Presence>
+      <WorkspaceTabGuard currentId={workspaceId} workspaces={workspaces} />
       <Presence>{templateOpen ? <TemplatePickerModal goals={onboarding?.goals} onClose={() => setTemplateOpen(false)} /> : null}</Presence>
     </AccountIdentityContext.Provider>
   );

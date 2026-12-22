@@ -18,6 +18,7 @@ import { OUTSIDE_SCHEDULE_REASON } from "../automation/engine";
 import { cutText } from "../automation/cut-text";
 import { validateDefinitionForTarget } from "../automation/channels/registry";
 import type { DeliveryTimingObserver } from "../automation/delivery-timing";
+import type { EventStoredListener } from "../automation/event-job";
 import { admitPublicReply } from "../automation/send-rate-limiter";
 import {
   checkAccountSendGate,
@@ -25,7 +26,9 @@ import {
   recordAccountThrottle,
   type SendPauseTarget,
 } from "../automation/account-pause";
+import { currentPeriodStart, markUnknown, notifyMonthlyLimitReached } from "../automation/outbound-delivery";
 import { SendDeferredError } from "../automation/send-deferral";
+import { storableText } from "../automation/incoming-event";
 
 /**
  * Result shape parallel to the Instagram runner's RunnerResult so the
@@ -46,6 +49,7 @@ export type FacebookRunnerOptions = {
   timingObserver?: DeliveryTimingObserver;
   /** Outbound-ledger claim lease for one public reply. */
   claimLeaseMs?: number;
+  onEventStored?: EventStoredListener;
 };
 
 const REPLY_CLAIM_LEASE_MS = 5 * 60 * 1_000;
@@ -139,14 +143,14 @@ function isKnownNotPostedRetryable(error: unknown): error is FacebookApiError {
   return error instanceof FacebookApiError && error.retryable && error.responseReceived && error.status > 0;
 }
 
-type PublicReplyDelivery = { status: "SENT"; providerMessageId?: string } | { status: "UNKNOWN" };
+type PublicReplyDelivery = { status: "SENT"; providerMessageId?: string } | { status: "UNKNOWN" } | { status: "OVER_PLAN" };
 
 /**
  * Posts the public reply through the outbound ledger so the same reply can
  * never be posted twice: a SENT row is reused on retry, an in-flight claim
  * defers to its holder, and an ambiguous provider outcome is recorded UNKNOWN
- * and never retried. Ledger rows only - Facebook replies are not metered
- * against the monthly delivery allowance, so no usage is reserved here.
+ * and never retried. Each reply counts as one of the plan's messages this
+ * month, like an Instagram one, and is given back when nothing was posted.
  */
 async function deliverPublicReply(
   repository: AutomationRepository,
@@ -164,21 +168,29 @@ async function deliverPublicReply(
   post: (text: string) => Promise<{ id?: string }>,
   timingObserver?: DeliveryTimingObserver,
 ): Promise<PublicReplyDelivery> {
-  await repository.ensureOutboundDelivery({
+  const { getEntitlementService } = await import("../entitlements/service");
+  const now = new Date();
+  const monthlyLimit = await getEntitlementService().getMonthlyDeliveryLimit(request.workspaceId).catch(() => {
+    throw new RetryableFacebookError("Delivery usage could not be reserved");
+  });
+  const owner = createId("delivery_claim");
+  const claim = await repository.prepareOutboundDelivery({
     deliveryKey: request.deliveryKey,
     workspaceId: request.workspaceId,
     automationId: request.automationId,
     ...(request.recipientId ? { recipientId: request.recipientId } : {}),
     kind: "CLASSIC_ACTION",
     payload: { type: "facebook_comment_reply", commentId: request.commentId, text: request.text },
-  });
-  const owner = createId("delivery_claim");
-  const claim = await repository.claimOutboundDelivery(
-    request.deliveryKey,
     owner,
-    new Date(Date.now() + request.claimLeaseMs).toISOString(),
-  );
-  if (!claim.claimed) {
+    leaseUntil: new Date(now.getTime() + request.claimLeaseMs).toISOString(),
+    periodStart: currentPeriodStart(now),
+    monthlyLimit,
+  });
+  if (claim.status === "QUOTA_REJECTED") {
+    void notifyMonthlyLimitReached(request.workspaceId, monthlyLimit);
+    return { status: "OVER_PLAN" };
+  }
+  if (claim.status !== "CLAIMED") {
     const record = claim.record;
     if (record.state === "SENT") return { status: "SENT", providerMessageId: record.providerMessageId };
     if (record.state === "UNKNOWN") return { status: "UNKNOWN" };
@@ -209,6 +221,7 @@ async function deliverPublicReply(
         ? (await pauseAccountAfterBlock(repository, request.pauseTarget)).reason
         : message;
       if (signal === "rate_limited") await recordAccountThrottle(request.pauseTarget, { usage: error.usage });
+      await repository.releaseOutboundDeliveryReservation(request.deliveryKey).catch(() => false);
       await repository.failOutboundDelivery(
         request.deliveryKey,
         owner,
@@ -218,7 +231,7 @@ async function deliverPublicReply(
       ).catch(() => false);
       throw error;
     }
-    await repository.markOutboundDeliveryUnknown(request.deliveryKey, owner, message).catch(() => false);
+    await markUnknown(repository, request.deliveryKey, owner, message);
     return { status: "UNKNOWN" };
   } finally {
     timingObserver?.providerFinished(performance.now() - providerStartedAt, posted);
@@ -231,7 +244,7 @@ async function deliverPublicReply(
   ).catch(() => false);
   if (!completed) {
     // The reply is live but the ledger missed it; UNKNOWN keeps it from being posted again.
-    await repository.markOutboundDeliveryUnknown(request.deliveryKey, owner, "Facebook accepted the reply but it could not be recorded").catch(() => false);
+    await markUnknown(repository, request.deliveryKey, owner, "Facebook accepted the reply but it could not be recorded");
   }
   return { status: "SENT", providerMessageId: sendResult.id };
 }
@@ -294,10 +307,9 @@ export async function processNormalizedFacebookEvent(
     return { matched: 0, sent: 0, skipped: 0, failed: 0 };
   }
 
-  // Persist a compact activity-inbox summary. Same idempotency contract as
-  // the IG path: never throw, never block event processing - the reply does
-  // not wait on this write.
-  void repository.recordWebhookEvent(mapping.workspaceId, {
+  // The comment itself, for the activity inbox. The reply does not wait for
+  // this write; see the end of this function.
+  const storing = repository.recordWebhookEvent(mapping.workspaceId, {
     providerEventId: event.id,
     eventType: "facebook.comment.created",
     receivedAt: new Date().toISOString(),
@@ -306,19 +318,16 @@ export async function processNormalizedFacebookEvent(
       postId: event.postId,
       commentId: event.commentId,
       ...(event.senderId ? { senderId: event.senderId } : {}),
-      ...(event.senderName ? { senderName: event.senderName } : {}),
-      text: event.text ?? "",
+      ...(event.senderName ? { senderName: storableText(event.senderName) } : {}),
+      text: storableText(event.text ?? ""),
         replayVersion: 1,
         timestamp: event.timestamp,
     },
-  }).catch((error) => {
-    logger.warn("Failed to persist Facebook webhook activity", {
-      eventId: event.id,
-      error: error instanceof Error ? error.message : String(error),
-    });
-  });
+  }).then(() => null, retryableFacebookError);
+  options.onEventStored?.(mapping.workspaceId, storing);
 
-  const automations = pageAutomations
+  // More Pages than the plan allows: this one answers nobody until the plan has room.
+  const automations = (mapping.page.planLimitedAt ? [] : pageAutomations)
     .filter(
       (automation) =>
         automation.status === "ACTIVE"
@@ -515,6 +524,11 @@ export async function processNormalizedFacebookEvent(
         claimLeaseMs: options.claimLeaseMs ?? DEFAULT_DELIVERY_CLAIM_LEASE_MS,
         pauseTarget: pageTarget,
       }, (payloadText) => options.client!.postCommentReply(connection, event.commentId, payloadText), options.timingObserver);
+      if (delivery.status === "OVER_PLAN") {
+        await repository.completeExecution(mapping.workspaceId, dedupeKey, { status: "FAILED", reason: "monthly_limit" });
+        result.failed += 1;
+        continue;
+      }
       // The reply is public, or may be: the slot and reply-once claim stay consumed.
       sent = true;
       if (replyOnce) {
@@ -577,6 +591,10 @@ export async function processNormalizedFacebookEvent(
     }
   }
 
+  // A comment that could not be stored is tried again rather than lost. The
+  // retry finds the reply it already posted and does not post another.
+  const notStored = await storing;
+  if (notStored) throw notStored;
   return result;
 }
 

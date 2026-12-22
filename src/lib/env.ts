@@ -7,6 +7,15 @@ export type RazorpayEnv = {
     growth: { MONTHLY?: string; ANNUAL?: string };
     agency: { MONTHLY?: string; ANNUAL?: string };
   };
+  /** Razorpay plans from before a price change; customers may still be on them. */
+  retiredPlans?: RetiredRazorpayPlan[];
+};
+
+export type RetiredRazorpayPlan = {
+  id: string;
+  plan: keyof RazorpayEnv["planIds"];
+  interval: "MONTHLY" | "ANNUAL";
+  amountPaise: number;
 };
 
 export type ServerEnv = {
@@ -74,6 +83,10 @@ export type ServerEnv = {
   supabaseUrl: string;
   supabasePublishableKey: string;
   supabaseServiceRoleKey: string;
+  // A secret key (sb_secret_...) with which sign-in calls name the visitor's
+  // address, so Supabase's limits count each visitor and not this server. See
+  // supabase/visitor-credentials.ts for what else has to be switched on.
+  supabaseIpForwardingKey?: string;
   razorpay: RazorpayEnv;
 };
 
@@ -184,6 +197,14 @@ function assertProductionInfrastructure(values: Record<string, string | undefine
   }
 }
 
+function parseRetiredPlans(value: string): RetiredRazorpayPlan[] {
+  return value.split(",").map((entry) => entry.trim()).filter(Boolean).map((entry) => {
+    const [, id, plan, interval, amount] = /^(plan_[A-Za-z0-9_]+):(creator|growth|agency):(MONTHLY|ANNUAL):([1-9]\d{0,8})$/.exec(entry) ?? [];
+    if (!id) throw new Error("RAZORPAY_RETIRED_PLANS must list plan_id:creator|growth|agency:MONTHLY|ANNUAL:price in paise, separated by commas");
+    return { id, plan: plan as RetiredRazorpayPlan["plan"], interval: interval as RetiredRazorpayPlan["interval"], amountPaise: Number(amount) };
+  });
+}
+
 function optionalHexEncryptionKey(value: string | undefined, envName: string): string | undefined {
   if (!value) return undefined;
   // 64 hex chars = 32 bytes, the AES-256-GCM key size used by sealSecret.
@@ -214,6 +235,17 @@ function positiveIntegerEnv(name: string, value: string | undefined, fallback: n
   const parsed = integerEnv(name, value, fallback);
   if (parsed === 0) throw new Error(`${name} must be a positive integer`);
   return parsed;
+}
+
+let warnedAboutForwardingKey = false;
+
+/** Supabase accepts a visitor's address with a secret key only, so any other key is left unused instead of breaking sign-in. */
+function ipForwardingKey(value: string | undefined): string | undefined {
+  const key = value?.trim();
+  if (!key || key.startsWith("sb_secret_")) return key || undefined;
+  if (!warnedAboutForwardingKey) console.error("SUPABASE_IP_FORWARDING_KEY is not a secret key (sb_secret_...) and is not used");
+  warnedAboutForwardingKey = true;
+  return undefined;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -288,6 +320,7 @@ export function getServerEnv(): ServerEnv {
       },
     },
   };
+  if (process.env.RAZORPAY_RETIRED_PLANS?.trim()) razorpay.retiredPlans = parseRetiredPlans(process.env.RAZORPAY_RETIRED_PLANS);
   const razorpayValues = [
     razorpay.keyId,
     razorpay.keySecret,
@@ -479,6 +512,7 @@ export function getServerEnv(): ServerEnv {
     supabaseUrl,
     supabasePublishableKey,
     supabaseServiceRoleKey,
+    supabaseIpForwardingKey: ipForwardingKey(process.env.SUPABASE_IP_FORWARDING_KEY),
     razorpay,
   };
 }

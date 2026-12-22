@@ -105,7 +105,7 @@ describe("MarketingFooter", () => {
     const footer = screen.getByRole("contentinfo");
     expect(within(footer).getByText(`© ${new Date().getFullYear()} Linkar.`)).toBeTruthy();
     expect(within(footer).getByText(
-      "Linkar uses Meta’s supported Instagram and Facebook interfaces. Availability and limits depend on the connected account, Page, and platform policies.",
+      "Linkar works through Meta’s official APIs. It is not affiliated with, endorsed by, or sponsored by Meta. What you can use depends on your account and Meta’s rules. Facebook Pages are waiting for Meta’s approval, so a new Page cannot be connected yet.",
     )).toBeTruthy();
     const brandLink = within(footer).getAllByRole("link", { name: "Linkar home" })
       .find((link) => link.className.includes("brandLink"));

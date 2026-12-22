@@ -11,8 +11,11 @@ export type MediaPerformance = { mediaId: string; matched: number; delivered: nu
 
 /** `/api/insights?include=automation&automationId=&days=` */
 export type AutomationAnalytics = {
-  timeseries: { days: number; participantsPerDay: DayPoint[]; sentPerDay: DayPoint[] };
-  outcome: { sent: number; failed: number; skipped: number };
+  timeseries: { days: number; timeZone?: string; participantsPerDay: DayPoint[]; sentPerDay: DayPoint[] };
+  /** Different people over the whole window; someone reached on two days is in both days, but one person. */
+  reached: number;
+  /** What became of its messages (reply-counts.ts). */
+  outcome: { sent: number; failed: number; tooLate: number; notNeeded: number };
   /** People who commented inside the window, and how far they got. */
   journey: JourneyCounts;
   /** Of those, how many opened the link they were sent. */
@@ -37,10 +40,12 @@ export function normalizeAutomationAnalytics(payload: AutomationAnalyticsPayload
   return {
     timeseries: {
       days: payload?.timeseries?.days ?? days,
+      timeZone: payload?.timeseries?.timeZone,
       participantsPerDay: payload?.timeseries?.participantsPerDay ?? [],
       sentPerDay: payload?.timeseries?.sentPerDay ?? [],
     },
-    outcome: { sent: 0, failed: 0, skipped: 0, ...payload?.outcome },
+    reached: payload?.reached ?? sumPoints(payload?.timeseries?.participantsPerDay ?? []),
+    outcome: { sent: 0, failed: 0, tooLate: 0, notNeeded: 0, ...payload?.outcome },
     journey: { ...EMPTY_JOURNEY, ...payload?.journey },
     clicks: payload?.clicks ?? 0,
     mediaPerformance: payload?.mediaPerformance ?? [],
@@ -90,7 +95,7 @@ export type AutomationFigures = {
 
 export function automationFigures(data: AutomationAnalytics, campaign: boolean): AutomationFigures {
   const sent = sumPoints(data.timeseries.sentPerDay);
-  const reached = sumPoints(data.timeseries.participantsPerDay);
+  const reached = data.reached;
   const failed = data.outcome.failed;
   const clicks = campaign ? data.clicks : null;
   const capture = data.capture;
@@ -117,6 +122,15 @@ export function automationFigures(data: AutomationAnalytics, campaign: boolean):
     },
     empty,
   };
+}
+
+/** The messages it left out on purpose, in one sentence; null when there were none. */
+export function leftOutSentence({ tooLate, notNeeded }: Pick<AutomationAnalytics["outcome"], "tooLate" | "notNeeded">, days: number): string | null {
+  const reasons = [
+    tooLate > 0 ? `${tooLate.toLocaleString("en-IN")} because Instagram’s 24 hours for a reply were over` : "",
+    notNeeded > 0 ? `${notNeeded.toLocaleString("en-IN")} no longer needed (the person had replied or opted out, or the automation was changed)` : "",
+  ].filter(Boolean);
+  return reasons.length > 0 ? `Left out on purpose in the last ${days} days: ${reasons.join(", and ")}.` : null;
 }
 
 export type FunnelStep = {

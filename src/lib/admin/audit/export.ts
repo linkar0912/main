@@ -4,7 +4,19 @@ export function csvCell(value: unknown): string {
   return `"${text.replaceAll('"', '""')}"`;
 }
 
-export function createAuditCsv(rows: Array<Record<string, unknown>>): string {
-  const columns = ["id", "requestId", "phase", "actorEmail", "action", "targetType", "targetId", "workspaceId", "reason", "errorCode", "origin", "createdAt"];
-  return [columns.map(csvCell).join(","), ...rows.map((row) => columns.map((column) => csvCell(row[column])).join(","))].join("\r\n") + "\r\n";
+const COLUMNS = ["id", "requestId", "phase", "actorEmail", "action", "targetType", "targetId", "workspaceId", "reason", "errorCode", "origin", "createdAt"];
+const line = (cells: unknown[]) => `${cells.map(csvCell).join(",")}\r\n`;
+
+/** The CSV as it is read from the database. A read that fails breaks the download off, so a part never passes for the whole. */
+export function auditCsvStream(batches: AsyncGenerator<Array<Record<string, unknown>>>): ReadableStream<Uint8Array> {
+  const encoder = new TextEncoder();
+  return new ReadableStream({
+    start(controller) { controller.enqueue(encoder.encode(line(COLUMNS))); },
+    async pull(controller) {
+      const next = await batches.next();
+      if (next.done) controller.close();
+      else controller.enqueue(encoder.encode(next.value.map((row) => line(COLUMNS.map((column) => row[column]))).join("")));
+    },
+    async cancel() { await batches.return(undefined); },
+  });
 }

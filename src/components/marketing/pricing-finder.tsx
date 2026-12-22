@@ -6,6 +6,7 @@ import { useMemo, useState, type CSSProperties } from "react";
 import { BILLING_PLANS, FREE_BILLING_PLAN } from "@/src/lib/billing/catalog";
 import { FacebookGlyph } from "../facebook-glyph";
 import { InstagramGlyph } from "../instagram-glyph";
+import { facebookPagesWaiting } from "./facebook-availability";
 import { formatRupees, signupHref } from "./pricing-format";
 import { usePricingInterval } from "./pricing-interval";
 import { Reveal } from "./reveal";
@@ -13,22 +14,29 @@ import styles from "./pricing-page.module.css";
 
 const plans = [FREE_BILLING_PLAN, ...Object.values(BILLING_PLANS)];
 
-/** Each answer names the smallest plan that can carry it. The finder keeps the largest one. */
+type Channel = "instagram" | "facebook";
 type FinderStep = {
   id: string;
   label: string;
   question: string;
   hint: string;
   multiple?: true;
-  options: { id: string; label: string; tier: number; channel?: "instagram" | "facebook" }[];
+  /** Asked only when something on this channel was picked. */
+  channel?: Channel;
+  /** The plan limit the answer is about; without one, every plan has it. */
+  limit?: "instagramConnectionLimit" | "facebookConnectionLimit" | "monthlyDeliveryLimit" | "memberLimit";
+  /** `needs` is the most the answer can mean, so the plan always has room for it. */
+  options: { id: string; label: string; needs?: number; channel?: Channel }[];
 };
 
 /**
  * Channels are only the ones Linkar runs: Instagram comments, DMs, and story
- * replies, and public replies to Facebook Page comments. Messenger is not
- * supported (see /support), so it is not offered here.
+ * replies, and public replies to Facebook Page comments once Pages are open.
+ * Messenger is not supported (see /support), so it is not offered here. Every
+ * limit has one answer per plan; pricing-finder.test.tsx fails when the
+ * billing catalog changes and these do not.
  */
-const finderSteps: FinderStep[] = [
+export const finderSteps: FinderStep[] = [
   {
     id: "channels",
     label: "Channels",
@@ -36,22 +44,40 @@ const finderSteps: FinderStep[] = [
     hint: "Pick every channel you want Linkar to answer.",
     multiple: true,
     options: [
-      { id: "ig-comments", label: "Instagram comments", tier: 0, channel: "instagram" },
-      { id: "ig-dms", label: "Instagram DMs", tier: 0, channel: "instagram" },
-      { id: "ig-stories", label: "Story replies", tier: 1, channel: "instagram" },
-      { id: "fb-comments", label: "Facebook Page comments", tier: 0, channel: "facebook" },
+      { id: "ig-comments", label: "Instagram comments", channel: "instagram" },
+      { id: "ig-dms", label: "Instagram DMs", channel: "instagram" },
+      { id: "ig-stories", label: "Story replies", channel: "instagram" },
+      ...(facebookPagesWaiting ? [] : [{ id: "fb-comments", label: "Facebook Page comments", channel: "facebook" as const }]),
     ],
   },
   {
     id: "accounts",
     label: "Accounts",
-    question: "How many accounts do you run?",
-    hint: "Every Instagram profile and Facebook Page you connect counts as one.",
+    question: "How many Instagram accounts do you run?",
+    hint: "Every Instagram profile you connect counts as one.",
+    channel: "instagram",
+    limit: "instagramConnectionLimit",
     options: [
-      { id: "one", label: "Just one", tier: 0 },
-      { id: "few", label: "Two or three", tier: 1 },
-      { id: "several", label: "Four to eight", tier: 2 },
-      { id: "many", label: "More than eight", tier: 3 },
+      { id: "one", label: "Just one", needs: 1 },
+      { id: "two", label: "Two", needs: 2 },
+      { id: "few", label: "Three to five", needs: 5 },
+      { id: "several", label: "Six to ten", needs: 10 },
+      { id: "many", label: "More than ten", needs: Infinity },
+    ],
+  },
+  {
+    id: "pages",
+    label: "Pages",
+    question: "How many Facebook Pages do you run?",
+    hint: "Every Facebook Page you connect counts as one.",
+    channel: "facebook",
+    limit: "facebookConnectionLimit",
+    options: [
+      { id: "one", label: "Just one", needs: 1 },
+      { id: "two", label: "Two", needs: 2 },
+      { id: "few", label: "Three to five", needs: 5 },
+      { id: "several", label: "Six to ten", needs: 10 },
+      { id: "many", label: "More than ten", needs: Infinity },
     ],
   },
   {
@@ -59,11 +85,13 @@ const finderSteps: FinderStep[] = [
     label: "Monthly replies",
     question: "How many replies go out each month?",
     hint: "Count every comment reply, direct message, and follow-up Linkar sends for you.",
+    limit: "monthlyDeliveryLimit",
     options: [
-      { id: "starter", label: "Under 1,000", tier: 0 },
-      { id: "steady", label: "1,000 to 5,000", tier: 1 },
-      { id: "busy", label: "5,000 to 25,000", tier: 2 },
-      { id: "heavy", label: "More than 25,000", tier: 3 },
+      { id: "starter", label: "Under 1,000", needs: 1_000 },
+      { id: "steady", label: "1,000 to 5,000", needs: 5_000 },
+      { id: "busy", label: "5,000 to 25,000", needs: 25_000 },
+      { id: "heavy", label: "25,000 to 50,000", needs: 50_000 },
+      { id: "huge", label: "More than 50,000", needs: Infinity },
     ],
   },
   {
@@ -71,11 +99,13 @@ const finderSteps: FinderStep[] = [
     label: "Team",
     question: "Who works on this with you?",
     hint: "Seats decide who can build automations and read the conversations.",
+    limit: "memberLimit",
     options: [
-      { id: "solo", label: "Just me", tier: 0 },
-      { id: "duo", label: "Me and one other", tier: 1 },
-      { id: "small", label: "A team of about five", tier: 2 },
-      { id: "agency", label: "An agency crew", tier: 3 },
+      { id: "solo", label: "Just me", needs: 1 },
+      { id: "duo", label: "Me and one other", needs: 2 },
+      { id: "small", label: "Three to five people", needs: 5 },
+      { id: "large", label: "Six to ten people", needs: 10 },
+      { id: "crew", label: "More than ten people", needs: Infinity },
     ],
   },
 ];
@@ -94,29 +124,35 @@ const channelThreads: Record<string, { handle: string; channel: "instagram" | "f
 
 const defaultThread = { handle: "@yourhandle", channel: "instagram" as const, note: "Pick a channel to see it", incoming: "price?", reply: "Linkar answers here, in your voice." };
 
+/** "1 Instagram account", "5 Facebook Pages". */
+function countOf(value: number, one: string) {
+  return `${value} ${one}${value === 1 ? "" : "s"}`;
+}
+
+/** The questions these answers lead to: accounts are asked about per channel. */
+function stepsFor(channels: readonly string[]): FinderStep[] {
+  const picked = finderSteps[0].options.filter((option) => channels.includes(option.id)).map((option) => option.channel);
+  return finderSteps.filter((step) => !step.channel || (picked.length ? picked.includes(step.channel) : step.channel === "instagram"));
+}
+
 export function PlanFinder() {
   const interval = usePricingInterval();
   const [stepIndex, setStepIndex] = useState(0);
   const [answers, setAnswers] = useState<Record<string, string[]>>({});
   const [finished, setFinished] = useState(false);
 
-  const step = finderSteps[stepIndex];
+  const steps = useMemo(() => stepsFor(answers.channels ?? []), [answers.channels]);
+  const step = steps[stepIndex];
   const picked = answers[step.id] ?? [];
-  const isLastStep = stepIndex === finderSteps.length - 1;
+  const isLastStep = stepIndex === steps.length - 1;
 
-  const recommendedTier = useMemo(() => {
-    let tier = 0;
-    for (const entry of finderSteps) {
-      for (const optionId of answers[entry.id] ?? []) {
-        const option = entry.options.find((candidate) => candidate.id === optionId);
-        if (option && option.tier > tier) tier = option.tier;
-      }
-    }
-    return tier;
-  }, [answers]);
+  /** The smallest plan with room for every answer; undefined when none has. */
+  const fitting = useMemo(() => plans.find((plan) => steps.every(({ id, limit, options }) =>
+    !limit || options.every((option) => !answers[id]?.includes(option.id) || (option.needs ?? 0) <= plan[limit]),
+  )), [answers, steps]);
 
-  const recommended = plans[recommendedTier];
-  const answeredCount = finderSteps.filter((entry) => (answers[entry.id] ?? []).length > 0).length;
+  const recommended = fitting ?? plans[plans.length - 1];
+  const answeredCount = steps.filter((entry) => (answers[entry.id] ?? []).length > 0).length;
   const thread = channelThreads[(answers.channels ?? [])[0] ?? ""] ?? defaultThread;
 
   function toggleOption(optionId: string) {
@@ -159,13 +195,16 @@ export function PlanFinder() {
                 </li>
                 <li>
                   <Check size={16} aria-hidden="true" />
-                  {recommended.automationLimit} automations across {recommended.instagramConnectionLimit + recommended.facebookConnectionLimit} accounts
+                  {recommended.automationLimit} automations across {countOf(recommended.instagramConnectionLimit, "Instagram account")}{facebookPagesWaiting ? "" : ` and ${countOf(recommended.facebookConnectionLimit, "Facebook Page")}`}
                 </li>
                 <li>
                   <Check size={16} aria-hidden="true" />
                   {recommended.memberLimit} {recommended.memberLimit === 1 ? "seat" : "seats"} in the workspace
                 </li>
               </ul>
+              {fitting ? null : (
+                <p className={styles.finderHint}>{recommended.name} is our largest plan, and your answers go beyond it. <a className={styles.finderMore} href="/contact">Write to us</a> before you start.</p>
+              )}
               <div className={styles.finderFoot}>
                 <button className={styles.finderBack} type="button" onClick={restart}>Start over</button>
                 <a className={styles.finderNext} href={signupHref(recommended.key, interval)}>
@@ -176,8 +215,8 @@ export function PlanFinder() {
             </div>
           ) : (
             <div className={styles.finderStep} key={step.id}>
-              <ol className={styles.finderTrack} aria-label={`Step ${stepIndex + 1} of ${finderSteps.length}`}>
-                {finderSteps.map((entry, index) => (
+              <ol className={styles.finderTrack} aria-label={`Step ${stepIndex + 1} of ${steps.length}`}>
+                {steps.map((entry, index) => (
                   <li key={entry.id} data-state={index === stepIndex ? "current" : index < stepIndex ? "done" : "todo"}>
                     <span>{entry.label}</span>
                   </li>
@@ -252,7 +291,7 @@ export function PlanFinder() {
           </figure>
 
           <dl className={styles.previewStats}>
-            {finderSteps.map((entry, index) => {
+            {steps.map((entry, index) => {
               const values = (answers[entry.id] ?? [])
                 .map((optionId) => entry.options.find((option) => option.id === optionId)?.label)
                 .filter(Boolean);

@@ -80,6 +80,8 @@ describe("premium invite codes", () => {
     const now = new Date("2026-09-05T10:00:00.000Z");
     const code = { id: "code_1", planId: "plan_agency", durationDays: 30, expiresAt: null, revokedAt: null, plan: { key: "agency", name: "Agency" } };
     const transaction = {
+      workspace: { updateMany: vi.fn() },
+      workspaceEntitlement: { findUnique: vi.fn().mockResolvedValue(null) },
       premiumInviteCode: { findUnique: vi.fn().mockResolvedValue(code) },
       premiumInviteRedemption: {
         findFirst: vi.fn().mockResolvedValue(null),

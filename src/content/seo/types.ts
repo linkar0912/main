@@ -16,13 +16,15 @@ export type SeoPage = {
   example: { incoming: string; reply: string; next: string; note: string };
   tip: ContentBlock;
   faq: ContentBlock;
+  /** Two to four more questions of this guide's own, from more-questions.ts. */
+  moreFaq: readonly ContentBlock[];
   related: readonly string[];
 };
 
-export type SeoPageInput = Omit<SeoPage, "collection">;
+export type SeoPageInput = Omit<SeoPage, "collection" | "moreFaq">;
 
 /** The date the catalogue copy last changed: the sitemap lastmod and every page's dateModified. */
-export const SEO_CONTENT_UPDATED = "2026-10-15";
+export const SEO_CONTENT_UPDATED = "2026-12-23";
 export const SEO_HERO_IMAGE = "/marketing/linkar-hero-indian-relaxed.webp";
 
 export function seoPagePath(page: Pick<SeoPage, "collection" | "slug">): string {

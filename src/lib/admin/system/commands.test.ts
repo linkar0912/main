@@ -2,11 +2,12 @@ import { describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   setPaused: vi.fn(),
   retry: vi.fn(),
+  discard: vi.fn(),
   listFailed: vi.fn(),
   maintenance: vi.fn(),
 }));
 vi.mock("server-only", () => ({}));
-vi.mock("@/src/lib/queue", () => ({ ADMIN_QUEUE_NAMES: ["webhooks"], setAdminQueuePaused: mocks.setPaused, retryAdminQueueJobs: mocks.retry, listAdminFailedJobs: mocks.listFailed, enqueueAdminMaintenance: mocks.maintenance }));
+vi.mock("@/src/lib/queue", () => ({ ADMIN_QUEUE_NAMES: ["webhooks"], setAdminQueuePaused: mocks.setPaused, retryAdminQueueJobs: mocks.retry, discardAdminQueueJobs: mocks.discard, listAdminFailedJobs: mocks.listFailed, enqueueAdminMaintenance: mocks.maintenance }));
 const { executeQueueCommand, executeSystemCommand, listQueueFailedJobs } = await import("./commands");
 const { AdminWorkspaceError } = await import("../workspace-service");
 describe("system commands", () => {
@@ -33,6 +34,15 @@ describe("system commands", () => {
     await expect(executeQueueCommand("webhooks", { action: "retry_failed_jobs", jobIds: ["j1"] })).rejects.toMatchObject({ status: 409, code: "job_not_failed" });
     mocks.retry.mockRejectedValueOnce(new Error("redis://user:secret@host refused"));
     await expect(executeQueueCommand("webhooks", { action: "retry_failed_jobs", jobIds: ["j1"] })).rejects.toMatchObject({ status: 409, code: "queue_command_failed" });
+  });
+  it("discards picked failed jobs, or all that had failed by a time", async () => {
+    mocks.discard.mockResolvedValueOnce({ discarded: 2 }).mockResolvedValueOnce({ discarded: 4_990 });
+    await expect(executeQueueCommand("webhooks", { action: "discard_failed_jobs", jobIds: ["j1", "j2"] })).resolves.toEqual({ discarded: 2 });
+    expect(mocks.discard).toHaveBeenLastCalledWith("webhooks", { jobIds: ["j1", "j2"] });
+    await expect(executeQueueCommand("webhooks", { action: "discard_failed_jobs", failedBefore: "2026-09-05T06:00:00.000Z" })).resolves.toEqual({ discarded: 4_990 });
+    expect(mocks.discard).toHaveBeenLastCalledWith("webhooks", { failedBefore: Date.parse("2026-09-05T06:00:00.000Z") });
+    mocks.discard.mockRejectedValueOnce(new Error("job_not_failed"));
+    await expect(executeQueueCommand("webhooks", { action: "discard_failed_jobs", jobIds: ["j1"] })).rejects.toMatchObject({ status: 409, code: "job_not_failed" });
   });
   it("translates async pause failures into safe codes", async () => {
     mocks.setPaused.mockRejectedValueOnce(new Error("queue_unavailable"));

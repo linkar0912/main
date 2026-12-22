@@ -4,7 +4,11 @@ import { getServerEnv } from "@/src/lib/env";
 import { MetaClient } from "@/src/lib/meta/client";
 import { instagramIdentityKey, resolveInstagramUsernames } from "@/src/lib/meta/username-resolver";
 import { getRepository } from "@/src/lib/repository-provider";
-import { contactAutomationsPaused } from "@/src/lib/automation/manual-reply";
+import { describeContactPause } from "@/src/lib/automation/contact-pause";
+import { cutText } from "@/src/lib/automation/cut-text";
+import { contactAnswers, loadCaptureQuestions } from "@/src/lib/contact-answers";
+import { tellNewOwner } from "@/src/lib/contact-assignment";
+import { baseStillHolds, manualTags, MAX_MANUAL_CONTACT_TAGS, readContactBase, type ContactProfilePatch } from "@/src/lib/contact-changes";
 import { LEAD_STATUSES, type LeadStatus } from "@/src/lib/repository";
 
 export const runtime = "nodejs";
@@ -13,7 +17,8 @@ const TAG_PATTERN = /^[a-z0-9_-]{1,24}$/;
 const MAX_TIMELINE_ENTRIES = 50;
 const MAX_NOTES_LENGTH = 4_000;
 const MAX_ASSIGNEE_LENGTH = 64;
-const MAX_TAGS = 20;
+/** Labels one request may carry: a contact's own 20, its automatic ones and some duplicates. */
+const MAX_TAGS_SENT = 60;
 
 function isLeadStatus(value: unknown): value is LeadStatus {
   return typeof value === "string" && (LEAD_STATUSES as readonly string[]).includes(value);
@@ -33,22 +38,22 @@ export async function GET(
   if (!contact) return NextResponse.json({ error: "Contact not found" }, { status: 404 });
 
   // The Contacts table already shows the handle, so it asks to skip the
-  // lookup (500 events + a possible Meta call made every open take ~2s).
+  // lookup (a possible Meta call).
   const skipProfile = new URL(request.url).searchParams.get("profile") === "0";
-  const [timeline, events, participantPaused] = await Promise.all([
+  const [timeline, questions, pausedParticipant] = await Promise.all([
     repository.getContactTimeline(session.workspaceId, id, MAX_TIMELINE_ENTRIES),
-    skipProfile ? Promise.resolve([]) : repository.listRecentWebhookEvents(session.workspaceId, 500),
-    repository.hasPausedParticipant(session.workspaceId, contact.instagramAccountId, contact.igScopedUserId),
+    loadCaptureQuestions(repository, session.workspaceId, [contact]),
+    repository.findPausedParticipant(session.workspaceId, contact.instagramAccountId, contact.igScopedUserId),
   ]);
-  // Paused either by a handoff (per participant) or because a teammate replied by hand.
-  const automationsPaused = participantPaused || contactAutomationsPaused(contact, Date.now());
+  const pause = describeContactPause(contact, pausedParticipant, Date.now());
   const env = getServerEnv();
   const connections = env.metaTokenEncryptionKey && !skipProfile
     ? await repository.listConnections(session.workspaceId)
     : [];
   const usernames = await resolveInstagramUsernames({
     identities: [contact],
-    events,
+    // Handles from events are already stored on the contact.
+    events: [],
     connections,
     ...(env.metaTokenEncryptionKey && !skipProfile ? {
       client: new MetaClient({ apiVersion: env.metaApiVersion }),
@@ -70,19 +75,25 @@ export async function GET(
         leadStatus: contact.leadStatus,
         assigneeUserId: contact.assigneeUserId,
         notes: contact.notes,
+        answers: contactAnswers(contact, questions),
         sourceAutomationId: contact.sourceAutomationId,
         suppressedAt: contact.suppressedAt,
         lastSeenAt: contact.lastSeenAt,
         createdAt: contact.createdAt,
-        automationsPaused,
+        automationsPaused: Boolean(pause),
+        ...(pause ? { pause } : {}),
       },
       timeline,
     },
   });
 }
 
-// PATCH /api/contacts/[id] - replace the manual tag set; automatic labels
-// ("email_captured", "opted_out", "clicked") are always preserved.
+// PATCH /api/contacts/[id] - saves the fields it is given in one step; the rest
+// stay as they are. `base` holds what those fields showed when the person began
+// editing: if a teammate changed one meanwhile, nothing is saved and the answer
+// (409) carries the current values. Labels merge instead: only the ones added
+// or removed here change, and automatic labels ("email_captured", "opted_out",
+// "clicked") are always preserved.
 export async function PATCH(
   request: Request,
   context: { params: Promise<{ id: string }> },
@@ -103,7 +114,9 @@ export async function PATCH(
     assigneeUserId?: unknown;
     notes?: unknown;
     sourceAutomationId?: unknown;
+    base?: unknown;
   };
+  const base = readContactBase(payload.base);
 
   // At least one updatable field must be present so we never silently no-op.
   if (
@@ -125,7 +138,7 @@ export async function PATCH(
       return NextResponse.json({ error: "tags must be an array of strings" }, { status: 400 });
     }
     tags = [];
-    for (const tag of payload.tags.slice(0, MAX_TAGS)) {
+    for (const tag of payload.tags.slice(0, MAX_TAGS_SENT)) {
       if (typeof tag !== "string" || !TAG_PATTERN.test(tag.trim().toLowerCase())) {
         return NextResponse.json(
           { error: `Tag "${String(tag)}" is invalid - use lowercase letters, numbers, dashes (max 24 chars).` },
@@ -133,6 +146,9 @@ export async function PATCH(
         );
       }
       tags.push(tag.trim().toLowerCase());
+    }
+    if (payload.tags.length > MAX_TAGS_SENT || manualTags(tags).length > MAX_MANUAL_CONTACT_TAGS) {
+      return NextResponse.json({ error: `A contact can have up to ${MAX_MANUAL_CONTACT_TAGS} tags.` }, { status: 400 });
     }
   }
 
@@ -179,7 +195,7 @@ export async function PATCH(
       return NextResponse.json({ error: "notes must be a string or null." }, { status: 400 });
     } else {
       const trimmed = payload.notes.trim();
-      notes = trimmed ? trimmed.slice(0, MAX_NOTES_LENGTH) : null;
+      notes = trimmed ? cutText(trimmed, MAX_NOTES_LENGTH) : null;
     }
   }
 
@@ -200,9 +216,11 @@ export async function PATCH(
   const repository = getRepository();
   const contact = await repository.getContactById(session.workspaceId, id);
   if (!contact) return NextResponse.json({ error: "Contact not found" }, { status: 404 });
-  if (assigneeUserId) {
-    const members = await repository.listMembers(session.workspaceId);
-    if (!members.some((member) => member.userId === assigneeUserId)) return NextResponse.json({ error: "Assignee is not a workspace member" }, { status: 400 });
+  // An owner who has left the team may stay as they are, but nobody new can be
+  // somebody from outside it.
+  const members = assigneeUserId && assigneeUserId !== contact.assigneeUserId ? await repository.listMembers(session.workspaceId) : [];
+  if (assigneeUserId && assigneeUserId !== contact.assigneeUserId && !members.some((member) => member.userId === assigneeUserId)) {
+    return NextResponse.json({ error: "Assignee is not a workspace member" }, { status: 400 });
   }
   // The source is shown as a link and drives sequence enrollment; it must be
   // an automation of this workspace, never an arbitrary or foreign id.
@@ -210,35 +228,40 @@ export async function PATCH(
     return NextResponse.json({ error: "Source automation not found" }, { status: 400 });
   }
 
-  let tagRecord = contact;
-  if (tags !== undefined) {
-    const updated = await repository.setContactTags(
-      session.workspaceId,
-      contact.instagramAccountId,
-      contact.igScopedUserId,
-      tags,
-    );
-    if (!updated) return NextResponse.json({ error: "Contact not found" }, { status: 404 });
-    tagRecord = updated;
-  }
-
-  const profile = await repository.updateContactProfile(session.workspaceId, id, {
+  const patch: ContactProfilePatch = {
     ...(leadStatus !== undefined ? { leadStatus } : {}),
     ...(assigneeUserId !== undefined ? { assigneeUserId } : {}),
     ...(notes !== undefined ? { notes } : {}),
     ...(sourceAutomationId !== undefined ? { sourceAutomationId } : {}),
-  });
+    ...(tags !== undefined ? {
+      tags: base.tags
+        ? { add: tags.filter((tag) => !base.tags!.includes(tag)), remove: base.tags.filter((tag) => !tags.includes(tag)) }
+        : { replace: tags },
+    } : {}),
+  };
+  const saved = await repository.updateContactProfile(session.workspaceId, id, patch, base);
+  const profile = saved ?? await repository.getContactById(session.workspaceId, id);
   if (!profile) return NextResponse.json({ error: "Contact not found" }, { status: 404 });
+  if (saved && saved.assigneeUserId !== contact.assigneeUserId) {
+    await tellNewOwner(repository, { contact: saved, by: { userId: session.userId, email: session.email }, members, at: new Date() });
+  }
 
-  return NextResponse.json({
-    data: {
-      id: profile.id,
-      tags: tagRecord.tags,
-      score: profile.score,
-      leadStatus: profile.leadStatus,
-      assigneeUserId: profile.assigneeUserId,
-      notes: profile.notes,
-      sourceAutomationId: profile.sourceAutomationId,
-    },
-  });
+  const data = {
+    id: profile.id,
+    tags: profile.tags,
+    score: profile.score,
+    leadStatus: profile.leadStatus,
+    assigneeUserId: profile.assigneeUserId,
+    notes: profile.notes,
+    sourceAutomationId: profile.sourceAutomationId,
+  };
+  if (!saved) {
+    return NextResponse.json({
+      error: "Not saved: someone changed this contact while you had it open.",
+      changed: (["leadStatus", "assigneeUserId", "notes"] as const).filter((field) =>
+        patch[field] !== undefined && !baseStillHolds(profile, { [field]: patch[field] }, base)),
+      data,
+    }, { status: 409 });
+  }
+  return NextResponse.json({ data });
 }

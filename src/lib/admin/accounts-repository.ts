@@ -23,6 +23,10 @@ export type AdminWorkspaceSummary = {
   version: number;
   planKey: string;
   planName: string;
+  /** Razorpay could not charge the customer the last time. */
+  paymentFailed?: boolean;
+  /** A paying customer whose custom limits give less than the plan. */
+  heldBack?: boolean;
   memberCount: number;
   automationCount: number;
   instagramConnectionCount: number;
@@ -34,6 +38,7 @@ export type AdminWorkspaceDetail = AdminWorkspaceSummary & {
   suspendedReason?: string;
   deletionScheduledAt?: string;
   entitlementVersion?: number;
+  liveAutomationCount?: number;
   members?: Array<{ userId?: string; email: string; role: string }>;
   instagramConnections?: Array<{ id: string; igUserId: string; username: string; status: string; connectedAt: string; tokenExpiresAt?: string | null }>;
   facebookConnections?: Array<{ id: string; pageId: string; pageName: string; status: string; connectedAt: string; tokenExpiresAt?: string | null }>;
@@ -46,11 +51,11 @@ export type AdminUserSummary = {
   createdAt: string;
   lastSignInAt: string | null;
   workspaceCount: number;
+  /** Supabase Auth ban end, independent of the Linkar access status above. */
+  authBannedUntil?: string | null;
 };
 
 export type AdminUserDetail = AdminUserSummary & {
-  /** Supabase Auth ban end, independent of the Linkar access status above. */
-  authBannedUntil?: string | null;
   sessionInvalidBefore?: string;
   suspendedAt?: string;
   suspendedReason?: string;

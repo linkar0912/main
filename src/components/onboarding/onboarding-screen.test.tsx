@@ -131,6 +131,13 @@ describe("OnboardingScreen when setup cannot load", () => {
     expect(readOnboardingDeferral()).not.toBeNull();
   });
 
+  it("lets the last answers arrive although Connect leaves the page", async () => {
+    stubOnboarding(view({ step: 1 }));
+    render(<OnboardingScreen />);
+    fireEvent.click(await screen.findByRole("button", { name: "Continue" }));
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.find(([, init]) => init?.method === "PUT")?.[1]?.keepalive).toBe(true));
+  });
+
   it("clears the hold once setup loads", async () => {
     window.sessionStorage.setItem(ONBOARDING_DEFERRED_KEY, String(Date.now()));
     stubOnboarding(view({ step: 3 }));

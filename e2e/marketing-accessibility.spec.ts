@@ -20,7 +20,7 @@ type RollState = {
 
 async function readRollState(action: Locator) {
   return action.evaluate((link) => {
-    const [primary, secondary] = Array.from(link.querySelectorAll<HTMLElement>('[aria-hidden="true"]'));
+    const [primary, secondary] = Array.from(link.querySelectorAll<HTMLElement>(".buttonRollCopy"));
     const read = (element: HTMLElement) => {
       const style = getComputedStyle(element);
       return {
@@ -65,9 +65,8 @@ test("ButtonRoll labels remain stable for reduced-motion idle, hover, and keyboa
     </style>
     <a class="hero primaryAction" href="/signup">
       <span class="buttonRoll">
-        <span class="buttonRollCopy buttonRollCopyPrimary" aria-hidden="true">Start building</span>
-        <span class="buttonRollCopy buttonRollCopySecondary" aria-hidden="true">Start building</span>
-        <span class="visuallyHidden">Start building</span>
+        <span class="buttonRollCopy buttonRollCopyPrimary">Start building</span>
+        <span class="buttonRollCopy buttonRollCopySecondary" data-label="Start building" aria-hidden="true"></span>
       </span>
     </a>
   `);

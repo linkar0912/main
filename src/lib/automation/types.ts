@@ -35,7 +35,8 @@ export type MessageTrigger = {
   mode?: "any" | "all" | "exact" | "regex" | "contains";
 };
 
-// Fires when someone taps a Meta referral link (messaging_referral webhook).
+// Fires when someone taps a Meta referral link: at once in an existing chat
+// (messaging_referral webhook), with their first message or tap in a new one.
 export type ReferralTrigger = {
   type: "referral";
 };
@@ -99,8 +100,8 @@ export const PERSONALIZATION_TOKENS = ["{username}", "{keyword}", "{media}"] as 
 
 /**
  * A timed nudge scheduled after the flow's own messages: "Still interested?"
- * 24 hours later. Delivery is skipped when the person opted out or Meta's
- * 24-hour messaging window has closed.
+ * 20 hours later. Delivery is skipped when the person replied or opted out, or
+ * Meta's 24-hour messaging window has closed.
  */
 export type FlowFollowUp = {
   /** Minutes to wait after the flow's messages went out (1 minute .. 7 days). */
@@ -173,6 +174,8 @@ export type EmailDelivery = {
   linkUrl?: string;
   /** Label shown before the link; requires `linkUrl`. */
   linkLabel?: string;
+  /** Where answers to the email go. Everybody who gets it can see this address. */
+  replyTo?: string;
 };
 
 /**
@@ -201,8 +204,8 @@ export type FlowDefinitionV1 = {
   emailCapture?: FlowEmailCapture;
   /**
    * Timed nudges sent after the flow's own messages (DM-side triggers only).
-   * Each is skipped when the person opted out or the 24-hour messaging window
-   * closed before delivery.
+   * Each is skipped when the person replied or opted out, or the 24-hour
+   * messaging window closed before delivery.
    */
   followUps?: FlowFollowUp[];
 };
@@ -269,13 +272,18 @@ export type NormalizedEvent = {
   | "story_mention.received";
   text: string;
   commentId?: string;
+  /** The post it is on; for a comment on an ad, the post the ad promotes. */
   mediaId?: string;
+  /** The ad's own id, when the comment is on an ad for a post. */
+  adMediaId?: string;
   recipientId?: string;
   /** Set on a DM that replies to one of the account's Stories: the story's id. */
   storyId?: string;
   /** Comment author handle from the webhook payload, for {username} personalization. */
   senderUsername?: string;
   interactionPayload?: string;
+  /** Where somebody new came from, on their first message or tap: the referral link's ref, or the ad's id. */
+  referral?: string;
   /** First attachment on a DM ("image", "ig_reel", "like_heart", ...). */
   attachmentType?: string;
   attachmentUrl?: string;

@@ -1,14 +1,17 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { AlertTriangle } from "lucide-react";
 import { formatDateTime } from "@/src/lib/format-date";
-import { attemptsLabel, DeliveryIssueRow, deliveryKindLabel } from "./delivery-issue-row";
+import { attemptsLabel, DeliveryIssueRow, deliveryKindLabel, deliveryStateLabel } from "./delivery-issue-row";
+import { LoadFailed } from "./load-failed";
 import { relativeTimeLabel } from "./workspace-primitives";
 
 export type DeliveryProblem = {
   kind: string;
   state: "FAILED" | "UNKNOWN";
+  /** Linkar is going to try this one again by itself. */
+  retrying?: boolean;
   attemptCount: number;
   automationId?: string;
   broadcastId?: string;
@@ -22,33 +25,34 @@ const PREVIEW_COUNT = 3;
 /** GET /api/automations/deliveries: recent messages that failed or are waiting on a retry. */
 export async function requestDeliveryProblems(limit = 25, signal?: AbortSignal): Promise<DeliveryProblem[]> {
   const response = await fetch(`/api/automations/deliveries?limit=${limit}`, { signal });
-  if (!response.ok) return [];
-  const payload = (await response.json().catch(() => null)) as { data?: DeliveryProblem[] } | null;
-  return payload?.data ?? [];
+  if (!response.ok) throw new Error("Delivery problems unavailable");
+  const payload = (await response.json()) as { data?: DeliveryProblem[] };
+  return payload.data ?? [];
+}
+
+/** What useDeliveryProblems knows: null while unknown, and `failed` when asking went wrong. */
+export type DeliveryProblems = { problems: DeliveryProblem[] | null; failed: boolean; retry: () => void };
+
+/** Said wherever they did not load: a page without them must not look like good news. */
+export function DeliveryProblemsFailed({ onRetry }: { onRetry: () => void }) {
+  return <LoadFailed onRetry={onRetry}>These didn’t load, so a message that failed may be missing here.</LoadFailed>;
 }
 
 /**
- * Recent delivery problems across the workspace. The Automations list already
- * loads them (they decide its "Needs attention" group), so it hands them in
- * through `problems` instead of a second request.
+ * Recent delivery problems across the workspace, as the Automations list
+ * loaded them (they decide its "Needs attention" group).
  */
-export function DeliveryDiagnostics({ problems: provided }: { problems?: DeliveryProblem[] | null } = {}) {
-  const [fetched, setProblems] = useState<DeliveryProblem[] | null>(null);
+export function DeliveryDiagnostics({ problems, failed, retry }: DeliveryProblems) {
   const [showAll, setShowAll] = useState(false);
-  const external = provided !== undefined;
-  const problems = external ? provided : fetched;
-  useEffect(() => {
-    if (external) return;
-    let cancelled = false;
-    fetch("/api/automations/deliveries?limit=25")
-      .then((response) => response.ok ? response.json() : null)
-      .then((payload: { data?: DeliveryProblem[] } | null) => {
-        if (!cancelled) setProblems(payload?.data ?? []);
-      })
-      .catch(() => { if (!cancelled) setProblems([]); });
-    return () => { cancelled = true; };
-  }, [external]);
 
+  if (failed) {
+    return (
+      <section className="surface" aria-label="Delivery issues">
+        <div className="surface-head"><div className="surface-head-copy"><h2>Delivery issues</h2></div></div>
+        <div className="surface-body"><DeliveryProblemsFailed onRetry={retry} /></div>
+      </section>
+    );
+  }
   if (!problems?.length) return null;
   const visible = showAll ? problems : problems.slice(0, PREVIEW_COUNT);
   return (
@@ -56,7 +60,7 @@ export function DeliveryDiagnostics({ problems: provided }: { problems?: Deliver
       <div className="surface-head">
         <div className="surface-head-copy">
           <h2><AlertTriangle size={16} className="surface-head-icon is-warning" aria-hidden /> Delivery issues</h2>
-          <p>{problems.length === 1 ? "1 recent message" : `${problems.length} recent messages`} need a look or are waiting to be retried.</p>
+          <p>{problems.length === 1 ? "1 recent message needs a look or is waiting to be retried." : `${problems.length} recent messages need a look or are waiting to be retried.`}</p>
         </div>
       </div>
       <div className="surface-body">
@@ -71,7 +75,7 @@ export function DeliveryDiagnostics({ problems: provided }: { problems?: Deliver
             timeLabel={relativeTimeLabel(problem.updatedAt)}
             timeTitle={formatDateTime(problem.updatedAt)}
             state={problem.state}
-            stateLabel={problem.state === "UNKNOWN" ? "Needs review" : "Retry pending"}
+            stateLabel={deliveryStateLabel(problem)}
           />
         ))}
       </ul>

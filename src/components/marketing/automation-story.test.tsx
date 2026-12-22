@@ -94,15 +94,17 @@ describe("AutomationStory", () => {
     expect(section.querySelectorAll("[data-sequence]")).toHaveLength(0);
     expect(Array.from(section.querySelectorAll("[data-chapter-copy]")).map((copy) => copy.textContent)).toEqual([
       "When someone leaves the comment you are looking for, Linkar privately sends the reply you wrote.",
-      "Find out what someone needs, save their answer, and send the most helpful next message.",
+      "Give people a few answers to tap. Linkar sends the reply you prepared for the one they choose.",
       "Schedule a friendly reminder while the conversation is still open. Linkar remembers when to send it.",
-      "When someone needs a personal answer, pause automatic replies and keep the conversation ready for your team.",
+      "When someone needs a personal answer, take over. Automatic replies to them pause, and your team sees the whole conversation.",
     ]);
     [
       "GUIDE please", "GUIDE recognised", "The quick guide is ready. What would you like to improve first?",
-      "More replies or better leads?", "Better leads", "Answer remembered", "Now: guide sent",
+      "More replies or better leads?", "Better leads", "Matching reply sent", "Now: guide sent",
       "+ 18h: check in", "Ready to send", "Project details received", "Automatic replies paused", "Ready for your team",
     ].forEach((state) => expect(markup).toContain(state));
+    // A tapped answer starts the matching reply. Linkar keeps answers only when it collects an email address.
+    expect(markup).not.toMatch(/remembered|remembers “|save their answer|Goal:/i);
     // The page is written in British English, on screen and in the screen-reader summary.
     expect(markup).toContain("Linkar recognises “GUIDE”");
     expect(markup).not.toMatch(/recogniz/i);
@@ -232,6 +234,15 @@ describe("AutomationStory", () => {
     const reducedMotion = stylesheet.slice(stylesheet.indexOf("@media (prefers-reduced-motion: reduce)"));
     expect(reducedMotion).toContain("animation: none !important;");
     expect(reducedMotion).toMatch(/\.typing \{\s*display: none;/);
+  });
+
+  it("leaves room between the line under one chapter and the next heading on a phone", () => {
+    const stylesheet = readFileSync(
+      path.join(process.cwd(), "src/components/marketing/automation-story.module.css"),
+      "utf8",
+    );
+    const phone = stylesheet.slice(stylesheet.indexOf("@media (max-width: 767px)"), stylesheet.indexOf("@media (prefers-reduced-motion: reduce)"));
+    expect(phone).toMatch(/\.chapter \+ \.chapter \{\s*padding-block-start: 72px;/);
   });
 
   it("removes listeners, cancels pending work, and cleans media listeners", () => {

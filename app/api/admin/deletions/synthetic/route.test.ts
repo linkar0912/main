@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ write: vi.fn(), request: vi.fn(), audited: vi.fn() }));
+const mocks = vi.hoisted(() => ({ write: vi.fn(), request: vi.fn(), audited: vi.fn(), earlier: vi.fn() }));
+vi.mock("@/src/lib/admin/deletion/repository", () => ({ getDeletionJobByIdempotencyKey: mocks.earlier }));
 vi.mock("@/src/lib/admin/request-guard", () => ({ requireAdminWrite: mocks.write }));
 vi.mock("@/src/lib/admin/deletion/synthetic-cleanup", () => ({
   requestSyntheticAccountCleanup: mocks.request,

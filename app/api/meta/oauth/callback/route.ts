@@ -1,10 +1,12 @@
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { checkValidatedSession } from "@/src/lib/auth/session";
+import { restoreChannelAutomations } from "@/src/lib/automation/channel-return";
 import { getServerEnv } from "@/src/lib/env";
 import { logger } from "@/src/lib/logger";
 import { exchangeInstagramCode, InstagramPermissionError, MetaOAuthError } from "@/src/lib/meta/oauth";
 import { MetaClient, MetaApiError } from "@/src/lib/meta/client";
+import type { ConnectResult } from "@/src/lib/meta/connect-result";
 import { META_OAUTH_STATE_COOKIE, readOAuthState } from "@/src/lib/meta/oauth-state";
 import { sealSecret } from "@/src/lib/security/secrets";
 import { clearProfilePictureCache } from "@/src/lib/meta/profile-picture";
@@ -20,8 +22,8 @@ export const runtime = "nodejs";
  * connect was started there (oauth-return.ts). The return cookie is cleared
  * on the way out either way.
  */
-function settingsRedirect(env: ReturnType<typeof getServerEnv>, status: string, toOnboarding: boolean): NextResponse {
-  return clearOnboardingReturnCookie(NextResponse.redirect(new URL(connectResultPath("meta", status, toOnboarding), env.appUrl)));
+function settingsRedirect(env: ReturnType<typeof getServerEnv>, status: string, toOnboarding: boolean, result?: ConnectResult): NextResponse {
+  return clearOnboardingReturnCookie(NextResponse.redirect(new URL(connectResultPath("meta", status, toOnboarding, result), env.appUrl)));
 }
 
 function withoutStateCookie(response: NextResponse): NextResponse {
@@ -32,7 +34,7 @@ function withoutStateCookie(response: NextResponse): NextResponse {
 export async function GET(request: Request) {
   const env = getServerEnv();
   const toOnboarding = readsOnboardingReturn((await cookies()).get(OAUTH_RETURN_COOKIE)?.value);
-  const redirectTo = (status: string) => settingsRedirect(env, status, toOnboarding);
+  const redirectTo = (status: string, result?: ConnectResult) => settingsRedirect(env, status, toOnboarding, result);
   const url = new URL(request.url);
   const code = url.searchParams.get("code");
   const state = url.searchParams.get("state");
@@ -91,7 +93,7 @@ export async function GET(request: Request) {
       : undefined;
     const bootstrapConnection = { igUserId: token.userId, accessToken: token.accessToken };
     const client = new MetaClient({ apiVersion: env.metaApiVersion });
-    let profile: { id: string; username: string };
+    let profile: { id: string; username: string; appScopedId?: string };
     try {
       profile = await client.getOwnProfile(bootstrapConnection);
     } catch (error) {
@@ -107,6 +109,16 @@ export async function GET(request: Request) {
         error.responseReceived,
       );
     }
+    const connections = await repository.listConnections(responseState.workspaceId);
+    // Reconnect is for one account, but Instagram may be signed in as another.
+    // Adding that one would leave the account they asked for expired while the
+    // page says that it worked.
+    if (responseState.accountId && responseState.accountId !== profile.id) {
+      const wanted = connections.find((candidate) => candidate.igUserId === responseState.accountId);
+      return withoutStateCookie(redirectTo("different-account", { name: profile.username, wanted: wanted?.username }));
+    }
+    const before = connections.find((candidate) => candidate.igUserId === profile.id)?.status;
+    const known = !responseState.accountId && before === "CONNECTED";
     const connection = { igUserId: profile.id, accessToken: token.accessToken };
     // Best-effort: a rejected/degraded subscription must not undo a successful sign-in.
     // The settings health check reports whatever Meta is (not) sending.
@@ -119,33 +131,23 @@ export async function GET(request: Request) {
         error: subscription.error,
       });
     }
-    // Deliberately checked here, immediately before the write, rather than at
-    // the top of the handler before the Meta network round-trips above - that
-    // used to leave a multi-second window where two concurrent connects could
-    // both read the same pre-connection count and both pass. This is a
-    // narrowing mitigation, not a full fix: the read-then-write gap here is
-    // still not atomic without a DB-level lock or reservation row, but it
-    // shrinks the race window from "the whole OAuth exchange" to "one
-    // in-process count query."
-    //
-    // The account that just came back is left out of the count: reconnecting
-    // an account the workspace already has (an expired one, say) renews its
-    // row instead of adding one.
-    await getEntitlementService().assertEntitled(
-      responseState.workspaceId,
-      "instagram",
-      (await repository.listConnections(responseState.workspaceId)).filter((c) => c.igUserId !== profile.id).length,
-    );
+    // The store counts the accounts in the same step that adds this one.
+    // Reconnecting an account the workspace already has (an expired one, say)
+    // renews its row instead of adding one, so that is never refused.
+    const limit = await getEntitlementService().assertEntitled(responseState.workspaceId, "instagram", 0);
     await repository.upsertConnection({
       workspaceId: responseState.workspaceId,
       igUserId: profile.id,
+      // Meta's token answer names the account by its app-scoped id as well.
+      appScopedUserId: profile.appScopedId ?? token.userId,
       username: profile.username,
       accessTokenEncrypted: sealSecret(token.accessToken, env.metaTokenEncryptionKey),
       tokenExpiresAt,
       status: "CONNECTED",
-    });
+    }, { limit });
+    const returned = await restoreChannelAutomations(responseState.workspaceId, { provider: "INSTAGRAM", instagramAccountId: profile.id }, repository);
     clearProfilePictureCache(profile.id);
-    const response = redirectTo("connected");
+    const response = redirectTo("connected", { name: profile.username, known, missed: before === "EXPIRED", ...returned });
     response.cookies.delete(META_OAUTH_STATE_COOKIE);
     return response;
   } catch (error) {

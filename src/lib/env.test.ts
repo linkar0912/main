@@ -319,6 +319,16 @@ describe("Razorpay billing environment", () => {
     });
   });
 
+  it("reads the Razorpay plans of earlier prices, and refuses a list it cannot read", () => {
+    vi.stubEnv("RAZORPAY_RETIRED_PLANS", "plan_old1:creator:MONTHLY:14900, plan_old2:growth:ANNUAL:399000");
+    expect(getServerEnv().razorpay.retiredPlans).toEqual([
+      { id: "plan_old1", plan: "creator", interval: "MONTHLY", amountPaise: 14_900 },
+      { id: "plan_old2", plan: "growth", interval: "ANNUAL", amountPaise: 399_000 },
+    ]);
+    vi.stubEnv("RAZORPAY_RETIRED_PLANS", "plan_old1:creator:MONTHLY:149.00");
+    expect(() => getServerEnv()).toThrow("RAZORPAY_RETIRED_PLANS must list");
+  });
+
   it("rejects a partially configured production billing environment", () => {
     vi.stubEnv("NODE_ENV", "production");
     vi.stubEnv("PLATFORM_OWNER_USER_IDS", "11111111-1111-4111-8111-111111111111");

@@ -1,4 +1,5 @@
 import { InstagramGlyph } from "../instagram-glyph";
+import { facebookPagesWaiting } from "./facebook-availability";
 import { Reveal } from "./reveal";
 import styles from "./setup-steps.module.css";
 
@@ -14,8 +15,8 @@ const setupSteps: readonly SetupStep[] = [
   {
     id: "connect",
     number: "01",
-    title: "Connect Instagram or Facebook",
-    description: "Choose the professional Instagram account or Facebook Page that Linkar should reply from.",
+    title: facebookPagesWaiting ? "Connect your Instagram account" : "Connect Instagram or Facebook",
+    description: `Choose the professional Instagram account ${facebookPagesWaiting ? "" : "or Facebook Page "}that Linkar should reply from.`,
     status: "Connected securely",
   },
   {

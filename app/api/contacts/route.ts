@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getRepository } from "@/src/lib/repository-provider";
 import { getValidatedSession } from "@/src/lib/auth/session";
+import { cutText } from "@/src/lib/automation/cut-text";
 import { getServerEnv } from "@/src/lib/env";
 import { MetaClient } from "@/src/lib/meta/client";
 import { hasCachedInstagramAvatar, instagramIdentityKey, resolveInstagramUsernames } from "@/src/lib/meta/username-resolver";
@@ -110,7 +111,7 @@ export async function GET(request: Request) {
     // `q` searches the whole workspace on the server (handle, email, tag, or
     // the owner's email) - the Contacts page and the palette used to filter
     // only the newest 200 rows in the browser. Counts follow the search.
-    const text = (url.searchParams.get("q") ?? "").trim().replace(/^@+/, "").slice(0, MAX_QUERY_LENGTH);
+    const text = cutText((url.searchParams.get("q") ?? "").trim().replace(/^@+/, ""), MAX_QUERY_LENGTH);
     let search: ContactSearch | undefined;
     if (text) {
       const needle = text.toLowerCase();
@@ -118,7 +119,7 @@ export async function GET(request: Request) {
         .flatMap((member) => (member.userId && member.email.toLowerCase().includes(needle) ? [member.userId] : []));
       search = { text, ...(owners.length ? { assigneeUserIds: owners } : {}) };
     }
-    const [counts, page, events] = await Promise.all([
+    const [counts, page] = await Promise.all([
       repository.countContactsByLeadStatus(session.workspaceId, search),
       repository.listContactsByLeadStatus(session.workspaceId, {
         ...(leadStatus ? { leadStatus } : {}),
@@ -128,7 +129,6 @@ export async function GET(request: Request) {
         limit: limit + 1,
         ...(after ? { after } : { offset }),
       }),
-      repository.listRecentWebhookEvents(session.workspaceId, CONTACT_RECONCILIATION_LIMIT),
     ]);
     const contacts = page.slice(0, limit);
     const lastContact = contacts.at(-1);
@@ -142,7 +142,8 @@ export async function GET(request: Request) {
       : [];
     const usernames = await resolveInstagramUsernames({
       identities: contacts,
-      events,
+      // Handles from events are already stored on the contact.
+      events: [],
       connections,
       apiVersion: env.metaApiVersion,
       ...(enrich && env.metaTokenEncryptionKey ? {

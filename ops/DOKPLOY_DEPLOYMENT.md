@@ -1,6 +1,7 @@
 # Linkar production deployment on Dokploy
 
-This is the authoritative production release runbook. Linkar is built by
+This is the authoritative production release runbook. The steps that need the
+owner's accounts are in [owner setup](../docs/owner-setup.md). Linkar is built by
 GitHub Actions, stored in GHCR, and promoted to the Netcup-hosted Dokploy
 environment through a restricted release command.
 
@@ -27,7 +28,11 @@ project runs on the same host and the same Dokploy instance.
   `linkar-valkey-data`, no public port or domain) and defines a one-shot
   `migrate` service (`prisma migrate deploy` on the same image).
 - PostgreSQL and Auth are hosted by Supabase.
-- Cloudflare routes public HTTPS traffic to Dokploy's Traefik ingress.
+- Cloudflare routes public HTTPS traffic to Dokploy's Traefik ingress. A page
+  asked for over `http://` is sent to `https://` by the app itself, which reads
+  the visitor's scheme from Cloudflare's `CF-Visitor` header
+  (`src/lib/security/https-redirect.ts`). Traefik writes `http` into
+  `X-Forwarded-Proto` for everyone, so nothing may rely on that header.
 
 A Dokploy redeploy of the "Linkar Production" Compose recreates its services,
 Valkey included (seen on 16 Oct 2026). Valkey's data survives on its volume,
@@ -145,7 +150,7 @@ A push to `main` is a production deployment once CI passes. Do not push
 
 1. `.github/workflows/ci.yml` runs lint, typecheck, unit tests, the repository
    checks (`check:deployment-hygiene`, `check:branding`, `check:copy`), the
-   release-bridge shell tests, the full production `pnpm build`, a migrations
+   release-bridge and backup shell tests, the full production `pnpm build`, a migrations
    job (every committed migration applied to a throwaway PostgreSQL, then
    `prisma migrate diff --exit-code` against `schema.prisma`), and the
    Playwright e2e suite against a local Supabase stack.
@@ -221,6 +226,11 @@ the TrackParcel release command).
 The deploy key must not provide an interactive shell, port forwarding, agent
 forwarding, or access to another application's release command.
 
+The script sends no registry password. Once the images are private, the host
+needs its own `docker login ghcr.io` (for the migrations and the worker) and
+Linkar Web needs the same user name and key saved in Dokploy, both with a token
+that may only read packages. The release leaves the saved ones alone.
+
 ## Verification
 
 Before merging or pushing a release:
@@ -232,6 +242,7 @@ pnpm lint
 pnpm build
 sh ops/dokploy/forced-deploy.test.sh
 sh ops/dokploy/release-linkar.test.sh
+sh ops/backup/linkar-backup.test.sh
 ```
 
 After the workflow completes:
@@ -242,8 +253,9 @@ HEALTH_DETAIL_TOKEN=... EXPECTED_RELEASE=<commit> pnpm monitor:production
 curl --fail --silent -H "x-health-token: $HEALTH_DETAIL_TOKEN" https://app.linkar.in/api/health
 ```
 
-Without the `x-health-token` header `/api/health` returns only `{"status": ...}`.
-Results are cached in-process for five seconds.
+Without the `x-health-token` header `/api/health` returns `status`, `release` and
+whether the database and Redis answer. It says nothing about the worker then, not
+even in `status`. Results are cached in-process for five seconds.
 
 Require all of the following:
 
@@ -461,12 +473,42 @@ It runs the migration step first; with an older image that has nothing to
 apply (`prisma migrate deploy` ignores migrations the image does not know).
 Verify public and worker health report the rollback SHA. Do not reverse an
 additive database migration during an application rollback. If the failed
-release contained an incompatible migration, stop and restore through the
-database recovery procedure instead of guessing.
+release contained an incompatible migration, stop and follow "Database recovery"
+instead of guessing.
 
 Keep Valkey and its named volume running during web or worker rollback. Never
 start a second worker concurrently. Prefer the release script over a Dokploy
 redeploy of the "Linkar Production" Compose, which restarts Valkey as well.
+
+## Database recovery
+
+Both ways bring back an older day: whatever customers did since is lost. Stop
+the worker first (`docker stop linkar-production-dkirew-worker-1`), so that it
+does not act on old data, and start it last.
+
+**The project still exists.** Supabase → Database → Backups → the day →
+Restore. The project is unavailable meanwhile. Then run the migrations by hand
+(above) if the copy is older than the last release.
+
+**The project is gone, or has no backup.** Use the newest encrypted copy of
+`ops/backup` on the computer that has its private key. These commands were
+rehearsed between two local PostgreSQL 17 databases, not on Supabase:
+
+```bash
+# A new Supabase project, PostgreSQL 17. NEW_DIRECT_URL is its session pooler, port 5432.
+gpg --decrypt linkar-<date>.dump.gpg > linkar.dump
+pg_restore --no-owner --no-privileges --exit-on-error --schema=public --dbname "$NEW_DIRECT_URL" linkar.dump
+pg_restore --data-only --schema=auth --table=users --table=identities --table=mfa_factors --file accounts.sql linkar.dump
+psql "$NEW_DIRECT_URL" --single-transaction -v ON_ERROR_STOP=1 -c 'set session_replication_role = replica' -f accounts.sql
+psql "$NEW_DIRECT_URL" -v ON_ERROR_STOP=1 -f prisma/migrations/20260927141000_data_api_hardening/migration.sql
+rm linkar.dump accounts.sql
+```
+
+The last file closes the new project's tables to its public API, as on the old
+one. Then set up sign-in in the new project (Google, Facebook, SMTP, redirect
+addresses), change the address and the keys in both environments and in the
+image build, release, and start the worker. Everyone signs in again with the
+same password.
 
 ## Server access and host
 
@@ -502,7 +544,11 @@ swap, 157 GB disk) runs Dokploy for both Linkar and TrackParcel.
 - **Resource limits:** Linkar Web 1 CPU / 1 GB, Linkar worker 1 CPU / 768 MB,
   Linkar Valkey 0.5 CPU / 512 MB, TrackParcel web 2 CPU / 2 GB. Dokploy has
   none.
-- **Updates.** unattended-upgrades applies security updates.
+- **Updates.** unattended-upgrades applies security updates. Some take effect
+  only after a restart of the server.
+- **Backups.** `ops/backup` holds a nightly encrypted copy of the database for
+  this host (`/usr/local/sbin/linkar-backup`, copies in `/var/backups/linkar`,
+  fourteen days). It runs once the owner has installed it: see owner setup.
 
 ## Production configuration
 
@@ -517,11 +563,16 @@ pnpm preflight:instagram-ownership
 
 The web and the worker keep separate environments: Linkar Web's Environment
 tab, and the "Linkar Production" Compose's environment. A variable both use
-must be set in both. Rotate a credential in its provider and in both Dokploy
+must be set in both. That includes every `RAZORPAY_*` value: the worker checks
+payments, ends subscriptions before a deletion and reports billing problems.
+Rotate a credential in its provider and in both Dokploy
 environments together, then deploy both web and worker and repeat the health
-checks. Anonymous `/api/health` callers get
-only `status`; the `x-health-token` detail view reports configuration state
-and release commits, never credential values or connection details.
+checks. A release replaces only the worker's image. A setting changed in the
+Compose's environment reaches the worker with a deploy of the Compose, which
+restarts Valkey too. Anonymous `/api/health` callers get
+the status, the release and whether the database and Redis answer; the
+`x-health-token` detail view adds configuration state and the worker, never
+credential values or connection details.
 
 Production refuses to boot (web and worker alike) when `DATABASE_URL`,
 `REDIS_URL`, the Supabase URL and keys, or `META_TOKEN_ENCRYPTION_KEY` are
@@ -542,7 +593,12 @@ Also required in production, though not checked at boot:
   Set on Linkar Web as of 16 Oct 2026. The worker does not need it.
 - `DIRECT_URL` on both `linkar-web` (migrations) and `linkar-worker` (its
   runtime connection unless `WORKER_DATABASE_URL` is set). The Compose
-  environment had it, and no `WORKER_DATABASE_URL`, on 16 Oct 2026.
+  environment had it, and no `WORKER_DATABASE_URL`, on 16 Oct 2026. The worker
+  opens ten connections (`WORKER_DATABASE_CONNECTIONS`, at most 20), so the
+  session pool in Supabase must hold at least 15.
+- Nothing to set for the time limit on database statements: 30 seconds on the
+  web, 60 on the worker (`src/lib/database-time-limit.ts`). `socket_timeout=90`
+  in a database URL changes it for that service, `socket_timeout=0` turns it off.
 - `PRIVATE_REPLY_RATE_LIMIT_PER_HOUR` is best left unset, so the code default
   (400 an hour) applies. An old template set 750, which overrides it. It was
   unset in both environments on 16 Oct 2026.
@@ -550,8 +606,9 @@ Also required in production, though not checked at boot:
 ### Google Analytics (public website)
 
 GA4 (`G-CLMXQ4YFD1`) runs on the public website only: the pages listed in
-`ANALYTICS_PAGE_PATHS` (`src/lib/analytics-path.ts`) - home, pricing, legal,
-support, contact, sign-in and sign-up. The signed-in app, the owner console,
+`ANALYTICS_PAGE_PATHS` (`src/lib/analytics-path.ts`) - home, pricing, the
+feature, solution and template guides, legal, support, contact, sign-in, sign-up
+and forgotten password. The signed-in app, the owner console,
 `/reset-password` and `/data-deletion/status/*` never load it, and the Content
 Security Policy allows Google's hosts on those pages only.
 
@@ -560,11 +617,11 @@ Docker build arg by `.github/workflows/container.yml`. Setting it in Dokploy
 does nothing; edit the workflow to point at another property. Builds without
 it (local, CI, e2e) render no tag and no cookie notice.
 
-Consent Mode v2: advertising storage is always denied. Analytics storage
-starts denied in the EEA, the UK and Switzerland (Google matches the IP
-address) and for visitors in a European time zone, who also see the cookie
-notice; everywhere else it starts granted. Visitors change their choice on
-`/cookies`, which Google Analytics then respects on every later visit.
+A visitor in a European time zone sees the cookie notice, and nothing is loaded
+from Google until they accept. For everyone else the tag loads with Consent Mode
+v2: advertising storage is always denied, and analytics storage starts denied
+where Google places the visitor's IP address in the EEA, the UK or Switzerland.
+Visitors change their choice on `/cookies`, which every later visit respects.
 
 Verify after a release:
 

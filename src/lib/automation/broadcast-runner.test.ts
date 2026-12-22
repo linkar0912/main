@@ -273,6 +273,38 @@ describe("broadcast pacing and completion", () => {
     expect(await repository.getOutboundDelivery(jobs[0].deliveryKey)).toMatchObject({ state: "FAILED", resultCode: "SUPPRESSED" });
   });
 
+  it.each([
+    ["replied by hand", async (repository: ReturnType<typeof createMemoryRepository>) => {
+      await repository.pauseContactAutomations("workspace_a", "ig_1", "lead_1", new Date(Date.now() + 60 * 60_000).toISOString(), "manual_reply");
+    }],
+    ["paused the person's campaign", async (repository: ReturnType<typeof createMemoryRepository>) => {
+      vi.spyOn(repository, "hasPausedParticipant").mockImplementation(async (_workspace, _account, person) => person === "lead_1");
+    }],
+  ])("leaves a chat alone once a teammate has %s", async (_label, takeOver) => {
+    const { repository, broadcast, jobs } = await seedBroadcast(["lead_1", "lead_2"]);
+    await takeOver(repository);
+    const client = { sendDirectMessage: vi.fn().mockResolvedValue({ message_id: "message_1" }) };
+
+    for (const job of jobs) await processBroadcastSend(job, repository, { client, tokenEncryptionKey: TOKEN_KEY });
+
+    expect(client.sendDirectMessage.mock.calls.map(([, person]) => person)).toEqual(["lead_2"]);
+    expect(await repository.getOutboundDelivery(jobs[0].deliveryKey)).toMatchObject({ state: "FAILED", resultCode: "SUPPRESSED" });
+    expect(await repository.getBroadcast("workspace_a", broadcast.id)).toMatchObject({ status: "COMPLETED", sent: 1, skipped: 1 });
+  });
+
+  it("gives the month's broadcast back when it finished without messaging anyone", async () => {
+    const period = `${new Date().toISOString().slice(0, 7)}-01`;
+    const { repository, jobs } = await seedBroadcast(["lead_1", "lead_2"], new Date(Date.now() - 25 * 60 * 60_000).toISOString());
+    await repository.reserveMonthlyBroadcast("workspace_a", period, 10);
+    const client = { sendDirectMessage: vi.fn() };
+
+    await processBroadcastSend(jobs[0], repository, { client, tokenEncryptionKey: TOKEN_KEY });
+    expect((await repository.getWorkspaceUsage("workspace_a", period)).broadcastsCreated).toBe(1);
+    await processBroadcastSend(jobs[1], repository, { client, tokenEncryptionKey: TOKEN_KEY });
+
+    expect((await repository.getWorkspaceUsage("workspace_a", period)).broadcastsCreated).toBe(0);
+  });
+
   it("settles the recipient when the last attempt fails so the blast can complete", async () => {
     const { repository, broadcast, jobs } = await seedBroadcast(["lead_1"]);
     vi.spyOn(repository, "findWorkspaceByInstagramAccount").mockRejectedValueOnce(new Error("database unavailable"));

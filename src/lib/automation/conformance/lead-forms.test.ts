@@ -105,7 +105,7 @@ const keywordReply = (keyword: string, text: string): FlowDefinitionV1 => ({
 
 const texts = () => fakeMeta.sends().map((call) => call.text);
 const hooks = () => fakeMeta.calls.filter((call) => call.host === "hooks.example.com").map((call) => call.body as Record<string, unknown>);
-const emails = () => fakeMeta.calls.filter((call) => call.host === "api.resend.com").map((call) => call.body as { to: string[]; subject: string; text: string });
+const emails = () => fakeMeta.calls.filter((call) => call.host === "api.resend.com").map((call) => call.body as { to: string[]; subject: string; text: string; reply_to?: string });
 const guides = () => emails().filter((email) => email.subject.startsWith("Your "));
 const alerts = () => emails().filter((email) => !email.subject.startsWith("Your "));
 const contactOf = (sender: string) => repository.getContact(WORKSPACE_ID, IG_ACCOUNT, sender);
@@ -143,6 +143,17 @@ describe("someone who leaves their address and then stops", () => {
     expect(hooks()[0]).not.toHaveProperty("fields");
     expect(alerts()).toHaveLength(1);
     expect(await enrolled()).toBe(1);
+  });
+
+  it("reaches the business by answering that email, when the automation has an address for it", async () => {
+    const delivery = { subject: "Your guide", message: "Thanks!" };
+    await addAutomation(repository, "Guide", form("guide", [], { delivery: { ...delivery, replyTo: "hello@acme.test" } }));
+    await addAutomation(repository, "Menu", form("menu", [], { delivery }));
+    for (const text of ["guide asha@example.com", "menu ravi@example.com"]) await say(person(), text);
+    await settle();
+
+    // Nobody's own address is given away without being asked: no address, no reply-to.
+    expect(guides().map((email) => [email.to[0], email.reply_to])).toEqual([["asha@example.com", "hello@acme.test"], ["ravi@example.com", undefined]]);
   });
 
   it("counts as a captured address everywhere, while the question is still open", async () => {

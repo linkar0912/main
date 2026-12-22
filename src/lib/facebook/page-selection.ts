@@ -13,6 +13,8 @@ export type FacebookPageSelection = {
   facebookUserId: string;
   userAccessToken: string;
   tokenExpiresAt?: string;
+  /** The Page a Reconnect is for; it is offered first. */
+  requestedPageId?: string;
   selectionExpiresAt: string;
 };
 

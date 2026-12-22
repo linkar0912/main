@@ -78,27 +78,32 @@ function makeParticipant(overrides: Partial<AutomationParticipantRecord> = {}): 
 }
 
 describe("computeFunnelSummary", () => {
-  it("counts commented, opening-sent, opted-in-or-further, followed, and link-delivered participants", () => {
+  it("counts each person at every step they reached, however often they commented", () => {
     const summary = computeFunnelSummary([
-      { state: "COMMENT_MATCHED", openingStatus: "PENDING", followStatus: undefined, finalDeliveryStatus: "PENDING" },
-      { state: "OPENING_SENT", openingStatus: "SENT", followStatus: undefined, finalDeliveryStatus: "PENDING" },
-      { state: "FOLLOW_REQUIRED", openingStatus: "SENT", followStatus: false, finalDeliveryStatus: "PENDING" },
-      { state: "FOLLOW_VERIFIED", openingStatus: "SENT", followStatus: true, finalDeliveryStatus: "PENDING" },
-      { state: "LINK_SENT", openingStatus: "SENT", followStatus: true, finalDeliveryStatus: "SENT" },
-      { state: "EXPIRED", openingStatus: "SENT", followStatus: true, finalDeliveryStatus: "PENDING" },
+      { id: "p1", state: "COMMENT_MATCHED", openingStatus: "PENDING", followStatus: undefined, finalDeliveryStatus: "PENDING" },
+      { id: "p2", state: "OPENING_SENT", openingStatus: "SENT", followStatus: undefined, finalDeliveryStatus: "PENDING" },
+      { id: "p3", state: "FOLLOW_REQUIRED", openingStatus: "SENT", followStatus: false, finalDeliveryStatus: "PENDING" },
+      { id: "p4", state: "FOLLOW_VERIFIED", openingStatus: "SENT", followStatus: true, finalDeliveryStatus: "PENDING" },
+      { id: "p5", igScopedUserId: "asha", state: "LINK_SENT", openingStatus: "SENT", followStatus: true, finalDeliveryStatus: "SENT", deliveryClickedAt: "2026-08-21T09:00:00.000Z" },
+      { id: "p6", igScopedUserId: "asha", state: "LINK_SENT", openingStatus: "SENT", followStatus: true, finalDeliveryStatus: "SENT" },
+      // Their 24 hours ended: one had tapped the button, the other never did.
+      { id: "p7", state: "EXPIRED", openingStatus: "SENT", followStatus: false, finalDeliveryStatus: "PENDING", messagingWindowExpiresAt: "2026-08-21T09:00:00.000Z" },
+      { id: "p8", state: "EXPIRED", openingStatus: "SENT", followStatus: undefined, finalDeliveryStatus: "PENDING" },
     ]);
 
     expect(summary).toEqual({
-      commented: 6,
-      openingSent: 5,
-      optedIn: 3,
-      followed: 3,
+      comments: 8,
+      commented: 7,
+      openingSent: 6,
+      optedIn: 4,
+      followed: 2,
       linkSent: 1,
+      clicked: 1,
     });
   });
 
   it("returns all zeros for an empty participant list", () => {
-    expect(computeFunnelSummary([])).toEqual({ commented: 0, openingSent: 0, optedIn: 0, followed: 0, linkSent: 0 });
+    expect(computeFunnelSummary([])).toEqual({ comments: 0, commented: 0, openingSent: 0, optedIn: 0, followed: 0, linkSent: 0, clicked: 0 });
   });
 });
 
@@ -208,6 +213,7 @@ describe("GET /api/automations/[id]/activity", () => {
           finalDeliveryStatus: "SENT",
           finalDeliveredAt: "2026-08-21T09:10:00.000Z",
           createdAt: newer.createdAt,
+          optedIn: true,
         },
         {
           id: "participant_older",
@@ -221,6 +227,7 @@ describe("GET /api/automations/[id]/activity", () => {
           openingStatus: "SENT",
           finalDeliveryStatus: "SKIPPED",
           createdAt: older.createdAt,
+          optedIn: true,
         },
       ],
       summary: { commented: 20_001, openingSent: 15_000, optedIn: 12_000, followed: 8_000, linkSent: 6_000 },

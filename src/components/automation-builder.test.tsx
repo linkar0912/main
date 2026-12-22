@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { answerConfirm } from "@/src/test/answer-confirm";
 import { AutomationBuilder } from "./automation-builder";
 import { getTemplateById } from "@/src/lib/automation/templates";
 import type { FlowDefinitionV1, FlowDefinitionV2 } from "@/src/lib/automation/types";
@@ -94,11 +95,18 @@ const reel = {
   timestamp: "2026-08-20T08:00:00.000Z",
 };
 
+/** New campaigns start without the follow check. */
+function turnOnFollowCheck() {
+  const check = screen.getByRole("switch", { name: /check whether they follow you/i }) as HTMLInputElement;
+  if (!check.checked) fireEvent.click(check);
+}
+
 async function fillRequiredCampaignFields() {
   fireEvent.change(screen.getByLabelText(/automation name/i), { target: { value: "Reel drop" } });
   fireEvent.change(screen.getByLabelText(/words to look for/i), { target: { value: "drop" } });
   fireEvent.change(screen.getByLabelText(/^reply 1$/i), { target: { value: "Check your messages." } });
   fireEvent.change(screen.getByLabelText(/^first message$/i), { target: { value: "Follow to unlock the link!" } });
+  turnOnFollowCheck();
   fireEvent.change(screen.getByLabelText(/message for people who don.t follow you yet/i), { target: { value: "Please follow first." } });
   fireEvent.change(screen.getByLabelText(/message to send with the link/i), { target: { value: "Here is your link." } });
   fireEvent.change(screen.getByLabelText(/link to send/i), { target: { value: "https://example.com/prize" } });
@@ -273,9 +281,35 @@ describe("AutomationBuilder", () => {
 
     await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url) === "/api/automations")).toBe(true));
     const request = findRequest(fetchMock, (url) => url === "/api/automations");
+    // Late enough to be a nudge, early enough for Instagram's 24 hours.
     expect(JSON.parse(String(request.body)).definition.followUps).toEqual([
-      { delayMinutes: 1440, text: "Still there?" },
+      { delayMinutes: 1200, text: "Still there?" },
     ]);
+  });
+
+  it("says who a saved one-day reminder reaches, and leaves the wait as it was", async () => {
+    const fetchMock = stubFetch();
+    const greeting: FlowDefinitionV1 = {
+      version: 1,
+      trigger: { type: "first_contact" },
+      conditions: [],
+      actions: [{ type: "send_text", text: "Hi there!" }],
+      followUps: [{ delayMinutes: 1440, text: "Still there?" }],
+    };
+    render(<AutomationBuilder initialDefinition={greeting} initialName="Welcome" />);
+
+    fireEvent.click(screen.getByRole("button", { name: /^next$/i }));
+    const reminder = within(screen.getByRole("group", { name: "Reminder 1" }));
+    expect(reminder.getByRole("status").textContent).toMatch(/^Nobody gets a reminder set to 24 hours or more/);
+    for (let i = 0; i < 3; i += 1) fireEvent.click(screen.getByRole("button", { name: /^next$/i }));
+    expect(screen.getByText(/1 reminder message follows, 1 day later\. Nobody gets a reminder set to 24 hours or more/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /save draft/i }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url) === "/api/automations")).toBe(true));
+    const request = findRequest(fetchMock, (url) => url === "/api/automations");
+    expect(JSON.parse(String(request.body)).definition.followUps).toEqual([{ delayMinutes: 1440, text: "Still there?" }]);
+    // A wait that can arrive has nothing to say.
+    fireEvent.change(reminder.getByLabelText("Wait before sending (minutes)"), { target: { value: "1380" } });
+    expect(reminder.queryByRole("status")).toBeNull();
   });
 
   it("shows a Facebook Page picker when a Page is connected and swaps the preview to the Facebook layout", async () => {
@@ -491,7 +525,7 @@ describe("AutomationBuilder", () => {
     });
   });
 
-  it("asks before leaving a configured Facebook target and preserves it when cancelled", async () => {
+  it("puts a Facebook Page's reply aside while Instagram is tried, without asking", async () => {
     stubFetch({
       facebookPages: { data: [
         { id: "fb_rec_1", pageId: "12345", pageName: "Acme Co", status: "CONNECTED", connectedAt: "2026-08-29T10:00:00.000Z" },
@@ -501,13 +535,14 @@ describe("AutomationBuilder", () => {
 
     render(
       <AutomationBuilder
+        automationId="automation_page"
         initialName="Page replies"
         initialFacebookPageId="12345"
         initialDefinition={{
           version: 1,
           trigger: { type: "comment", match: "keyword", keywords: ["help"], mediaIds: [] },
           conditions: [],
-          actions: [{ type: "private_reply", text: "We can help." }],
+          actions: [{ type: "private_reply", text: "We can help.", textVariants: ["Happy to help."] }],
         }}
       />,
     );
@@ -515,10 +550,17 @@ describe("AutomationBuilder", () => {
     const facebook = await screen.findByRole("radio", { name: /facebook page/i }) as HTMLInputElement;
     expect(facebook.checked).toBe(true);
     fireEvent.click(screen.getByRole("radio", { name: /instagram/i }));
+    expect(facebook.checked).toBe(false);
+    // The text carries over to try it out; what only a Page has waits.
+    expect(screen.getByDisplayValue("We can help.")).toBeTruthy();
+    expect(screen.queryByDisplayValue("Happy to help.")).toBeNull();
 
-    expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/selected Facebook Page/i));
+    fireEvent.click(facebook);
     expect(facebook.checked).toBe(true);
     expect((screen.getByLabelText("Facebook Page") as HTMLSelectElement).value).toBe("12345");
+    expect(screen.getByDisplayValue("We can help.")).toBeTruthy();
+    expect(screen.getByDisplayValue("Happy to help.")).toBeTruthy();
+    expect(confirm).not.toHaveBeenCalled();
   });
 
   it("shows lead webhook and custom-question controls without fulfillment email", () => {
@@ -595,7 +637,6 @@ describe("AutomationBuilder", () => {
     fireEvent.change(screen.getByLabelText(/^reply 1$/i), { target: { value: "I’ll send it now." } });
     fireEvent.click(screen.getByRole("button", { name: /^next$/i }));
     fireEvent.change(screen.getByLabelText(/^first message$/i), { target: { value: "Tap below to continue." } });
-    fireEvent.change(screen.getByLabelText(/message for people who don.t follow you yet/i), { target: { value: "Follow first, then try again." } });
     fireEvent.click(screen.getByRole("button", { name: /^next$/i }));
     fireEvent.change(screen.getByLabelText(/message to send with the link/i), { target: { value: "Here is your link." } });
     fireEvent.change(screen.getByLabelText(/link to send/i), { target: { value: "https://example.com/guide" } });
@@ -681,7 +722,7 @@ describe("AutomationBuilder", () => {
     expect(name.getAttribute("aria-invalid")).toBeNull();
   });
 
-  it("only shows the media picker for the specific-media source and clears selections when switching away", async () => {
+  it("only shows the media picker for the specific-media source, and keeps the selection for when someone comes back to it", async () => {
     stubFetch({ media: { data: [reel], paging: {} } });
     render(<AutomationBuilder />);
 
@@ -694,7 +735,7 @@ describe("AutomationBuilder", () => {
 
     fireEvent.click(screen.getByRole("radio", { name: /posts i choose/i }));
     await waitFor(() => expect(screen.getAllByRole("checkbox").length).toBeGreaterThan(0));
-    expect(screen.getByRole("checkbox").getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByRole("checkbox").getAttribute("aria-checked")).toBe("true");
   });
 
   it("preselects a Reel passed in from Quick Automation", async () => {
@@ -858,11 +899,59 @@ describe("AutomationBuilder", () => {
     expect(screen.getByText("Reply to a comment, check they follow you, then send your link in a DM.")).toBeTruthy();
   });
 
-  it("keeps the follow-check title on a blank campaign, which checks for a follow by default", () => {
-    stubFetch();
+  it("starts a blank campaign without the follow check", async () => {
+    const fetchMock = stubFetch({ media: { data: [reel], paging: {} } });
     render(<AutomationBuilder />);
 
-    expect(screen.getByRole("heading", { level: 1, name: "Send a link after someone follows you" })).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 1, name: "Send a link when someone comments" })).toBeTruthy();
+    expect((screen.getByRole("switch", { name: /check whether they follow you/i }) as HTMLInputElement).checked).toBe(false);
+    expect(screen.queryByLabelText(/message for people who don.t follow you yet/i)).toBeNull();
+
+    await waitFor(() => expect(screen.getAllByRole("checkbox").length).toBeGreaterThan(0));
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.change(screen.getByLabelText(/automation name/i), { target: { value: "Reel drop" } });
+    fireEvent.change(screen.getByLabelText(/words to look for/i), { target: { value: "drop" } });
+    fireEvent.change(screen.getByLabelText(/^first message$/i), { target: { value: "Tap below for the link." } });
+    fireEvent.change(screen.getByLabelText(/message to send with the link/i), { target: { value: "Here is your link." } });
+    fireEvent.change(screen.getByLabelText(/link to send/i), { target: { value: "https://example.com/prize" } });
+    goToReviewStep();
+    fireEvent.click(screen.getByRole("button", { name: /save draft/i }));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/automations", expect.anything()));
+    const body = JSON.parse(String(findRequest(fetchMock, (url) => url === "/api/automations").body));
+    expect(body.definition.followGate.required).toBe(false);
+  });
+
+  it("explains Meta's rule about follow checks where the check is switched on", () => {
+    stubFetch();
+    render(<AutomationBuilder />);
+    expect(screen.queryByText(/meta’s spam rules/i)).toBeNull();
+
+    turnOnFollowCheck();
+
+    const warning = screen.getByText(/meta’s spam rules/i).closest("p");
+    expect(warning?.className).toContain("is-warning");
+    expect(warning?.textContent).toMatch(/can limit or ban your account/i);
+  });
+
+  it("leaves the follow check on in a campaign that was saved with it", async () => {
+    const fetchMock = stubFetch({ media: { data: [reel], paging: {} } });
+    const saved: FlowDefinitionV2 = {
+      version: 2,
+      trigger: { type: "comment", source: "all_media", mediaIds: [], mediaSnapshots: [], match: "keyword", keywords: ["drop"] },
+      publicReplies: ["Check your messages."],
+      openingMessage: { text: "Tap below for the link.", optInButtonLabel: "Get it" },
+      followGate: { required: true, notFollowingMessage: "Please follow first.", recheckButtonLabel: "I followed" },
+      delivery: { text: "Here is your link.", url: "https://example.com/prize" },
+    };
+    render(<AutomationBuilder automationId="automation_1" initialName="Reel drop" initialDefinition={saved} />);
+
+    expect((screen.getByRole("switch", { name: /check whether they follow you/i }) as HTMLInputElement).checked).toBe(true);
+    goToReviewStep();
+    fireEvent.click(screen.getByRole("button", { name: /save draft/i }));
+
+    await waitFor(() => expect(writeCalls(fetchMock).length).toBeGreaterThan(0));
+    expect((writeCalls(fetchMock)[0].body.definition as FlowDefinitionV2).followGate).toEqual(saved.followGate);
   });
 
   it("drops the wording tip once a second public reply is written", async () => {
@@ -1101,7 +1190,7 @@ describe("AutomationBuilder", () => {
     const request = findRequest(fetchMock, (url) => url === "/api/automations");
     expect(request.method).toBe("POST");
     expect(await screen.findByRole("status")).toBeTruthy();
-    expect(onSaved).toHaveBeenCalledWith({ id: "automation_9" });
+    expect(onSaved).toHaveBeenCalledWith({ id: "automation_9" }, "draft");
   });
 
   it("pins a new campaign to its only connected Instagram account when saving", async () => {
@@ -1185,7 +1274,7 @@ describe("AutomationBuilder", () => {
     expect(writes[1].key).toBe(writes[0].key);
     expect(writes[2].key).toBeUndefined();
     expect(writes[2].body).toEqual(writes[1].body);
-    expect(onSaved).toHaveBeenCalledWith({ id: "automation_first", name: "Reel drop" });
+    expect(onSaved).toHaveBeenCalledWith({ id: "automation_first", name: "Reel drop" }, "draft");
   });
 
   it("saves an edited campaign as a draft in the same request as its definition", async () => {
@@ -1471,6 +1560,47 @@ describe("AutomationBuilder", () => {
         timestamp: "2026-08-20T08:00:00.000Z",
       },
     ]);
+  });
+
+  describe("when the connected accounts do not load", () => {
+    function stubFailing(path: string) {
+      const fetchMock = stubFetch();
+      const answer = fetchMock.getMockImplementation()!;
+      const state = { down: true };
+      fetchMock.mockImplementation(async (input, init) =>
+        state.down && String(input).endsWith(path) ? jsonResponse(503, {}) : answer(input, init));
+      return { fetchMock, state };
+    }
+
+    it("says so in the classic builder, and not that none is connected", async () => {
+      const { state } = stubFailing("/api/meta/connection");
+      const definition: FlowDefinitionV1 = { version: 1, trigger: { type: "message", match: "any", keywords: [] }, conditions: [], actions: [{ type: "send_text", text: "Hi" }] };
+      render(<AutomationBuilder initialDefinition={definition} initialName="Welcome" />);
+
+      expect(await screen.findByText(/Your Instagram accounts didn’t load/)).toBeTruthy();
+      expect(screen.queryByText(/No Instagram account is connected yet/)).toBeNull();
+      state.down = false;
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      expect((await screen.findByTestId("instagram-account-used")).textContent).toContain("@default.brand");
+      expect(screen.queryByText(/didn’t load/)).toBeNull();
+    });
+
+    it("does not save a campaign without its account, and saves once they load", async () => {
+      const { fetchMock, state } = stubFailing("/api/meta/connection");
+      render(<AutomationBuilder />);
+      expect(await screen.findByText(/Your Instagram accounts didn’t load/)).toBeTruthy();
+      fireEvent.click(screen.getByRole("radio", { name: /all my posts/i }));
+      await fillRequiredCampaignFields();
+      goToReviewStep();
+      fireEvent.click(screen.getByRole("button", { name: /save draft/i }));
+      expect(await screen.findByText(/Not saved: your Instagram accounts didn’t load/)).toBeTruthy();
+      expect(writeCalls(fetchMock)).toEqual([]);
+
+      state.down = false;
+      fireEvent.click(screen.getByRole("button", { name: /save draft/i }));
+      await waitFor(() => expect(writeCalls(fetchMock)).toHaveLength(1));
+      expect(writeCalls(fetchMock)[0].body.instagramAccountId).toBe("17841400000000099");
+    });
   });
 
   describe("classic builder target, saving and editing", () => {
@@ -1783,7 +1913,7 @@ describe("AutomationBuilder", () => {
 
     it("confirms before an in-app link discards edits and blocks the navigation when declined", () => {
       stubFetch();
-      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      const confirm = answerConfirm(false);
       render(<AutomationBuilder variant="classic" />);
       fireEvent.change(screen.getByLabelText(/automation name/i), { target: { value: "Edited" } });
       const link = addLink("/automations");
@@ -1799,7 +1929,7 @@ describe("AutomationBuilder", () => {
 
     it("stops guarding once the edits are saved", async () => {
       stubFetch();
-      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      const confirm = answerConfirm(false);
       render(<AutomationBuilder initialDefinition={{
         version: 1,
         trigger: { type: "message", match: "keyword", keywords: ["menu"] },

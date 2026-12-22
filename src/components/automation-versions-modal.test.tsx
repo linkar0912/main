@@ -46,6 +46,21 @@ describe("AutomationVersionsModal", () => {
     expect(screen.getByText("v3")).toBeTruthy();
   });
 
+  it("shows older versions on request, and names Story replies as such", async () => {
+    const story = { ...version, id: "version_2", version: 2, definition: { ...version.definition, trigger: { type: "story_reply", match: "keyword", keywords: ["price"] } } };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => String(input).endsWith("/versions?before=3")
+      ? new Response(JSON.stringify({ data: [story], hasMore: false }), { status: 200 })
+      : new Response(JSON.stringify({ data: [version], hasMore: true }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<AutomationVersionsModal automationId="automation_1" onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Show older versions" }));
+
+    expect(await screen.findByText("Active. Story reply has price")).toBeTruthy();
+    expect(screen.getByText("v3")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Show older versions" })).toBeNull();
+  });
+
   it("backs out of a restore without calling the API", async () => {
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({ data: [version] }), { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);

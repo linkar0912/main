@@ -36,6 +36,8 @@ async function saveOnboarding(body: OnboardingSave): Promise<OnboardingView> {
     method: "PUT",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
+    // Connect leaves the page: a save still on its way then arrives all the same.
+    keepalive: true,
     signal: AbortSignal.timeout(ONBOARDING_REQUEST_TIMEOUT_MS),
   });
   const payload = (await response.json().catch(() => ({}))) as { data?: OnboardingView; error?: string };

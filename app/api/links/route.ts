@@ -6,6 +6,8 @@ import { logger } from "@/src/lib/logger";
 import { getEntitlementService } from "@/src/lib/entitlements/service";
 import { entitlementErrorResponse } from "@/src/lib/entitlements/http";
 import { rejectCrossSiteRequest } from "@/src/lib/security/same-origin";
+import { LoginRateLimitStore } from "@/src/lib/auth/rate-limit";
+import { getServerEnv } from "@/src/lib/env";
 
 export const runtime = "nodejs";
 
@@ -14,6 +16,12 @@ const MAX_DESTINATION_LENGTH = 2_000;
 const MAX_UTM_LENGTH = 200;
 const MAX_NOTES_LENGTH = 240;
 const MAX_CONVERSION_LENGTH = 2_000;
+
+// Both far above what a shop makes by hand. Deleted links count, because they
+// stay in the database for their clicks.
+const LINKS_PER_HOUR = 60;
+const LINKS_PER_WORKSPACE = 10_000;
+let linkLimiter: LoginRateLimitStore | undefined;
 
 type UtmField = "utmSource" | "utmMedium" | "utmCampaign" | "utmTerm" | "utmContent";
 
@@ -81,6 +89,9 @@ export async function POST(request: Request) {
     if (Number.isNaN(parsed.getTime())) {
       return NextResponse.json({ error: "expiresAt must be an ISO datetime" }, { status: 400 });
     }
+    if (parsed.getTime() <= Date.now()) {
+      return NextResponse.json({ error: "Choose an expiry time in the future." }, { status: 400 });
+    }
     expiresAt = parsed.toISOString();
   }
   const notes = typeof payload.notes === "string" ? payload.notes.trim().slice(0, MAX_NOTES_LENGTH) || undefined : undefined;
@@ -104,6 +115,14 @@ export async function POST(request: Request) {
   const repository = getRepository();
   try {
     await getEntitlementService().assertEntitled(session.workspaceId, "tracked_links", 0);
+    const { inUse, deleted } = await repository.countTrackedLinks(session.workspaceId);
+    if (inUse + deleted >= LINKS_PER_WORKSPACE) {
+      return NextResponse.json({ error: "This workspace has made 10,000 links, which is the most it can hold. Write to support if you need more." }, { status: 403 });
+    }
+    linkLimiter ??= new LoginRateLimitStore(getServerEnv().redisUrl, LINKS_PER_HOUR, 60 * 60 * 1_000, "links");
+    if (!await linkLimiter.consume(session.workspaceId)) {
+      return NextResponse.json({ error: "That is a lot of new links in one hour. Wait a while, then try again." }, { status: 429 });
+    }
     const link = await repository.createTrackedLink(session.workspaceId, {
       slug,
       destination,
@@ -124,19 +143,26 @@ export async function POST(request: Request) {
     // Both repositories raise "Slug ... is already used" for a unique
     // violation; slugs share one public namespace across every workspace.
     if (error instanceof Error && error.message.includes("already used")) {
-      return NextResponse.json({ error: "That slug is already taken. Choose another one." }, { status: 409 });
+      return NextResponse.json({ error: "That short link is already taken. Choose another name." }, { status: 409 });
     }
     logger.error("Failed to create tracked link", { error: error instanceof Error ? error.message : String(error) });
     return NextResponse.json({ error: "Could not create the link" }, { status: 500 });
   }
 }
 
-// GET /api/links - list the workspace's tracked links.
+// GET /api/links - list the workspace's tracked links, newest first, a page at
+// a time (`offset`). `deleted=1` lists the deleted ones, whose clicks stay readable.
 export async function GET(request: Request) {
   const session = await getValidatedSession(request);
   if (!session) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   const url = new URL(request.url);
   const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 25));
-  const links = await getRepository().listTrackedLinks(session.workspaceId, limit);
-  return NextResponse.json({ data: links });
+  const offset = Math.max(0, Math.trunc(Number(url.searchParams.get("offset")) || 0));
+  const deleted = url.searchParams.get("deleted") === "1";
+  const repository = getRepository();
+  const [links, counts] = await Promise.all([
+    repository.listTrackedLinks(session.workspaceId, limit, { offset, deleted }),
+    repository.countTrackedLinks(session.workspaceId),
+  ]);
+  return NextResponse.json({ data: links, total: deleted ? counts.deleted : counts.inUse, deletedCount: counts.deleted });
 }

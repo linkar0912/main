@@ -310,7 +310,7 @@ describe("comment-to-link campaign when Meta limits the account", () => {
     const automation = await addAutomation(repository, "Launch", campaign({ publicReplies: [] }));
     fakeMeta.fail((call) => call.kind === "private_reply", { status: 400, error: { message: BLOCKED, code: 10 } });
     // Five minutes past an hour, so every later step is clear of an hour's
-    // edge and of the up-to-a-minute jitter on a parked job.
+    // edge and of the spread on a parked job (up to a quarter of its wait).
     const start = Math.ceil(Date.now() / HOUR) * HOUR + 5 * 60_000;
     const comment = () => commentPayload({ from: person(), text: "link", mediaId: MEDIA.id });
     await withClock(start, () => deliverInstagram(comment()));
@@ -336,7 +336,7 @@ describe("comment-to-link campaign when Meta limits the account", () => {
 
     // Each later hour sends one more of them.
     for (const hour of [1, 2]) {
-      failed.push(...(await withClock(recovery + hour * HOUR, () => drain())).failed);
+      failed.push(...(await withClock(recovery + hour * HOUR + 10 * 60_000, () => drain())).failed);
       expect(privateReplies()).toHaveLength(2 + hour);
     }
     expect(failed).toHaveLength(0);
@@ -363,7 +363,7 @@ describe("comment-to-link campaign when Meta limits the account", () => {
     expect(privateReplies()).toHaveLength(0);
     expect(await participantFor(automation)).toMatchObject({ state: "COMMENT_MATCHED", openingStatus: "PENDING" });
 
-    const after = await withClock(start + 16 * 60_000 + 1_000, () => drain());
+    const after = await withClock(start + 19 * 60_000, () => drain());
     expect(after.completed).toHaveLength(1);
     expect(privateReplies()).toHaveLength(1);
     expect(await participantFor(automation)).toMatchObject({ state: "OPENING_SENT", openingStatus: "SENT" });
@@ -381,7 +381,7 @@ describe("comment-to-link campaign when Meta limits the account", () => {
     // The kill switch, pressed while the DM is parked.
     await repository.updateAutomation(WORKSPACE_ID, automation.id, { status: "PAUSED" });
 
-    const after = await withClock(start + 16 * 60_000 + 1_000, () => drain());
+    const after = await withClock(start + 19 * 60_000, () => drain());
     expect(after.failed).toHaveLength(0);
     expect(privateReplies()).toHaveLength(0);
     expect(fakeMeta.sends()).toHaveLength(0);

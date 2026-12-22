@@ -4,6 +4,7 @@ import { createMemoryRepository } from "../memory-repository";
 import { sealSecret } from "../security/secrets";
 import type { FlowFollowUpJob } from "../queue";
 import { SendDeferredError } from "./send-deferral";
+import type { FlowDefinitionV1, FlowFollowUp } from "./types";
 
 const TOKEN_KEY = "a".repeat(64);
 
@@ -74,7 +75,100 @@ const options = (clientInstance: ReturnType<typeof client>) => ({
   tokenEncryptionKey: TOKEN_KEY,
 });
 
+/** The automation's reminders after the owner edited them. */
+async function editReminders(repository: Awaited<ReturnType<typeof seed>>, followUps: FlowFollowUp[]) {
+  const automation = await repository.getAutomation("workspace_a", "automation_1");
+  await repository.updateAutomation("workspace_a", "automation_1", {
+    definition: { ...(automation!.definition as FlowDefinitionV1), followUps },
+  });
+}
+
+/** Someone in the middle of a chat, with a reminder waiting for them. */
+async function seedWaiting() {
+  const repository = await seed();
+  await repository.touchContact("workspace_a", "ig_1", "lead_1", new Date().toISOString());
+  await recordInboundDm(repository, new Date(Date.now() - 60 * 60_000).toISOString());
+  return repository;
+}
+
 describe("flow follow-up runner", () => {
+  it("drops the reminder when the person wrote back after it was scheduled", async () => {
+    const repository = await seedWaiting();
+    const queuedAt = Date.now() - 50 * 60_000;
+    await recordInboundDm(repository, new Date(Date.now() - 10 * 60_000).toISOString());
+    const dmClient = client();
+
+    await processFlowFollowUp(job(), repository, { ...options(dmClient), queuedAt });
+
+    expect(dmClient.sendDirectMessage).not.toHaveBeenCalled();
+    expect(await repository.getOutboundDelivery(job().deliveryKey)).toMatchObject({
+      state: "FAILED",
+      retryable: false,
+      resultCode: "SUPPRESSED",
+      lastError: "They replied, so the reminder was not needed",
+    });
+  });
+
+  it("still sends when the only message is the one the automation answered", async () => {
+    const repository = await seedWaiting();
+    const dmClient = client();
+    await processFlowFollowUp(job(), repository, { ...options(dmClient), queuedAt: Date.now() - 59 * 60_000 });
+    expect(dmClient.sendDirectMessage).toHaveBeenCalledTimes(1);
+  });
+
+  describe("after the owner edits the reminders", () => {
+    const offer: FlowFollowUp = { delayMinutes: 60, text: "{username}, 20% off with {keyword} ends tonight!" };
+    const second: FlowFollowUp = { delayMinutes: 60, text: "Shop here", buttonLabel: "Open", url: "https://shop.example.com" };
+    const waiting = (index: number, reminders: FlowFollowUp[]) => job({
+      deliveryKey: `automation:automation_1:event:event_1:followup:${index}`,
+      delayMinutes: reminders[index].delayMinutes,
+      message: { type: "text", text: "asha, 20% off with SALE ends tonight!" },
+      reminders,
+      variables: { username: "asha", keyword: "SALE" },
+    });
+    const sentAfter = async (current: FlowFollowUp[], waitingJob: FlowFollowUpJob) => {
+      const repository = await seedWaiting();
+      await editReminders(repository, current);
+      const dmClient = client();
+      await processFlowFollowUp(waitingJob, repository, options(dmClient));
+      const ledger = await repository.getOutboundDelivery(waitingJob.deliveryKey);
+      return { sent: dmClient.sendDirectMessage.mock.calls.map((call) => call[2]), ledger };
+    };
+
+    it("sends an unchanged reminder as it was written", async () => {
+      const { sent } = await sentAfter([offer], waiting(0, [offer]));
+      expect(sent).toEqual([{ type: "text", text: "asha, 20% off with SALE ends tonight!" }]);
+    });
+
+    it("sends the corrected words, with the person's name still filled in", async () => {
+      const corrected = { ...offer, text: "{username}, 10% off with {keyword} ends tonight!", buttonLabel: "Shop", url: "https://shop.example.com" };
+      const { sent } = await sentAfter([corrected], waiting(0, [offer]));
+      expect(sent).toEqual([{ type: "button", text: "asha, 10% off with SALE ends tonight!", buttonLabel: "Shop", url: "https://shop.example.com" }]);
+    });
+
+    it("drops a removed reminder and says why", async () => {
+      const { sent, ledger } = await sentAfter([], waiting(0, [offer]));
+      expect(sent).toEqual([]);
+      expect(ledger).toMatchObject({ state: "FAILED", resultCode: "SUPPRESSED", lastError: "The reminder was changed or removed" });
+    });
+
+    it("does not send the second reminder twice when the first was removed", async () => {
+      expect((await sentAfter([second], waiting(0, [offer, second]))).sent).toEqual([]);
+      const own = { ...waiting(1, [offer, second]), message: { type: "button" as const, text: "Shop here", buttonLabel: "Open", url: "https://shop.example.com" } };
+      expect((await sentAfter([second], own)).sent).toEqual([own.message]);
+    });
+
+    it("drops one whose wait and words both changed", async () => {
+      expect((await sentAfter([{ delayMinutes: 120, text: "New plan" }], waiting(0, [offer]))).sent).toEqual([]);
+    });
+
+    it("sends a job queued by the previous release while its reminder is still there", async () => {
+      const old = job({ delayMinutes: 60 });
+      expect((await sentAfter([offer], old)).sent).toEqual([old.message]);
+      expect((await sentAfter([], old)).sent).toEqual([]);
+    });
+  });
+
   it("delivers a due nudge through the delivery ledger", async () => {
     const repository = await seed();
     await repository.touchContact("workspace_a", "ig_1", "lead_1", new Date().toISOString());

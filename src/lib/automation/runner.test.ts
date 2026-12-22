@@ -209,7 +209,7 @@ describe("automation runner", () => {
     expect(await repository.listAutomationExecutions("workspace_a", "automation_skip", 10)).toEqual([]);
   });
 
-  it("does not wait for webhook activity persistence before provider delivery", async () => {
+  it("has stored the comment by the time it replies", async () => {
     const key = randomBytes(32).toString("hex");
     const repository = createMemoryRepository([{
       id: "automation_fast_path",
@@ -234,7 +234,7 @@ describe("automation runner", () => {
       persistenceSettled = true;
     });
     const sendPrivateReply = vi.fn().mockImplementation(async () => {
-      expect(persistenceSettled).toBe(false);
+      expect(persistenceSettled).toBe(true);
       return { message_id: "message_fast" };
     });
 
@@ -1187,7 +1187,7 @@ describe("automation runner read-ahead", () => {
     expect(client.sendPrivateReply).toHaveBeenCalledTimes(1);
   });
 
-  it("fails the job when the contact touch that ran alongside the reply fails, and the retry does not reply twice", async () => {
+  it("fails the job before anything is sent when the person could not be stored, and the retry replies once", async () => {
     const key = randomBytes(32).toString("hex");
     const repository = createMemoryRepository([{
       ...automationIn("workspace_a", "automation_dm", "unused"),
@@ -1212,7 +1212,7 @@ describe("automation runner read-ahead", () => {
 
     await expect(processNormalizedEvent(message, repository, { client, tokenEncryptionKey: key }))
       .rejects.toThrow("database unavailable");
-    expect(client.sendDirectMessage).toHaveBeenCalledTimes(1);
+    expect(client.sendDirectMessage).not.toHaveBeenCalled();
 
     await processNormalizedEvent(message, repository, { client, tokenEncryptionKey: key });
     expect(client.sendDirectMessage).toHaveBeenCalledTimes(1);

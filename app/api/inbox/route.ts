@@ -2,10 +2,9 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getValidatedSession } from "@/src/lib/auth/session";
 import { getServerEnv } from "@/src/lib/env";
-import { isWithinMessagingWindow } from "@/src/lib/messaging-window";
 import { MetaClient } from "@/src/lib/meta/client";
-import { cachedInstagramUsername, hasCachedInstagramAvatar, instagramIdentityKey, resolveInstagramUsernames } from "@/src/lib/meta/username-resolver";
-import { presentInboxText } from "@/src/lib/inbox";
+import { cachedInstagramUsername, instagramIdentityKey, resolveInstagramUsernames } from "@/src/lib/meta/username-resolver";
+import { answerableAfterOptOut, presentInboxContact } from "@/src/lib/inbox-contact";
 import { getRepository } from "@/src/lib/repository-provider";
 import { logger } from "@/src/lib/logger";
 
@@ -21,6 +20,7 @@ const querySchema = z.object({
   favorite: z.enum(["true", "false"]).optional(),
   label: z.string().trim().min(1).max(24).optional(),
   reminder: z.enum(["all", "due", "scheduled"]).default("all"),
+  account: z.string().trim().min(1).max(64).optional(),
   sort: z.enum(["newest", "oldest", "unread"]).default("newest"),
   enrich: z.enum(["1"]).optional(),
 }).strict();
@@ -34,8 +34,10 @@ export async function GET(request: Request) {
   const repository = getRepository();
   let page;
   let members;
+  let connections;
+  let answerable;
   try {
-    [page, members] = await Promise.all([repository.listInboxContacts(session.workspaceId, {
+    [page, members, connections] = await Promise.all([repository.listInboxContacts(session.workspaceId, {
       limit: parsed.data.limit,
       sort: parsed.data.sort,
       now: new Date().toISOString(),
@@ -47,7 +49,9 @@ export async function GET(request: Request) {
       ...(parsed.data.favorite ? { favorite: parsed.data.favorite === "true" } : {}),
       ...(parsed.data.label ? { label: parsed.data.label.toLowerCase() } : {}),
       ...(parsed.data.reminder !== "all" ? { reminder: parsed.data.reminder } : {}),
-    }), repository.listMembers(session.workspaceId)]);
+      ...(parsed.data.account ? { accountId: parsed.data.account } : {}),
+    }), repository.listMembers(session.workspaceId), repository.listConnections(session.workspaceId)]);
+    answerable = await answerableAfterOptOut(repository, page.rows);
   } catch (error) {
     const invalidCursor = error instanceof Error && error.message === "invalid_cursor";
     return NextResponse.json({ error: invalidCursor ? "Invalid cursor" : "Could not load inbox" }, { status: invalidCursor ? 400 : 500 });
@@ -64,7 +68,6 @@ export async function GET(request: Request) {
     // if it fails, the page the client already has is still correct, so
     // answer with the cached names instead of turning it into a 500.
     try {
-      const connections = await repository.listConnections(session.workspaceId);
       const enriched = await resolveInstagramUsernames({
         identities, events: [], connections, apiVersion: env.metaApiVersion,
         client: new MetaClient({ apiVersion: env.metaApiVersion }), tokenEncryptionKey: env.metaTokenEncryptionKey,
@@ -81,28 +84,14 @@ export async function GET(request: Request) {
   const needsProfileEnrichment = !parsed.data.enrich && Boolean(env.metaTokenEncryptionKey)
     && identities.some((identity) => !usernames.has(instagramIdentityKey(identity)));
   return NextResponse.json({ data: {
-    contacts: page.rows.map(({ record, preview, latestInboundAt, unread, lastMessageDirection }) => ({
-      id: record.id,
-      username: usernames.get(instagramIdentityKey(record)),
-      avatarUrl: hasCachedInstagramAvatar(record, env.metaApiVersion) ? `/api/contacts/${record.id}/avatar` : "",
-      preview: presentInboxText(preview),
-      lastMessageAt: latestInboundAt ?? record.lastSeenAt,
-      canMessage: isWithinMessagingWindow(latestInboundAt),
-      unread,
-      // Who spoke last, so a read but unanswered conversation stays in
-      // "Waiting on you" after a reload.
-      ...(lastMessageDirection ? { lastMessageDirection: lastMessageDirection === "INBOUND" ? "inbound" : "outbound" } : {}),
-      leadStatus: record.leadStatus,
-      tags: record.tags,
-      inboxStatus: record.inboxStatus,
-      favorite: record.inboxFavorite,
-      reminderAt: record.inboxReminderAt,
-      assigneeUserId: record.assigneeUserId,
-      ...(record.automationsPausedUntil && Date.parse(record.automationsPausedUntil) > Date.now()
-        ? { automationsPausedUntil: record.automationsPausedUntil }
-        : {}),
+    contacts: page.rows.map((row) => presentInboxContact(row, {
+      username: usernames.get(instagramIdentityKey(row.record)),
+      apiVersion: env.metaApiVersion,
+      answerable,
     })),
     members: members.map(({ userId, email, role }) => ({ userId, email, role })).filter((member) => member.userId),
+    // The screen names the account on each chat once there is more than one.
+    accounts: connections.map(({ igUserId, username }) => ({ id: igUserId, username })),
     nextCursor: page.nextCursor,
     needsProfileEnrichment,
   } });
