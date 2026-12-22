@@ -12,7 +12,6 @@ import { actionLabel } from "./labels";
 const warning: Record<string, string> = {
   archive: "This takes it out of use without deleting its history.",
   restore_version: "This brings back everything as it was then, also whether it was on. What is there now is saved as a new version first.",
-  delete: "This only works when nothing else depends on it.",
   retry: "Retry is blocked if Meta already confirmed this message.",
   reprocess: "Only what certainly never reached the person is sent again. An event can be replayed 3 times.",
   release_stale_claim: "This send stopped without a result from Meta. Releasing it marks the outcome unknown so it is never sent twice.",

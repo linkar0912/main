@@ -15,7 +15,9 @@ import { enqueueBroadcastSends, enqueueFacebookEvents, enqueueLeadDelivery, enqu
 import { isValidationError, toReadableValidationError } from "@/src/lib/validation-error";
 import { AdminWorkspaceError } from "../workspace-service";
 import { assertAutomationCanRun, assertVersionCanBeRestored } from "./automation-checks";
+import { deleteContactAndData } from "./contact-erasure";
 import { MAX_EVENT_REPLAYS, planEventReplay, replaySentences, storedEvent } from "./event-replay";
+import { assertLinkUnused } from "./link-usage";
 import { adminOperationActions, type AdminOperationKind } from "./types";
 
 export const AdminOperationCommandSchema = z.object({
@@ -155,20 +157,25 @@ export async function executeAdminOperation(kind: AdminOperationKind, id: string
   }
 
   if (kind === "contact") {
-    const record = await prisma.automationContact.findUnique({ where: { id }, include: { _count: { select: { enrollments: true } } } }); if (!record) throw new AdminWorkspaceError(404, "operation_not_found"); await protectWorkspace(record.workspaceId);
+    const record = await prisma.automationContact.findUnique({ where: { id } }); if (!record) throw new AdminWorkspaceError(404, "operation_not_found"); await protectWorkspace(record.workspaceId);
     if (record.version !== command.version) throw new AdminWorkspaceError(409, "stale_version");
     if (command.action === "export_one") { const rows = [["id", "email", "lead_status", "score", "suppressed", "created_at"], [record.id, record.email ?? "", record.leadStatus, record.score, Boolean(record.suppressedAt), record.createdAt.toISOString()]]; return { id, kind, action: command.action, csv: `${rows.map((r) => r.map(csvCell).join(",")).join("\n")}\n` }; }
-    if (command.action === "delete") { if (record._count.enrollments) throw new AdminWorkspaceError(409, "contact_history_exists"); changed((await prisma.automationContact.deleteMany({ where: { id, version: command.version } })).count); return { id, kind, action: command.action, deleted: true }; }
+    if (command.action === "delete") return { id, kind, action: command.action, deleted: true, ...await deleteContactAndData(record) };
     const fields = command.action === "update" ? z.object({ leadStatus: z.enum(["NEW", "ENGAGED", "QUALIFIED", "CUSTOMER"]).optional(), notes: z.string().max(4000).nullable().optional(), assigneeUserId: z.string().min(1).max(128).nullable().optional() }).strict().parse(command.input) : {};
     if (fields.assigneeUserId && !await prisma.workspaceMember.count({ where: { workspaceId: record.workspaceId, userId: fields.assigneeUserId } })) throw new AdminWorkspaceError(422, "assignee_not_in_workspace");
     const data: Prisma.AutomationContactUpdateManyMutationInput = command.action === "suppress" ? { suppressedAt: new Date() } : command.action === "unsuppress" ? { suppressedAt: null } : fields;
-    changed((await prisma.automationContact.updateMany({ where: { id, version: command.version }, data: { ...data, version: { increment: 1 } } })).count); return { id, kind, action: command.action, version: command.version + 1 };
+    await prisma.$transaction(async (transaction) => {
+      changed((await transaction.automationContact.updateMany({ where: { id, version: command.version }, data: { ...data, version: { increment: 1 } } })).count);
+      // Otherwise the shared list would opt the person out again.
+      if (command.action === "unsuppress") await transaction.messagingOptOut.deleteMany({ where: { workspaceId: record.workspaceId, instagramAccountId: record.instagramAccountId, igScopedUserId: record.igScopedUserId } });
+    });
+    return { id, kind, action: command.action, version: command.version + 1 };
   }
 
   if (kind === "tracked_link") {
     const record = await prisma.trackedLink.findUnique({ where: { id } }); if (!record) throw new AdminWorkspaceError(404, "operation_not_found"); await protectWorkspace(record.workspaceId);
     if (record.version !== command.version) throw new AdminWorkspaceError(409, "stale_version");
-    if (command.action === "delete") { changed((await prisma.trackedLink.deleteMany({ where: { id, version: command.version } })).count); return { id, kind, action: command.action, deleted: true }; }
+    if (command.action === "delete") { await assertLinkUnused(record); changed((await prisma.trackedLink.deleteMany({ where: { id, version: command.version } })).count); return { id, kind, action: command.action, deleted: true }; }
     let data: Prisma.TrackedLinkUpdateManyMutationInput;
     if (command.action === "update_destination") { const destination = stringInput(command.input, "destination", 2048); let url: URL; try { url = new URL(destination); } catch { throw new AdminWorkspaceError(422, "invalid_destination"); } if (url.protocol !== "https:" && !(url.protocol === "http:" && ["localhost", "127.0.0.1"].includes(url.hostname))) throw new AdminWorkspaceError(422, "invalid_destination"); data = { destination: url.toString() }; }
     else data = { disabledAt: command.action === "disable" ? new Date() : null };
