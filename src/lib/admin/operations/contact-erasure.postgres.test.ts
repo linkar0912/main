@@ -74,10 +74,14 @@ describe.skipIf(!url)("deleting a contact, on Postgres", async () => {
       publicReplies: ["Check your messages, @{username}!"], openingMessage: { text: "Want the guide?", optInButtonLabel: "Yes please" },
       followGate: { required: false, notFollowingMessage: "Follow us first", recheckButtonLabel: "I follow you" }, delivery: { text: "Here it is", url: "https://example.com/guide" },
     } });
+    const welcome = await createTestAutomation(prisma, workspaceId, { name: "Welcome", instagramAccountId: account, definition: { ...TEST_DEFINITION, trigger: { type: "first_contact" }, actions: [{ type: "send_text", text: "Nice to meet you" }] } });
     await work(message(`price please, I live at 12 ${mark} Lane`));
     await work(comment(`guide for ${mark}`));
     const { id: contactId } = await contactOf();
+    await repository.recordAssignmentNotice({ workspaceId, contactId, userId: "teammate", byUserId: "owner", reason: `Call ${mark} back`, atIso: new Date().toISOString() });
     await prisma.automationContact.update({ where: { id: contactId }, data: { email: `${mark}@example.test`, notes: `Prefers calls, ${mark}` } });
+    // A welcome that failed long ago: the message it answered is not stored any more.
+    await prisma.automationExecution.create({ data: { id: randomUUID(), workspaceId, automationId: welcome.id, externalEventId: "older", dedupeKey: `${welcome.id}:first-contact:${person}`, status: "FAILED", reason: "Meta refused the message" } });
     // A lead email, a finished broadcast and a sequence, as their runners store them.
     const broadcastId = `broadcast_${randomUUID()}`;
     await prisma.broadcast.create({ data: { id: broadcastId, workspaceId, name: "News", text: "Hello", segment: "all_contacts", status: "COMPLETED", total: 1, sent: 1 } });
@@ -101,15 +105,15 @@ describe.skipIf(!url)("deleting a contact, on Postgres", async () => {
       guide: await repository.countReplies(workspaceId, [new Date(Date.now() - 86_400_000).toISOString(), new Date(Date.now() - 3_600_000).toISOString()], guide.id),
     });
     const before = await totals();
-    expect(await whereFound(person, mark, contactId)).toEqual(expect.arrayContaining([`WebhookEvent: ${mark}`, `OutboundDelivery: ${mark}`, `AutomationParticipant: ${person}`]));
+    expect(await whereFound(person, mark, contactId)).toEqual(expect.arrayContaining([`WebhookEvent: ${mark}`, `OutboundDelivery: ${mark}`, `AutomationParticipant: ${person}`, `AutomationExecution: ${contactId}`, `AssignmentNotice: ${mark}`]));
 
     const { effects, allowedActions } = await effect();
     expect(allowedActions).toContain("delete");
     expect(effects!.delete.refused).toBeUndefined();
-    expect(effects!.delete.lines[0]).toBe("Goes for good: the contact with its name, email, answers, notes and tags; 2 messages and comments from this person; the text of 5 messages to or about them; their place in 1 sequence.");
+    expect(effects!.delete.lines[0]).toBe("Goes for good: the contact with its name, email, answers, notes and tags; 2 messages and comments from this person; the text of 6 messages to or about them; their place in 1 sequence.");
     expect(effects!.delete.lines).toContain("They have not opted out. If they comment or write again, automations answer them like a new person.");
 
-    await expect(run("delete")).resolves.toMatchObject({ deleted: true, eventsRemoved: 2, messagesEmptied: 5, optOutKept: false });
+    await expect(run("delete")).resolves.toMatchObject({ deleted: true, eventsRemoved: 2, messagesEmptied: 6, optOutKept: false });
     expect(await whereFound(person, mark, contactId)).toEqual([]);
     expect(await totals()).toEqual(before);
     // The Contacts screen adds everybody it finds in events and conversations.
@@ -124,6 +128,15 @@ describe.skipIf(!url)("deleting a contact, on Postgres", async () => {
     await run("delete");
     expect(await repository.findMessagingOptOut(workspaceId, account, person)).toMatchObject({ optedOutAt: optedOutAt.toISOString() });
     expect(await prisma.webhookEvent.count({ where: { workspaceId } })).toBe(0);
+
+    // As the dialog promises: nothing is sent until they ask for messages again.
+    await createTestAutomation(prisma, workspaceId, { instagramAccountId: account });
+    sent = [];
+    await work(comment());
+    expect(sent).toEqual([]);
+    await work(message("START"));
+    await work(comment());
+    expect(sent.at(-1)).toContain("Here is the guide");
   });
 
   it("lets a person be messaged again when the owner allows it", async () => {

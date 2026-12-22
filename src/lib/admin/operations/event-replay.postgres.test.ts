@@ -21,6 +21,7 @@ describe.skipIf(!url)("replaying an event Linkar handled before, on Postgres", a
   const { prisma } = await import("@/src/lib/prisma");
   const { getRepository } = await import("@/src/lib/repository-provider");
   const { runEventJob } = await import("@/src/lib/automation/event-job");
+  const { inboundEvent } = await import("@/src/lib/automation/incoming-event");
   const { processNormalizedEvent } = await import("@/src/lib/automation/runner");
   const { createInteractionPayload } = await import("@/src/lib/automation/postback");
   const { MetaApiError } = await import("@/src/lib/meta/client");
@@ -169,6 +170,23 @@ describe.skipIf(!url)("replaying an event Linkar handled before, on Postgres", a
     expect(sent).toEqual(["dm: It costs 499", "dm: Order here"]);
   });
 
+  it("repeats a welcome Meta refused, once", async () => {
+    await automation({ name: "Welcome", definition: { version: 1, trigger: { type: "first_contact" }, conditions: [], actions: [{ type: "send_text", text: "Nice to meet you" }] } });
+    const event = message("hello");
+    refuse = () => refusal();
+    await work(event);
+    refuse = () => undefined;
+    expect((await detail(event)).steps).toEqual([{ automation: "Welcome", step: "Reply", outcome: "FAILED", reason: "Meta refused the message" }]);
+    await expect(replay(event)).resolves.toMatchObject({ message: expect.stringContaining("Tried again: “Welcome”, reply.") });
+    await workReplay();
+    expect(sent).toEqual(["dm: Nice to meet you"]);
+    expect((await detail(event)).steps).toEqual([expect.objectContaining({ outcome: "SENT" })]);
+    // It greets, it does not answer: another automation may still answer, but nobody is greeted twice.
+    await replay(event);
+    await workReplay();
+    expect(sent).toHaveLength(1);
+  });
+
   it("repeats a campaign's first message without posting its public reply twice", async () => {
     await automation({ name: "Guide campaign", definition: campaign });
     const event = comment();
@@ -180,6 +198,81 @@ describe.skipIf(!url)("replaying an event Linkar handled before, on Postgres", a
     await workReplay();
     expect(sent).toEqual(["public: Check your messages!", "private: Want the guide?"]);
     expect(await prisma.automationParticipant.findFirstOrThrow({ where: { workspaceId } })).toMatchObject({ state: "OPENING_SENT", openingStatus: "SENT", openingError: null });
+  });
+
+  it("does not write to a person again who got the campaign's message for another comment", async () => {
+    await automation({ name: "Guide campaign", definition: { ...campaign, publicReplies: [] } });
+    const first = comment();
+    refuse = () => refusal();
+    await work(first);
+    const second = comment();
+    await work(second);
+    // The turn is with the newer comment now, also while that one has failed too.
+    await expect(replay(first)).rejects.toMatchObject({ status: 409, code: "answered_elsewhere", publicMessage: "“Guide campaign” writes to each person once, and this person has commented again since. Replay that comment instead." });
+    refuse = () => undefined;
+    await replay(second);
+    await workReplay();
+    expect(sent).toEqual(["private: Want the guide?"]);
+    await expect(replay(first)).rejects.toMatchObject({ code: "answered_elsewhere", publicMessage: "“Guide campaign” writes to each person once, and this person has its message already, for another comment." });
+    expect((await detail(first)).steps).toEqual([expect.objectContaining({ step: "First message", outcome: "FAILED", reason: "Meta refused the message" })]);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("leaves a comment that waited alone once a newer one got the message", async () => {
+    const row = await automation({ name: "Guide campaign", definition: { ...campaign, publicReplies: [], dailySendLimit: 1 } });
+    await work(comment({ recipientId: `person_${randomUUID()}` }));
+    const waited = comment();
+    await work(waited);
+    await prisma.automation.update({ where: { id: row.id }, data: { definition: { ...campaign, publicReplies: [], dailySendLimit: 5 } } });
+    await work(comment());
+    expect(sent.splice(0)).toEqual(["private: Want the guide?", "private: Want the guide?"]);
+    await expect(replay(waited)).rejects.toMatchObject({ code: "answered_elsewhere" });
+    expect(queue.jobs).toEqual([]);
+  });
+
+  it("answers every comment again where the campaign is set to do so", async () => {
+    await automation({ name: "Guide campaign", definition: { ...campaign, publicReplies: [], trigger: { ...campaign.trigger, replyOncePerUser: false } } });
+    const first = comment();
+    refuse = () => refusal();
+    await work(first);
+    refuse = () => undefined;
+    await work(comment());
+    await replay(first);
+    await workReplay();
+    expect(sent).toEqual(["private: Want the guide?", "private: Want the guide?"]);
+  });
+
+  it("answers a tap on an old button that Linkar let pass", async () => {
+    await automation({ name: "Guide campaign", definition: campaign });
+    await work(comment());
+    const participant = await prisma.automationParticipant.findFirstOrThrow({ where: { workspaceId } });
+    await prisma.automationParticipant.update({ where: { id: participant.id }, data: { state: "EXPIRED", finalDeliveryError: "Messaging window expired" } });
+    const tap = message("Yes please", { type: "postback.received", interactionPayload: createInteractionPayload({ participantId: participant.id, action: "opt_in" }, secret) });
+    // Stored and left at that, as before old buttons were answered.
+    await getRepository().recordInboundEvent(inboundEvent(tap, Date.now()));
+    expect(sent.splice(0)).toHaveLength(2);
+    await replay(tap);
+    await workReplay();
+    expect(sent).toEqual(["dm: Here it is"]);
+    await expect(replay(tap)).rejects.toMatchObject({ code: "already_answered" });
+  });
+
+  it("finishes a tap that a stopped worker left half-way, but not while it may still be running", async () => {
+    await automation({ name: "Guide campaign", definition: { ...campaign, publicReplies: [] } });
+    await work(comment());
+    const participant = await prisma.automationParticipant.findFirstOrThrow({ where: { workspaceId } });
+    const tap = message("Yes please", { type: "postback.received", interactionPayload: createInteractionPayload({ participantId: participant.id, action: "opt_in" }, secret) });
+    await getRepository().recordInboundEvent(inboundEvent(tap, Date.now()));
+    await prisma.automationParticipant.update({ where: { id: participant.id }, data: { state: "OPTED_IN" } });
+    const claimed = await prisma.automationExecution.create({ data: { id: randomUUID(), workspaceId, automationId: participant.automationId, externalEventId: tap.id, dedupeKey: `campaign:${participant.id}:direct_delivery:opt_in`, status: "PROCESSING" } });
+    await expect(replay(tap)).rejects.toMatchObject({ code: "event_in_progress" });
+
+    await prisma.automationExecution.update({ where: { id: claimed.id }, data: { status: "FAILED", reason: "Interrupted before sending" } });
+    expect((await detail(tap)).steps).toEqual([{ automation: "Guide campaign", step: "Message with the link", outcome: "FAILED", reason: "Interrupted before sending" }]);
+    sent = [];
+    await replay(tap);
+    await workReplay();
+    expect(sent).toEqual(["dm: Here it is"]);
   });
 
   it("repeats the message with the link after a tap", async () => {
@@ -263,9 +356,12 @@ describe.skipIf(!url)("replaying an event Linkar handled before, on Postgres", a
     await replay(event);
     await workReplay();
     expect(sent).toEqual(["private: Want the guide?"]);
-    // The button works for a day from now.
+    // Nobody tapped yet, so the customer's numbers must not say so.
+    expect(await prisma.automationParticipant.findUniqueOrThrow({ where: { id: participant.id } })).toMatchObject({ state: "OPENING_SENT", finalDeliveryError: null, messagingWindowExpiresAt: null });
+    // The button works, although the comment is more than a day old.
     await getRepository().expireStaleParticipants(new Date().toISOString(), "Messaging window expired");
-    expect(await prisma.automationParticipant.findUniqueOrThrow({ where: { id: participant.id } })).toMatchObject({ state: "OPENING_SENT", finalDeliveryError: null });
+    await work(message("Yes please", { type: "postback.received", interactionPayload: createInteractionPayload({ participantId: participant.id, action: "opt_in" }, secret) }));
+    expect(sent.at(-1)).toBe("dm: Here it is");
   });
 
   it("sends once when the worker takes the same replay twice", async () => {
@@ -318,7 +414,9 @@ describe.skipIf(!url)("replaying an event Linkar handled before, on Postgres", a
     await prisma.automation.update({ where: { id: row.id }, data: { status: "ACTIVE" } });
     await prisma.instagramConnection.updateMany({ where: { workspaceId }, data: { status: "EXPIRED" } });
     await refusedWith("account_not_connected");
-    await prisma.instagramConnection.updateMany({ where: { workspaceId }, data: { status: "CONNECTED" } });
+    await prisma.instagramConnection.updateMany({ where: { workspaceId }, data: { status: "CONNECTED", planLimitedAt: new Date() } });
+    await refusedWith("account_over_limit");
+    await prisma.instagramConnection.updateMany({ where: { workspaceId }, data: { planLimitedAt: null } });
     const contact = { workspaceId, instagramAccountId: account, igScopedUserId: person };
     await prisma.automationContact.create({ data: { id: `contact_${randomUUID()}`, ...contact, suppressedAt: new Date() } });
     await refusedWith("contact_opted_out");

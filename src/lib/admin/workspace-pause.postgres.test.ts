@@ -104,6 +104,20 @@ describe.skipIf(!url)("pausing a whole workspace and bringing it back, on Postgr
     expect(await row(ids[2])).toMatchObject({ status: "PAUSED", pausedReason: "plan_limit", pausedAt: expect.any(Date) });
   });
 
+  it("lets an automation wait for the plan where its account does, and gives its place to the next", async () => {
+    const waits = await createTestInstagramAccount(prisma, workspaceId, { planLimitedAt: new Date() });
+    const pageId = `page_${randomUUID()}`;
+    await prisma.facebookPageConnection.create({ data: { id: `fb_${randomUUID()}`, workspaceId, pageId, pageName: "Acme", accessTokenEncrypted: "sealed", status: "CONNECTED", planLimitedAt: new Date() } });
+    const onAccount = await automation("Account waits", { instagramAccountId: waits.igUserId });
+    const onPage = await automation("Page waits", { provider: "FACEBOOK", facebookPageId: pageId });
+    await automation("Answers");
+    await press(pauseRoute);
+    await prisma.workspaceEntitlement.update({ where: { workspaceId }, data: { overrides: { automationLimit: 1 } } });
+    expect((await press(resumeRoute)).body.data).toMatchObject({ resumed: 1, overPlanLimit: 2, accountDisconnected: 0 });
+    expect(await live()).toEqual(["Answers"]);
+    for (const id of [onAccount, onPage]) expect(await row(id)).toMatchObject({ status: "PAUSED", pausedReason: "plan_limit" });
+  });
+
   it("lets an automation wait for its account when that was disconnected during the pause", async () => {
     const kept = await createTestInstagramAccount(prisma, workspaceId, { status: "EXPIRED" });
     const gone = await createTestInstagramAccount(prisma, workspaceId);

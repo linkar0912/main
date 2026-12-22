@@ -7,7 +7,7 @@ import { testDatabaseUrl } from "@/src/test/postgres";
 vi.mock("server-only", () => ({}));
 const url = testDatabaseUrl();
 
-describe.skipIf(!url)("one message of a broadcast, on Postgres", async () => {
+describe.skipIf(!url)("broadcasts and their messages, on Postgres", async () => {
   if (!url) return;
   const { prisma } = await import("@/src/lib/prisma");
   const { executeAdminOperation } = await import("./service");
@@ -28,5 +28,19 @@ describe.skipIf(!url)("one message of a broadcast, on Postgres", async () => {
     expect(detail!.effects![action]).toEqual({ lines: [words], refused: true });
     await expect(executeAdminOperation("delivery", id, { action, version: 1, input: {} }, "owner")).rejects.toMatchObject({ status: 409, code: "broadcast_cancelled", publicMessage: words });
     expect(await prisma.outboundDelivery.findUniqueOrThrow({ where: { id } })).toMatchObject({ state: "FAILED", retryable: true, version: 1 });
+  });
+
+  it("says when a broadcast is due, and why Linkar closed one that nobody cancelled", async () => {
+    workspaceId ||= await createTestWorkspace(prisma);
+    const shown = async (data: { status: string; startsAt?: Date; closedReason?: string }) => {
+      const id = `broadcast_${randomUUID()}`;
+      await prisma.broadcast.create({ data: { id, workspaceId, name: "Sale", text: "Hello", segment: "all_contacts", ...data } });
+      return (await createAdminOperationsRepository(prisma, "s".repeat(48)).get("broadcast", id))!.attributes;
+    };
+    const startsAt = new Date("2026-12-24T04:30:00Z");
+    expect(await shown({ status: "PENDING", startsAt })).toEqual({ segment: "all_contacts", startsAt: startsAt.toISOString() });
+    expect(await shown({ status: "CANCELLED", startsAt, closedReason: "missed_start" })).toMatchObject({ closedBecause: "Sending was off when it was due" });
+    expect(await shown({ status: "CANCELLED", startsAt, closedReason: "no_messages_left" })).toMatchObject({ closedBecause: "The plan had no messages left that month" });
+    expect(await shown({ status: "CANCELLED" })).toEqual({ segment: "all_contacts" });
   });
 });

@@ -69,6 +69,16 @@ describe.skipIf(!url)("disconnecting from the console on Postgres", async () => 
     expect(await prisma.instagramConnection.count({ where: { id: account.id } })).toBe(0);
   });
 
+  it("lets the next account answer that waited for room on the plan", async () => {
+    await prisma.workspaceEntitlement.update({ where: { workspaceId }, data: { overrides: { instagramConnectionLimit: 1 } } });
+    const first = await createTestInstagramAccount(prisma, workspaceId, { accessTokenEncrypted: sealSecret("token", KEY), connectedAt: new Date("2026-12-01T00:00:00Z") });
+    const waiting = await createTestInstagramAccount(prisma, workspaceId, { planLimitedAt: new Date() });
+    await createTestAutomation(prisma, workspaceId, { name: "waited", instagramAccountId: waiting.igUserId, status: "PAUSED", pausedReason: "plan_limit" });
+    await executeAdminIntegration("instagram", first.id, "disconnect", 1);
+    expect(await prisma.instagramConnection.findMany({ where: { workspaceId }, select: { id: true, planLimitedAt: true } })).toEqual([{ id: waiting.id, planLimitedAt: null }]);
+    expect(await states()).toEqual({ waited: ["ACTIVE", null, waiting.igUserId] });
+  });
+
   it("respects the plan's limit when an account returns", async () => {
     await prisma.workspaceEntitlement.update({ where: { workspaceId }, data: { overrides: { automationLimit: 1 } } });
     const ig = `ig_${randomUUID()}`;

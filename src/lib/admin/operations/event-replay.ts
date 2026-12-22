@@ -7,6 +7,7 @@ import { contactAutomationsPaused } from "@/src/lib/automation/manual-reply";
 import { deliveryKeys } from "@/src/lib/automation/outbound-delivery";
 import { decodeInteractionPayloadShape } from "@/src/lib/automation/postback";
 import { isOptOutCommand } from "@/src/lib/automation/runner";
+import { replyIdOf } from "@/src/lib/automation/turn-order";
 import type { NormalizedEvent } from "@/src/lib/automation/types";
 import { facebookReplyDeliveryKey } from "@/src/lib/facebook/runner";
 import type { FacebookNormalizedEvent } from "@/src/lib/facebook/types";
@@ -42,8 +43,8 @@ const MAY_HAVE_ARRIVED = /ambiguous|may have gone out/i;
 /** What a classic automation and a campaign say when the day was full; campaigns used to say the first one too. */
 const DAILY_LIMIT = /^daily_send_limit|reached its limit for the day$/;
 const COMMENT_WINDOW_MS = 7 * 24 * 60 * 60_000;
-/** A campaign asks at most ten times whether somebody follows by now. */
-const RECHECKS = Array.from({ length: 10 }, (_, index) => index + 1);
+/** A tap is the first one, or one of at most ten times that somebody asks again. */
+const TAPS = ["opt_in", ...Array.from({ length: 10 }, (_, index) => `recheck:${index + 1}`)];
 
 type StoredEvent = Pick<WebhookEvent, "workspaceId" | "providerEventId" | "eventType" | "payload" | "adminReprocessCount">;
 
@@ -65,8 +66,9 @@ export type ReplayPlan =
 const participantFields = {
   id: true, automationId: true, state: true, openingStatus: true, openingError: true, publicReplyStatus: true, publicReplyError: true,
   finalDeliveryStatus: true, finalDeliveryError: true, followCheckError: true, followCheckedAt: true,
-  automation: { select: { name: true, status: true, archivedAt: true } },
+  automation: { select: { name: true, status: true, archivedAt: true, definition: true } },
 } satisfies Prisma.AutomationParticipantSelect;
+type Participant = Prisma.AutomationParticipantGetPayload<{ select: typeof participantFields }>;
 
 function payloadOf(event: Pick<StoredEvent, "payload">): Record<string, unknown> {
   return event.payload && typeof event.payload === "object" && !Array.isArray(event.payload) ? event.payload as Record<string, unknown> : {};
@@ -121,34 +123,74 @@ function campaignButton(payload: Record<string, unknown>) {
   return typeof payload.interactionPayload === "string" ? decodeInteractionPayloadShape(payload.interactionPayload.split(".")[0]) : null;
 }
 
-/** Conversation states in which a campaign still answers a tap (processPendingCampaignInteraction). */
-const ANSWERS_TAP = {
-  opt_in: ["OPENING_SENT", "OPTED_IN", "FOLLOW_VERIFIED"],
-  recheck: ["FOLLOW_REQUIRED", "FOLLOW_VERIFIED"],
-};
+function isLive(automation: { status: string; archivedAt: Date | null }): boolean {
+  return automation.status === "ACTIVE" && !automation.archivedAt;
+}
+
+/** Whether a campaign answers a tap on this button now (processPendingCampaignInteraction). */
+function answersTap(participant: Participant, action: "opt_in" | "recheck"): boolean {
+  if (participant.state === "OPENING_SENT") return action === "opt_in";
+  if (["OPTED_IN", "FOLLOW_REQUIRED", "FOLLOW_VERIFIED"].includes(participant.state)) return true;
+  // A conversation that ended opens again, as long as the link never went out.
+  if (participant.openingStatus !== "SENT" || participant.finalDeliveryStatus === "SENT") return false;
+  return participant.state === "FAILED" || (participant.state === "EXPIRED" && isLive(participant.automation));
+}
+
+/**
+ * A campaign writes to a person once, unless it is set to answer every comment
+ * (campaign-person.ts). When their turn went to another comment, a replay of
+ * this one would be a second message.
+ */
+async function turnWentElsewhere(client: typeof prisma, record: StoredEvent, participant: Participant): Promise<string | null> {
+  const { accountId, recipientId } = payloadOf(record);
+  const definition = participant.automation.definition as { trigger?: { replyOncePerUser?: boolean } } | null;
+  if (participant.openingStatus === "SENT" || definition?.trigger?.replyOncePerUser === false || typeof recipientId !== "string") return null;
+  const others = await client.automationParticipant.findMany({
+    where: {
+      automationId: participant.automationId, id: { not: participant.id },
+      OR: [
+        { oncePerPersonKey: `${participant.automationId}:${recipientId}` },
+        { instagramAccountId: String(accountId), igScopedUserId: recipientId, openingStatus: "SENT" },
+      ],
+    },
+    select: { openingStatus: true },
+  });
+  if (!others.length) return null;
+  return `${quoted(participant.automation.name)} writes to each person once, and this person ${others.some((other) => other.openingStatus === "SENT")
+    ? "has its message already, for another comment."
+    : "has commented again since. Replay that comment instead."}`;
+}
 
 /** What every automation did with the event so far. */
-async function readSteps(client: typeof prisma, record: StoredEvent): Promise<{ steps: Step[]; deadButton: boolean }> {
+async function readSteps(client: typeof prisma, record: StoredEvent): Promise<{ steps: Step[]; deadButton: boolean; elsewhere: string | null }> {
   const payload = payloadOf(record);
   const eventId = record.providerEventId;
   const isComment = typeof payload.commentId === "string" && typeof payload.accountId === "string";
   const tapped = campaignButton(payload);
-  const [automations, participant] = await Promise.all([
+  const person = typeof payload.recipientId === "string" ? payload.recipientId : null;
+  const [automations, participant, contact] = await Promise.all([
     client.automation.findMany({ where: { workspaceId: record.workspaceId }, select: { id: true } }),
     isComment
       ? client.automationParticipant.findUnique({ where: { workspaceId_instagramAccountId_sourceCommentId: { workspaceId: record.workspaceId, instagramAccountId: String(payload.accountId), sourceCommentId: String(payload.commentId) } }, select: participantFields })
       : tapped ? client.automationParticipant.findFirst({ where: { id: tapped.participantId, workspaceId: record.workspaceId }, select: participantFields }) : null,
+    person && !isComment
+      ? client.automationContact.findUnique({ where: { workspaceId_instagramAccountId_igScopedUserId: { workspaceId: record.workspaceId, instagramAccountId: String(payload.accountId), igScopedUserId: person } }, select: { id: true } })
+      : null,
   ]);
   const followPrompt = `follow_prompt:${eventId}`;
   const notice = `cooldown_notice:${eventId}`;
-  const campaignActions = ["opening_reply", "public_reply", "final_delivery", followPrompt, notice, "follow_check:opt_in", ...RECHECKS.map((count) => `follow_check:recheck:${count}`)];
+  const campaignActions = ["opening_reply", "public_reply", "final_delivery", followPrompt, notice, ...["follow_check", "direct_delivery"].flatMap((kind) => TAPS.map((tap) => `${kind}:${tap}`))];
   // By key: only that index finds the runs of one event in a busy workspace.
   const runs = await client.automationExecution.findMany({
     where: {
       workspaceId: record.workspaceId,
       externalEventId: eventId,
       dedupeKey: { in: [
-        ...automations.flatMap(({ id }) => ["", ":email-reply", ":field-answer", ":campaign:configuration"].map((step) => `${id}:${eventId}${step}`)),
+        ...automations.flatMap(({ id }) => [
+          ...["", ":email-reply", ":field-answer", ":campaign:configuration"].map((step) => `${id}:${eventId}${step}`),
+          // A welcome is filed under the person (replyId in turn-order.ts).
+          ...[contact?.id, person].flatMap((who) => who && !isComment ? [`${id}:first-contact:${who}`] : []),
+        ]),
         ...(participant ? campaignActions.map((action) => `campaign:${participant.id}:${action}`) : []),
       ] },
     },
@@ -176,7 +218,7 @@ async function readSteps(client: typeof prisma, record: StoredEvent): Promise<{ 
     if (CAMPAIGN_RUN.test(run.dedupeKey)) continue;
     const sends = keysOf(run).flatMap((key) => ledger.get(key) ?? []);
     const setup = run.dedupeKey === `${run.automationId}:${eventId}:campaign:configuration`;
-    const reply = run.dedupeKey === `${run.automationId}:${eventId}`;
+    const reply = replyIdOf(run) !== null;
     const outcome = outcomeOf(run.status, run.reason, sends);
     const definition = run.automation.definition as { version?: number; trigger?: { type?: string } } | null;
     steps.push({
@@ -186,11 +228,11 @@ async function readSteps(client: typeof prisma, record: StoredEvent): Promise<{ 
       outcome,
       reason: outcome === "SENT" ? null : run.reason,
       answers: definition?.trigger?.type !== "first_contact",
-      live: run.automation.status === "ACTIVE" && !run.automation.archivedAt,
+      live: isLive(run.automation),
       ...(reply || setup ? { redo: { runIds: [run.id], deliveryIds: sends.filter(certainlyNotSent).map((send) => send.id), participants: [] } } : {}),
     });
   }
-  if (!participant) return { steps, deadButton: Boolean(tapped) };
+  if (!participant) return { steps, deadButton: Boolean(tapped), elsewhere: null };
 
   const campaignRuns = runs.filter((run) => run.dedupeKey.startsWith(`campaign:${participant.id}:`));
   const runOf = (action: string) => campaignRuns.find((run) => run.dedupeKey === `campaign:${participant.id}:${action}`);
@@ -206,7 +248,7 @@ async function readSteps(client: typeof prisma, record: StoredEvent): Promise<{ 
       reason: outcome === "SENT" ? null : reason,
       answers: true,
       // A tap is answered also when the campaign was paused after the first message.
-      live: !isComment || (participant.automation.status === "ACTIVE" && !participant.automation.archivedAt),
+      live: !isComment || isLive(participant.automation),
       redo: { runIds: runIds ?? (run ? [run.id] : []), deliveryIds: send && certainlyNotSent(send) ? [send.id] : [], participants: [{ id: participant.id, step: undo }] },
     };
   };
@@ -221,14 +263,19 @@ async function readSteps(client: typeof prisma, record: StoredEvent): Promise<{ 
       const over = ["LINK_SENT", "EXPIRED", "FAILED"].includes(participant.state) && !canBeRepeated(opening);
       steps.push(over ? { ...publicReply, redo: undefined } : publicReply);
     }
-    return { steps, deadButton: false };
+    return { steps, deadButton: false, elsewhere: opening.outcome === "UNKNOWN" ? null : await turnWentElsewhere(client, record, participant) };
   }
 
   if (participant.followCheckedAt?.getTime() === payload.timestamp && participant.state !== "FOLLOW_REQUIRED") {
     steps.push(campaignStep("Message with the link", "final_delivery", participant.finalDeliveryStatus, participant.finalDeliveryError, "final"));
-    return { steps, deadButton: false };
+    return { steps, deadButton: false, elsewhere: null };
   }
-  const check = campaignRuns.find((run) => CAMPAIGN_RUN.exec(run.dedupeKey)?.[2].startsWith("follow_check:"));
+  const actionOf = (run: (typeof runs)[number]) => CAMPAIGN_RUN.exec(run.dedupeKey)?.[2] ?? "";
+  // Without a follower check the link goes out right after the tap. This run
+  // counts as sent whatever became of the link, so only an unfinished one tells.
+  const cutShort = campaignRuns.find((run) => actionOf(run).startsWith("direct_delivery:") && run.status !== "SENT");
+  if (cutShort) steps.push(campaignStep("Message with the link", actionOf(cutShort), cutShort.status, cutShort.reason, "opt_in"));
+  const check = campaignRuns.find((run) => actionOf(run).startsWith("follow_check:"));
   if (check) {
     const prompt = runOf(followPrompt);
     steps.push(campaignStep(
@@ -240,7 +287,7 @@ async function readSteps(client: typeof prisma, record: StoredEvent): Promise<{ 
   }
   const waited = runOf(notice);
   if (waited) steps.push({ ...campaignStep("Notice to wait a moment", notice, waited.status, waited.reason, "recheck"), redo: undefined });
-  return { steps, deadButton: !check && !waited && !(tapped && ANSWERS_TAP[tapped.action].includes(participant.state)) };
+  return { steps, deadButton: !check && !waited && !cutShort && !(tapped && answersTap(participant, tapped.action)), elsewhere: null };
 }
 
 function quoted(name: string): string {
@@ -255,9 +302,10 @@ async function whatStopsIt(client: typeof prisma, record: StoredEvent): Promise<
   const stored = storedEvent(record);
   if ("refused" in stored) return stored.refused;
   const connected = stored.channel === "facebook"
-    ? await client.facebookPageConnection.findFirst({ where: { workspaceId: record.workspaceId, pageId: stored.event.pageId, status: "CONNECTED" }, select: { id: true } })
-    : await client.instagramConnection.findFirst({ where: { workspaceId: record.workspaceId, igUserId: stored.event.accountId, status: "CONNECTED" }, select: { id: true } });
+    ? await client.facebookPageConnection.findFirst({ where: { workspaceId: record.workspaceId, pageId: stored.event.pageId, status: "CONNECTED" }, select: { planLimitedAt: true } })
+    : await client.instagramConnection.findFirst({ where: { workspaceId: record.workspaceId, igUserId: stored.event.accountId, status: "CONNECTED" }, select: { planLimitedAt: true } });
   if (!connected) return { code: "account_not_connected", message: "The account this event came to is not connected. Reconnect it first, then replay." };
+  if (connected.planLimitedAt) return { code: "account_over_limit", message: "The customer's plan has no room for this account, so nothing is answered there. Make room for it first, then replay." };
   if (stored.channel === "facebook") return null;
 
   const { event } = stored;
@@ -284,11 +332,12 @@ async function whatStopsIt(client: typeof prisma, record: StoredEvent): Promise<
 
 /** What a replay of this event would repeat and leave alone, or why there is nothing to replay. */
 export async function planEventReplay(record: StoredEvent, client: typeof prisma = prisma): Promise<{ plan: ReplayPlan; steps: AdminEventStep[] }> {
-  const [{ steps: all, deadButton }, stopped] = await Promise.all([readSteps(client, record), whatStopsIt(client, record)]);
+  const [{ steps: all, deadButton, elsewhere }, stopped] = await Promise.all([readSteps(client, record), whatStopsIt(client, record)]);
   const steps = all.map(({ automation, step, outcome, reason }) => ({ automation, step, outcome, reason }));
   const refuse = (code: string, message: string) => ({ plan: { refused: { code, message } }, steps });
   if (stopped) return refuse(stopped.code, stopped.message);
   if (all.some((step) => step.outcome === "RUNNING")) return refuse("event_in_progress", "This event is being handled right now. Look again in half an hour.");
+  if (elsewhere) return refuse("answered_elsewhere", elsewhere);
 
   const answered = all.filter((step) => step.answers && (step.outcome === "SENT" || step.outcome === "UNKNOWN"));
   const open = all.filter(canBeRepeated);
@@ -348,8 +397,7 @@ export async function reopenForReplay(rows: ReplayRows, client: typeof prisma = 
     client.automationExecution.deleteMany({ where: { id: { in: rows.runIds }, status: { not: "PROCESSING" }, providerMessageId: null } }),
     ...rows.participants.map(({ id, step }) => client.automationParticipant.updateMany({
       where: { id, ...SET_BACK[step].from },
-      // The button in the first message works for a day from now, not from the comment.
-      data: step === "opening" ? { ...SET_BACK.opening.to, messagingWindowExpiresAt: new Date(Date.now() + MESSAGING_WINDOW_MS) } : SET_BACK[step].to,
+      data: SET_BACK[step].to,
     })),
   ]);
 }

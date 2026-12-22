@@ -6,7 +6,9 @@ vi.mock("@/src/lib/env", () => ({ getServerEnv: () => ({ platformOwnerUserIds: [
 vi.mock("@/src/lib/prisma", () => ({ prisma: { ...client, $transaction: mocks.transaction } }));
 vi.mock("@/src/lib/queue", () => ({ enqueueBroadcastSends: mocks.broadcastQueue, enqueueLeadDelivery: mocks.leadQueue, enqueueWebhookEvents: mocks.webhookQueue, enqueueFacebookEvents: vi.fn() }));
 vi.mock("@/src/lib/repository-provider", () => ({ getRepository: () => ({ listConnections: async () => [{ igUserId: "ig", status: "CONNECTED" }] }) }));
-vi.mock("@/src/lib/entitlements/service", () => ({ getEntitlementService: () => ({ getEffectiveEntitlements: async () => ({ automationLimit: null }) }) }));
+// What the plan allows is tested on Postgres (automation.postgres.test.ts).
+vi.mock("@/src/lib/entitlements/service", () => ({ getEntitlementService: () => ({ assertEntitled: async () => null }) }));
+vi.mock("@/src/lib/entitlements/plan-room", () => ({ lockPlanCounts: async () => undefined, assertAutomationMayRun: async () => undefined }));
 // What a replay may repeat is tested on Postgres (event-replay.postgres.test.ts).
 vi.mock("./event-replay", async (importOriginal) => ({ ...await importOriginal<typeof import("./event-replay")>(), planEventReplay: mocks.plan }));
 const { executeAdminOperation } = await import("./service");
