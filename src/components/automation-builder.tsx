@@ -340,6 +340,11 @@ function isPlaceholderUrl(url: string | undefined): boolean {
   }
 }
 
+/** The same in the words of a message: a thank-you carries its link that way. */
+function mentionsPlaceholder(text: string): boolean {
+  return /(^|[^\w@.-])(https?:\/\/)?([\w-]+\.)*example\.com\b/i.test(text);
+}
+
 function classicActionOptions(trigger: ClassicTriggerType, isFacebook = false): { value: FlowAction["type"]; label: string; description: string }[] {
   if (trigger === "comment") {
     return [{
@@ -1191,12 +1196,14 @@ function AutomationBuilderV1({
   });
 
   // Covers every place a template can leave a placeholder behind: action links,
-  // image sources, the fulfillment email's link, and follow-up nudge buttons.
+  // image sources, the thank-you message, the fulfillment email's link, and
+  // follow-up nudge buttons.
   const hasPlaceholderLinks =
     actions.some((action) =>
       isPlaceholderUrl(action.type === "send_image" ? action.imageUrl : "url" in action ? action.url : undefined))
     || (triggerType !== "comment" && (
-      (emailCaptureEnabled && deliveryEnabled && isPlaceholderUrl(deliveryLinkUrl))
+      (emailCaptureEnabled && mentionsPlaceholder(emailConfirmation))
+      || (emailCaptureEnabled && deliveryEnabled && isPlaceholderUrl(deliveryLinkUrl))
       || followUps.some((followUp) => isPlaceholderUrl(followUp.url))
     ));
 
@@ -1699,7 +1706,7 @@ function AutomationBuilderV1({
                     onChange={(event) => setEmailConfirmation(event.target.value)}
                     rows={2}
                     maxLength={500}
-                    placeholder="You’re in! ✅ Check your inbox."
+                    placeholder="You’re in! ✅ Here’s your guide: https://yourshop.com/guide"
                   />
                 </Field>
                 <FieldError message={fieldError("email")} />

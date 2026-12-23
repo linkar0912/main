@@ -45,14 +45,17 @@ describe("deriveAttentionItems", () => {
       key: "over-plan",
       tone: "warning",
       chip: "Over your plan",
-      text: "@second.shop and 2 automations are over your plan's limit, so they aren't replying. They come back when your plan has room.",
+      text: "@second.shop and 2 automations are over your plan's limit, so they aren't replying. They come back with a bigger plan.",
       action: { kind: "link", label: "See plan", href: "/settings?section=billing" },
     }]);
     // What somebody switched off by hand is told apart.
     const both = deriveAttentionItems(input({ automations: [paused("a1", "plan_limit"), paused("a2", "customer")] }));
     expect(both.map((item) => item.text)).toEqual([
-      "Reply a1 is over your plan's limit, so it isn't replying. It comes back when your plan has room.",
+      "Reply a1 is over your plan's limit, so it isn't replying. It comes back with a bigger plan. Or make room and switch it on yourself.",
       "Reply a2 is paused, so it isn't replying.",
+    ]);
+    expect(deriveAttentionItems(input({ connections })).map((item) => item.text)).toEqual([
+      "@second.shop is over your plan's limit, so it isn't replying. It comes back with a bigger plan, or when you disconnect another account.",
     ]);
     // An account that needs reconnecting is asked for once, not twice.
     expect(deriveAttentionItems(input({ connections: [{ ...connections[1], status: "EXPIRED" }] })).map((item) => item.chip)).toEqual(["Expired"]);

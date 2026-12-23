@@ -245,13 +245,6 @@
   font-weight: 700;
 }
 
-.linkAttribution {
-  margin-inline-start: auto;
-  color: var(--marketing-muted);
-  font-size: .68rem;
-  font-weight: 650;
-}
-
 .readouts {
   display: grid;
   gap: 0;
@@ -316,5 +309,4 @@
   .chart { min-block-size: 138px; gap: 3px; }
   .column small { font-size: .48rem; }
   .funnel { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .linkAttribution { margin-inline-start: 0; }
 }

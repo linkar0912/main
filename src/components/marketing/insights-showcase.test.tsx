@@ -92,7 +92,7 @@ describe("InsightsShowcase", () => {
     expect(Math.max(...heights)).toBe(100);
   });
 
-  it("labels the lifecycle counts and attributes the tracked link to its automation", () => {
+  it("labels the lifecycle counts and the tracked link's taps, which belong to no automation", () => {
     vi.stubGlobal("IntersectionObserver", undefined);
     render(<InsightsShowcase />);
     const section = screen.getByRole("region", { name: "Every automated reply, accounted for." });
@@ -105,7 +105,7 @@ describe("InsightsShowcase", () => {
       Number.parseInt((s.textContent ?? "0").replace(/,/g, ""), 10));
     expect(total).toBeGreaterThan(0);
     expect(unique).toBeLessThanOrEqual(total);
-    expect(within(section).getByText("Lead magnet from comments")).toBeTruthy();
+    expect(section.textContent).not.toMatch(/automation that sent|Lead magnet/);
   });
 
   it("makes no performance claim and offers no call to action", () => {

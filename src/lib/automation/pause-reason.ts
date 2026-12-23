@@ -5,8 +5,8 @@
  *
  * - `customer`: someone in the workspace switched it off. Nothing but a person
  *   may switch it on again.
- * - `plan_limit`: it is over what the workspace's plan allows. Comes back when
- *   the plan allows it again, oldest first.
+ * - `plan_limit`: it is over what the workspace's plan allows. Comes back with
+ *   a bigger plan, oldest first. Room alone brings nothing back.
  * - `channel_disconnected`: its Instagram account or Facebook Page went away.
  *   Comes back when that same account or Page is connected again.
  * - `workspace_paused`: Linkar's owner paused the whole workspace from the

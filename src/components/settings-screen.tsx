@@ -1072,7 +1072,7 @@ export function SettingsScreen() {
               <PrefsSectionHead id="delivery-title" title="Delivery" description="When automated messages may go out, and the safeguards that always apply." back={back} />
 
               <section className="prefs-group" aria-label="Messaging hours">
-                <PrefsGroupHead title="Quiet hours" description={`Sequences and broadcasts hold their DMs during this window. Replies to someone’s own message are never delayed.${canManage ? "" : " Only workspace owners and admins can change it."}`} />
+                <PrefsGroupHead title="Quiet hours" description={`Sequences, broadcasts and reminders hold their DMs during this window. Replies to someone’s own message are never delayed.${canManage ? "" : " Only workspace owners and admins can change it."}`} />
                 {quietLoad === "failed" ? (
                   <div className="notice-banner notice-warning settings-load-error" role="alert">
                     <AlertCircle size={17} />

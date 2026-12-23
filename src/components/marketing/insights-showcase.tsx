@@ -5,7 +5,7 @@ import styles from "./insights-showcase.module.css";
  * The one part of the product the homepage never showed: what you get to look at
  * once flows are running. Like the setup and workflow sections, the graphic is a
  * fragment of Linkar's own screens rather than an abstract chart - the two-series
- * day chart, the lifecycle counts, and the tracked-link attribution are all real
+ * day chart, the lifecycle counts, and the tracked link's taps are all real
  * surfaces. The figures are sample data, the same way the builder and automation
  * previews elsewhere on the page carry sample data; nothing here is presented as
  * a customer result. The panel says so twice: a visible "Sample" tag beside the
@@ -51,7 +51,7 @@ const readouts = [
   },
   {
     title: "By link",
-    body: "Tracked links count total and unique taps and attribute them back to the automation that sent them.",
+    body: "Tracked links count total and unique taps, so you know whether the link was worth sending.",
   },
 ] as const;
 
@@ -106,14 +106,12 @@ export function InsightsShowcase() {
               <span className={styles.linkSlug}>linkar.in/r/guide</span>
               <span className={styles.linkStat}><strong>1,284</strong> taps</span>
               <span className={styles.linkStat}><strong>1,012</strong> unique</span>
-              <span className={styles.linkAttribution}>Lead magnet from comments</span>
             </div>
           </div>
 
           <figcaption className={styles.srOnly}>
             Sample data. A Linkar insights panel: a fourteen-day chart of replies sent and people reached,
-            participant counts by lifecycle state, and a tracked link with its tap count attributed to an
-            automation.
+            participant counts by lifecycle state, and a tracked link with its total and unique taps.
           </figcaption>
         </Reveal>
 

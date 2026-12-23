@@ -249,6 +249,24 @@ describe("AutomationBuilder", () => {
     await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url) === "/api/automations")).toBe(true));
   });
 
+  it.each([
+    ["https://example.com/your-guide-link", true],
+    ["https://acme.test/guide. Questions? Write to help@example.com", false],
+  ])("warns at review about a sample link in the thank-you message: %s", (words, warned) => {
+    stubFetch();
+    const guide: FlowDefinitionV1 = {
+      version: 1,
+      trigger: { type: "message", match: "keyword", keywords: ["guide"] },
+      conditions: [],
+      actions: [{ type: "send_text", text: "Hello" }],
+      emailCapture: { promptText: "Your email?", retryText: "Try again (e.g. you@example.com)", confirmationText: `Here you go: ${words}` },
+    };
+    render(<AutomationBuilder initialDefinition={guide} initialName="Guide" />);
+
+    for (let i = 0; i < 5; i += 1) fireEvent.click(screen.getByRole("button", { name: /^next$/i }));
+    expect(Boolean(screen.queryByText(/still points at example\.com/i))).toBe(warned);
+  });
+
   it("does not warn about placeholder links once they are replaced", () => {
     stubFetch();
     const edited: FlowDefinitionV1 = {

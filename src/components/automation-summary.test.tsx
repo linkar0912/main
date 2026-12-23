@@ -1,10 +1,17 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { AutomationSummary } from "./automation-summary";
 import type { AutomationRecord } from "@/src/lib/repository";
+import type { FlowDefinitionV1 } from "@/src/lib/automation/types";
 
-afterEach(cleanup);
+const mocks = vi.hoisted(() => ({ emailReady: null as boolean | null }));
+vi.mock("./app-shell", () => ({ useAccountIdentity: () => ({ emailReady: mocks.emailReady }) }));
+
+afterEach(() => {
+  cleanup();
+  mocks.emailReady = null;
+});
 
 function offer(delayMinutes: number): AutomationRecord {
   return {
@@ -36,5 +43,23 @@ describe("AutomationSummary reminders", () => {
   it("only names the wait of a reminder that can arrive", () => {
     render(<AutomationSummary automation={offer(1_200)} />);
     expect(screen.getByText("Then 1 reminder message follows, 20 hours later.")).toBeTruthy();
+  });
+});
+
+describe("AutomationSummary and the email with the link", () => {
+  const guide = (): AutomationRecord => {
+    const automation = offer(60);
+    const definition = automation.definition as FlowDefinitionV1;
+    return { ...automation, definition: { ...definition, emailCapture: {
+      promptText: "Your email?", confirmationText: "Thanks!", retryText: "Try again", delivery: { subject: "Your guide", message: "Here it is" },
+    } } };
+  };
+
+  it.each([[true, true], [false, false]])("says that it goes out only when the server can send emails: %s", (emailReady, promised) => {
+    mocks.emailReady = emailReady;
+    const { container } = render(<AutomationSummary automation={guide()} />);
+    expect(container.textContent).toContain("Then it asks for their email and saves it to Contacts.");
+    expect(container.textContent?.includes("It emails them “Your guide” straight away.")).toBe(promised);
+    expect(screen.queryByRole("note") === null).toBe(promised);
   });
 });

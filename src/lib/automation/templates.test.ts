@@ -149,9 +149,16 @@ describe("premade automation templates", () => {
     const capture = classic(getTemplateById("email-capture"));
     expect(capture.emailCapture).toBeDefined();
     expect(capture.trigger.type).toBe("message");
-    // The recipe fulfills its own promise: a delivery email ships with the capture.
-    expect(capture.emailCapture?.delivery?.subject.trim().length).toBeGreaterThan(0);
-    expect(capture.emailCapture?.delivery?.linkUrl).toBeDefined();
+    expect(capture.emailCapture?.confirmationText).toMatch(/https:/);
+  });
+
+  // The server may not be able to send emails, and Linkar has neither calendar invites nor reminders before an event.
+  it("keeps its promises in the chat", () => {
+    for (const { id, setup } of basicAutomationTemplates) {
+      if (setup?.definition.version !== 1) continue;
+      expect(setup.definition.emailCapture?.delivery, id).toBeUndefined();
+      expect(JSON.stringify(setup.definition), id).not.toMatch(/inbox|calendar|on (its|their) way|before we go live/i);
+    }
   });
 
   it("looks templates up by id", () => {

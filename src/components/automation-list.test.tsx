@@ -134,7 +134,7 @@ describe("AutomationList rows", () => {
         onStatusChange={async () => {}}
       />,
     );
-    expect(screen.getAllByText("Over your plan’s limit. Comes back when there is room.")).toHaveLength(1);
+    expect(screen.getAllByText("Over your plan’s limit. It comes back with a bigger plan, or switch it on yourself once there is room.")).toHaveLength(1);
     expect(screen.getAllByText("Paused by Linkar support. Ask us if you didn’t expect this.")).toHaveLength(1);
   });
 

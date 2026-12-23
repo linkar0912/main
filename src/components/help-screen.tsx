@@ -282,7 +282,8 @@ const TOPICS: Topic[] = [
           <>
             A timed nudge sent after the flow&apos;s own messages - &ldquo;Still interested?&rdquo; 20
             hours later. Follow-ups are DM-side only, and each one is dropped if the person replies or
-            opts out, or if you change or remove it first. Keep the wait under 24 hours: Meta
+            opts out, or if you remove it or change its wait first. If you only change its words, the
+            ones already waiting go out with the new words. Keep the wait under 24 hours: Meta
             doesn&apos;t allow a message later than that after the person&apos;s last one.
           </>
         ),
@@ -716,7 +717,7 @@ const TOPICS: Topic[] = [
           <>
             The signup confirmation hasn&apos;t been completed. <Link href="/profile">My profile</Link>{" "}
             shows the status and a resend button (rate-limited, so wait a little between attempts).
-            Verify it to keep full access to the workspace.
+            Open the link in that email to confirm that the address is yours.
           </>
         ),
       },

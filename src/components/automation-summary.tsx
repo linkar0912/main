@@ -8,6 +8,7 @@ import {
   describeDelay,
   quotedList,
 } from "./automation-builder/review-section";
+import { EmailNotReadyNote, useCanSendEmail } from "./automation-builder/email-not-ready";
 import type { AutomationRecord } from "@/src/lib/repository";
 import type { FlowAction, FlowDefinitionV1, FlowDefinitionV2 } from "@/src/lib/automation/types";
 import { keywordPhrases } from "@/src/lib/automation/keyword-phrases";
@@ -133,6 +134,8 @@ function ClassicStory({ automation, definition, facebook, place }: {
       .join(" and ")} later.${reminderNote ? ` ${reminderNote}` : ""}`
     : null;
   const capture = trigger.type !== "comment" ? definition.emailCapture : undefined;
+  const emailSubject = capture?.delivery?.subject.trim();
+  const canSendEmail = useCanSendEmail();
   return (
     <ReviewStory title={<>“{automation.name}” on {place}</>}>
       <ReviewBeat icon={<MessageCircle size={17} />}>
@@ -146,8 +149,9 @@ function ClassicStory({ automation, definition, facebook, place }: {
         <ReviewBeat icon={<Mail size={17} />}>
           <p>
             Then it asks for their email and saves it to Contacts.
-            {capture.delivery?.subject.trim() ? ` It emails them “${capture.delivery.subject.trim()}” straight away.` : ""}
+            {emailSubject && canSendEmail ? ` It emails them “${emailSubject}” straight away.` : ""}
           </p>
+          {emailSubject && !canSendEmail ? <EmailNotReadyNote /> : null}
         </ReviewBeat>
       ) : null}
       {reminders ? (

@@ -131,11 +131,13 @@ export function deriveAttentionItems({ connections, automations, automationsKnow
     const paused = waiting.length === 1 ? waiting[0].name : `${count(waiting.length)} automations`;
     const what = [...(overPlan.length ? [accounts] : []), ...(waiting.length ? [paused] : [])].join(" and ");
     const one = overPlan.length + waiting.length === 1;
+    // Room alone brings back an account, never an automation (see plan-limits.ts).
+    const otherWay = !waiting.length ? ", or when you disconnect another account." : !overPlan.length ? `. Or make room and switch ${one ? "it" : "them"} on yourself.` : ".";
     items.push({
       key: "over-plan",
       tone: "warning",
       chip: "Over your plan",
-      text: `${what} ${one ? "is" : "are"} over your plan's limit, so ${one ? "it isn't" : "they aren't"} replying. ${one ? "It comes" : "They come"} back when your plan has room.`,
+      text: `${what} ${one ? "is" : "are"} over your plan's limit, so ${one ? "it isn't" : "they aren't"} replying. ${one ? "It comes" : "They come"} back with a bigger plan${otherWay}`,
       action: { kind: "link", label: "See plan", href: "/settings?section=billing" },
     });
   }

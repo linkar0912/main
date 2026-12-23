@@ -295,7 +295,7 @@ export function AutomationList({
     if (automation.status === "DRAFT") {
       return <span>Not turned on yet. Edited <RelativeTime value={automation.updatedAt} inline /></span>;
     }
-    if (automation.pausedReason === "plan_limit") return <span>Over your plan’s limit. Comes back when there is room.</span>;
+    if (automation.pausedReason === "plan_limit") return <span>Over your plan’s limit. It comes back with a bigger plan, or switch it on yourself once there is room.</span>;
     if (automation.pausedReason === "workspace_paused") return <span>Paused by Linkar support. Ask us if you didn’t expect this.</span>;
     if (!stats) return <span>Edited <RelativeTime value={automation.updatedAt} inline /></span>;
     const row = stats.get(automation.id);
