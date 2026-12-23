@@ -120,6 +120,39 @@ describe.skipIf(!url)("deleting a workspace that pays, on Postgres", async () =>
     await expect(processAdminDeletion(job.id)).resolves.toEqual({ state: "COMPLETED" });
   });
 
+  it("deletes nothing while nobody has seen that Razorpay does not know the subscription", async () => {
+    const id = await paying();
+    const job = await deletion();
+    // The worker's keys are for another account or for test mode, or it was only a test purchase.
+    provider.subscriptions.delete(id);
+    await expect(processAdminDeletion(job.id)).rejects.toThrow("billing_subscription_unknown");
+    expect(await exists()).toBe(true);
+    expect(await jobOf(job.id)).toMatchObject({ state: "FAILED", terminalErrorCode: "BILLING_SUBSCRIPTION_UNKNOWN", irreversibleAt: null });
+    // The operator knows now, and goes on.
+    await resetFailedDeletion(job.id);
+    await expect(processAdminDeletion(job.id)).resolves.toEqual({ state: "COMPLETED" });
+    expect(await exists()).toBe(false);
+  });
+
+  it("says before a deletion that Razorpay does not know the subscription, and then goes on without it", async () => {
+    const id = await paying();
+    provider.subscriptions.delete(id);
+    // The regular check found out before.
+    await createBillingSync({ client: prisma, provider, env: razorpayTestEnv, invalidate: () => undefined }).check(id, () => new Date()).catch(() => null);
+    const { impact } = await previewDeletion({ kind: "WORKSPACE", id: workspaceId });
+    expect(impact.warnings[0]).toBe("Razorpay does not know this customer’s subscription (Growth, ₹499 a month), so Linkar can’t cancel it. If it belongs to another Razorpay account, cancel it there first.");
+    const job = await deletion();
+    await expect(processAdminDeletion(job.id)).resolves.toEqual({ state: "COMPLETED" });
+    expect(await exists()).toBe(false);
+  });
+
+  it("goes on without Razorpay when the customer had cancelled a subscription it does not know", async () => {
+    const id = await paying();
+    await service().cancelRenewal(workspaceId);
+    provider.subscriptions.delete(id);
+    await expect(cancelWorkspaceBilling([workspaceId])).resolves.toEqual([id]);
+  });
+
   it("goes by how the subscription stands when the answer was lost", async () => {
     const id = await paying();
     provider.failNext("cancel", "unconfirmed", { applied: true });

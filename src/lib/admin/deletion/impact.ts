@@ -6,7 +6,7 @@ import { getServerEnv } from "@/src/lib/env";
 import { prisma } from "@/src/lib/prisma";
 import { createSupabaseAdminClient } from "@/src/lib/supabase/admin";
 import { loadBillingSummary } from "../billing-summary";
-import { describeBilling } from "../billing-words";
+import { billedPlan, describeBilling } from "../billing-words";
 import { AdminWorkspaceError } from "../workspace-service";
 import type { DeletionImpact, DeletionPreview, DeletionStructure, DeletionTarget } from "./types";
 
@@ -118,7 +118,8 @@ async function previewWorkspace(id: string): Promise<DeletionImpact> {
       memberUserIds: userIds,
       ...(billing ? { billing } : {}),
       warnings: [
-        ...(billing?.live ? [`This customer has a paid plan: ${describeBilling(billing)}. Linkar first cancels it at Razorpay, right away and without a refund. If Razorpay does not confirm that, nothing is deleted.`] : []),
+        ...(billing?.unknown ? [`Razorpay does not know this customer’s subscription (${billedPlan(billing)}), so Linkar can’t cancel it. If it belongs to another Razorpay account, cancel it there first.`]
+          : billing?.live ? [`This customer has a paid plan: ${describeBilling(billing)}. Linkar first cancels it at Razorpay, right away and without a refund. If Razorpay does not confirm that, nothing is deleted.`] : []),
         "All workspace-owned data and connected-provider state will be permanently removed.",
       ],
     };

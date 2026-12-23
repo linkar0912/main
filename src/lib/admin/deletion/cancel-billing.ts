@@ -4,6 +4,7 @@ import type { Prisma } from "@prisma/client";
 
 import { RazorpayError } from "@/src/lib/billing/razorpay-client";
 import { createRazorpayClient } from "@/src/lib/billing/service";
+import { UNKNOWN_AT_RAZORPAY } from "@/src/lib/billing/subscription-status";
 import { createBillingSync } from "@/src/lib/billing/sync";
 import { getEntitlementService } from "@/src/lib/entitlements/service";
 import { getServerEnv } from "@/src/lib/env";
@@ -15,7 +16,7 @@ const TRIES = 3;
 const ENDED = new Set(["cancelled", "completed", "expired"]);
 
 /** Why the payments could not be stopped. While that is so, nothing may be deleted. */
-export const CANCEL_BILLING_FAILURES = ["billing_not_configured", "billing_provider_unavailable", "billing_cancel_refused"] as const;
+export const CANCEL_BILLING_FAILURES = ["billing_not_configured", "billing_provider_unavailable", "billing_cancel_refused", "billing_subscription_unknown"] as const;
 type CancelBillingFailure = (typeof CANCEL_BILLING_FAILURES)[number];
 
 /** Every subscription Razorpay could still charge: the one in use, and checkouts that were never settled. */
@@ -51,6 +52,20 @@ export async function cancelWorkspaceBilling(workspaceIds: readonly string[], { 
     logger.warn("A cancelled subscription could not be updated in Linkar's own record", { subscriptionId, error: error instanceof Error ? error.message : String(error) });
   });
 
+  /**
+   * Wrong keys give the same answer as a subscription that was never there, and
+   * then the customer would go on paying. So the first time it stops the
+   * deletion and is marked; once an operator can have seen that, it goes on.
+   */
+  async function settleUnknown(subscriptionId: string): Promise<void> {
+    const renews = await prisma.billingSubscription.count({
+      where: { providerSubscriptionId: subscriptionId, cancelAtPeriodEnd: false, providerStatus: { not: UNKNOWN_AT_RAZORPAY } },
+    });
+    if (!renews) return;
+    await sync.check(subscriptionId, now).catch(() => null);
+    throw new Error("billing_subscription_unknown" satisfies CancelBillingFailure);
+  }
+
   async function end(subscriptionId: string): Promise<void> {
     for (let tried = 1; ; tried += 1) {
       const askedAt = now();
@@ -60,7 +75,7 @@ export async function cancelWorkspaceBilling(workspaceIds: readonly string[], { 
         if (ENDED.has(answer.status)) return void await keep(sync.record(answer, askedAt, now()), subscriptionId);
       } catch (error) {
         if (!(error instanceof RazorpayError)) throw error;
-        if (error.refusal === "not_found") return;
+        if (error.refusal === "not_found") return settleUnknown(subscriptionId);
         failure = error;
       }
       // Whatever the answer was, what counts is how the subscription stands now.

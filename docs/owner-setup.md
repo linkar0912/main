@@ -344,7 +344,10 @@ or sign up."
 4. **Old subscriptions, once.** Razorpay → **Subscriptions**: search for the ID of
    each active one in the admin console under **Workspaces**. One without a
    workspace should not be charged any more: cancel it, and refund what came
-   after the customer left.
+   after the customer left. The other way round, **Service health** names
+   subscriptions that Razorpay does not know. Either the keys are not the live
+   ones, or somebody bought with test keys: then open the workspace and choose
+   **Stop the subscription**.
 5. **UPI and netbanking.** Razorpay → **Subscriptions** → **Settings** shows which
    payment methods are on. Linkar's pages name only cards until you have seen a
    subscription paid another way. Then add it to `paymentFacts` in
