@@ -19,6 +19,20 @@ function isAppApi(input: RequestInfo | URL): boolean {
   return url.origin === window.location.origin && url.pathname.startsWith("/api/") && url.pathname !== "/api/health";
 }
 
+let asking: Promise<void> | undefined;
+
+/**
+ * Routes also answer 401 when Supabase could not check a sign-in for a moment.
+ * GET /api/account tells the two apart, so nobody reads that they were signed
+ * out while they were not.
+ */
+function askWhetherEnded(send: typeof window.fetch): void {
+  if (ended) return;
+  asking ??= send.call(window, "/api/account", { cache: "no-store" })
+    .then((response) => { if (response.status === 401) setEnded(true); }, () => undefined)
+    .finally(() => { asking = undefined; });
+}
+
 /**
  * Starts listening. The app shell calls it as its module loads, before any
  * screen asks for anything: the caches in workspace-data.ts start over when
@@ -33,7 +47,7 @@ export function watchSession(): void {
       // Other 401s, such as a payment that does not check out, name their reason.
       void response.clone().json().then(
         (payload: { error?: unknown }) => {
-          if (/^unauthorized$/i.test(String(payload?.error))) setEnded(true);
+          if (/^unauthorized$/i.test(String(payload?.error))) askWhetherEnded(send);
         },
         () => undefined,
       );

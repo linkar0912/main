@@ -33,6 +33,7 @@ const ERRORS: Record<string, string> = {
     locked: "Too many signup attempts from this network. Try again later.",
     invite: "This invitation link is invalid, already used, or was sent to a different email.",
     unknown: "Your account could not be created just now. Try again in a moment.",
+    filled: "Something in your browser filled in a field that stays empty. Reload this page and type your details yourself, or continue with Google.",
     "email-unavailable": "We could not send your confirmation email just now. Try again in a few minutes, or continue with Google.",
     oauth: "Signing in with Google or Facebook did not finish. Try again, or use your email and password.",
 };
@@ -170,6 +171,10 @@ export default async function SignupPage({ searchParams }: SignupPageProps) {
                             />
                         </label>
                         <p className="auth-page-hint" id="signup-password-rules">At least 12 characters.</p>
+                        {/* Nobody sees this one. Programs that fill in every field give themselves away. */}
+                        <div className="sr-only" aria-hidden="true">
+                            <label>Leave this empty<input name="website" type="text" tabIndex={-1} autoComplete="off" /></label>
+                        </div>
                         <SubmitButton pendingLabel="Creating account...">Create account</SubmitButton>
                     </form>
                     <p className="auth-page-foot">

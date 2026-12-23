@@ -215,7 +215,7 @@ describe("public legal and support pages", () => {
   it("the cookies statement names every kind of page that uses analytics, and what happens without a choice", () => {
     render(<CookiesPage />);
     const text = article().textContent ?? "";
-    for (const fact of [/feature, solution, and workflow guides/, /forgotten-password/, /nothing is loaded from Google and nothing is sent to it/, /time zone somewhere else/, /address of the page before/, /Cloudflare.*uses no cookies/]) {
+    for (const fact of [/feature, solution, and workflow guides/, /forgotten-password/, /nothing is loaded from Google and nothing is sent to it/, /time zone somewhere else/, /address of the page before/, /Cloudflare.*uses no cookies/, /which workspace you had open/]) {
       expect(text).toMatch(fact);
     }
     expect(text).not.toMatch(/leaves your device/);

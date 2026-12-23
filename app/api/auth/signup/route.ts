@@ -47,6 +47,11 @@ export async function POST(request: Request) {
     const page = (pathname: "/signup", params: Record<string, string | undefined>) =>
         NextResponse.redirect(authPageUrl(pathname, { ...params, next: nextPath, invite: inviteRaw }, env.appUrl), 303);
 
+    // The field nobody sees (app/signup/page.tsx).
+    if (String(form.get("website") ?? "").trim()) {
+        logger.info("A sign-up with the hidden field filled in was refused");
+        return page("/signup", { error: "filled", email });
+    }
     if (!EMAIL_PATTERN.test(email)) return page("/signup", { error: "email" });
     const problem = passwordProblem(password);
     if (problem) return page("/signup", { error: problem, email });
