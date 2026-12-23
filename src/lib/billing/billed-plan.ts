@@ -1,10 +1,13 @@
-import { Prisma } from "@prisma/client";
+import { Prisma, type BillingSubscription } from "@prisma/client";
 
 import { bestOfPlans, customExtras } from "@/src/lib/entitlements/effective";
 import { parseStoredOverrides } from "@/src/lib/entitlements/types";
 import { BILLING_PLANS } from "./catalog";
 import { withPlanLimits } from "./plan-limits";
-import { FREE_PLAN_ID } from "./subscription-state";
+import { billedPlanRank, FETCHED, FREE_PLAN_ID, type SubscriptionObservation } from "./subscription-state";
+
+/** Longer than any monthly period, shorter than any yearly one. */
+const MONTHLY_PERIOD_MAX_MS = 45 * 24 * 60 * 60 * 1_000;
 
 const BILLED_PLAN_IDS = new Set(Object.keys(BILLING_PLANS).map((key) => `plan_${key}`));
 
@@ -23,6 +26,30 @@ async function ownerChosePlan(transaction: Prisma.TransactionClient, workspaceId
   };
   const switched = changes.find((change) => planOf(change.after) === planId && planOf(change.before) !== planId);
   return switched?.action === "workspace.entitlement.update";
+}
+
+/**
+ * The subscription with the plan and billing period that are in force. The
+ * release before this one took over a scheduled change as soon as Razorpay
+ * named it; the workspace kept the plan that was paid for, and the length of
+ * the stored period tells how that one is billed.
+ */
+export async function withPlanInForce(
+  transaction: Prisma.TransactionClient,
+  row: BillingSubscription,
+  seen: SubscriptionObservation,
+): Promise<BillingSubscription> {
+  const storedEarly = row.pendingPlanId === row.planId && row.pendingInterval === row.interval;
+  if (!storedEarly && (!row.pendingPlanId || row.paidThroughAt)) return row;
+  const { workspaceId, currentPeriodStart, currentPeriodEnd } = row;
+  const entitlement = await transaction.workspaceEntitlement.findUnique({ where: { workspaceId }, select: { planId: true, grantPlanId: true } });
+  const billed = entitlement && billedPlanRank(entitlement.planId) > 0 && (entitlement.grantPlanId || !await ownerChosePlan(transaction, workspaceId, entitlement.planId));
+  const planId = billed ? entitlement.planId : row.planId;
+  // Asked just now, Razorpay names this plan and has nothing scheduled any more: the change has happened.
+  const happened = seen.eventType === FETCHED && seen.hasScheduledChanges === false && seen.linkarPlanId === row.planId && seen.interval === row.interval;
+  if (happened && billedPlanRank(row.planId) >= billedPlanRank(planId)) return row;
+  const length = currentPeriodStart && currentPeriodEnd && currentPeriodEnd.getTime() - currentPeriodStart.getTime();
+  return { ...row, planId, interval: length ? (length > MONTHLY_PERIOD_MAX_MS ? "ANNUAL" : "MONTHLY") : row.interval };
 }
 
 /**

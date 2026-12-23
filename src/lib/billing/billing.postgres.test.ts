@@ -713,6 +713,94 @@ describe.skipIf(!url)("billing on Postgres", async () => {
     });
   });
 
+  // The release before this one took over the plan of a scheduled change as soon
+  // as Razorpay named it. The workspace itself kept the plan that was paid for.
+  describe("a scheduled change that was stored before its time", () => {
+    type Choice = ["creator" | "growth" | "agency", "MONTHLY" | "ANNUAL"];
+    const ids = ([key, interval]: Choice) => ({ planId: `plan_${key}`, interval, providerPlanId: env.razorpay.planIds[key][interval] });
+    async function storedEarly(from: Choice, to: Choice, row: object = {}) {
+      const id = await subscribed(...from);
+      await razorpay.updateSubscription({ subscriptionId: id, planId: ids(to).providerPlanId, when: "cycle_end" });
+      await prisma.billingSubscription.update({ where: { workspaceId }, data: { ...ids(to), pendingPlanId: ids(to).planId, pendingInterval: to[1], paidThroughAt: null, lastCheckedAt: null, ...row } });
+      later(9);
+      return id;
+    }
+    const inTrouble = () => prisma.$queryRaw<unknown[]>`
+      SELECT s."workspaceId" FROM "BillingSubscription" s JOIN "WorkspaceEntitlement" e ON e."workspaceId" = s."workspaceId"
+      WHERE s."workspaceId" = ${workspaceId} AND s."status" = 'ACTIVE' AND s."pendingPlanId" = s."planId" AND e."planId" <> s."planId"`;
+    const renew = async (id: string) => {
+      clock = new Date("2027-01-01T10:05:00Z");
+      razorpay.endCycle(id);
+      await deliver("subscription.charged", id);
+    };
+
+    it.each(["the plan in use", "the scheduled plan"])("leaves a bigger plan on until its period ends when Razorpay names %s", async (named) => {
+      const id = await storedEarly(["growth", "MONTHLY"], ["creator", "MONTHLY"]);
+      expect(await inTrouble()).toHaveLength(1);
+      if (named === "the scheduled plan") {
+        const fetchSubscription = razorpay.fetchSubscription.bind(razorpay);
+        vi.spyOn(razorpay, "fetchSubscription").mockImplementationOnce(async (subscription) => ({ ...await fetchSubscription(subscription), planId: "plan_cm" }));
+      }
+      await reconcile();
+      await sweep();
+      expect(await inTrouble()).toHaveLength(0);
+      expect(await plan()).toBe("plan_growth");
+      expect((await service().getBillingView(workspaceId, "OWNER")).subscription).toMatchObject({ planName: "Growth", pendingPlanName: "Creator", paidThroughAt: "2027-01-01T10:00:00.000Z" });
+      await renew(id);
+      expect(await plan()).toBe("plan_creator");
+      expect(await row()).toMatchObject({ planId: "plan_creator", pendingPlanId: null, paidThroughAt: new Date("2027-02-01T10:00:00Z") });
+    });
+
+    it("does so for a late webhook too, and when the release before stored it again later", async () => {
+      const id = await storedEarly(["growth", "MONTHLY"], ["creator", "MONTHLY"]);
+      await expect(deliver("subscription.charged", id, { at: new Date("2026-12-01T09:59:00Z"), entity: { plan_id: "plan_gm" } })).resolves.toEqual({ outcome: "applied" });
+      expect(await plan()).toBe("plan_growth");
+      await prisma.billingSubscription.update({ where: { workspaceId }, data: ids(["creator", "MONTHLY"]) });
+      await deliver("subscription.updated", id, { entity: { plan_id: "plan_cm" } });
+      expect(await plan()).toBe("plan_growth");
+      expect(await row()).toMatchObject({ planId: "plan_growth", pendingPlanId: "plan_creator" });
+    });
+
+    it("lets a bigger plan wait as well, unless it has started and only the news of that was lost", async () => {
+      const id = await storedEarly(["creator", "MONTHLY"], ["growth", "MONTHLY"]);
+      await reconcile();
+      expect(await plan()).toBe("plan_creator");
+      expect(await row()).toMatchObject({ planId: "plan_creator", providerPlanId: "plan_cm", pendingPlanId: "plan_growth" });
+
+      clock = new Date("2027-01-01T10:05:00Z");
+      razorpay.endCycle(id);
+      const { currentStart, currentEnd } = razorpay.answer(id);
+      await prisma.billingSubscription.update({ where: { workspaceId }, data: { ...ids(["growth", "MONTHLY"]), currentPeriodStart: currentStart, currentPeriodEnd: currentEnd, paidThroughAt: null, lastCheckedAt: null } });
+      await reconcile();
+      expect(await plan()).toBe("plan_growth");
+      expect(await row()).toMatchObject({ planId: "plan_growth", pendingPlanId: null });
+    });
+
+    it("knows the billing period in force, too", async () => {
+      await storedEarly(["growth", "MONTHLY"], ["growth", "ANNUAL"]);
+      await reconcile();
+      expect((await service().getBillingView(workspaceId, "OWNER")).subscription).toMatchObject({ interval: "MONTHLY", pricePaise: 49_900, pendingPlanId: "plan_growth", pendingInterval: "ANNUAL" });
+    });
+
+    it("is not misled by a second change of mind", async () => {
+      await storedEarly(["growth", "MONTHLY"], ["creator", "MONTHLY"], { pendingPlanId: "plan_growth" });
+      await reconcile();
+      expect(await plan()).toBe("plan_growth");
+      expect(await row()).toMatchObject({ planId: "plan_growth", pendingPlanId: null });
+    });
+
+    it("keeps a plan the owner gave by hand apart from the one that is paid for", async () => {
+      await storedEarly(["growth", "MONTHLY"], ["creator", "MONTHLY"]);
+      await prisma.workspaceEntitlement.update({ where: { workspaceId }, data: { planId: "plan_agency" } });
+      await prisma.adminAuditEvent.create({ data: {
+        id: `audit_${randomUUID()}`, requestId: `req_${randomUUID()}`, phase: "SUCCESS", actorUserId: "owner", actorEmail: "owner@example.test", sessionId: "s",
+        action: "workspace.entitlement.update", targetType: "workspace", targetId: workspaceId, workspaceId, reason: "favour", before: { planId: "plan_growth" }, after: { plan: { id: "plan_agency" } }, ipHash: "x", userAgent: "x",
+      } });
+      await reconcile();
+      expect(await prisma.workspaceEntitlement.findUnique({ where: { workspaceId } })).toMatchObject({ planId: "plan_creator", grantPlanId: "plan_agency" });
+    });
+  });
+
   describe("a page that was left open", () => {
     it("charges nothing today when it said that the change waits, or for another plan than it showed", async () => {
       const id = await subscribed("agency");

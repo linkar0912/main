@@ -1,7 +1,7 @@
 import { BillingCheckoutState, BillingSubscriptionStatus, type BillingCheckoutAttempt, type BillingSubscription, type Prisma } from "@prisma/client";
 
 import { createId } from "@/src/lib/id";
-import { setBilledPlan } from "./billed-plan";
+import { setBilledPlan, withPlanInForce } from "./billed-plan";
 import {
   accessEndsAt,
   FETCHED,
@@ -127,10 +127,11 @@ export async function applySubscription(
 async function applyToStored(
   transaction: Prisma.TransactionClient,
   seen: SubscriptionObservation,
-  current: BillingSubscription,
+  row: BillingSubscription,
   attempt: BillingCheckoutAttempt | null,
   { now, eventId }: { now: Date; eventId?: string },
 ): Promise<AppliedSubscription> {
+  const current = await withPlanInForce(transaction, row, seen);
   const { workspaceId } = current;
   // Reading a subscription can lag behind its own webhooks for a moment.
   const behind = seen.eventType === FETCHED && NOT_STARTED.has(seen.status) && !NOT_STARTED.has(current.status);
@@ -140,7 +141,7 @@ async function applyToStored(
   const lastPaidBefore = current.paidThroughAt ?? current.currentPeriodEnd;
   const paidAnotherCycle = Boolean(proven && lastPaidBefore && proven > lastPaidBefore);
 
-  const next: Partial<BillingSubscription> = { paidThroughAt };
+  const next: Partial<BillingSubscription> = { planId: current.planId, interval: current.interval, paidThroughAt };
   if (!stale) {
     const status = statusToStore(seen, paidThroughAt, now);
     const live = isLiveSubscriptionStatus(status);
@@ -169,7 +170,7 @@ async function applyToStored(
     if (live && current.cancelAtPeriodEnd && paidAnotherCycle) Object.assign(next, { unconfirmedAction: "cancel", unconfirmedAt: now });
   }
   const changed = Object.entries(next).some(([key, value]) => {
-    const stored = current[key as keyof BillingSubscription];
+    const stored = row[key as keyof BillingSubscription];
     return stored instanceof Date && value instanceof Date ? stored.getTime() !== value.getTime() : stored !== value;
   });
   const seenAt = stale || NOT_STARTED.has(seen.status) && seen.eventType === FETCHED
