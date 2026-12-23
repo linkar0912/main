@@ -95,6 +95,16 @@ describe("POST /api/auth/signup", () => {
     expect(mocks.signUp).not.toHaveBeenCalled();
   });
 
+  it("creates nothing when the field nobody sees was filled in, and says so", async () => {
+    const response = await POST(signupRequest({ email: "a@example.com", password: "long-enough-password", website: "https://spam.example" }, "203.0.113.90"));
+    expect(location(response)).toContain("/signup?error=filled&email=a%40example.com");
+    expect(mocks.signUp).not.toHaveBeenCalled();
+    expect(mocks.resetPasswordForEmail).not.toHaveBeenCalled();
+
+    await POST(signupRequest({ email: "a@example.com", password: "long-enough-password", website: "" }, "203.0.113.90"));
+    expect(mocks.signUp).toHaveBeenCalledOnce();
+  });
+
   it("rejects an invite token that doesn't match the signing-up email", async () => {
     mocks.findInvitationByTokenHash.mockResolvedValue({
       id: "inv_1", workspaceId: "ws_1", email: "invited@example.com", role: "MEMBER",

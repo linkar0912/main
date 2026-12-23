@@ -81,6 +81,47 @@ describe.skipIf(!url)("incidents about payments, on Postgres", async () => {
     expect(await mine(id)).toMatchObject({ severity: "WARNING", title: "Razorpay has not confirmed a cancellation of Bloom" });
   });
 
+  it("tells in one incident about all subscriptions Razorpay does not know, until each is settled", async () => {
+    const others = await Promise.all(["Casa", "Dora"].map(async (name, index) => {
+      const id = `workspace_${randomUUID()}`;
+      await prisma.workspace.create({ data: { id, name, slug: id } });
+      await prisma.billingSubscription.create({ data: {
+        id: `billing_${id}`, workspaceId: id, planId: "plan_growth", interval: "MONTHLY", providerSubscriptionId: `sub_${id}`, providerPlanId: "plan_gm",
+        providerStatus: "active", status: "ACTIVE", createdAt: new Date(NOW.getTime() + index + 1),
+      } });
+      return id;
+    }));
+    // Other test files leave rows of their own.
+    const client = {
+      billingCheckoutAttempt: prisma.billingCheckoutAttempt,
+      billingWebhookEvent: prisma.billingWebhookEvent,
+      billingSubscription: {
+        findFirst: (args: object) => prisma.billingSubscription.findFirst(args),
+        findMany: (args: { where?: object }) => prisma.billingSubscription.findMany({ ...args, where: { AND: [args.where ?? {}, { workspaceId: { in: [workspaceId, ...others] } }] } }),
+      },
+    } as never;
+    const told = async () => (await loadBillingIncidents(NOW, client)).filter(({ fingerprint }) => fingerprint === "billing:subscriptions:unknown");
+    const mark = (id: string, data: object = { providerStatus: "not_found" }) => prisma.billingSubscription.updateMany({ where: { workspaceId: id }, data });
+    try {
+      await subscription({ createdAt: NOW });
+      expect(await told()).toEqual([]);
+      await mark(workspaceId);
+      expect(await told()).toMatchObject([{ severity: "WARNING", source: "billing", title: "Razorpay does not know the subscription of Bloom", detail: expect.stringMatching(/the plan stays on.*Razorpay keys.*“Stop the subscription” on the workspace’s page\.$/) }]);
+      await mark(others[0]!);
+      expect(await told()).toMatchObject([{ title: "Razorpay does not know the subscriptions of Bloom and Casa" }]);
+      await mark(others[1]!);
+      expect(await told()).toMatchObject([{ title: "Razorpay does not know the subscriptions of Bloom, Casa and others" }]);
+
+      // Stopped by the operator, set to end, and known again.
+      await mark(workspaceId, { status: "CANCELLED" });
+      await mark(others[0]!, { cancelAtPeriodEnd: true });
+      await mark(others[1]!, { providerStatus: "active" });
+      expect(await told()).toEqual([]);
+    } finally {
+      await prisma.workspace.deleteMany({ where: { id: { in: others } } });
+    }
+  });
+
   describe("notices that do not arrive", () => {
     it("says nothing while nobody has paid", async () => {
       await checkout({ createdAt: ago(3 * HOUR) });

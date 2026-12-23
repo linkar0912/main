@@ -11,6 +11,7 @@ import { BILLING_PROBLEMS } from "./apply-subscription";
 import { RazorpayError } from "./razorpay-client";
 import { createPrismaBillingRepository, type BillingRepository } from "./repository";
 import { createBillingService, createRazorpayClient, type BillingService } from "./service";
+import { UNKNOWN_AT_RAZORPAY } from "./subscription-status";
 import { createBillingSync, type BillingSync } from "./sync";
 
 const MINUTE_MS = 60 * 1_000;
@@ -21,7 +22,7 @@ const BATCH_SIZE = 50;
 export type BillingReconcileResult = {
   checked: number;
   changed: number;
-  /** Payments that need the owner. */
+  /** Payments, and subscriptions Razorpay does not know, that need the owner. */
   problems: number;
   /** Razorpay could not be reached; the rest waits for the next run. */
   unavailable: boolean;
@@ -62,7 +63,7 @@ export async function reconcileBilling(dependencies: {
         result.unavailable = true;
         return false;
       }
-      logger.error("A billing check failed; the next run asks again", { ...subject, error: error instanceof Error ? error.message : String(error) });
+      logger.error("A billing check failed and is repeated later", { ...subject, error: error instanceof Error ? error.message : String(error) });
     }
     return true;
   }
@@ -72,21 +73,26 @@ export async function reconcileBilling(dependencies: {
     unconfirmedAction: { not: null }, OR: [{ unconfirmedAt: { gte: ago(HOUR_MS) } }, ...notAskedFor(HOUR_MS).OR],
   };
   const paidLater: Prisma.BillingSubscriptionWhereInput = {
+    providerStatus: { not: UNKNOWN_AT_RAZORPAY },
     OR: [
       // A day after the paid period without news about the next one.
       { status: "ACTIVE", paidThroughAt: { lte: ago(DAY_MS) }, ...notAskedFor(HOUR_MS) },
-      { status: "ACTIVE", paidThroughAt: null, lastCheckedAt: null },
+      { status: "ACTIVE", paidThroughAt: null, ...notAskedFor(DAY_MS) },
       { status: "ACTIVE", paidThroughAt: null, currentPeriodEnd: { lte: ago(DAY_MS) }, ...notAskedFor(HOUR_MS) },
       { status: "PENDING", ...notAskedFor(6 * HOUR_MS) },
       { status: { in: ["HALTED", "PAUSED"] }, ...notAskedFor(DAY_MS) },
       { status: { in: ["CREATED", "AUTHENTICATED"] }, updatedAt: { lte: ago(DAY_MS) }, ...notAskedFor(6 * HOUR_MS) },
     ],
   };
+  // The keys may have been put right since.
+  const unknown: Prisma.BillingSubscriptionWhereInput = {
+    providerStatus: UNKNOWN_AT_RAZORPAY, status: { notIn: ["CANCELLED", "COMPLETED", "EXPIRED"] }, ...notAskedFor(DAY_MS),
+  };
   const subscriptions = await client.billingSubscription.findMany({
     where: {
       providerSubscriptionId: { not: null },
       ...scope,
-      ...(force ? {} : { OR: [unconfirmed, paidLater] }),
+      ...(force ? {} : { OR: [unconfirmed, paidLater, unknown] }),
     },
     orderBy: [{ lastCheckedAt: { sort: "asc", nulls: "first" } }, { id: "asc" }],
     select: { workspaceId: true },
@@ -100,8 +106,14 @@ export async function reconcileBilling(dependencies: {
         await client.billingSubscription.update({ where: { id: subscription.id }, data: { lastCheckedAt: now() } });
         return service.settleUnconfirmed(subscription);
       }
-      const { applied } = await sync.check(subscription.providerSubscriptionId, now);
-      if (applied?.changed) result.changed += 1;
+      try {
+        const { applied } = await sync.check(subscription.providerSubscriptionId, now);
+        if (applied?.changed) result.changed += 1;
+      } catch (error) {
+        // The check has marked it; the owner is told, and the customer keeps the plan.
+        if (!(error instanceof RazorpayError && error.refusal === "not_found")) throw error;
+        result.problems += 1;
+      }
     });
     if (!goOn) return result;
   }

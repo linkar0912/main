@@ -294,6 +294,30 @@ describe("auth pages", () => {
     expect(screen.getByRole("button", { name: "Continue" })).toBeTruthy();
   });
 
+  it("says that an owner's link from the console leaves the password alone", async () => {
+    render(await ConfirmPage({ searchParams: Promise.resolve({ token_hash: "hash", type: "recovery", next: "/admin/security" }) }));
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Confirm it’s you");
+    expect(screen.getByText(/Your password stays as it is/)).toBeTruthy();
+
+    cleanup();
+    render(await ConfirmPage({ searchParams: Promise.resolve({ token_hash: "hash", type: "recovery" }) }));
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Reset your password");
+  });
+
+  it("has a field on sign-up that people neither see nor reach, and explains itself when something filled it", async () => {
+    render(await SignupPage({ searchParams: Promise.resolve({}) }));
+    const field = screen.getByRole("form", { name: "Create your account" }).querySelector<HTMLInputElement>('input[name="website"]')!;
+    expect(field.closest(".sr-only")?.getAttribute("aria-hidden")).toBe("true");
+    expect(field.tabIndex).toBe(-1);
+    expect(field.autocomplete).toBe("off");
+    expect(field.value).toBe("");
+
+    cleanup();
+    render(await SignupPage({ searchParams: Promise.resolve({ error: "filled", email: "new@example.com" }) }));
+    expect(screen.getByRole("alert").textContent).toBe("Something in your browser filled in a field that stays empty. Reload this page and type your details yourself, or continue with Google.");
+    expect((screen.getByLabelText("Email") as HTMLInputElement).value).toBe("new@example.com");
+  });
+
   it("tells a returning customer that checkout follows sign-in, unless they were invited", async () => {
     render(await LoginPage({ searchParams: Promise.resolve({ plan: "growth", interval: "annual" }) }));
     expect(screen.getByRole("status").textContent).toBe("You picked the Growth plan, billed yearly. Sign in and we will take you to checkout.");

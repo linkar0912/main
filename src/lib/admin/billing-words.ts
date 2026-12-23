@@ -22,6 +22,8 @@ export type AdminBillingSummary = {
   /** Asked of Razorpay, and its answer was lost: `cancel`, `change_now` or `change_later`. */
   unconfirmedAction: string | null;
   lastCheckedAt: string | null;
+  /** Razorpay says it has no such subscription. The plan stays on until somebody decides. */
+  unknown?: boolean;
 };
 
 /** Razorpay's billing days are Indian ones, wherever the server or the reader is. */
@@ -37,6 +39,7 @@ export function billedPlan({ planName, pricePaise, interval }: AdminBillingSumma
 /** "Growth, ₹499 a month, next payment on 4 Nov 2026" */
 export function describeBilling(billing: AdminBillingSummary): string {
   const { nextPaymentAt, paidThroughAt } = billing;
+  if (billing.unknown) return `${billedPlan(billing)}, not known to Razorpay`;
   const happens = {
     running: nextPaymentAt ? `next payment on ${billingDay(nextPaymentAt)}` : "renews by itself",
     ending: `cancelled${paidThroughAt ? `, paid until ${billingDay(paidThroughAt)}` : ""}`,
@@ -48,7 +51,12 @@ export function describeBilling(billing: AdminBillingSummary): string {
   return `${billedPlan(billing)}, ${happens}`;
 }
 
+/** Wrong keys give the same answer as a subscription that was never there, so both are named. */
+export const UNKNOWN_SUBSCRIPTION = "Linkar can’t tell whether it is still paid, so the plan stays on. Check that the server has the right Razorpay keys. "
+  + "If it was a test purchase or belongs to another Razorpay account, choose “Stop the subscription” on the workspace’s page.";
+
 export function billingStatus(billing: AdminBillingSummary): { tone: StatusTone; label: string } {
+  if (billing.unknown) return { tone: "warning", label: "Not known to Razorpay" };
   switch (subscriptionStanding(billing)) {
     case "running": return { tone: "success", label: "Active" };
     case "ending": return { tone: "neutral", label: billing.paidThroughAt ? `Ends on ${billingDay(billing.paidThroughAt)}` : "Ends with the paid period" };
