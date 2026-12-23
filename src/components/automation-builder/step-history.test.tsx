@@ -238,6 +238,32 @@ describe.each<{ form: string; flow: FlowDefinition }>([
     expect(window.location.pathname).toBe("/automations");
   });
 
+  // The answer to the first save changes the address of the step on screen.
+  it("opens once a running save has its answer, and leaves the saved automation's address alone", async () => {
+    const answered = vi.mocked(fetch).getMockImplementation()!;
+    let answer: (() => void) | undefined;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (init?.method) await new Promise<void>((resolve) => { answer = resolve; });
+      return answered(input, init);
+    });
+    while (screen.queryByRole("button", { name: /^next$/i })) pressNext();
+    const last = heading();
+    const preview = screen.getByRole("button", { name: /^preview$/i }) as HTMLButtonElement;
+    expect(preview.disabled).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: /save draft/i }));
+    expect(preview.disabled).toBe(true);
+    await waitFor(() => expect(answer).toBeTruthy());
+    expect(preview.disabled).toBe(true);
+    answer!();
+    await waitFor(() => expect(window.location.pathname).toBe("/automations/automation_1/edit"));
+    await waitFor(() => expect(preview.disabled).toBe(false));
+
+    await openPreview();
+    await press();
+    await waitFor(() => expect(isOpen()).toBe(false));
+    expect([window.location.pathname, heading()]).toEqual(["/automations/automation_1/edit", last]);
+  });
+
   it("needs no extra press after the preview was closed with its own button", async () => {
     const first = heading();
     pressNext();
