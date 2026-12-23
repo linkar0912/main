@@ -38,6 +38,7 @@ export function readContactFilter(params: URLSearchParams): { filter?: ContactFi
     const value = params.get(field)?.trim();
     if (!value) continue;
     if (value.length > MAX_VALUE_LENGTH) return { error: `${field} is too long.` };
+    if (value.includes("\0")) return { error: `${field} holds a character that cannot be in it.` };
     filter[field] = field === "tag" ? value.toLowerCase() : value;
   }
   for (const field of FLAGS) {

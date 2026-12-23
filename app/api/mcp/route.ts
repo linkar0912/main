@@ -5,6 +5,7 @@ import { getServerEnv } from "@/src/lib/env";
 import { formatDateParts } from "@/src/lib/format-date";
 import { logger } from "@/src/lib/logger";
 import { readBoundedText, RequestBodyTooLargeError } from "@/src/lib/security/request-body";
+import { inTurn } from "@/src/lib/workspace-mcp/at-once";
 import { countWorkspaceKeyUse, WORKSPACE_KEY_LIMITS, type WorkspaceKeyLimit } from "@/src/lib/workspace-mcp/key-limits";
 import { authenticateWorkspaceKey, WorkspaceKeyError } from "@/src/lib/workspace-mcp/keys";
 import { runWithWorkspaceKey, type WorkspaceKeyPrincipal } from "@/src/lib/workspace-mcp/principal";
@@ -46,17 +47,20 @@ function toolCall(message: unknown): { id: unknown; name: string } | null {
 }
 
 /** A tool answers in words that Claude reads; anything else gets the HTTP status a client understands. */
-function overLimit(limit: WorkspaceKeyLimit, retryAt: number, call: ReturnType<typeof toolCall>): Response {
-  const time = formatDateParts(new Date(retryAt), { hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" });
-  const message = limit === "changes"
-    ? `This key asked for ${WORKSPACE_KEY_LIMITS.changes.max} changes this hour, the most it may. This one was not made. Stop, tell the user, and check with them that the changes so far were meant. It can make changes again at ${time} (India).`
-    : `This key made ${WORKSPACE_KEY_LIMITS.requests.max} requests this minute, the most it may. Nothing was done. Wait until ${time} (India) before the next one.`;
-  const retryAfterSeconds = Math.max(1, Math.ceil((retryAt - Date.now()) / 1_000));
+function tooMany(message: string, retryAfterSeconds: number, call: ReturnType<typeof toolCall>): Response {
   if (call && (typeof call.id === "string" || typeof call.id === "number")) {
     const text = JSON.stringify({ status: 429, error: "too_many_requests", message, retryAfterSeconds });
     return json({ jsonrpc: "2.0", id: call.id, result: { isError: true, content: [{ type: "text", text }] } });
   }
   return json({ error: "too_many_requests", message }, 429, { "retry-after": String(retryAfterSeconds) });
+}
+
+function overLimit(limit: WorkspaceKeyLimit, retryAt: number, call: ReturnType<typeof toolCall>): Response {
+  const time = formatDateParts(new Date(retryAt), { hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" });
+  const message = limit === "changes"
+    ? `This key asked for ${WORKSPACE_KEY_LIMITS.changes.max} changes this hour, the most it may. This one was not made. Stop, tell the user, and check with them that the changes so far were meant. It can make changes again at ${time} (India).`
+    : `This key made ${WORKSPACE_KEY_LIMITS.requests.max} requests this minute, the most it may. Nothing was done. Wait until ${time} (India) before the next one.`;
+  return tooMany(message, Math.max(1, Math.ceil((retryAt - Date.now()) / 1_000)), call);
 }
 
 function bearerToken(header: string | null): string {
@@ -109,9 +113,15 @@ export async function POST(request: Request): Promise<Response> {
     return overLimit(limit, use.retryAt, call);
   }
 
-  const response = await runWithWorkspaceKey(principal, () => handleMcpMessage(message, {
+  const handle = () => runWithWorkspaceKey(principal, () => handleMcpMessage(message, {
     tools, name: "linkar", title: "Linkar", version: "1.0.0", instructions: WORKSPACE_MCP_INSTRUCTIONS,
   }));
+  const turn = call ? await inTurn(principal.userId, handle) : { done: await handle() };
+  if (!turn) {
+    logger.warn("Workspace key asks for too much at once", { keyId: principal.keyId, workspaceId: principal.workspaceId });
+    return tooMany("Too many calls came at the same moment. Nothing was done by this one. Make it again in a few seconds, and only a few at a time.", 5, call);
+  }
+  const response = turn.done;
   if (response === null) return new Response(null, { status: 202, headers: { "cache-control": "no-store" } });
   return json(response);
 }

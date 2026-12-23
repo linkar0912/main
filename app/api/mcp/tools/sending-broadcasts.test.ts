@@ -93,7 +93,11 @@ describe("create_broadcast, before it is confirmed", () => {
     expect(value.warnings).toEqual(["People would read “{first_name}” exactly like that: a broadcast only fills in {username}."]);
     // A long name can push the last line out.
     const long = await create({ text: `Hi {username} ${"x".repeat(905)}` });
-    expect(long.value.lines.at(-1)).toBe(`“${LINE}” stands under it only where the person's name leaves room for it.`);
+    const onlyWhereItFits = `“${LINE}” stands under it only where the person's name leaves room for it.`;
+    expect(long.value.lines.at(-1)).toBe(onlyWhereItFits);
+    // Twice in the text: a short name leaves room, one of 15 letters does not, and for one of 30 there is no room, so it reads "there".
+    expect((await create({ text: `Hi {username}, {username} ${"x".repeat(905)}` })).value.lines.at(-1)).toBe(onlyWhereItFits);
+    expect((await create({ text: "Hi {username}, {username}" })).value.lines).not.toContain(onlyWhereItFits);
   });
 
   it("names several accounts with their people, and every connected one for a later start", async () => {

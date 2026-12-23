@@ -5,6 +5,7 @@ import { NextRequest } from "next/server";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMemoryRepository } from "@/src/lib/memory-repository";
 import { sessionCookies, sessionStorageKey } from "@/src/lib/auth/session-cookie-fixtures";
+import { sessionHasEnded } from "@/src/lib/auth/session-cutoff";
 import { FAKE_AUTHENTICATOR_CODE, FakeBrowser, startAccountsFixture, type AccountsFixture } from "@/src/lib/auth/supabase-auth-fixture";
 
 const env = vi.hoisted(() => ({
@@ -81,6 +82,29 @@ describe("changing the password", () => {
     expect(supabase.liveSessions(mira.account.id)).toBe(1);
     expect((await mira.profile()).status).toBe(200);
     expect(endKeysOfPerson.mock.calls).toEqual([[mira.account.id]]);
+  });
+
+  it("refuses every earlier sign-in from then on, before the keys end, so that none of them makes another key", async () => {
+    const tenMinutesAgo = Math.floor(Date.now() / 1_000) - 600;
+    vi.useFakeTimers({ toFake: ["Date"], now: tenMinutesAgo * 1_000 });
+    const mira = await signedIn({ authenticator: { id: "factor-1", code: FAKE_AUTHENTICATOR_CODE, status: "verified" } });
+    vi.useRealTimers();
+    const refuses = async (seconds: number) => sessionHasEnded({ issuedAt: seconds, signedInAt: seconds }, (await repository.getPlatformUserControlState(mira.account.id))!);
+    let refusedWhenKeysEnd = false;
+    endKeysOfPerson.mockImplementation(async () => { refusedWhenKeysEnd = await refuses(tenMinutesAgo); });
+
+    expect((await mira.change({ code: FAKE_AUTHENTICATOR_CODE })).searchParams.get("accountSaved")).toBe("password");
+    expect(refusedWhenKeysEnd).toBe(true);
+    expect(await refuses(Math.floor(Date.now() / 1_000))).toBe(false);
+    expect((await mira.profile()).status).toBe(200);
+  });
+
+  it("is saved also when the earlier sign-ins could not be refused, which goes in the log", async () => {
+    const mira = await signedIn();
+    vi.spyOn(repository, "revokeUserSessions").mockRejectedValue(new Error("database is away"));
+    expect((await mira.change()).searchParams.get("accountSaved")).toBe("password");
+    expect(logger.error).toHaveBeenCalledWith("Sessions from before a new password last until their token expires", expect.objectContaining({ error: "database is away" }));
+    expect(endKeysOfPerson).toHaveBeenCalled();
   });
 
   it("is saved also when the keys for Claude could not be ended, which goes in the log", async () => {

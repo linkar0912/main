@@ -67,15 +67,19 @@ function asItGoesOut(text: string, withLine: boolean, username = "{username}"): 
 /** The same message, whether or not Linkar's own lines were typed under it. */
 const bare = (text: string) => withoutBroadcastOptOutLine(withoutLinkarLine(text));
 
+/** An Instagram name has 1 to 30 letters. */
+const NAME_LENGTHS = Array.from({ length: 30 }, (_, index) => index + 1);
+
 /** What the text does not show by itself. */
 function textNotes(text: string, withLine: boolean): { lines: string[]; warnings: string[] } {
   const placeholders = new Set(text.match(/\{\w+\}/g));
   const named = placeholders.delete("{username}");
-  const endsWithLine = (username: string) => asItGoesOut(text, withLine, username).endsWith(LINKAR_LINE);
+  // With one name the text is longer than with another, or has "there" in its place.
+  const withIt = named ? NAME_LENGTHS.filter((length) => asItGoesOut(text, withLine, "a".repeat(length)).endsWith(LINKAR_LINE)).length : 0;
   return {
     lines: named ? [
-      "{username} becomes each person's Instagram name, or the word there when Linkar does not know it.",
-      ...(endsWithLine("a") !== endsWithLine("a".repeat(30)) ? [`“${LINKAR_LINE}” stands under it only where the person's name leaves room for it.`] : []),
+      "{username} becomes each person's Instagram name, or the word there when Linkar does not know it or the message has no room for it.",
+      ...(withIt > 0 && withIt < NAME_LENGTHS.length ? [`“${LINKAR_LINE}” stands under it only where the person's name leaves room for it.`] : []),
     ] : [],
     warnings: placeholders.size > 0
       ? [`People would read ${[...placeholders].map((one) => `“${one}”`).join(" and ")} exactly like that: a broadcast only fills in {username}.`]

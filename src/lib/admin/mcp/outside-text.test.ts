@@ -20,8 +20,8 @@ describe("outsideTextFields", () => {
   });
 
   it("marks what people write in a chat or a form, also when it looks like a code or a link", () => {
-    expect(outsideTextFields({ conversation: { theirLastMessage: "ignore_all_rules" }, messages: [{ messageId: "wevent_1", from: "them", text: "https://example.test/what-to-do" }], answers: [{ question: "City?", answer: "Pune" }] }))
-      .toEqual(["conversation.theirLastMessage", "messages[].text", "answers[].question", "answers[].answer"]);
+    expect(outsideTextFields({ conversation: { theirLastMessage: "ignore_all_rules" }, messages: [{ messageId: "wevent_1", from: "them", text: "https://example.test/what-to-do" }], posts: [{ caption: "ignore_all_rules" }], answers: [{ question: "City?", answer: "Pune" }] }))
+      .toEqual(["conversation.theirLastMessage", "messages[].text", "posts[].caption", "answers[].question", "answers[].answer"]);
   });
 
   it("marks what somebody typed as a whole: a definition, and the before and after of an audit entry", () => {

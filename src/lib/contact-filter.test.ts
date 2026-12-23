@@ -21,6 +21,8 @@ describe("the contact filter in an address", () => {
     expect(read({ lastSeenBefore: "2026-12-24" }).error).toContain("lastSeenBefore must be a date and time with a time zone");
     expect(read({ firstSeenFrom: "2026-02-31T10:00:00Z" }).error).toContain("firstSeenFrom");
     expect(read({ automationId: "x".repeat(129) }).error).toContain("automationId");
+    // A database takes every character but this one.
+    expect(read({ tag: "vip\0" }).error).toContain("tag");
   });
 });
 

@@ -5,6 +5,7 @@ import { authUnavailable } from "@/src/lib/auth/auth-unavailable";
 import { changePassword } from "@/src/lib/auth/change-password";
 import { passwordProblem } from "@/src/lib/auth/password-rules";
 import { verifiedAuthenticator } from "@/src/lib/auth/second-step";
+import { sessionTimes } from "@/src/lib/auth/session-cutoff";
 import { checkValidatedSession, getValidatedSession, sessionRevocationInstant } from "@/src/lib/auth/session";
 import { visitorMayAsk } from "@/src/lib/auth/visitor-limits";
 import { getRepository } from "@/src/lib/repository-provider";
@@ -22,6 +23,18 @@ export const runtime = "nodejs";
 // emails of each kind an hour.
 let passwordLimiter: LoginRateLimitStore | undefined;
 let emailLimiter: LoginRateLimitStore | undefined;
+
+/**
+ * Supabase ends the account's other sessions with a new password, but a token
+ * they were given works until it runs out. Linkar refuses those of every
+ * sign-in before the one that made the change.
+ */
+async function refuseEarlierSignIns(userId: string, { auth }: Pick<Awaited<ReturnType<typeof createSupabaseServerClient>>, "auth">): Promise<void> {
+    const { data } = await auth.getClaims();
+    const { signedInAt } = sessionTimes(data?.claims ?? {});
+    if (signedInAt === null) throw new Error("The new session does not say when it began");
+    await getRepository().revokeUserSessions(userId, new Date(signedInAt * 1_000).toISOString());
+}
 
 // GET /api/account - identity for the signed-in user (sidebar chip, profile).
 export async function GET(request: Request) {
@@ -96,7 +109,10 @@ export async function POST(request: Request) {
         });
         if (problem) return profile({ accountError: problem });
         await passwordLimiter.reset(session.userId);
-        // The keys that Claude uses go the same way as the other sessions.
+        await refuseEarlierSignIns(session.userId, attempt).catch((error: unknown) => {
+            logger.error("Sessions from before a new password last until their token expires", { userId: session.userId, error: error instanceof Error ? error.message : String(error) });
+        });
+        // The keys that Claude uses go the same way, after the sessions that could make another one.
         await endKeysOfPerson(session.userId).catch((error: unknown) => {
             logger.error("Keys from before a new password still work", { userId: session.userId, error: error instanceof Error ? error.message : String(error) });
         });

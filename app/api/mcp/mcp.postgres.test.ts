@@ -207,6 +207,13 @@ describe.skipIf(!url)("the Claude connection, from a key to the database", async
     });
   });
 
+  it("answers all of many calls at the same moment, also from two keys of one person", async () => {
+    const { id, owner } = await workspace();
+    const keys = await Promise.all([mint(id, owner), mint(id, owner)]);
+    const answers = await Promise.all(Array.from({ length: 30 }, (_, index) => call(keys[index % 2]!.token, "whoami")));
+    expect(answers.filter(({ isError }) => isError)).toEqual([]);
+  });
+
   it("slows down a client that keeps trying an ended key, and nobody else on its network", async () => {
     const { id, owner } = await workspace();
     const { token } = await mint(id, owner);
