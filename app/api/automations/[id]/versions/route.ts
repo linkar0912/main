@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getValidatedSession } from "@/src/lib/auth/session";
 import { getRepository } from "@/src/lib/repository-provider";
+import { MAX_DATABASE_INTEGER } from "@/src/lib/storable";
 
 export const runtime = "nodejs";
 
@@ -17,7 +18,7 @@ export async function GET(request: Request, context: RouteContext) {
   const repository = getRepository();
   const automation = await repository.getAutomation(session.workspaceId, id);
   if (!automation) return NextResponse.json({ error: "Automation not found" }, { status: 404 });
-  const before = Number(new URL(request.url).searchParams.get("before")) || undefined;
+  const before = Math.min(Math.trunc(Number(new URL(request.url).searchParams.get("before"))) || 0, MAX_DATABASE_INTEGER) || undefined;
   const [page, members] = await Promise.all([
     repository.listAutomationVersions(session.workspaceId, id, MAX_VERSIONS + 1, before),
     repository.listMembers(session.workspaceId),

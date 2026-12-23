@@ -1,4 +1,4 @@
-import { storableText } from "../storable-text";
+import { storableText } from "../storable";
 
 /**
  * Bounded request-body readers for unauthenticated provider callbacks (Meta

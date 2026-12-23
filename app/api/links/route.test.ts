@@ -4,17 +4,18 @@ const mocks = vi.hoisted(() => ({
   getValidatedSession: vi.fn(),
   createTrackedLink: vi.fn(),
   countTrackedLinks: vi.fn(),
+  listTrackedLinks: vi.fn(),
   assertEntitled: vi.fn(),
 }));
 
 vi.mock("@/src/lib/auth/session", () => ({ getValidatedSession: mocks.getValidatedSession }));
-vi.mock("@/src/lib/repository-provider", () => ({ getRepository: () => ({ createTrackedLink: mocks.createTrackedLink, countTrackedLinks: mocks.countTrackedLinks }) }));
+vi.mock("@/src/lib/repository-provider", () => ({ getRepository: () => ({ createTrackedLink: mocks.createTrackedLink, countTrackedLinks: mocks.countTrackedLinks, listTrackedLinks: mocks.listTrackedLinks }) }));
 vi.mock("@/src/lib/entitlements/service", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/src/lib/entitlements/service")>()),
   getEntitlementService: () => ({ assertEntitled: mocks.assertEntitled }),
 }));
 
-const { POST } = await import("./route");
+const { GET, POST } = await import("./route");
 
 describe("POST /api/links", () => {
   beforeEach(() => {
@@ -95,5 +96,19 @@ describe("POST /api/links", () => {
     }));
 
     expect(response.status).toBe(409);
+  });
+});
+
+describe("GET /api/links", () => {
+  it("asks the database for a page it can give", async () => {
+    mocks.getValidatedSession.mockReset().mockResolvedValue({ userId: "u1", workspaceId: "w1" });
+    mocks.countTrackedLinks.mockReset().mockResolvedValue({ inUse: 0, deleted: 0 });
+    mocks.listTrackedLinks.mockReset().mockResolvedValue([]);
+    for (const query of ["", "?limit=10&offset=50", "?limit=2.5&offset=7.5", "?limit=1e309&offset=1e309", "?limit=-3&offset=-3", "?limit=x&offset=x"]) {
+      expect((await GET(new Request(`https://app.linkar.in/api/links${query}`))).status, query).toBe(200);
+    }
+    expect(mocks.listTrackedLinks.mock.calls.map(([, limit, { offset }]) => [limit, offset])).toEqual([
+      [25, 0], [10, 50], [2, 7], [100, 2_147_483_647], [1, 0], [25, 0],
+    ]);
   });
 });

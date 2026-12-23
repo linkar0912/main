@@ -1,5 +1,5 @@
 import type { RecordInboundEventInput } from "../repository";
-import { storableText } from "../storable-text";
+import { storableText } from "../storable";
 import type { NormalizedEvent } from "./types";
 
 /** Events that are a person writing to the account; a comment makes nobody a contact. */

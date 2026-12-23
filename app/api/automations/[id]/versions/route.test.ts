@@ -33,4 +33,17 @@ describe("GET /api/automations/[id]/versions", () => {
     expect([first.hasMore, second.hasMore, third.hasMore]).toEqual([true, true, false]);
     expect([...first.numbers, ...second.numbers, ...third.numbers]).toEqual(Array.from({ length: 120 }, (_, index) => 120 - index));
   });
+
+  it("asks the database for nothing it cannot compare", async () => {
+    const automation = await repository.createAutomation("workspace_1", {
+      name: "Guide",
+      definition: { version: 1, trigger: { type: "message", match: "any", keywords: [] }, conditions: [], actions: [{ type: "send_text", text: "Hi" }] },
+    });
+    const list = vi.spyOn(repository, "listAutomationVersions");
+    for (const before of ["1e309", "99999999999999999999", "12.5", "x", ""]) {
+      const response = await GET(new Request(`http://localhost/api/automations/${automation.id}/versions?before=${before}`), { params: Promise.resolve({ id: automation.id }) });
+      expect(response.status, before).toBe(200);
+    }
+    expect(list.mock.calls.map((call) => call[3])).toEqual([2_147_483_647, 2_147_483_647, 12, undefined, undefined]);
+  });
 });

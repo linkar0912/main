@@ -9,6 +9,7 @@ import { rejectCrossSiteRequest } from "@/src/lib/security/same-origin";
 import { LoginRateLimitStore } from "@/src/lib/auth/rate-limit";
 import { getServerEnv } from "@/src/lib/env";
 import { readJson } from "@/src/lib/security/request-body";
+import { MAX_DATABASE_INTEGER } from "@/src/lib/storable";
 
 export const runtime = "nodejs";
 
@@ -157,8 +158,8 @@ export async function GET(request: Request) {
   const session = await getValidatedSession(request);
   if (!session) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   const url = new URL(request.url);
-  const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 25));
-  const offset = Math.max(0, Math.trunc(Number(url.searchParams.get("offset")) || 0));
+  const limit = Math.min(100, Math.max(1, Math.trunc(Number(url.searchParams.get("limit"))) || 25));
+  const offset = Math.min(Math.max(0, Math.trunc(Number(url.searchParams.get("offset")) || 0)), MAX_DATABASE_INTEGER);
   const deleted = url.searchParams.get("deleted") === "1";
   const repository = getRepository();
   const [links, counts] = await Promise.all([
