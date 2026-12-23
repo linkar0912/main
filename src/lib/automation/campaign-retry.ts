@@ -15,6 +15,7 @@ import {
   type CampaignMapping,
   type CampaignRunnerOptions,
 } from "./campaign-runner";
+import { commenterOf, hasMessageElsewhere, turnOf } from "./campaign-person";
 import { lastInboundDmAt } from "./last-inbound-dm";
 import { deliveryKeys } from "./outbound-delivery";
 import { createInteractionPayload } from "./postback";
@@ -30,6 +31,9 @@ export type RetryResult = {
 
 const MAY_HAVE_ARRIVED = "Instagram may have delivered this message already, so Linkar won't send it twice.";
 const ALREADY_RETRYING = "This delivery is being retried already.";
+const HAS_THE_MESSAGE = "This automation replies once per person, and this person has its message already, for another comment.";
+const NEWER_COMMENT_COUNTS = "This automation replies once per person, and this person commented again since. If that comment failed too, retry it instead.";
+const COMMENTER_UNKNOWN = "Linkar no longer knows who wrote this comment, so it can't tell whether they have the message already.";
 
 /**
  * Sends the step a person's campaign failed on once more, now, and says how it
@@ -48,10 +52,11 @@ export async function retryCampaignParticipant(
   if (participant.state !== "FAILED") return refused("Only failed deliveries can be retried.");
   if (!automationIsLive(automation)) return refused("Turn this automation on, then retry.");
   const { workspaceId, instagramAccountId, igScopedUserId } = participant;
-  const [contact, optOut] = igScopedUserId
+  const person = await commenterOf(participant, repository);
+  const [contact, optOut] = person
     ? await Promise.all([
-      repository.getContact(workspaceId, instagramAccountId, igScopedUserId),
-      repository.findMessagingOptOut(workspaceId, instagramAccountId, igScopedUserId),
+      repository.getContact(workspaceId, instagramAccountId, person),
+      repository.findMessagingOptOut(workspaceId, instagramAccountId, person),
     ])
     : [null, null];
   if (contact?.suppressedAt || optOut) return refused("This person asked not to get automated messages.");
@@ -59,15 +64,26 @@ export async function retryCampaignParticipant(
   const attempt = { ...options, activeAutomations: [automation], finalAttempt: true, ownerRetry: true };
   if (participant.openingStatus !== "SENT") {
     if (Date.now() - Date.parse(participant.createdAt) > PRIVATE_REPLY_WINDOW_MS) return refused(`${PRIVATE_REPLY_EXPIRED_ERROR}.`);
+    if (person === null) return refused(COMMENTER_UNKNOWN);
+    const { definition } = automation;
+    const oncePerPerson = definition.version === 2 && definition.trigger.replyOncePerUser !== false ? person : undefined;
+    if (oncePerPerson && await hasMessageElsewhere(participant, oncePerPerson, repository)) return refused(HAS_THE_MESSAGE);
     if (!await reopenStep(participant, "opening_reply", repository)) return refused(MAY_HAVE_ARRIVED);
     const publicReplyAgain = participant.publicReplyStatus === "FAILED" && await reopenStep(participant, "public_reply", repository);
+    // Their turn goes with it, so that a comment that comes in right now can't start a second message.
+    const turn = oncePerPerson && turnOf(automation.id, oncePerPerson);
     const rearmed = await repository.transitionParticipant(participant.id, ["FAILED"], {
       state: "COMMENT_MATCHED",
       openingStatus: "PENDING",
       openingError: undefined,
       ...(publicReplyAgain ? { publicReplyStatus: "PENDING", publicReplyError: undefined } : {}),
+      ...(turn ? { oncePerPersonKey: turn } : {}),
     });
-    if (!rearmed) return refused(ALREADY_RETRYING);
+    if (!rearmed) {
+      const now = await repository.getParticipantById(participant.id);
+      if (!oncePerPerson || now?.oncePerPersonKey === turn) return refused(ALREADY_RETRYING);
+      return refused(await hasMessageElsewhere(participant, oncePerPerson, repository) ? HAS_THE_MESSAGE : NEWER_COMMENT_COUNTS);
+    }
     return attemptOnce(
       rearmed,
       repository,

@@ -357,8 +357,8 @@ export type ParticipantPatch = Partial<Pick<
   AutomationParticipantRecord,
   "igScopedUserId" | "matchedKeyword" | "state" | "publicReplyStatus" | "publicReplyProviderId" | "publicReplySentAt" | "publicReplyError" | "openingStatus" | "openingProviderId" | "openingSentAt" | "openingError" | "followStatus" | "followCheckedAt" | "followCheckError" | "finalDeliveryStatus" | "finalProviderId" | "finalDeliveredAt" | "finalDeliveryError" | "deliveryClickedAt" | "messagingWindowExpiresAt" | "recheckCount" | "variantLabel" | "deliveryVariantLabel"
 >> & {
-  /** Gives the person's one turn back. */
-  oncePerPersonKey?: null;
+  /** Takes the person's one turn, unless another row holds it: then nothing changes. Null gives it back. */
+  oncePerPersonKey?: string | null;
 };
 
 /** Comments matched on one post, and how many people got the link and opened it. */
@@ -1336,6 +1336,7 @@ export interface AutomationRepository extends WorkspaceMembershipStore, Broadcas
     sourceCommentId: string,
     igScopedUserId: string | undefined,
   ): Promise<AutomationParticipantRecord[]>;
+  /** Null when the row is in another state by now, or somebody else holds the turn it asks for. */
   transitionParticipant(id: string, expectedStates: ParticipantState[], patch: ParticipantPatch): Promise<AutomationParticipantRecord | null>;
   bindNextMedia(workspaceId: string, automationId: string, mediaId: string, publishedAt: string): Promise<boolean>;
   listParticipants(workspaceId: string, automationId: string, limit: number): Promise<AutomationParticipantRecord[]>;
@@ -1734,6 +1735,8 @@ export interface AutomationRepository extends WorkspaceMembershipStore, Broadcas
   forgetMessage(message: UnsentMessage): Promise<void>;
   /** Writes down when Linkar finished handling a stored event. */
   markWebhookEventProcessed(workspaceId: string, providerEventId: string, atIso: string): Promise<void>;
+  /** One stored event, or null when it was never stored or is gone by now. */
+  findWebhookEvent(workspaceId: string, providerEventId: string): Promise<WebhookEventRecord | null>;
   listRecentWebhookEvents(workspaceId: string, limit: number, eventType?: string): Promise<WebhookEventRecord[]>;
   listInboundEventsForRecipient(
     workspaceId: string,

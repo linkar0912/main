@@ -1605,10 +1605,12 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       // a second writer could see a stale state and overwrite the first.
       const current = participants.get(id);
       if (!current || !expectedStates.includes(current.state)) return null;
+      const turn = patch.oncePerPersonKey;
+      if (turn && [...participants.values()].some((other) => other.id !== id && other.oncePerPersonKey === turn)) return null;
       const updated: AutomationParticipantRecord = {
         ...current,
         ...patch,
-        oncePerPersonKey: patch.oncePerPersonKey === null ? undefined : current.oncePerPersonKey,
+        oncePerPersonKey: turn === null ? undefined : turn ?? current.oncePerPersonKey,
         updatedAt: now(),
       };
       // Re-check immediately before the write: a concurrent transition
@@ -2380,6 +2382,11 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
     async markWebhookEventProcessed(workspaceId, providerEventId, atIso) {
       const event = webhookEvents.get(`${workspaceId}:${providerEventId}`);
       if (event) event.processedAt = atIso;
+    },
+
+    async findWebhookEvent(workspaceId, providerEventId) {
+      const event = webhookEvents.get(`${workspaceId}:${providerEventId}`);
+      return event ? copy(event) : null;
     },
 
     async listRecentWebhookEvents(workspaceId, limit, eventType) {
