@@ -1,6 +1,7 @@
 import "server-only";
 
 import { authEmailFailures } from "@/src/lib/auth/auth-email-failures";
+import { UNKNOWN_AT_RAZORPAY } from "@/src/lib/billing/subscription-status";
 import { getHealth, HEALTH_DATABASE_PROBE_TIMEOUT_MS, readWorkerHeartbeat, WORKER_HEARTBEAT_STALE_MS, type Health, type WorkerHeartbeat } from "@/src/lib/health";
 import { getServerEnv } from "@/src/lib/env";
 import { prisma } from "@/src/lib/prisma";
@@ -91,7 +92,7 @@ async function countPaymentTrouble(lately: { lt: Date; gte: Date }): Promise<num
       },
     }),
     // The same before Razorpay said anything at all. A payment it did take in vain has an incident of its own.
-    prisma.billingCheckoutAttempt.count({ where: { verifiedAt: lately, settledAt: null, failureCode: null } }),
+    prisma.billingCheckoutAttempt.count({ where: { verifiedAt: lately, settledAt: null, OR: [{ failureCode: null }, { failureCode: UNKNOWN_AT_RAZORPAY }] } }),
   ]);
   return subscriptions + checkouts;
 }

@@ -26,7 +26,7 @@ async function createCampaign(owner: Owner, name: string): Promise<string> {
 }
 
 test("builder wraps the preview in a phone shell with status bar and a live-preview note", async ({ page }) => {
-  await page.route("**/api/meta/media", (route) =>
+  await page.route("**/api/meta/media**", (route) =>
     route.fulfill({ json: { data: [], paging: {} } }),
   );
   await page.route("**/api/meta/connection", (route) => route.fulfill({ json: { data: [] } }));

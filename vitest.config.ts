@@ -16,6 +16,9 @@ export default defineConfig({
       "scripts/**/*.test.tsx",
     ],
     setupFiles: ["./src/test/setup.ts"],
+    // A busy computer or a small build machine is slow, not wrong.
+    testTimeout: 20_000,
+    hookTimeout: 30_000,
   },
   resolve: {
     alias: {

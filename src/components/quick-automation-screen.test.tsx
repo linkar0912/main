@@ -26,7 +26,10 @@ function stubFetch() {
     if (url.includes("/api/workspace/bootstrap")) {
       return new Response(JSON.stringify({ data: { email: "owner@example.com", role: "OWNER", plan: "free" } }));
     }
-    if (url === "/api/meta/media") {
+    if (url === "/api/meta/connection") {
+      return new Response(JSON.stringify({ data: [{ id: "conn_1", igUserId: "ig_1", username: "brand", status: "CONNECTED", connectedAt: "2026-08-20T00:00:00.000Z" }] }));
+    }
+    if (url === "/api/meta/media?accountId=ig_1") {
       return new Response(JSON.stringify({
         data: [
           reelOne,
@@ -35,7 +38,7 @@ function stubFetch() {
         paging: { after: "cursor_2" },
       }));
     }
-    if (url === "/api/meta/media?after=cursor_2") {
+    if (url === "/api/meta/media?accountId=ig_1&after=cursor_2") {
       return new Response(JSON.stringify({
         data: [{ ...reelOne, id: "reel_2", caption: "Launch Reel" }],
         paging: {},
@@ -90,7 +93,7 @@ describe("QuickAutomationScreen", () => {
     fireEvent.click(screen.getByRole("button", { name: /send a link when someone comments/i }));
 
     expect(push).toHaveBeenCalledWith(
-      "/automations/new?type=classic&template=comment-link-dm&media=reel_1",
+      "/automations/new?type=classic&template=comment-link-dm&media=reel_1&account=ig_1",
     );
   });
 
@@ -130,7 +133,7 @@ describe("QuickAutomationScreen", () => {
     // Some minutes later: the ones from before show at once, then the new one comes.
     vi.useFakeTimers({ now: Date.now() + 5 * 60_000, toFake: ["Date"] });
     const answer = fetchMock.getMockImplementation()!;
-    fetchMock.mockImplementation(async (input) => String(input) === "/api/meta/media"
+    fetchMock.mockImplementation(async (input) => String(input) === "/api/meta/media?accountId=ig_1"
       ? new Response(JSON.stringify({ data: [{ ...reelOne, id: "reel_new", caption: "Fresh Reel" }, reelOne], paging: { after: "cursor_2" } }))
       : answer(input));
     render(<QuickAutomationScreen />);

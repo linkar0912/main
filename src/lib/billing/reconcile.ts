@@ -127,14 +127,15 @@ export async function reconcileBilling(dependencies: {
         // The webhook normally comes first.
         createdAt: { lte: ago(2 * MINUTE_MS) },
         OR: [
-          { verifiedAt: { not: null }, ...notAskedFor(5 * MINUTE_MS) },
+          { verifiedAt: { gte: ago(DAY_MS) }, ...notAskedFor(5 * MINUTE_MS) },
+          { verifiedAt: { not: null }, ...notAskedFor(HOUR_MS) },
           { createdAt: { gte: ago(7 * DAY_MS) }, ...notAskedFor(HOUR_MS) },
           { failureCode: { in: [...BILLING_PROBLEMS] }, ...notAskedFor(6 * HOUR_MS) },
         ],
       }),
     },
     orderBy: [{ lastCheckedAt: { sort: "asc", nulls: "first" } }, { id: "asc" }],
-    select: { id: true, workspaceId: true, providerSubscriptionId: true, failureCode: true },
+    select: { id: true, workspaceId: true, providerSubscriptionId: true, failureCode: true, verifiedAt: true, createdAt: true },
     take,
   });
   for (const checkout of checkouts) {
@@ -150,7 +151,11 @@ export async function reconcileBilling(dependencies: {
         }
       } catch (error) {
         if (!(error instanceof RazorpayError && error.refusal === "not_found")) throw error;
-        await repository.closeCheckout(checkout.id, now());
+        // Linkar opened it at Razorpay, so it is the keys here that are wrong and
+        // it may still be paid. After a week nobody is waiting for it any more.
+        const givenUp = (checkout.verifiedAt ?? checkout.createdAt) <= ago(7 * DAY_MS);
+        if (givenUp) await repository.closeCheckout(checkout.id, now());
+        else if (checkout.verifiedAt || checkout.failureCode) result.problems += 1;
       }
     });
     if (!goOn) return result;

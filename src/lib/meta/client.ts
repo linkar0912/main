@@ -261,6 +261,14 @@ export class MetaClient {
     return normalizeMedia(await this.request(url, connection.accessToken));
   }
 
+  /** Who published a post. Meta names an owner only to the account that did; others get at most its username. */
+  async getMediaPublisher(connection: MetaConnection, mediaId: string, signal?: AbortSignal): Promise<{ own: boolean; username?: string }> {
+    const url = new URL(`${this.baseUrl}/${this.apiVersion}/${encodeURIComponent(mediaId)}`);
+    url.searchParams.set("fields", "id,owner,username");
+    const data = await this.request(url, connection.accessToken, signal ? { signal } : {});
+    return { own: Boolean(data.owner), ...(typeof data.username === "string" ? { username: data.username } : {}) };
+  }
+
   async getUserFollowStatus(connection: MetaConnection, igScopedUserId: string): Promise<{ isUserFollowingBusiness: boolean }> {
     const url = new URL(`${this.baseUrl}/${this.apiVersion}/${igScopedUserId}`);
     url.searchParams.set("fields", "is_user_follow_business");

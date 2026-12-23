@@ -120,12 +120,20 @@ export function useNarrowScreen(): boolean {
  */
 export function navigateFromLayer(router: { push: (href: string) => void; replace: (href: string) => void }, href: string): void {
   if (entryDepth() > 0) {
+    // The page that is open already: closing the layer is all there is to do.
+    if (href === window.location.pathname + window.location.search) return;
     handedOver = true;
     router.replace(href);
   } else {
     router.push(href);
   }
 }
+
+/** Stands in for the router where an address needs a page load, such as another host or signing in at Meta. */
+export const pageLoad = {
+  push: (href: string) => window.location.assign(href),
+  replace: (href: string) => window.location.replace(href),
+};
 
 /**
  * Changes the address of this page without a navigation. For links like

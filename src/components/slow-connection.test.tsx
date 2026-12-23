@@ -6,6 +6,8 @@ import { ANSWER_LIMIT_MS } from "@/src/lib/client/time-limit";
 import { noAnswer } from "@/src/test/no-answer";
 
 vi.mock("next/navigation", () => ({ usePathname: () => "/insights", useSearchParams: () => new URLSearchParams(), useRouter: () => ({ push: vi.fn() }) }));
+// Facebook Pages are offered here; facebook-offer.test.tsx has the workspaces where they are not.
+vi.mock("./facebook-offer", () => ({ useFacebookOffer: () => ({ offered: true, waiting: null }) }));
 
 const { AutomationActivity } = await import("./automation-activity");
 const { AutomationEditorScreen } = await import("./automation-editor-screen");
@@ -42,7 +44,7 @@ const SCREENS: Array<[string, () => React.ReactElement]> = [
   ["Facebook comments", () => <FacebookActivity />],
   ["the plan use beside an activity feed", () => <InsightsPanel automationId="auto_1" />],
   ["Insights", () => <InsightsScreen />],
-  ["the post picker", () => <MediaPicker selectedIds={[]} onChange={() => undefined} />],
+  ["the post picker", () => <MediaPicker accountId="" selectedIds={[]} onChange={() => undefined} />],
   ["Sequences", () => <SequencesScreen />],
 ];
 
@@ -161,12 +163,12 @@ describe("the post picker", () => {
     vi.stubGlobal("fetch", fetchMock);
     const names = () => screen.getAllByRole("checkbox").map((card) => card.querySelector(".media-caption")?.textContent);
 
-    const first = render(<MediaPicker selectedIds={[]} onChange={() => undefined} />);
+    const first = render(<MediaPicker accountId="" selectedIds={[]} onChange={() => undefined} />);
     await screen.findAllByRole("checkbox");
     first.unmount();
 
     // A step back in the builder: there at once, without asking Instagram.
-    const again = render(<MediaPicker selectedIds={[]} onChange={() => undefined} />);
+    const again = render(<MediaPicker accountId="" selectedIds={[]} onChange={() => undefined} />);
     expect(names()).toEqual(["Post a", "Post b"]);
     await act(async () => undefined);
     expect(fetchMock).toHaveBeenCalledOnce();
@@ -175,7 +177,7 @@ describe("the post picker", () => {
     // Two minutes later, with a post published in between.
     now += 120_000;
     posts = [post("new"), ...posts];
-    render(<MediaPicker selectedIds={[]} onChange={() => undefined} />);
+    render(<MediaPicker accountId="" selectedIds={[]} onChange={() => undefined} />);
     expect(names()).toEqual(["Post a", "Post b"]);
     await waitFor(() => expect(names()).toEqual(["Post new", "Post a", "Post b"]));
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -183,11 +185,11 @@ describe("the post picker", () => {
 
   it("still fills in a post that was chosen before it opened, from the posts it has", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ data: [post("a")], paging: {} })));
-    render(<MediaPicker selectedIds={[]} onChange={() => undefined} />).unmount();
+    render(<MediaPicker accountId="" selectedIds={[]} onChange={() => undefined} />).unmount();
     await waitFor(() => expect(fetch).toHaveBeenCalled());
     await act(async () => undefined);
     const onChange = vi.fn();
-    render(<MediaPicker selectedIds={["a"]} onChange={onChange} />);
+    render(<MediaPicker accountId="" selectedIds={["a"]} onChange={onChange} />);
     await waitFor(() => expect(onChange).toHaveBeenCalledWith(["a"], [expect.objectContaining({ id: "a", caption: "Post a" })]));
     fireEvent.click(screen.getByRole("checkbox"));
     expect(onChange).toHaveBeenLastCalledWith([], []);

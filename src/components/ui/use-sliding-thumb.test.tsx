@@ -120,11 +120,13 @@ describe("useSlidingThumb", () => {
     fireEvent.click(screen.getByRole("button", { name: "Clear" }));
     await waitFor(() => expect(thumb("Fade").getPropertyValue("--thumb-o")).toBe("0"));
     expect(thumb("Fade").getPropertyValue("--thumb-x")).toBe("4px");
+    // Written for a moment only, so it is noted as it happens.
+    const written = vi.spyOn(thumb("Fade"), "setProperty");
     fireEvent.click(screen.getByRole("button", { name: "paused" }));
     await waitFor(() => expect(thumb("Fade").getPropertyValue("--thumb-o")).toBe("1"));
     expect(thumb("Fade").getPropertyValue("--thumb-x")).toBe("144px");
     // Reappearing is a fade at the new spot, not a slide across.
-    expect(thumb("Fade").getPropertyValue("--thumb-motion")).toContain("opacity");
+    expect(written.mock.calls).toContainEqual(["--thumb-motion", expect.stringContaining("opacity")]);
   });
 
   it("starts a re-created switch at its remembered spot, then slides", async () => {

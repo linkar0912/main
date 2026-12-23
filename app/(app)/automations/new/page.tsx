@@ -14,6 +14,7 @@ type NewAutomationPageProps = {
     surface?: string;
     connection?: string;
     media?: string;
+    account?: string;
   }>;
 };
 
@@ -41,6 +42,7 @@ export default async function NewAutomationPage({ searchParams }: NewAutomationP
           initialName={setup?.name}
           initialDefinition={setup?.definition}
           initialFacebookPageId={target.initialFacebookPageId}
+          initialInstagramAccountId={target.initialInstagramAccountId}
           initialMediaIds={target.initialMediaIds}
         />
       </div>

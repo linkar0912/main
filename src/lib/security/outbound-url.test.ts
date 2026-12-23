@@ -252,10 +252,15 @@ describe("what comes back from a destination", () => {
   });
 
   it("is settled by the status, also when the rest of the answer never ends", async () => {
-    const { post, close } = await answeredBy((_request, response) => { response.writeHead(200).write("and"); }, 60);
+    let cutOff = () => {};
+    const ended = new Promise<void>((resolve) => { cutOff = resolve; });
+    const { post, close } = await answeredBy((_request, response) => {
+      response.on("close", cutOff);
+      response.writeHead(200).write("and");
+    }, 1_000);
     expect(await post()).toEqual({ status: 200, location: undefined });
     // The time limit still ends the connection, and nothing breaks when it does.
-    await new Promise((resolve) => setTimeout(resolve, 120));
+    await ended;
     await close();
   });
 
@@ -264,12 +269,12 @@ describe("what comes back from a destination", () => {
     const { post, close } = await answeredBy((request, response) => {
       request.resume();
       if (answers) response.end("ok");
-    }, 150);
+    }, 1_200);
     // The first request leaves its connection open, and the second one uses it.
     expect(await post()).toMatchObject({ status: 200 });
     answers = false;
     await expect(post()).rejects.toBeInstanceOf(UnansweredRequestError);
-    await expect(post()).rejects.toThrow("no answer within 0.15 seconds");
+    await expect(post()).rejects.toThrow("no answer within 1.2 seconds");
     await close();
     const refused = post();
     await expect(refused).rejects.toThrow(/ECONNREFUSED/);

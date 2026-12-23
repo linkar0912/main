@@ -12,7 +12,7 @@ test.beforeEach(async ({ page }) => {
     json: { data: [{ id: "connection_mobile", igUserId: "ig_mobile", username: "mobilebrand", status: "CONNECTED" }] },
   }));
   await page.route("**/api/facebook/connection", (route) => route.fulfill({ json: { data: [] } }));
-  await page.route("**/api/meta/media", (route) => route.fulfill({
+  await page.route("**/api/meta/media**", (route) => route.fulfill({
     json: {
       data: [{
         id: "reel_mobile",

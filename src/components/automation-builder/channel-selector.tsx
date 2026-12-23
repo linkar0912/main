@@ -22,12 +22,47 @@ export function AccountsFailed({ what, onRetry }: { what: string; onRetry: () =>
   );
 }
 
+/**
+ * The Instagram account an automation runs on: asked when there is a choice,
+ * and when its own account was disconnected since, however many are left.
+ */
+export function InstagramAccountField({ accounts, accountId, gone, onChange }: {
+  accounts: InstagramConnectionSummary[];
+  accountId: string;
+  gone: boolean;
+  onChange: (accountId: string) => void;
+}) {
+  return (
+    <>
+      {gone && (
+        <p className="builder-callout is-warning" role="status">
+          <AlertTriangle size={16} aria-hidden />
+          <span>The account this ran on isn’t connected any more. <Link className="text-link" href="/settings">Connect it again</Link>{accounts.length > 0 ? ", or choose another one here" : " to save changes"}.</span>
+        </p>
+      )}
+      {(accounts.length > 1 || (gone && accounts.length > 0)) && (
+        <Field label="Instagram account">
+          <select value={gone ? "" : accountId} onChange={(event) => onChange(event.target.value)}>
+            {gone && <option value="" disabled>Choose an account</option>}
+            {accounts.map((item) => (
+              <option key={item.igUserId} value={item.igUserId}>
+                @{item.username}{item.status && item.status !== "CONNECTED" ? " (reconnect needed)" : ""}
+              </option>
+            ))}
+          </select>
+        </Field>
+      )}
+    </>
+  );
+}
+
 export function ChannelSelector({
   channel,
   instagramAccountId,
   facebookPageId,
   instagramConnections,
   instagramLoaded = true,
+  instagramGone = false,
   facebookPages,
   facebookLoaded = true,
   onRetry = false,
@@ -42,6 +77,8 @@ export function ChannelSelector({
   facebookPageId: string;
   instagramConnections: InstagramConnectionSummary[];
   instagramLoaded?: boolean;
+  /** The automation's own account was disconnected since it was saved. */
+  instagramGone?: boolean;
   facebookPages: FacebookPageSummary[];
   facebookLoaded?: boolean;
   /** Asks again for the accounts or Pages of this channel; only when they did not load. */
@@ -63,7 +100,7 @@ export function ChannelSelector({
     ? facebookPages.find((page) => page.pageId === facebookPageId && page.status !== "CONNECTED")
     : undefined;
   const pageOptions = pinnedInactivePage ? [...connectedPages, pinnedInactivePage] : connectedPages;
-  const onlyAccount = instagramAccounts.length === 1 ? (selectedAccount ?? instagramAccounts[0]) : undefined;
+  const onlyAccount = instagramAccounts.length === 1 && !instagramGone ? (selectedAccount ?? instagramAccounts[0]) : undefined;
 
   return (
     <div className="channel-selector" role="group" aria-label="Automation target">
@@ -81,16 +118,8 @@ export function ChannelSelector({
         />
       )}
 
-      {channel === "INSTAGRAM" && instagramAccounts.length > 1 && (
-        <Field label="Instagram account">
-          <select value={instagramAccountId} onChange={(event) => onInstagramAccountChange(event.target.value)}>
-            {instagramAccounts.map((item) => (
-              <option key={item.igUserId} value={item.igUserId}>
-                @{item.username}{item.status && item.status !== "CONNECTED" ? " (reconnect needed)" : ""}
-              </option>
-            ))}
-          </select>
-        </Field>
+      {channel === "INSTAGRAM" && (
+        <InstagramAccountField accounts={instagramAccounts} accountId={instagramAccountId} gone={instagramGone} onChange={onInstagramAccountChange} />
       )}
 
       {channel === "INSTAGRAM" && onlyAccount && (
@@ -100,7 +129,7 @@ export function ChannelSelector({
         </p>
       )}
 
-      {channel === "INSTAGRAM" && instagramLoaded && instagramAccounts.length === 0 && (
+      {channel === "INSTAGRAM" && instagramLoaded && instagramAccounts.length === 0 && !instagramGone && (
         <p className="builder-callout is-warning" role="status">
           <AlertTriangle size={16} aria-hidden />
           <span>No Instagram account is connected yet. <Link className="text-link" href="/settings">Connect an Instagram account</Link> to save this automation.</span>

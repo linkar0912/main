@@ -10,6 +10,8 @@ let url = "";
 const asked: string[] = [];
 let answer: (token: string) => { status: number; body?: unknown } = () => ({ status: 200 });
 let respondAfterMs = 0;
+/** While set, Supabase answers when the test says so. */
+let hold: ((answerNow: () => void) => void) | undefined;
 let abandoned = 0;
 let server: http.Server;
 
@@ -24,11 +26,13 @@ beforeAll(async () => {
       }
       const token = String(JSON.parse(text).refresh_token);
       asked.push(token);
-      const timer = setTimeout(() => {
+      const respond = () => {
         const { status, body } = answer(token);
         res.writeHead(status, { "content-type": "application/json", "x-supabase-api-version": "2024-01-01" });
         res.end(JSON.stringify(body ?? { access_token: `access-for-${token}`, refresh_token: `after-${token}` }));
-      }, respondAfterMs);
+      };
+      const timer = hold ? undefined : setTimeout(respond, respondAfterMs);
+      hold?.(respond);
       res.on("close", () => {
         if (!res.writableEnded) abandoned += 1;
         clearTimeout(timer);
@@ -46,6 +50,7 @@ beforeEach(() => {
   asked.length = 0;
   abandoned = 0;
   respondAfterMs = 0;
+  hold = undefined;
   answer = () => ({ status: 200 });
   forgetRefreshes();
 });
@@ -76,26 +81,30 @@ describe("refreshing a session", () => {
   });
 
   it("goes on for the others when one request gives up, and stops when nobody is left", async () => {
-    respondAfterMs = 80;
+    let answerNow = () => {};
+    hold = (respond) => { answerNow = respond; };
     const impatient = new AbortController();
     const first = refresh("one-session", { signal: impatient.signal });
     const second = refresh("one-session");
-    setTimeout(() => impatient.abort(new Error("gave up")), 20);
+    await vi.waitFor(() => expect(asked).toHaveLength(1), 10_000);
+    impatient.abort(new Error("gave up"));
     await expect(first).rejects.toThrow("gave up");
+    answerNow();
     expect((await second).status).toBe(200);
     expect(abandoned).toBe(0);
 
     const alone = new AbortController();
     const third = refresh("third-session", { signal: alone.signal });
-    setTimeout(() => alone.abort(new Error("gave up")), 20);
+    await vi.waitFor(() => expect(asked).toHaveLength(2), 10_000);
+    alone.abort(new Error("gave up"));
     await expect(third).rejects.toThrow("gave up");
-    await vi.waitFor(() => expect(abandoned).toBe(1));
+    await vi.waitFor(() => expect(abandoned).toBe(1), 10_000);
     // auth-js retries what was aborted, with the same signal: that sends nothing.
     asked.length = 0;
     await expect(refresh("third-session", { signal: alone.signal })).rejects.toThrow("gave up");
     expect(asked).toHaveLength(0);
     // Its answer never came, so the next request asks for itself.
-    respondAfterMs = 0;
+    hold = undefined;
     expect((await refresh("third-session")).status).toBe(200);
   });
 

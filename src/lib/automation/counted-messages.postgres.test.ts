@@ -73,13 +73,14 @@ function rules(open: () => Promise<Store>) {
 
   it("sends an alert once, and again only after it certainly failed", async () => {
     const send = vi.fn(async () => ({ id: "alert" }));
-    await Promise.all([alert("LEAD_EMAIL", send, "lead:same"), alert("LEAD_EMAIL", send, "lead:same"), alert("LEAD_EMAIL", send, "lead:same")]);
-    await expect(alert("LEAD_EMAIL", send, "lead:same")).resolves.toMatchObject({ status: "SENT", reused: true });
+    const [same, flakyKey] = [`lead:${randomUUID()}`, `lead:${randomUUID()}`];
+    await Promise.all([alert("LEAD_EMAIL", send, same), alert("LEAD_EMAIL", send, same), alert("LEAD_EMAIL", send, same)]);
+    await expect(alert("LEAD_EMAIL", send, same)).resolves.toMatchObject({ status: "SENT", reused: true });
     expect(send).toHaveBeenCalledTimes(1);
 
     const flaky = vi.fn().mockRejectedValueOnce(new TypeError("fetch failed")).mockResolvedValue({ id: "alert" });
-    await expect(alert("LEAD_WEBHOOK", flaky, "lead:flaky")).resolves.toMatchObject({ status: "FAILED", retryable: true });
-    await expect(alert("LEAD_WEBHOOK", flaky, "lead:flaky")).resolves.toMatchObject({ status: "SENT" });
+    await expect(alert("LEAD_WEBHOOK", flaky, flakyKey)).resolves.toMatchObject({ status: "FAILED", retryable: true });
+    await expect(alert("LEAD_WEBHOOK", flaky, flakyKey)).resolves.toMatchObject({ status: "SENT" });
   });
 
   it("counts a reply from a Facebook Page like an Instagram one, and stops at the plan's limit", async () => {

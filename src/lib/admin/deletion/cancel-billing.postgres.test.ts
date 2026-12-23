@@ -157,6 +157,26 @@ describe.skipIf(!url)("deleting a workspace that pays, on Postgres", async () =>
     expect((await cancelWorkspaceBilling([...others, workspaceId])).sort()).toEqual([first, second].sort());
   });
 
+  it("stops once for a payment it has proof of, also before Razorpay has confirmed it", async () => {
+    const id = await checkout();
+    await service().verifyCheckout(workspaceId, { paymentId: "pay_1", subscriptionId: id, signature: provider.checkoutSignature("pay_1", id) });
+    provider.subscriptions.delete(id);
+    await expect(cancelWorkspaceBilling([workspaceId])).rejects.toThrow("billing_subscription_unknown");
+    await expect(cancelWorkspaceBilling([workspaceId])).resolves.toEqual([id]);
+  });
+
+  it("names the unknown subscription first when Razorpay can't be reached after that", async () => {
+    const id = await paying();
+    const { id: open } = await provider.createSubscription({ planId: "plan_cm", totalCount: 120, workspaceId, attemptId: "attempt_old" });
+    await prisma.billingCheckoutAttempt.create({ data: { id: `checkout_${randomUUID()}`, workspaceId, planId: "plan_creator", interval: "MONTHLY", state: "READY", providerSubscriptionId: open, expiresAt: new Date() } });
+    provider.subscriptions.delete(id);
+    provider.failNext("cancel", "refused", { refusal: "not_found" });
+    provider.failNext("cancel", "unavailable", { times: 3 });
+    // A retry goes past the unknown one, so this is the only time the operator reads about it.
+    await expect(cancelWorkspaceBilling([workspaceId], { waitMs: 0 })).rejects.toThrow("billing_subscription_unknown");
+    await expect(cancelWorkspaceBilling([workspaceId])).resolves.toEqual([id, open]);
+  });
+
   it("goes on without Razorpay when the customer had cancelled a subscription it does not know", async () => {
     const id = await paying();
     await service().cancelRenewal(workspaceId);
