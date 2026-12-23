@@ -122,6 +122,14 @@ export class Queue {
     return end < 0 ? jobs.slice(start) : jobs.slice(start, end + 1);
   }
 
+  /** Takes out jobs that ended longer than `grace` ms ago; 0 = no limit, as in BullMQ. */
+  async clean(grace: number, limit: number, state: FakeJobState = "completed"): Promise<string[]> {
+    const old = (await this.getJobs([state])).filter((job) => (job.finishedOn ?? job.timestamp) <= Date.now() - grace);
+    const cleaned = limit > 0 ? old.slice(0, limit) : old;
+    await Promise.all(cleaned.map((job) => job.remove()));
+    return cleaned.map((job) => job.id);
+  }
+
   async getJobCounts(...states: string[]): Promise<Record<string, number>> {
     const counts: Record<string, number> = {};
     for (const state of states) counts[state] = 0;
@@ -130,6 +138,13 @@ export class Queue {
       counts[job.state] = (counts[job.state] ?? 0) + 1;
     }
     return counts;
+  }
+
+  /** By when a job was made: this fake does not note when one finished. */
+  async clean(graceMs: number, limit: number, state: string): Promise<string[]> {
+    const old = (await this.getJobs([state])).filter((job) => job.timestamp <= Date.now() - graceMs).slice(0, limit);
+    for (const job of old) await job.remove();
+    return old.map((job) => job.id);
   }
 
   async isPaused() { return false; }

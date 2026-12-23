@@ -69,6 +69,63 @@ describe("AdminSecurityScreen", () => {
     );
   });
 
+  it("asks for a link from an email before the first authenticator, and goes on once it was opened", async () => {
+    const needed = { aal: "aal1" as const, nextAal: "aal1" as const, factors: [], proofNeeded: true };
+    let opened = false;
+    const actions: string[] = [];
+    global.fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method !== "POST") return jsonResponse({ data: opened ? { ...needed, proofNeeded: undefined } : needed });
+      actions.push((JSON.parse(String(init.body)) as { action: string }).action);
+      return jsonResponse({ data: { sent: true } });
+    }) as typeof fetch;
+
+    render(<AdminSecurityScreen ownerEmail="owner@linkar.in" initialSecurity={needed} />);
+    expect(screen.queryByRole("button", { name: "Set up authenticator" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "I opened the link" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Email me a link" }));
+    expect((await screen.findByRole("status")).textContent).toContain("We sent a link to owner@linkar.in. Open it in this browser");
+    expect(actions).toEqual(["email_proof"]);
+
+    fireEvent.click(await screen.findByRole("button", { name: "I opened the link" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("not been opened in this browser yet");
+    opened = true;
+    fireEvent.click(screen.getByRole("button", { name: "I opened the link" }));
+    expect(await screen.findByRole("button", { name: "Set up authenticator" })).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("offers the link again when it was opened too long ago", async () => {
+    const actions: string[] = [];
+    global.fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method !== "POST") return jsonResponse({ data: { aal: "aal1", nextAal: "aal1", factors: [], proofNeeded: true } });
+      actions.push((JSON.parse(String(init.body)) as { action: string }).action);
+      return jsonResponse({ error: "email_proof_required" }, 403);
+    }) as typeof fetch;
+
+    render(<AdminSecurityScreen ownerEmail="owner@linkar.in" initialSecurity={{ aal: "aal1", nextAal: "aal1", factors: [] }} />);
+    fireEvent.click(screen.getByRole("button", { name: "Set up authenticator" }));
+
+    expect((await screen.findByRole("alert")).textContent).toContain("Ask for a new link");
+    expect(await screen.findByRole("button", { name: "Email me a link" })).toBeTruthy();
+    expect(actions).toEqual(["enroll"]);
+  });
+
+  it("offers the link again when it got too old while the code was typed", async () => {
+    global.fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) =>
+      (JSON.parse(String(init?.body)) as { action: string }).action === "enroll"
+        ? jsonResponse({ data: { factorId: "factor-new", qrCode: AUTH_JS_QR, secret: "PRIVATESECRET", uri: "otpauth://totp/Linkar" } })
+        : jsonResponse({ error: "email_proof_required" }, 403)) as typeof fetch;
+
+    render(<AdminSecurityScreen ownerEmail="owner@linkar.in" initialSecurity={{ aal: "aal1", nextAal: "aal1", factors: [] }} />);
+    fireEvent.click(screen.getByRole("button", { name: "Set up authenticator" }));
+    fireEvent.change(await screen.findByLabelText("Six-digit verification code"), { target: { value: "123456" } });
+    fireEvent.click(screen.getByRole("button", { name: "Verify and open admin" }));
+
+    expect(await screen.findByRole("button", { name: "Email me a link" })).toBeTruthy();
+    expect(screen.queryByText("PRIVATESECRET")).toBeNull();
+  });
+
   it("keeps provider errors in the security panel", async () => {
     global.fetch = vi.fn().mockResolvedValueOnce(jsonResponse({ error: "mfa_provider_error" }, 502)) as typeof fetch;
 
