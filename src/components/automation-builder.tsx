@@ -57,6 +57,7 @@ import {
 import { ActionNotice } from "./action-notice";
 import { useCanManage, usePlanRefusal } from "./plan-notice";
 import { toReadableApiError } from "@/src/lib/api-error-message";
+import { useBackToClose } from "@/src/lib/client/back-to-close";
 import type { AutomationRecord, AutomationStatus } from "@/src/lib/repository";
 import { formatDateTime } from "@/src/lib/format-date";
 import { keywordPhrases } from "@/src/lib/automation/keyword-phrases";
@@ -718,6 +719,8 @@ function AutomationBuilderV1({
     onEscape: () => setMobilePreviewOpen(false),
     initialFocusRef: previewCloseRef,
   });
+  // Its button is only there where the preview covers the page.
+  useBackToClose(mobilePreviewOpen, () => setMobilePreviewOpen(false));
   const { connections, loaded: connectionsLoaded, failed: connectionsFailed, retry: retryConnections } = useInstagramConnections();
   // Same rule as the campaign builder: an unpicked account defaults to the
   // first connected one, because the API requires every automation to be pinned.
@@ -2128,6 +2131,8 @@ function AutomationBuilderV2({
     onEscape: () => setMobilePreviewOpen(false),
     initialFocusRef: previewCloseRef,
   });
+  // Its button is only there where the preview covers the page.
+  useBackToClose(mobilePreviewOpen, () => setMobilePreviewOpen(false));
   const { connections, loaded: connectionsLoaded, failed: connectionsFailed, retry: retryConnections } = useInstagramConnections();
   const selectedInstagramAccountId = instagramAccountId || defaultInstagramAccountId(connections);
   const connection = connections.find((item) => item.igUserId === selectedInstagramAccountId) ?? null;
