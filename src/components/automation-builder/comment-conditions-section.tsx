@@ -12,8 +12,6 @@ export function CommentPostsField({
   onLimitedChange,
   mediaIds,
   provider,
-  accountId,
-  notice,
   error,
   onMediaIdsChange,
   onMediaIndexChange,
@@ -22,10 +20,6 @@ export function CommentPostsField({
   onLimitedChange: (limited: boolean) => void;
   mediaIds: string;
   provider: "INSTAGRAM" | "FACEBOOK";
-  /** The Instagram account whose posts can be picked. */
-  accountId: MediaPickerProps["accountId"];
-  /** Why the posts picked before are not picked any more. */
-  notice?: string;
   error?: string | null;
   onMediaIdsChange: (value: string) => void;
   onMediaIndexChange?: MediaPickerProps["onIndexChange"];
@@ -47,12 +41,11 @@ export function CommentPostsField({
       {limited && provider === "INSTAGRAM" && (
         <>
           <MediaPicker
-            accountId={accountId}
             selectedIds={selectedIds}
             onIndexChange={onMediaIndexChange}
             onChange={(ids) => onMediaIdsChange(ids.join(", "))}
           />
-          {error ? <FieldError message={error} /> : <PostsNotice text={notice} />}
+          <FieldError message={error} />
         </>
       )}
       {limited && provider === "FACEBOOK" && (
@@ -66,12 +59,6 @@ export function CommentPostsField({
       )}
     </>
   );
-}
-
-/** Said where posts are picked, after the ones picked on another account were taken out. */
-export function PostsNotice({ text }: { text?: string }) {
-  if (!text) return null;
-  return <p className="builder-callout is-warning" role="status">{text}</p>;
 }
 
 export function ReplyOncePerPersonToggle({ checked, onChange, role }: {
