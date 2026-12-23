@@ -192,6 +192,9 @@ const PRIVATE_REPLY_WINDOW_MS = 7 * 24 * 60 * 60 * 1_000;
 // Stored as the execution reason, which owners read in Activity.
 const PRIVATE_REPLY_EXPIRED_ERROR = "Instagram only allows a private reply within 7 days of the comment";
 
+/** They wrote STOP after the first message of this answer. */
+class StoppedMeanwhileError extends Error {}
+
 class DailySendLimitError extends Error {
   constructor() {
     super(DAILY_LIMIT_ERROR);
@@ -1950,13 +1953,19 @@ async function processEvent(
     };
 
     let allActionsDelivered = false;
+    let providerMessageId: string | undefined;
     try {
       const { client } = options;
       const connection = metaConnection(mapping.connection, options.tokenEncryptionKey);
-      let providerMessageId: string | undefined;
       const send = async (index: number, action: ExecutionAction) => {
+        const deliveryKey = deliveryKeys.classicAction(automation.id, turn, index);
+        let existingDelivery = index === 0 ? firstDelivery : undefined;
+        if (index > 0 && senderId) {
+          existingDelivery = settle(repository.getOutboundDelivery(deliveryKey));
+          if ((await repository.getPersonHolds(mapping.workspaceId, event.accountId, senderId)).optedOut) throw new StoppedMeanwhileError();
+        }
         const delivery = await executeActionDelivery(repository, {
-          deliveryKey: deliveryKeys.classicAction(automation.id, turn, index),
+          deliveryKey,
           workspaceId: mapping.workspaceId,
           automationId: automation.id,
           instagramAccountId: event.accountId,
@@ -1969,7 +1978,7 @@ async function processEvent(
           // The limit counts people, at their first message: the rest of this
           // reply, and a form somebody started, always go through.
           ...(index === 0 ? { dailySendLimit: automation.definition.dailySendLimit } : {}),
-          ...(index === 0 && firstDelivery ? { existingDelivery: firstDelivery } : {}),
+          ...(existingDelivery ? { existingDelivery } : {}),
         }, client, connection);
         if (delivery.status === "SENT" || delivery.status === "UNKNOWN" || delivery.status === "BUSY") {
           if (isWelcome) welcomed = true;
@@ -2040,6 +2049,15 @@ async function processEvent(
     } catch (error) {
       // Work started next to the messages ends with the job.
       await handover;
+      if (error instanceof StoppedMeanwhileError) {
+        await repository.completeExecution(mapping.workspaceId, dedupeKey, {
+          status: "SENT",
+          providerMessageId,
+          reason: "They asked for no more messages before the whole answer had gone out",
+        });
+        result.sent += 1;
+        continue;
+      }
       if (error instanceof DailySendLimitError) {
         await repository.completeExecution(mapping.workspaceId, dedupeKey, {
           status: "SKIPPED",

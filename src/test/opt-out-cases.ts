@@ -16,6 +16,11 @@ const POST = { id: "post_1", mediaType: "IMAGE" as const, permalink: "https://ww
 const AUTOMATIONS: Record<string, FlowDefinition> = {
   Guide: { version: 1, trigger: { type: "comment", match: "keyword", keywords: ["guide"], mediaIds: [] }, conditions: [], actions: [{ type: "private_reply", text: "Here is the guide" }] },
   Price: { version: 1, trigger: { type: "message", match: "keyword", keywords: ["price"] }, conditions: [], actions: [{ type: "send_text", text: "Rs 499" }] },
+  Course: {
+    version: 1, trigger: { type: "message", match: "keyword", keywords: ["course"] }, conditions: [],
+    actions: [{ type: "send_text", text: "It starts in May" }, { type: "send_text", text: "It takes six weeks" }],
+    emailCapture: { promptText: "Where shall we send the plan?", confirmationText: "It is on its way", retryText: "That is no address" },
+  },
   Welcome: { version: 1, trigger: { type: "first_contact" }, conditions: [], actions: [{ type: "send_text", text: "Welcome!" }] },
   Launch: {
     version: 2,
@@ -42,8 +47,11 @@ async function shop(store: AutomationRepository) {
   }
 
   let sent: string[] = [];
-  const send = (message: unknown) => {
-    sent.push(typeof message === "string" ? message : (message as { text: string }).text);
+  let whileSending: { text: string; work: () => Promise<unknown> } | undefined;
+  const send = async (message: unknown) => {
+    const text = typeof message === "string" ? message : (message as { text: string }).text;
+    sent.push(text);
+    if (whileSending?.text === text) await whileSending.work();
     return { message_id: `mid_${randomUUID()}`, recipient_id: "somebody", id: `reply_${randomUUID()}` };
   };
   const client = {
@@ -62,16 +70,23 @@ async function shop(store: AutomationRepository) {
   };
   // Whether a START counts depends on what came first, so no two events share a moment.
   let clock = Date.now() - 10 * 60_000;
-  const receive = (event: Partial<NormalizedEvent> & Pick<NormalizedEvent, "type" | "text" | "recipientId">) => during(() => processNormalizedEvent(
+  type Received = Partial<NormalizedEvent> & Pick<NormalizedEvent, "type" | "text" | "recipientId">;
+  const handle = (event: Received) => processNormalizedEvent(
     { id: `event_${randomUUID()}`, accountId: account, timestamp: clock += 1_000, ...event },
     store, { client, tokenEncryptionKey: KEY, interactionSecret: "s".repeat(48), campaignsEnabled: true, finalAttempt: true },
-  ));
+  );
+  const receive = (event: Received) => during(() => handle(event));
   return {
     workspaceId,
     account,
     connect,
     switchTo: (status: WorkspaceStatus) => store.setWorkspaceLifecycle(workspaceId, { status, reason: "test", actorUserId: "user", at: new Date().toISOString() }),
     writes: (person: string, text: string) => receive({ type: "message.received", text, recipientId: person }),
+    /** They write `text`, and STOP at the moment `answer` goes out. */
+    writesAndStops(person: string, text: string, answer: string) {
+      whileSending = { text: answer, work: () => handle({ type: "message.received", text: "STOP", recipientId: person }) };
+      return receive({ type: "message.received", text, recipientId: person });
+    },
     comments: (person: string, text: string) => receive({ type: "comment.created", text, recipientId: person, commentId: `comment_${randomUUID()}`, mediaId: POST.id }),
     /** What a sequence with one step sends this person. */
     async sequence(person: string) {
@@ -121,6 +136,16 @@ export function describeOptOut(
       expect(await broadcastTo()).toEqual([]);
       // Nobody else is affected.
       expect(await comments("ravi", "guide")).toEqual(["Here is the guide"]);
+    });
+
+    it("sends nothing more of an answer once STOP has come in", async () => {
+      const { workspaceId, account, writes, writesAndStops } = await shop(store());
+      await writes("asha", "price");
+      const sent = await writesAndStops("asha", "course", "It starts in May");
+      expect(sent).toEqual([expect.stringMatching(/won't receive/), "It starts in May"]);
+      const [course] = (await store().listAutomations(workspaceId)).filter(({ name: title }) => title === "Course");
+      expect(await store().listAutomationExecutions(workspaceId, course.id, 10)).toMatchObject([{ status: "SENT", reason: expect.stringContaining("no more messages") }]);
+      expect((await store().getContact(workspaceId, account, "asha"))?.state).not.toBe("AWAITING_EMAIL");
     });
 
     it("hears about the opt-out from a second STOP only once", async () => {
