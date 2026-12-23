@@ -51,6 +51,7 @@ describe("QuickAutomationScreen", () => {
   afterEach(() => {
     cleanup();
     push.mockClear();
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
@@ -119,6 +120,29 @@ describe("QuickAutomationScreen", () => {
     vi.stubGlobal("fetch", fetchMock);
     return () => fetchMock.mock.calls.filter(([url]) => String(url).startsWith("/api/meta/media")).length;
   }
+
+  it("puts a Reel published since the last visit first", async () => {
+    const fetchMock = stubFetch();
+    const { unmount } = render(<QuickAutomationScreen />);
+    await screen.findByRole("button", { name: /select reel giveaway reel/i });
+    unmount();
+
+    // Some minutes later: the ones from before show at once, then the new one comes.
+    vi.useFakeTimers({ now: Date.now() + 5 * 60_000, toFake: ["Date"] });
+    const answer = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input) => String(input) === "/api/meta/media"
+      ? new Response(JSON.stringify({ data: [{ ...reelOne, id: "reel_new", caption: "Fresh Reel" }, reelOne], paging: { after: "cursor_2" } }))
+      : answer(input));
+    render(<QuickAutomationScreen />);
+    expect(screen.getByRole("button", { name: /select reel giveaway reel/i })).toBeTruthy();
+    await screen.findByRole("button", { name: /select reel fresh reel/i });
+    const reels = () => screen.getAllByRole("button", { name: /select reel/i }).map((button) => /select reel (\w+)/i.exec(button.getAttribute("aria-label") ?? button.textContent ?? "")?.[1]);
+    expect(reels()).toEqual(["Fresh", "Giveaway"]);
+
+    fireEvent.click(screen.getByRole("button", { name: /load more/i }));
+    await screen.findByRole("button", { name: /select reel launch reel/i });
+    expect(reels()).toEqual(["Fresh", "Giveaway", "Launch"]);
+  });
 
   it("goes past the newest posts until a Reel turns up", async () => {
     const pages = stubPages([0, 0, 2]);

@@ -339,12 +339,17 @@ or sign up."
 2. **Notices.** Razorpay → **Accounts & Settings** → **Webhooks**:
    `https://app.linkar.in/api/razorpay/webhook` is switched on, with every event
    that starts with `subscription.`.
-3. **Prices.** In the Linkar Web container run `node scripts/verify-billing-config.mjs`.
+3. **Prices and keys.** In the Linkar Web container run `node scripts/verify-billing-config.mjs`.
    It asks Razorpay what each plan costs and compares that with the pricing page.
+   The worker has its own copy of the keys, so run it in the worker's container
+   too: `WORKER_HEALTH_URL=http://worker:3001/health node scripts/verify-billing-config.mjs`.
 4. **Old subscriptions, once.** Razorpay → **Subscriptions**: search for the ID of
    each active one in the admin console under **Workspaces**. One without a
    workspace should not be charged any more: cancel it, and refund what came
-   after the customer left.
+   after the customer left. The other way round, **Service health** names
+   subscriptions that Razorpay does not know. Either the keys are not the live
+   ones, or somebody bought with test keys: then open the workspace and choose
+   **Stop the subscription**.
 5. **UPI and netbanking.** Razorpay → **Subscriptions** → **Settings** shows which
    payment methods are on. Linkar's pages name only cards until you have seen a
    subscription paid another way. Then add it to `paymentFacts` in
@@ -375,3 +380,29 @@ charge: afterwards Razorpay refuses them in test mode.
 - Look through the log for `Razorpay refused a request` with `refusal: "other"`:
   that is a wording Linkar does not know yet (`REFUSALS` in
   `src/lib/billing/razorpay-client.ts`).
+
+## 16. Stop a flood before it reaches the server
+
+Optional. Linkar refuses a visitor who opens very many links or keeps trying to
+sign in, but every request still costs the server a little. Cloudflare can stop
+them earlier. Its free plan has room for one such rule.
+
+Cloudflare → `linkar.in` → **Security** → **Security rules** → **Create rule** →
+**Rate limiting rules**:
+
+1. When **URI Path** *starts with* `/r/`, **or** *starts with* `/api/t/`, **or**
+   *starts with* `/api/auth/`.
+2. With the same characteristics: **IP**. When rate exceeds: 200 requests in 10
+   seconds. Many phones share one address, so do not go much lower.
+3. Then **Block** for 10 seconds, and **Deploy**.
+
+Check: this counts some `429` beside the `404`. Ten seconds later links open
+again for you.
+
+```sh
+seq 600 | xargs -P 50 -I{} curl -so /dev/null -w '%{http_code}\n' https://app.linkar.in/r/no-such-link | sort | uniq -c
+```
+
+Sign-up has a simple check against programs, but no captcha. If made-up accounts
+appear under **Users**, ask a developer for one: it needs a Cloudflare Turnstile
+key pair (one half is **secret**) and a small change in the app.

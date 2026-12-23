@@ -6,7 +6,10 @@ import type { OnboardingView } from "@/src/lib/onboarding/view";
 import { onboardingKnownNotRequired, readOnboardingDeferral } from "@/src/lib/onboarding/redirect";
 import type { OnboardingClient, OnboardingSave } from "./onboarding-client";
 import { createSaveQueue, OnboardingFlow, prefillName, SAVE_MAX_ATTEMPTS } from "./onboarding-flow";
+import { facebookPagesWaiting } from "../marketing/facebook-availability";
 import { DAILY_VOLUME_LABELS, NAME_MAX } from "@/src/lib/onboarding/answers";
+
+vi.mock("@/src/lib/facebook/availability", () => import("@/src/test/facebook-waiting"));
 
 function ownerView(patch: Partial<OnboardingView> = {}): OnboardingView {
   return {
@@ -18,6 +21,7 @@ function ownerView(patch: Partial<OnboardingView> = {}): OnboardingView {
     skippedAt: null,
     suggestedName: "Priya",
     canConnect: true,
+    facebookPages: true,
     connections: { instagram: [], facebook: [] },
     ...patch,
   };
@@ -98,6 +102,24 @@ describe("OnboardingFlow (owner)", () => {
     expect(links.map((link) => link.getAttribute("href"))).toEqual(["/api/meta/oauth/start?return=onboarding", "/api/facebook/oauth/start?return=onboarding"]);
     expect(screen.getByRole("button", { name: "I’ll do this later" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Continue" })).toBeNull();
+  });
+
+  it("asks about Instagram only while a new Page cannot be connected, and says why", async () => {
+    // Chosen before: with it alone, every recommendation would be for a Page.
+    const view = ownerView({ step: 4, facebookPages: false, answers: { channels: ["facebook"] } });
+    const client = fakeClient(view);
+    render(<OnboardingFlow view={view} client={client} />);
+    expect(screen.queryByText("Where do they follow you?")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "10k to 50k" }));
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await screen.findByRole("heading", { level: 1, name: "What should your DMs do for you?" });
+    expect(client.save).toHaveBeenCalledWith({ step: 5, answers: { audience: "10k_50k", channels: ["instagram"] } });
+    cleanup();
+
+    // Also for someone sent back by a connect link they still had open.
+    render(<OnboardingFlow view={ownerView({ step: 7, facebookPages: false })} client={client} connectReturn={{ facebook: "waiting-for-meta" }} />);
+    expect(screen.getAllByRole("link", { name: "Connect" }).map((link) => link.getAttribute("href"))).toEqual(["/api/meta/oauth/start?return=onboarding"]);
+    expect(screen.getByText(facebookPagesWaiting!).closest("li")?.textContent).toContain("Facebook Page");
   });
 
   it("shows the connected account and continues from it", () => {

@@ -131,6 +131,19 @@ describe.skipIf(!url)("a workspace's payments in the owner console, on Postgres"
       expect(await enforced()).toMatchObject({ planKey: "creator" });
     });
 
+    it("marks a subscription Razorpay does not know, and stopping it settles that", async () => {
+      const id = await paying();
+      provider.subscriptions.delete(id);
+      await expect(checkWorkspaceBilling(workspaceId)).resolves.toMatchObject({ subscription: { subscriptionId: id, status: "ACTIVE", live: true, unknown: true, nextPaymentAt: null } });
+      expect(await enforced()).toMatchObject({ planKey: "growth" });
+      await expect(stopWorkspaceRenewal(workspaceId)).resolves.toBe("ended");
+      const { subscription } = await loadWorkspaceBilling(workspaceId);
+      expect(subscription).toMatchObject({ status: "CANCELLED", live: false });
+      expect(subscription).not.toHaveProperty("unknown");
+      // What was paid for stays.
+      expect(await enforced()).toMatchObject({ planKey: "growth" });
+    });
+
     it("says when Razorpay can't be reached or the keys are missing", async () => {
       await paying();
       provider.failNext("fetch", "unavailable");

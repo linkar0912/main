@@ -1,8 +1,10 @@
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
+import { facebookPagesWaiting } from "@/src/components/marketing/facebook-availability";
 import { requireManager } from "@/src/lib/auth/require-role";
 import { restoreChannelAutomations } from "@/src/lib/automation/channel-return";
 import { getServerEnv } from "@/src/lib/env";
+import { mayConnectFacebookPages } from "@/src/lib/facebook/access";
 import { listFacebookPages, subscribeFacebookPageToWebhooks, FacebookOAuthError } from "@/src/lib/facebook/oauth";
 import { FACEBOOK_PAGE_SELECTION_COOKIE, readFacebookPageSelection } from "@/src/lib/facebook/page-selection";
 import { sealSecret } from "@/src/lib/security/secrets";
@@ -36,6 +38,7 @@ export async function POST(request: Request) {
     ? readFacebookPageSelection(sealed, env.facebookTokenEncryptionKey, session.workspaceId, session.userId)
     : null;
   if (!selection) return NextResponse.json({ error: "Facebook Page selection expired" }, { status: 410 });
+  if (!(await mayConnectFacebookPages(session))) return NextResponse.json({ error: facebookPagesWaiting }, { status: 403 });
   const repository = getRepository();
   let page;
   let subscription;

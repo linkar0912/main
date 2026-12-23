@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { noAnswer } from "@/src/test/no-answer";
 
 const push = vi.fn();
 vi.mock("next/navigation", () => ({
@@ -8,6 +9,8 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push }),
   useSearchParams: () => new URLSearchParams(window.location.search),
 }));
+// Facebook Pages are offered here; facebook-offer.test.tsx has the workspaces where they are not.
+vi.mock("./facebook-offer", () => ({ useFacebookOffer: () => ({ offered: true, waiting: null }) }));
 
 const { SettingsScreen } = await import("./settings-screen");
 
@@ -559,6 +562,7 @@ const creator = { id: "connection_1", igUserId: "ig_1", username: "creator", sta
 describe("SettingsScreen confirmations and team feedback", () => {
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
     window.history.replaceState({}, "", "/settings");
@@ -938,6 +942,20 @@ describe("SettingsScreen confirmations and team feedback", () => {
     expect(status.textContent).toBe("Incoming messages healthy");
   });
 
+  it("does not keep checking incoming messages for ever when no answer comes", async () => {
+    vi.useFakeTimers();
+    stubSettingsFetch(() => undefined, { connections: [creator] });
+    const answered = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation((input, init) => String(input).includes("/connection/health") ? noAnswer(init) : answered(input, init));
+
+    await act(async () => { render(<SettingsScreen />); });
+    const status = screen.getByRole("group", { name: "Incoming messages status" });
+    expect(status.textContent).toContain("Checking incoming messages");
+    await act(() => vi.advanceTimersByTimeAsync(16_000));
+    expect(status.textContent).toContain("Incoming messages couldn’t be checked");
+    expect(within(status).getByRole("button", { name: "Check again" })).toBeTruthy();
+  });
+
   it("never offers placeholder quiet hours when the stored ones did not load", async () => {
     let answer: ReturnType<Handler> = { status: 503, body: { error: "Unavailable" } };
     const fetchMock = stubSettingsFetch((url) => (url === "/api/workspace/messaging" ? answer : undefined));
@@ -1059,6 +1077,7 @@ describe("SettingsScreen layout", () => {
 describe("SettingsScreen Facebook Page picker failures", () => {
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     window.history.replaceState({}, "", "/settings");
   });
@@ -1083,6 +1102,18 @@ describe("SettingsScreen Facebook Page picker failures", () => {
     const picker = await screen.findByLabelText("Choose Facebook Page");
     await vi.waitFor(() => expect(picker.textContent).toContain("Acme Co"));
     expect(screen.queryByText(/Could not load your Facebook Pages/)).toBeNull();
+  });
+
+  it("says so when the Page list gets no answer, and does not load for ever", async () => {
+    vi.useFakeTimers();
+    window.history.replaceState({}, "", "/settings?facebook=select-page");
+    const base = stubSettingsFetch(() => undefined).getMockImplementation()!;
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => String(input).startsWith("/api/facebook/oauth/pages") ? noAnswer(init) : base(input, init)));
+    await act(async () => { render(<SettingsScreen />); });
+    await act(() => vi.advanceTimersByTimeAsync(16_000));
+
+    const alert = screen.getByText(/Could not reach Linkar to load your Facebook Pages\. Check your connection and try again\./);
+    expect(within(alert).getByRole("button", { name: "Retry" })).toBeTruthy();
   });
 
   it("does not report a connected Page as failed when the refresh after it fails", async () => {

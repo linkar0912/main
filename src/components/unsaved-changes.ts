@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useSyncExternalStore } from "react";
+import { beforeRouter } from "@/src/lib/client/before-router";
 
 export const UNSAVED_AUTOMATION_MESSAGE = "You have unsaved changes to this automation. Leave without saving?";
 
@@ -15,6 +16,7 @@ let here: { url: string; state: unknown } | null = null;
 let ownSteps: ((state: unknown) => boolean) | null = null;
 
 let watching = 0;
+let stopWatching = () => {};
 
 /** Nobody reads and answers a question this fast. */
 const UNSEEN_MS = 50;
@@ -92,8 +94,8 @@ function onClick(event: MouseEvent) {
 
 /**
  * Back and Forward have already moved the address bar when this runs, but not
- * the page: listening in the capture phase puts it ahead of Next's own
- * listener, so stopping the event keeps the page as it is.
+ * the page: it comes before Next's own listener (before-router.ts), so
+ * stopping the event keeps the page as it is.
  */
 function onPopState(event: PopStateEvent) {
   if (ownSteps?.(event.state)) {
@@ -111,11 +113,11 @@ function onPopState(event: PopStateEvent) {
 
 function watchHistory(): () => void {
   noteEntry();
-  if (watching === 0) window.addEventListener("popstate", onPopState, true);
+  if (watching === 0) stopWatching = beforeRouter(onPopState);
   watching += 1;
   return () => {
     watching -= 1;
-    if (watching === 0) window.removeEventListener("popstate", onPopState, true);
+    if (watching === 0) stopWatching();
   };
 }
 

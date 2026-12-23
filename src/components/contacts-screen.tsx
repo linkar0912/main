@@ -12,6 +12,7 @@ import { ContactsContentSkeleton } from "./skeleton";
 import { SocialAvatar } from "./social-avatar";
 import { PageHeader } from "./page-header";
 import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
+import { timeLimit } from "@/src/lib/client/time-limit";
 import { replaceAddress } from "@/src/lib/client/back-to-close";
 import { onForget } from "@/src/lib/client/private-memory";
 import { useTeam } from "@/src/lib/client/team-members";
@@ -149,7 +150,8 @@ async function fetchContactsList(
   if (page.cursor) url += `&cursor=${encodeURIComponent(page.cursor)}`;
   else if (page.offset) url += `&offset=${page.offset}`;
   if (enrich) url += "&enrich=1";
-  const response = await fetch(url, { signal });
+  // Looking names up at Instagram takes its time, and the list is there meanwhile.
+  const response = await fetch(url, { signal: enrich ? signal : timeLimit(signal) });
   const payload = await response.json().catch(() => ({})) as { data?: ContactsListPayload; error?: string };
   if (!response.ok || !Array.isArray(payload.data?.contacts)) {
     throw new Error(toReadableApiError(payload.error, "Could not load contacts"));

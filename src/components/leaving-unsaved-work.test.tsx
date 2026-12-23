@@ -13,6 +13,7 @@ vi.mock("next/navigation", () => ({
 
 const { AutomationDetailFrame } = await import("./automation-detail-frame");
 const { AutomationVersionsPanel } = await import("./automation-versions-modal");
+const { BroadcastsScreen } = await import("./broadcasts-screen");
 const { CommandPalette } = await import("./command-palette");
 const { SequencesScreen } = await import("./sequences-screen");
 const { TemplatePickerModal } = await import("./template-picker-modal");
@@ -151,5 +152,21 @@ describe("a half-written sequence", () => {
     fireEvent.change(screen.getByLabelText("Message"), { target: { value: "Hi there" } });
     fireEvent.click(link);
     expect(confirm).toHaveBeenCalledWith("You have unsaved changes to this sequence. Discard them?");
+  });
+});
+
+describe("a half-written broadcast", () => {
+  it("is asked about before a link leaves it, and not when the form is empty", async () => {
+    const confirm = answerConfirm(false);
+    render(<><BroadcastsScreen /><a href="/contacts">Contacts</a></>);
+    await screen.findByText("No broadcasts yet");
+    const link = screen.getByRole("link", { name: "Contacts" });
+    link.addEventListener("click", (event) => event.preventDefault());
+    fireEvent.click(link);
+    expect(confirm).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByPlaceholderText("Write the message everyone will get"), { target: { value: "New stock" } });
+    fireEvent.click(link);
+    expect(confirm).toHaveBeenCalledWith("You have an unfinished broadcast. Discard it?");
   });
 });

@@ -5,6 +5,7 @@ import { AlertCircle, MessageCircle, Search } from "lucide-react";
 import { SocialAvatar } from "../social-avatar";
 import { InlineContentSkeleton } from "../skeleton";
 import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
+import { timeLimit } from "@/src/lib/client/time-limit";
 import { getFacebookPages } from "@/src/lib/client/workspace-data";
 import { RelativeTime } from "../ui/relative-time";
 
@@ -33,7 +34,7 @@ function mergeItems(current: FacebookActivityItem[], incoming: FacebookActivityI
 async function fetchActivityPage(cursor?: string, signal?: AbortSignal) {
   const params = new URLSearchParams({ type: "facebook.comment.created", limit: "50" });
   if (cursor) params.set("cursor", cursor);
-  const response = await fetch(`/api/activity?${params}`, { signal });
+  const response = await fetch(`/api/activity?${params}`, { signal: timeLimit(signal) });
   const payload = (await response.json().catch(() => ({}))) as { data?: { items: FacebookActivityItem[]; nextCursor?: string }; error?: string };
   if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload.error, "Could not load Facebook activity"));
   return payload.data;

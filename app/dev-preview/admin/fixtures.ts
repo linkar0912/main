@@ -349,7 +349,7 @@ export const deletionJobsLong = [
   ...deletionJobs.map((job, index) => ({ ...job, id: `${job.id}_more_${index}`, terminalErrorCode: index === 1 ? "auth_provider_unavailable_after_many_retries_please_check_supabase" : job.terminalErrorCode })),
 ];
 
-// ── A customer's payments (?billing=active | failed | ending | attention | gift | none | unreadable) ──
+// ── A customer's payments (?billing=active | failed | ending | attention | unknown | gift | none | unreadable) ──
 const subscription: AdminBillingSummary = {
   subscriptionId: "sub_QxT7mB2kLr9Wzc", status: "ACTIVE", live: true, planName: "Growth", interval: "MONTHLY", pricePaise: 49_900,
   nextPaymentAt: ahead(60 * 24 * 12), paidThroughAt: ahead(60 * 24 * 12), cancelAtPeriodEnd: false, nextPlanName: null, paymentMethod: "upi", unconfirmedAction: null, lastCheckedAt: ago(190),
@@ -359,6 +359,7 @@ export const workspacePayments: Record<string, WorkspaceBilling | null> = {
   failed: { subscription: { ...subscription, status: "HALTED", nextPaymentAt: null, paidThroughAt: ago(60 * 24 * 4), paymentMethod: "card" }, problems: [] },
   ending: { subscription: { ...subscription, cancelAtPeriodEnd: true, nextPaymentAt: null }, problems: [] },
   attention: { subscription: { ...subscription, nextPlanName: "Creator", unconfirmedAction: "cancel" }, problems: [{ code: "paid_second_subscription", subscriptionId: "sub_QxTa01PfYh3Nde", at: ago(300) }] },
+  unknown: { subscription: { ...subscription, unknown: true, nextPaymentAt: null }, problems: [] },
   gift: { subscription: { ...subscription, planName: "Creator", pricePaise: 19_900 }, problems: [] },
   none: { subscription: null, problems: [] },
   unreadable: null,

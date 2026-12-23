@@ -3,6 +3,7 @@ import { getValidatedSession } from "@/src/lib/auth/session";
 import { getServerEnv } from "@/src/lib/env";
 import { FacebookClient } from "@/src/lib/facebook/client";
 import { getRepository } from "@/src/lib/repository-provider";
+import { refuseTooManyPictures } from "@/src/lib/security/request-limits";
 import { unsealSecret } from "@/src/lib/security/secrets";
 
 export const runtime = "nodejs";
@@ -18,6 +19,9 @@ const KEEP_NONE = { "Cache-Control": "private, max-age=600" };
 export async function GET(request: Request) {
   const session = await getValidatedSession(request);
   if (!session) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+
+  const refused = await refuseTooManyPictures(session.userId);
+  if (refused) return refused;
 
   const params = new URL(request.url).searchParams;
   const pageId = params.get("pageId");

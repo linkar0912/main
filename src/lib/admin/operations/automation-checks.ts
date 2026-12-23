@@ -46,6 +46,7 @@ function planReason({ code, capability, used = 0, limit = 0 }: EntitlementError)
   if (code === "entitlement_required") return "This workspace's plan does not include sequences. Choose a plan that does, or switch them on for this workspace.";
   if (code === "account_over_limit") return `This workspace's plan has no room for this ${capability === "facebook" ? "Facebook Page" : "Instagram account"}, so nothing is answered there. Disconnect another one first, or raise the workspace's limit.`;
   const what = capability === "sequences" ? "sequence" : "automation";
+  if (limit === 0) return `This workspace's plan allows no live ${what}s. Raise the workspace's limit first.`;
   return `This workspace's plan allows ${limit} live ${limit === 1 ? what : `${what}s`}, and ${used} ${used === 1 ? "is" : "are"} on already. Pause another one first, or raise the workspace's limit.`;
 }
 

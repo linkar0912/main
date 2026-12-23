@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BroadcastPreview } from "@/src/lib/automation/broadcast-start";
+import { ANSWER_LIMIT_MS } from "@/src/lib/client/time-limit";
+import { noAnswer } from "@/src/test/no-answer";
 import { BroadcastsScreen } from "./broadcasts-screen";
 
 // En and em dashes, built from char codes so the branding check never sees the characters in source.
@@ -19,6 +21,7 @@ const running = { id: "broadcast_1", name: "Weekend offer", status: "RUNNING", s
 describe("BroadcastsScreen", () => {
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -179,6 +182,18 @@ describe("BroadcastsScreen", () => {
       stubCheck(new Response(null, { status: 500 }));
       await fillAndAsk();
       expect(await screen.findByText("We could not check how many people can get it. You can still go on.")).toBeTruthy();
+      expect(screen.getByRole<HTMLButtonElement>("button", { name: "Confirm send" }).disabled).toBe(false);
+    });
+
+    it("can still be sent when the check gets no answer", async () => {
+      stubCheck(new Response(null));
+      const listed = vi.mocked(fetch).getMockImplementation()!;
+      vi.mocked(fetch).mockImplementation((input, init) => String(input).startsWith("/api/broadcasts/audience") ? noAnswer(init) : listed(input, init));
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      await fillAndAsk();
+      expect(screen.getByRole<HTMLButtonElement>("button", { name: "Confirm send" }).disabled).toBe(true);
+      await act(() => vi.advanceTimersByTimeAsync(ANSWER_LIMIT_MS + 1_000));
+      expect(screen.getByText("We could not check how many people can get it. You can still go on.")).toBeTruthy();
       expect(screen.getByRole<HTMLButtonElement>("button", { name: "Confirm send" }).disabled).toBe(false);
     });
   });

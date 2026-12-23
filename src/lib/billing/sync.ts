@@ -6,8 +6,9 @@ import type { ServerEnv } from "@/src/lib/env";
 import { createId } from "@/src/lib/id";
 import { applySubscription, type AppliedSubscription } from "./apply-subscription";
 import { observeSubscription } from "./observe";
-import type { RazorpayClient, RazorpaySubscription } from "./razorpay-client";
+import { RazorpayError, type RazorpayClient, type RazorpaySubscription } from "./razorpay-client";
 import { paidUntil, type SubscriptionObservation } from "./subscription-state";
+import { isLiveSubscriptionStatus, UNKNOWN_AT_RAZORPAY } from "./subscription-status";
 
 const TRANSACTION_ATTEMPTS = 20;
 
@@ -33,7 +34,7 @@ export type BillingSync = ReturnType<typeof createBillingSync>;
 
 /** Brings Linkar's record of a subscription in line with Razorpay's. */
 export function createBillingSync(dependencies: {
-  client: Pick<PrismaClient, "$transaction">;
+  client: Pick<PrismaClient, "$transaction" | "billingSubscription">;
   provider: Pick<RazorpayClient, "fetchSubscription" | "fetchPaidThrough">;
   env: Pick<ServerEnv, "razorpay">;
   invalidate: (workspaceId: string) => void;
@@ -65,12 +66,39 @@ export function createBillingSync(dependencies: {
     return seen && store(seen, now);
   }
 
+  /**
+   * Razorpay answered, and the answer says nothing about how the subscription
+   * stands. It still counts as asked, so the next question waits its turn. One
+   * that Razorpay does not know is marked for the owner and keeps its plan,
+   * because wrong keys give the same answer; it is only over with that when it
+   * was to stop anyway.
+   */
+  async function noteAsked(subscriptionId: string, unknown: boolean, askedAt: Date, now: Date): Promise<void> {
+    const current = await dependencies.client.billingSubscription.findUnique({ where: { providerSubscriptionId: subscriptionId } });
+    if (!current) return;
+    if (unknown && isLiveSubscriptionStatus(current.status) && (current.cancelAtPeriodEnd || current.unconfirmedAction === "cancel")) {
+      const over = observeSubscription({ id: subscriptionId, status: "cancelled", planId: current.providerPlanId }, dependencies.env, askedAt)!;
+      await store({ ...over, providerStatus: UNKNOWN_AT_RAZORPAY }, now);
+      return;
+    }
+    await dependencies.client.billingSubscription.update({
+      where: { id: current.id },
+      data: { lastCheckedAt: now, ...(unknown ? { providerStatus: UNKNOWN_AT_RAZORPAY } : {}), updatedAt: current.updatedAt },
+    });
+  }
+
   /** Asks Razorpay how a subscription stands and stores the answer. */
   async function check(subscriptionId: string, now: () => Date) {
     const askedAt = now();
-    const subscription = await dependencies.provider.fetchSubscription(subscriptionId);
+    const subscription = await dependencies.provider.fetchSubscription(subscriptionId).catch(async (error: unknown) => {
+      if (error instanceof RazorpayError && error.failure === "refused") await noteAsked(subscriptionId, error.refusal === "not_found", askedAt, now());
+      throw error;
+    });
     let seen = observeSubscription(subscription, dependencies.env, askedAt);
-    if (!seen) return { subscription, applied: null };
+    if (!seen) {
+      await noteAsked(subscriptionId, false, askedAt, now());
+      return { subscription, applied: null };
+    }
     const undecided = !paidUntil(seen) && seen.status !== "CREATED" && seen.status !== "AUTHENTICATED" && seen.paidCount !== 0;
     if (undecided) {
       // The counts leave open which cycle was paid last; the invoices do not.

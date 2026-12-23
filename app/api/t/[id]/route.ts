@@ -1,10 +1,12 @@
 import { NextResponse } from "next/server";
 import { afterResponse } from "@/src/lib/after-response";
 import { findDeliveredLink } from "@/src/lib/delivered-link";
+import { getServerEnv } from "@/src/lib/env";
 import { isPersonOpeningLink } from "@/src/lib/link-visitor";
 import { logger } from "@/src/lib/logger";
 import { getRepository } from "@/src/lib/repository-provider";
 import { isSafeOutboundUrl } from "@/src/lib/security/outbound-url";
+import { refuseTooManyLinks } from "@/src/lib/security/request-limits";
 
 export const runtime = "nodejs";
 
@@ -24,6 +26,9 @@ export async function GET(
     if (!PARTICIPANT_ID_PATTERN.test(id)) {
         return new Response("Not found", { status: 404 });
     }
+
+    const refused = await refuseTooManyLinks(request, getServerEnv());
+    if (refused) return refused;
 
     // Only a link that may have reached someone forwards, so an id nobody was
     // sent never leads anywhere.

@@ -21,9 +21,11 @@ import {
   X,
 } from "lucide-react";
 import { FacebookGlyph } from "./facebook-glyph";
+import { useFacebookOffer } from "./facebook-offer";
 import { useFocusTrap } from "./use-focus-trap";
 import { InstagramGlyph } from "./instagram-glyph";
 import { navigateFromLayer, useBackToClose, useNarrowScreen } from "@/src/lib/client/back-to-close";
+import { timeLimit } from "@/src/lib/client/time-limit";
 import { mayOpen } from "./unsaved-changes";
 import { basicAutomationTemplates, getCompatibleTemplates, triggerLabel, type PremadeTemplate, type TemplateTriggerType } from "@/src/lib/automation/templates";
 import type { Goal } from "@/src/lib/onboarding/answers";
@@ -134,6 +136,7 @@ export function TemplatePickerModal({ onClose, goals = [] }: {
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<TemplateTriggerType | null>(null);
   const [provider, setProvider] = useState<Provider>("INSTAGRAM");
+  const { offered: facebookOffered } = useFacebookOffer();
   const [facebookPages, setFacebookPages] = useState<{ pageId: string; pageName: string; status: string }[]>([]);
   const [facebookPagesState, setFacebookPagesState] = useState<"loading" | "ready" | "error">("loading");
   const [facebookPagesAttempt, setFacebookPagesAttempt] = useState(0);
@@ -151,7 +154,7 @@ export function TemplatePickerModal({ onClose, goals = [] }: {
   useEffect(() => {
     if (provider !== "FACEBOOK") return;
     let active = true;
-    fetch("/api/facebook/connection")
+    fetch("/api/facebook/connection", { signal: timeLimit() })
       .then(async (response) => {
         const payload = (await response.json().catch(() => ({}))) as { data?: { pageId: string; pageName: string; status: string }[] };
         if (!active) return;
@@ -365,7 +368,7 @@ export function TemplatePickerModal({ onClose, goals = [] }: {
             />
           </label>
 
-          <div ref={slidingThumbRef} className="segmented template-channel-switch" role="group" aria-label="Automation channel">
+          {facebookOffered && <div ref={slidingThumbRef} className="segmented template-channel-switch" role="group" aria-label="Automation channel">
             <button
               type="button"
               className={`segmented-option template-channel-option ${provider === "INSTAGRAM" ? "is-active" : ""}`}
@@ -386,7 +389,7 @@ export function TemplatePickerModal({ onClose, goals = [] }: {
               <span className="template-channel-brand-mark"><FacebookGlyph size={16} brand /></span>
               <span>Facebook</span>
             </button>
-          </div>
+          </div>}
 
           {showPageSelect && (
             <span className="template-channel-select-shell">

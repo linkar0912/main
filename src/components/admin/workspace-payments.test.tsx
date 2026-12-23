@@ -51,6 +51,24 @@ describe("a workspace's payments", () => {
     expect(within(card()).getByText(/has not confirmed the cancellation yet/)).toBeTruthy();
   });
 
+  it("says what a subscription Razorpay does not know means, and what stopping it does", async () => {
+    answer({ changed: 0, ...billing({ unknown: true, nextPaymentAt: null }) });
+    render(<WorkspaceDetailScreen workspace={workspace} billing={billing({ unknown: true, nextPaymentAt: null, paidThroughAt: "2999-01-04T06:00:00.000Z" })} />);
+    expect(row("Status")).toBe("Not known to Razorpay");
+    expect(within(card()).getByText(/^Razorpay does not know this subscription\. .*the plan stays on\. Check that the server has the right Razorpay keys\./)).toBeTruthy();
+    fireEvent.click(within(card()).getByRole("button", { name: "Stop the subscription" }));
+    const stop = screen.getByRole("dialog");
+    expect(within(stop).getByText("Growth, ₹499 a month, not known to Razorpay.")).toBeTruthy();
+    expect(within(stop).getByText(/Razorpay has nothing to stop.*The plan runs until 4 Jan 2999\. .*another Razorpay account, cancel it there too\./)).toBeTruthy();
+    fireEvent.click(within(stop).getByRole("button", { name: "Cancel" }));
+
+    fireEvent.click(within(card()).getByRole("button", { name: "Check with Razorpay" }));
+    const dialog = screen.getAllByRole("dialog").at(-1)!;
+    give(dialog);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Check now" }));
+    expect((await screen.findByRole("status")).textContent).toBe("Razorpay was asked, and does not know this subscription.");
+  });
+
   it("says so when nothing is paid, or nothing could be read", () => {
     const { rerender } = render(<WorkspaceDetailScreen workspace={workspace} billing={{ subscription: null, problems: [] }} />);
     expect(within(card()).getByText("This workspace has no subscription at Razorpay.")).toBeTruthy();

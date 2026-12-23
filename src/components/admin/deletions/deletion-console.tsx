@@ -47,6 +47,7 @@ type Pending = { job: Job; action: "cancel" | "retry" };
 const BILLING_FAILURES: Record<string, string> = {
   BILLING_PROVIDER_UNAVAILABLE: "Razorpay did not confirm that the payments are stopped, so nothing was deleted. Retry in a few minutes.",
   BILLING_CANCEL_REFUSED: "Razorpay refused to cancel the subscription, so nothing was deleted. Cancel it in the Razorpay dashboard, then retry.",
+  BILLING_SUBSCRIPTION_UNKNOWN: "Razorpay does not know this customer’s subscription, so nothing was deleted. Check that the worker has the right Razorpay keys. If they are right, retry: the workspace is then deleted.",
   BILLING_NOT_CONFIGURED: "The worker has no Razorpay keys, so the payments could not be stopped and nothing was deleted. Set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET for the worker, then retry.",
 };
 

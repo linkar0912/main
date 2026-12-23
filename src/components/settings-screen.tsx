@@ -31,6 +31,8 @@ import { CopyDiagnosticsButton } from "./copy-diagnostics-button";
 import { InlineConfirm } from "./inline-confirm";
 import { InstagramGlyph } from "./instagram-glyph";
 import { FacebookGlyph } from "./facebook-glyph";
+import { useFacebookOffer } from "./facebook-offer";
+import { facebookPagesWaiting } from "./marketing/facebook-availability";
 import { SocialAvatar } from "./social-avatar";
 import { Collapse } from "./ui/collapse";
 import { RelativeTime } from "./ui/relative-time";
@@ -47,6 +49,7 @@ import { formatDate } from "@/src/lib/format-date";
 import { DEFAULT_TIME_ZONE, workspaceTimeZone } from "@/src/lib/workspace-day";
 import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
 import { forgetTeamMembers } from "@/src/lib/client/team-members";
+import { timeLimit } from "@/src/lib/client/time-limit";
 import { connectResultQuery, describeFacebookReturn, describeInstagramReturn, readConnectResult, type ConnectResult } from "@/src/lib/meta/connect-result";
 import { Skeleton } from "./skeleton";
 import { PageHeader } from "./page-header";
@@ -323,7 +326,7 @@ export function SettingsScreen() {
     // call setFacebookChoices/setFacebookError after the picker it's for is
     // long gone.
     const controller = new AbortController();
-    void fetch("/api/facebook/oauth/pages", { signal: controller.signal })
+    void fetch("/api/facebook/oauth/pages", { signal: timeLimit(controller.signal) })
       .then(async (response) => {
         // A 502 from the edge is an HTML page, not JSON: never show a parse error.
         const payload = (await response.json().catch(() => ({}))) as { data?: Array<{ id: string; name: string; category?: string }>; error?: string };
@@ -334,8 +337,8 @@ export function SettingsScreen() {
         setFacebookChoicesFailed(false);
       })
       .catch((error) => {
-        if (error instanceof DOMException && error.name === "AbortError") return;
-        setFacebookError(error instanceof Error && !(error instanceof TypeError) ? error.message : "Could not reach Linkar to load your Facebook Pages. Check your connection and try again.");
+        if (controller.signal.aborted) return;
+        setFacebookError(requestErrorMessage(error, "Could not reach Linkar to load your Facebook Pages"));
         setFacebookChoicesFailed(true);
       });
     return () => controller.abort();
@@ -376,7 +379,7 @@ export function SettingsScreen() {
     try {
       const [fbPages, fbHealthResponse] = await Promise.all([
         getFacebookPages(),
-        fetch("/api/facebook/connection/health"),
+        fetch("/api/facebook/connection/health", { signal: timeLimit() }),
       ]);
       const fbHealthPayload = (await fbHealthResponse.json().catch(() => ({ data: [] }))) as { data?: FacebookHealth[] };
       setFacebookPages(fbPages);
@@ -492,8 +495,8 @@ export function SettingsScreen() {
   async function checkHealth(signal?: AbortSignal) {
     setHealthChecked(false);
     const [instagramHealth, facebookPageHealth] = await Promise.allSettled([
-      fetch("/api/meta/connection/health", { signal }).then((response) => response.json() as Promise<{ data?: ConnectionHealth[] }>),
-      fetch("/api/facebook/connection/health", { signal }).then((response) => response.json() as Promise<{ data?: FacebookHealth[] }>),
+      fetch("/api/meta/connection/health", { signal: timeLimit(signal) }).then((response) => response.json() as Promise<{ data?: ConnectionHealth[] }>),
+      fetch("/api/facebook/connection/health", { signal: timeLimit(signal) }).then((response) => response.json() as Promise<{ data?: FacebookHealth[] }>),
     ]);
     if (signal?.aborted) return;
     if (instagramHealth.status === "fulfilled") setHealth(instagramHealth.value.data ?? []);
@@ -710,6 +713,7 @@ export function SettingsScreen() {
     "page-listing": "Signed in, but Linkar could not read the Pages from Meta. This is usually transient - retry the connection.",
     "already-connected": "That Facebook Page already belongs to another Linkar workspace. Disconnect it there before connecting it here.",
     forbidden: "Only workspace owners and admins can connect Facebook Pages. Ask one of them to connect it.",
+    ...(facebookPagesWaiting ? { "waiting-for-meta": facebookPagesWaiting } : {}),
     "limit-reached": FACEBOOK_PAGE_LIMIT_MESSAGE,
     "plan-required": PLAN_REQUIRED_MESSAGE,
     unavailable: SIGN_IN_UNAVAILABLE_MESSAGE,
@@ -749,7 +753,8 @@ export function SettingsScreen() {
   const connectedChannelCount = Number(connections.length > 0) + Number(facebookPages.length > 0);
   // Members cannot connect or disconnect accounts, so they get no button that ends in a refusal.
   const canManage = viewerRole === null || viewerRole === "OWNER" || viewerRole === "ADMIN";
-  const canConnectFacebook = canManage;
+  const facebookOffer = useFacebookOffer(facebookPages.length > 0 || facebookState === "select-page");
+  const canConnectFacebook = canManage && facebookOffer.offered;
   const instagramRefusal = usePlanRefusal("instagram", connections.length);
   const facebookRefusal = usePlanRefusal("facebook", facebookPages.length);
   const inviteRefusal = usePlanRefusal("members", sectionCounts.team);
@@ -984,9 +989,9 @@ export function SettingsScreen() {
                         <div className="prefs-row prefs-empty">
                           <div className="prefs-row-copy">
                             <strong id="facebook-channel-title">No Page connected</strong>
-                            <small>{canConnectFacebook
+                            <small>{facebookOffer.waiting ?? (canManage
                               ? "Connect a Facebook Page to auto-reply to comments on its public posts."
-                              : "Only workspace owners and admins can connect a Facebook Page. Ask one of them to connect it."}</small>
+                              : "Only workspace owners and admins can connect a Facebook Page. Ask one of them to connect it.")}</small>
                           </div>
                           {canConnectFacebook ? (
                             <div className="prefs-row-control">

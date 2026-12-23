@@ -535,6 +535,18 @@ describe.skipIf(!url)("billing on Postgres", async () => {
       await reconcile();
       expect(await row()).toMatchObject({ planId: "plan_creator", pendingPlanId: null, unconfirmedAction: null });
     });
+
+    it("drops an unconfirmed change when Razorpay refuses to say how it stands", async () => {
+      await subscribed("creator");
+      razorpay.failNext("update", "unconfirmed");
+      await service().changePlan(workspaceId, "growth", "MONTHLY");
+      razorpay.failNext("fetch", "refused", { times: 2 });
+      await reconcile();
+      expect(await row()).toMatchObject({ unconfirmedAction: "change_now" });
+      later(16 / 1_440);
+      await reconcile();
+      expect(await row()).toMatchObject({ planId: "plan_creator", pendingPlanId: null, unconfirmedAction: null });
+    });
   });
 
   describe("the regular check", () => {
@@ -581,6 +593,94 @@ describe.skipIf(!url)("billing on Postgres", async () => {
       await subscribed();
       razorpay.failNext("fetch", "unavailable");
       await expect(reconcile(true)).resolves.toMatchObject({ checked: 1, unavailable: true });
+    });
+
+    it("counts every answer as asked, and an outage not", async () => {
+      const id = await subscribed();
+      clock = new Date("2027-01-02T10:05:00Z");
+      razorpay.failNext("fetch", "unavailable");
+      await expect(reconcile()).resolves.toMatchObject({ checked: 1, unavailable: true });
+      expect(await row()).toMatchObject({ lastCheckedAt: null });
+
+      razorpay.failNext("fetch", "refused");
+      await expect(reconcile()).resolves.toMatchObject({ checked: 1, problems: 0, unavailable: false });
+      expect(await row()).toMatchObject({ status: "ACTIVE", providerStatus: "active", lastCheckedAt: clock });
+      await expect(reconcile()).resolves.toMatchObject({ checked: 0 });
+
+      // A status Linkar has never heard of.
+      razorpay.set(id, { status: "resting" });
+      later(0.1);
+      await expect(reconcile()).resolves.toMatchObject({ checked: 1 });
+      await expect(reconcile()).resolves.toMatchObject({ checked: 0 });
+      expect(await plan()).toBe("plan_creator");
+    });
+
+    describe("a subscription Razorpay does not know", () => {
+      /** The server's keys are for another Razorpay account, or for test mode. Returns what puts them right. */
+      function wrongKeys(id: string) {
+        const subscription = razorpay.subscriptions.get(id)!;
+        razorpay.subscriptions.delete(id);
+        return () => { razorpay.subscriptions.set(id, subscription); };
+      }
+
+      it("is marked once, keeps its plan and is asked about once a day, so the others get their turn", async () => {
+        const id = await subscribed("growth");
+        // Never asked about, and no paid date, as from before that was kept.
+        await prisma.billingSubscription.update({ where: { workspaceId }, data: { paidThroughAt: null } });
+        const { updatedAt } = (await row())!;
+        const rightKeys = wrongKeys(id);
+        await expect(reconcile()).resolves.toEqual({ checked: 1, changed: 0, problems: 1, unavailable: false });
+        expect(await row()).toMatchObject({ status: "ACTIVE", providerStatus: "not_found", lastCheckedAt: clock, updatedAt });
+        await expect(reconcile()).resolves.toMatchObject({ checked: 0 });
+        // Also after the paid period, when a known one is asked about every hour.
+        later(40);
+        await expect(reconcile()).resolves.toMatchObject({ checked: 1, problems: 1 });
+        later(0.9);
+        await expect(reconcile()).resolves.toMatchObject({ checked: 0 });
+        await sweep();
+        expect(await plan()).toBe("plan_growth");
+
+        rightKeys();
+        later(0.2);
+        await expect(reconcile()).resolves.toMatchObject({ checked: 1, changed: 1, problems: 0 });
+        expect(await row()).toMatchObject({ status: "ACTIVE", providerStatus: "active", paidThroughAt: new Date("2027-01-01T10:00:00Z") });
+      });
+
+      it("is over when the customer cancels it, and the owner hears if it is charged after all", async () => {
+        const id = await subscribed("creator");
+        const rightKeys = wrongKeys(id);
+        later(3);
+        await expect(service().cancelRenewal(workspaceId)).resolves.toEqual({ status: "ended" });
+        expect(await row()).toMatchObject({ status: "CANCELLED", unconfirmedAction: null, paidThroughAt: new Date("2027-01-01T10:00:00Z") });
+        expect(await plan()).toBe("plan_creator");
+        await expect(reconcile()).resolves.toMatchObject({ checked: 0 });
+
+        rightKeys();
+        clock = new Date("2027-01-01T10:05:00Z");
+        razorpay.endCycle(id);
+        await deliver("subscription.charged", id, { captured: true });
+        expect(await lastEvent()).toMatchObject({ failureCode: "charged_after_cancel" });
+        await reconcile();
+        expect(razorpay.subscriptions.get(id)).toMatchObject({ cancelAtEnd: true });
+      });
+
+      it("is over at the next check when it was set to end anyway", async () => {
+        const id = await subscribed("creator");
+        await service().cancelRenewal(workspaceId);
+        wrongKeys(id);
+        clock = new Date("2027-01-02T10:05:00Z");
+        await reconcile();
+        expect(await row()).toMatchObject({ status: "CANCELLED", cancelAtPeriodEnd: true });
+        expect(await plan()).toBe("plan_free");
+        later(30);
+        await expect(reconcile()).resolves.toMatchObject({ checked: 0 });
+      });
+
+      it("does not keep the customer from starting over", async () => {
+        wrongKeys(await subscribed("creator"));
+        await expect(service().startOver(workspaceId, "growth", "MONTHLY")).resolves.toMatchObject({ status: "ready" });
+        expect(await row()).toMatchObject({ status: "CANCELLED" });
+      });
     });
 
     it("asks Razorpay at most every few seconds while a page waits", async () => {

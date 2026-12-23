@@ -1,4 +1,5 @@
 import type { Page } from "@playwright/test";
+import { offerFacebookPages } from "./facebook-pages";
 import { expect, test, type Owner } from "./fixtures";
 
 const routes = [
@@ -527,6 +528,7 @@ async function seedAutomation(owner: Owner, name = "Responsive launch campaign")
 
 test("mobile settings stacks connection copy above its action", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
+  await offerFacebookPages(page);
   // Phones drill in: /settings is the list of sections, a section is its own page.
   await page.goto("/settings?section=connections");
   // The empty Facebook Page row (the mocked workspace has only Instagram).

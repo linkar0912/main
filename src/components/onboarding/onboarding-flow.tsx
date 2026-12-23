@@ -24,10 +24,12 @@ import {
 import { requestErrorMessage } from "@/src/lib/api-error-message";
 import { PRODUCT_NAME } from "@/src/lib/branding";
 import { backoffDelay } from "@/src/lib/client/workspace-data";
+import { canUseFacebookPages } from "@/src/lib/facebook/availability";
 import { deferOnboarding, rememberOnboardingNotRequired } from "@/src/lib/onboarding/redirect";
 import { LinkarMark } from "../linkar-mark";
 import { InstagramGlyph } from "../instagram-glyph";
 import { FacebookGlyph } from "../facebook-glyph";
+import { facebookPagesWaiting } from "../marketing/facebook-availability";
 import { prefersReducedMotion } from "../ui/use-presence";
 import {
   ACCOUNT_TYPES,
@@ -85,7 +87,8 @@ const CONNECT_MESSAGES: Record<string, string> = {
 };
 
 function connectMessage(status: string | undefined, channel: "Instagram" | "Facebook"): string | null {
-  if (!status || status === "connected" || status === "select-page") return null;
+  // The Facebook row itself says that Pages wait for Meta.
+  if (!status || status === "connected" || status === "select-page" || status === "waiting-for-meta") return null;
   return CONNECT_MESSAGES[status] ?? `${channel} couldn’t be connected. Try again, or do it later from Settings.`;
 }
 
@@ -349,10 +352,11 @@ export function OnboardingFlow({ view, client, connectReturn, initialStep, initi
   const [leaving, setLeaving] = useState<{ step: number; direction: Direction } | null>(null);
   // The first step paints still; every step after it arrives with motion.
   const [moved, setMoved] = useState(false);
+  const facebookOffered = canUseFacebookPages({ hasPage: view.facebookPages || view.connections.facebook.length > 0 });
   const [answers, setAnswers] = useState<OnboardingAnswers>(() => ({
     ...view.answers,
     name: view.answers.name ?? view.member.name ?? prefillName(view.suggestedName),
-    channels: view.answers.channels ?? ["instagram"],
+    channels: (facebookOffered && view.answers.channels) || ["instagram"],
   }));
   const [member, setMember] = useState<MemberAnswers>(() => ({ ...view.member, name: view.member.name ?? prefillName(view.suggestedName) }));
   const [connections, setConnections] = useState(view.connections);
@@ -712,20 +716,24 @@ export function OnboardingFlow({ view, client, connectReturn, initialStep, initi
                 />
               ))}
             </div>
-            <p className={styles.groupLabel} id={`${headingId}-channels`}>Where do they follow you?</p>
-            <div className={styles.options} role="group" aria-labelledby={`${headingId}-channels`}>
-              {CHANNELS.map((channel) => (
-                <OptionRow
-                  key={channel}
-                  multiple
-                  compact
-                  label={CHANNEL_LABELS[channel]}
-                  glyph={channel === "instagram" ? <InstagramGlyph size={18} brand /> : <FacebookGlyph size={18} brand />}
-                  selected={answers.channels?.includes(channel) ?? false}
-                  onSelect={() => setAnswers((currentAnswers) => ({ ...currentAnswers, channels: toggle(currentAnswers.channels, channel) }))}
-                />
-              ))}
-            </div>
+            {facebookOffered ? (
+              <>
+                <p className={styles.groupLabel} id={`${headingId}-channels`}>Where do they follow you?</p>
+                <div className={styles.options} role="group" aria-labelledby={`${headingId}-channels`}>
+                  {CHANNELS.map((channel) => (
+                    <OptionRow
+                      key={channel}
+                      multiple
+                      compact
+                      label={CHANNEL_LABELS[channel]}
+                      glyph={channel === "instagram" ? <InstagramGlyph size={18} brand /> : <FacebookGlyph size={18} brand />}
+                      selected={answers.channels?.includes(channel) ?? false}
+                      onSelect={() => setAnswers((currentAnswers) => ({ ...currentAnswers, channels: toggle(currentAnswers.channels, channel) }))}
+                    />
+                  ))}
+                </div>
+              </>
+            ) : null}
           </>
         );
       case 5:
@@ -829,9 +837,9 @@ export function OnboardingFlow({ view, client, connectReturn, initialStep, initi
             <span className={styles.connectIcon} aria-hidden="true"><FacebookGlyph size={20} brand /></span>
             <span className={styles.connectCopy}>
               <strong>Facebook Page</strong>
-              <span>Replies to comments on your Page.</span>
+              <span>{facebookOffered ? "Replies to comments on your Page." : facebookPagesWaiting}</span>
             </span>
-            {facebookName ? connectedState(facebookName) : view.canConnect && !facebookChoices ? (
+            {facebookName ? connectedState(facebookName) : view.canConnect && facebookOffered && !facebookChoices ? (
               <a className={`button button-secondary ${styles.connectAction}`} href={client.connectHref.facebook} onClick={() => void persist({ step: 7 })}>Connect</a>
             ) : null}
             {facebookChoices ? (

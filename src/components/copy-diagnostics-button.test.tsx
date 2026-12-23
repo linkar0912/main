@@ -1,12 +1,25 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ANSWER_LIMIT_MS } from "@/src/lib/client/time-limit";
+import { noAnswer } from "@/src/test/no-answer";
 import { CopyDiagnosticsButton } from "./copy-diagnostics-button";
 
 describe("CopyDiagnosticsButton", () => {
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+
+  it("says when it got no answer, and can be pressed again", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("fetch", vi.fn((_input: unknown, init?: RequestInit) => noAnswer(init)));
+    render(<CopyDiagnosticsButton />);
+    fireEvent.click(screen.getByRole("button", { name: "Copy diagnostics" }));
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Collecting…" }).disabled).toBe(true);
+    await act(() => vi.advanceTimersByTimeAsync(ANSWER_LIMIT_MS + 1_000));
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Couldn’t copy. Try again" }).disabled).toBe(false);
   });
 
   it("combines the three support sources and copies safe JSON", async () => {

@@ -12,6 +12,7 @@ export type MetaAccountStore = Pick<
   | "deleteFacebookPage"
   | "deleteFacebookPageByPageId"
   | "deleteFacebookPagesByUserId"
+  | "hasHadFacebookPage"
   | "findMetaAccounts"
   | "deleteMetaAccountData"
   | "openDataDeletion"
@@ -94,6 +95,15 @@ export function createMetaAccountStore(client: PrismaClient): MetaAccountStore {
 
     async deleteFacebookPagesByUserId(facebookUserId) {
       await disconnectFacebook({ facebookUserId });
+    },
+
+    async hasHadFacebookPage(workspaceId) {
+      const traces = await Promise.all([
+        client.facebookPageConnection.findFirst({ where: { workspaceId }, select: { id: true } }),
+        client.disconnectedMetaAccount.findFirst({ where: { workspaceId, provider: "FACEBOOK" }, select: { id: true } }),
+        client.automation.findFirst({ where: { workspaceId, provider: "FACEBOOK" }, select: { id: true } }),
+      ]);
+      return traces.some(Boolean);
     },
 
     async findMetaAccounts(provider, metaId) {
