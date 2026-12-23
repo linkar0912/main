@@ -411,7 +411,7 @@ describe("human takeover", () => {
 });
 
 describe("interrupted executions (worker restart)", () => {
-  it("settles an execution a dead worker claimed, without ever sending it", async () => {
+  it("settles an execution nobody finished for hours, without ever sending it", async () => {
     const automation = await addAutomation(repository, "Price", keywordReply);
     const sender = person();
     const payload = messagePayload({ from: sender, text: "price", mid: "mid_crash" });
@@ -422,7 +422,7 @@ describe("interrupted executions (worker restart)", () => {
     expect(dms()).toHaveLength(0);
     expect((await repository.listAutomationExecutions(WORKSPACE_ID, automation.id, 5))[0].status).toBe("PROCESSING");
 
-    await withClock(Date.now() + 40 * 60_000, () => runSweep("Execution reconciliation"));
+    await withClock(Date.now() + 180 * 60_000, () => runSweep("Execution reconciliation"));
     expect((await repository.listAutomationExecutions(WORKSPACE_ID, automation.id, 5))[0]).toMatchObject({
       status: "FAILED",
       reason: INTERRUPTED_BEFORE_SENDING,

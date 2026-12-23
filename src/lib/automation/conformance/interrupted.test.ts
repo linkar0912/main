@@ -47,7 +47,7 @@ vi.mock("@/src/lib/auth/session", async () => ({
 }));
 // ---------------------------------------------------------------------------
 
-import { fakeMeta, queueStore } from "./fakes";
+import { envOverrides, fakeMeta, queueStore, type FakeJob } from "./fakes";
 import {
   addAutomation,
   commentPayload,
@@ -141,12 +141,15 @@ function stopAtMeta(text: string) {
   });
   return () => stopped;
 }
-/** Meta sends an event, and the worker that takes it stops at the place chosen before. */
-async function interrupted(send: () => Promise<Response>, stopped: () => boolean, name?: string) {
-  await send();
-  const job = lastJob(name);
+/** The worker takes a job, and stops at the place chosen before. */
+async function startAndStop(job: FakeJob, stopped: () => boolean) {
   void queueStore.processors.get(job.queueName)!(job, "conformance-token");
   await vi.waitFor(() => expect(stopped()).toBe(true));
+}
+/** Meta sends an event, and the worker stops on it. */
+async function interrupted(send: () => Promise<Response>, stopped: () => boolean, name?: string) {
+  await send();
+  await startAndStop(lastJob(name), stopped);
   // The queue notices after about half a minute, and the next worker takes the job.
   later(35_000);
   return drain({ maxRuns: 1 });
@@ -382,5 +385,137 @@ describe("a reply under a Facebook comment", () => {
     await drain();
     expect(texts()).toEqual(["It is in our bio"]);
     expect(await runs(link)).toEqual([{ status: "SENT", reason: expect.any(String) }]);
+  });
+});
+
+describe("a run nobody came back for", () => {
+  /** The queue lost the job as well, or gave it up because it stopped the worker twice. */
+  const lost = async (send: () => Promise<Response>, stopped: () => boolean, name?: string) => {
+    await send();
+    await startAndStop(lastJob(name), stopped);
+    for (const job of queuedJobs()) await job.remove();
+  };
+  /** What the worker does every five minutes, and then the jobs that are due. */
+  const sweep = async () => {
+    await runSweep("Delivery reconciliation");
+    await runSweep("Execution reconciliation");
+    return drain();
+  };
+
+  it("is finished a quarter of an hour later, once", async () => {
+    const price = await addAutomation(repository, "Price", onMessage("price", ["Prices start at 499"]));
+    await lost(message(person(), "price"), await stopAt("prepareOutboundDelivery"));
+    later(10 * MINUTE);
+    await sweep();
+    // Its own job would have come by until now.
+    expect(texts()).toEqual([]);
+
+    later(6 * MINUTE);
+    await sweep();
+    expect(texts()).toEqual(["Prices start at 499"]);
+    expect(await runs(price)).toEqual([{ status: "SENT", reason: undefined }]);
+    later(180 * MINUTE);
+    await sweep();
+    expect(texts()).toHaveLength(1);
+  });
+
+  it("is given up when it stops the worker every time", async () => {
+    const price = await addAutomation(repository, "Price", onMessage("price", ["Prices start at 499"]));
+    await lost(message(person(), "price"), await stopAt("prepareOutboundDelivery"));
+    later(16 * MINUTE);
+    await runSweep("Execution reconciliation");
+    await startAndStop(lastJob(), await stopAt("prepareOutboundDelivery"));
+    lastJob().state = "failed";
+
+    later(30 * MINUTE);
+    await sweep();
+    expect(queuedJobs("instagram-event")).toHaveLength(1);
+    expect((await runs(price))[0].status).toBe("PROCESSING");
+    later(90 * MINUTE);
+    await sweep();
+    expect(await runs(price)).toEqual([{ status: "FAILED", reason: "Interrupted before sending" }]);
+    expect(texts()).toEqual([]);
+  });
+
+  it("is not sent again when Meta may have it, and the owner hears about it", async () => {
+    envOverrides.emailApiKey = "test-key";
+    envOverrides.emailFrom = "Linkar <hello@linkar.test>";
+    const price = await addAutomation(repository, "Price", onMessage("price", ["Prices start at 499"]));
+    await lost(message(person(), "price"), stopAtMeta("Prices start at 499"));
+    later(16 * MINUTE);
+    await sweep();
+    expect(texts()).toEqual(["Prices start at 499"]);
+    expect((await runs(price))[0].status).toBe("FAILED");
+    expect(await repository.listOutboundDeliveryProblems(WORKSPACE_ID, 10, price.id)).toEqual([expect.objectContaining({ state: "UNKNOWN" })]);
+    const emails = () => fakeMeta.calls.filter((call) => call.host === "api.resend.com").map((call) => call.body as { subject: string; text: string });
+    expect(emails()).toEqual([expect.objectContaining({ subject: "1 message may not have arrived", text: expect.stringContaining("under Delivery issues") })]);
+  });
+
+  it("stays unsent when the person has written again since", async () => {
+    const price = await addAutomation(repository, "Price", onMessage("price", ["Prices start at 499"]));
+    const sender = person();
+    await lost(message(sender, "price"), await stopAt("prepareOutboundDelivery"));
+    later(2 * MINUTE);
+    await deliverInstagram(messagePayload({ from: sender, text: "Price?" }));
+    expect(texts()).toEqual(["Prices start at 499"]);
+    later(16 * MINUTE);
+    await sweep();
+    expect(texts()).toEqual(["Prices start at 499"]);
+    expect((await runs(price)).map(({ status }) => status).sort()).toEqual(["FAILED", "SENT"]);
+  });
+
+  it("is settled when nothing is to be sent any more", async () => {
+    const link = await addAutomation(repository, "Link", onComment("Here is the link"));
+    await lost(comment(person()), await stopAt("prepareOutboundDelivery"));
+    await repository.updateAutomation(WORKSPACE_ID, link.id, { status: "PAUSED" });
+    later(16 * MINUTE);
+    await sweep();
+    expect(texts()).toEqual([]);
+    later(5 * MINUTE);
+    await sweep();
+    expect(await runs(link)).toEqual([{ status: "FAILED", reason: "Interrupted before sending" }]);
+    expect(texts()).toEqual([]);
+  });
+
+  it("brings a campaign's first message, and the link after a tap", async () => {
+    const launch = await addAutomation(repository, "Launch", campaign({ publicReplies: [] }));
+    const fan = person();
+    await lost(comment(fan), await stopAt("prepareOutboundDelivery"));
+    later(16 * MINUTE);
+    await sweep();
+    expect(texts()).toEqual(["Want the link?"]);
+
+    const button = fakeMeta.sends()[0].buttons![0];
+    await lost(() => postInstagramWebhook(postbackPayload({ from: fan, payload: String(button.payload) })), await stopAt("prepareOutboundDelivery"));
+    later(MINUTE);
+    // What they write in the meantime does not take the place of a tap.
+    await deliverInstagram(messagePayload({ from: fan, text: "hello?" }));
+    later(16 * MINUTE);
+    await sweep();
+    expect(texts()).toEqual(["Want the link?", "Here it is!"]);
+    expect((await repository.listParticipants(WORKSPACE_ID, launch.id, 5))[0]).toMatchObject({ state: "LINK_SENT" });
+  });
+
+  it("counts as sent when the tap was answered and only that was not written down", async () => {
+    const launch = await addAutomation(repository, "Launch", campaign({ publicReplies: [] }));
+    const fan = person();
+    await comment(fan)();
+    await drain();
+    const button = fakeMeta.sends()[0].buttons![0];
+    await lost(() => postInstagramWebhook(postbackPayload({ from: fan, payload: String(button.payload) })), await stopAt("completeExecution"));
+    later(16 * MINUTE);
+    await sweep();
+    expect(texts()).toEqual(["Want the link?", "Here it is!"]);
+    expect((await runs(launch)).map(({ status }) => status)).toEqual(["SENT", "SENT", "SENT"]);
+  });
+
+  it("is posted under a Facebook comment", async () => {
+    await seedFacebookPage(repository);
+    const link = await addAutomation(repository, "Link", onComment("It is in our bio"), { provider: "FACEBOOK", instagramAccountId: undefined, facebookPageId: PAGE_ID });
+    await lost(() => postFacebookWebhook(facebookCommentPayload({ from: person(), text: "link please" })), await stopAt("prepareOutboundDelivery"), "facebook-event");
+    later(16 * MINUTE);
+    await sweep();
+    expect(texts()).toEqual(["It is in our bio"]);
+    expect((await runs(link))[0].status).toBe("SENT");
   });
 });

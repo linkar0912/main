@@ -1,15 +1,18 @@
-import type { AutomationRepository, ExecutionRecord } from "../repository";
+import type { AutomationRepository, ExecutionRecord, WebhookEventRecord } from "../repository";
 import { facebookReplyDeliveryKey } from "../facebook/runner";
+import { lastInboundDmAt } from "./last-inbound-dm";
 import { deliveryKeys } from "./outbound-delivery";
 import { replyIdOf } from "./turn-order";
 
 /**
  * How long past its claim lease a PROCESSING execution must sit before the
- * sweep settles it. Every queue retry of the same event happens within
- * seconds, and deferred sends (quiet hours, rate windows) release their claim,
- * so nothing live holds a claim this long.
+ * sweep takes it up. The queue gives an interrupted job to another worker,
+ * which goes on once the lease is over, and deferred sends (quiet hours, rate
+ * windows) release their claim, so nothing live holds a claim this long.
  */
-export const STALE_EXECUTION_AFTER_MS = 30 * 60 * 1_000;
+export const STALE_EXECUTION_AFTER_MS = 10 * 60 * 1_000;
+/** A run that began longer ago is given up: whatever stops the worker on it won't change. */
+const GIVEN_UP_AFTER_MS = 2 * 60 * 60 * 1_000;
 
 export const INTERRUPTED_BEFORE_SENDING = "Interrupted before sending";
 export const INTERRUPTED_WHILE_SENDING = "Interrupted while sending - the reply may have gone out";
@@ -36,9 +39,41 @@ function reachedMeta(state: string | undefined): boolean {
   return state === "SENT" || state === "UNKNOWN" || state === "CLAIMED";
 }
 
+/** "A few more seconds, please": worth nothing later, and not in the ledger. */
+function isShortNotice(execution: ExecutionRecord): boolean {
+  return /^campaign:[^:]+:cooldown_notice:/.test(execution.dedupeKey);
+}
+
+/** Whether the answer to a tap on a campaign's button went out, though its run was never closed. */
+async function tapWasAnswered(repository: AutomationRepository, execution: ExecutionRecord): Promise<boolean> {
+  const participantId = /^campaign:([^:]+):(?:follow_check|direct_delivery):/.exec(execution.dedupeKey)?.[1];
+  if (!participantId) return false;
+  const answers = await Promise.all(["final_delivery", `follow_prompt:${execution.externalEventId}`].map((action) =>
+    repository.getOutboundDelivery(deliveryKeys.campaignAction(participantId, action))));
+  return answers.some((answer) => answer?.state === "SENT");
+}
+
+/** The event of a run that is still worth an answer, or null. */
+async function eventToTryAgain(repository: AutomationRepository, execution: ExecutionRecord, nowMs: number): Promise<WebhookEventRecord | null> {
+  if (isShortNotice(execution) || nowMs - Date.parse(execution.createdAt) > GIVEN_UP_AFTER_MS) return null;
+  const event = await repository.findWebhookEvent(execution.workspaceId, execution.externalEventId);
+  // Handled to the end since, and this run was left as it is: nothing is due any more.
+  if (!event || (event.processedAt && event.processedAt > execution.createdAt)) return null;
+  // Whoever wrote again got the answer to that. An old message now would repeat
+  // it, or count as the answer to a question asked in the meantime.
+  const { accountId, recipientId } = event.payload;
+  const written = (event.eventType === "message.received" || event.eventType === "quick_reply.received")
+    && !execution.dedupeKey.startsWith("campaign:");
+  if (written && typeof accountId === "string" && typeof recipientId === "string") {
+    const latest = await lastInboundDmAt(repository, execution.workspaceId, accountId, recipientId);
+    if (latest && latest > event.receivedAt) return null;
+  }
+  return event;
+}
+
 async function interruptionReason(repository: AutomationRepository, execution: ExecutionRecord): Promise<string> {
   const keyAt = ledgerKeysFor(execution);
-  if (!keyAt) return INTERRUPTED_UNKNOWN;
+  if (!keyAt || isShortNotice(execution)) return INTERRUPTED_UNKNOWN;
   // Facebook Page replies share the classic dedupe key shape but keep their
   // own ledger row.
   if (execution.dedupeKey === `${execution.automationId}:${execution.externalEventId}`) {
@@ -59,27 +94,39 @@ async function interruptionReason(repository: AutomationRepository, execution: E
 }
 
 /**
- * Settles executions a worker claimed and then never finished - a restart or
- * crash mid-event. The event's queue retry runs while the claim's lease is
- * still live, finds the claim taken, and completes without touching it, so
- * nothing else ever revisits the row: it would read "processing" forever.
+ * Takes up executions a worker claimed and nobody finished: after a restart or
+ * crash mid-event the queue's own retry goes on with them, so here its job is
+ * gone too, or it stopped the worker twice. `queueAgain` gives the event to a
+ * worker once more; the send ledger still decides what goes out, so nothing
+ * that reached the person, or may have, is repeated.
  *
- * Settling only marks the execution FAILED with the reason; it never sends.
- * A FAILED execution can no longer be claimed, so a late redelivery of the
- * same event cannot send twice either.
+ * What is not worth another try is marked FAILED with the reason. A FAILED
+ * execution can no longer be claimed, so a late redelivery of the same event
+ * cannot send twice either.
  */
 export async function reconcileStaleExecutions(
   repository: AutomationRepository,
   nowIso: string,
   limit: number,
-  staleAfterMs = STALE_EXECUTION_AFTER_MS,
-): Promise<{ failed: number }> {
-  const cutoffIso = new Date(Date.parse(nowIso) - staleAfterMs).toISOString();
+  queueAgain: (event: WebhookEventRecord) => Promise<boolean>,
+): Promise<{ answered: number; queued: number; failed: number }> {
+  const nowMs = Date.parse(nowIso);
+  const cutoffIso = new Date(nowMs - STALE_EXECUTION_AFTER_MS).toISOString();
   const stale = await repository.listStaleExecutionClaims(cutoffIso, limit);
-  let failed = 0;
+  const settled = { answered: 0, queued: 0, failed: 0 };
   for (const execution of stale) {
+    if (await tapWasAnswered(repository, execution)) {
+      await repository.completeExecution(execution.workspaceId, execution.dedupeKey, { status: "SENT" });
+      settled.answered += 1;
+      continue;
+    }
+    const event = await eventToTryAgain(repository, execution, nowMs);
+    if (event && await queueAgain(event)) {
+      settled.queued += 1;
+      continue;
+    }
     const reason = await interruptionReason(repository, execution);
-    if (await repository.failStaleExecutionClaim(execution.id, cutoffIso, reason)) failed += 1;
+    if (await repository.failStaleExecutionClaim(execution.id, cutoffIso, reason)) settled.failed += 1;
   }
-  return { failed };
+  return settled;
 }

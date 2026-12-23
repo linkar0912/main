@@ -19,6 +19,7 @@ import { startDueBroadcasts } from "./lib/automation/broadcast-start";
 import type { BroadcastSendJob, LeadDeliveryJob } from "./lib/queue";
 import { reconcileExpiredDeliveryClaims } from "./lib/automation/delivery-reconciliation";
 import { reconcileStaleExecutions } from "./lib/automation/execution-reconciliation";
+import { queueInterruptedEvent } from "./lib/automation/interrupted-event";
 import { clearUnmatchedRuns } from "./lib/automation/run-history-cleanup";
 import { processLeadDelivery } from "./lib/automation/lead-delivery";
 import { processFlowFollowUp, type FlowFollowUpRunnerOptions } from "./lib/automation/followup-runner";
@@ -390,11 +391,11 @@ if (!env.redisUrl) {
     }
   });
 
-  // Executions a crashed or restarted worker claimed and never finished; the
-  // event's own retry skips a live claim, so nothing else would settle them.
+  // Executions a crashed or restarted worker claimed, and whose job did not
+  // come back to finish them.
   background.every("Execution reconciliation", DELIVERY_RECONCILIATION_INTERVAL_MS, async () => {
-    const result = await reconcileStaleExecutions(getRepository(), new Date().toISOString(), 100);
-    if (result.failed > 0) {
+    const result = await reconcileStaleExecutions(getRepository(), new Date().toISOString(), 100, queueInterruptedEvent);
+    if (result.answered || result.queued || result.failed) {
       logger.warn("Interrupted automation executions settled", result);
     }
   });
