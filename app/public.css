@@ -808,6 +808,17 @@ h1 { font-size: var(--type-page-title); }
 .setup-head { align-items: flex-start; flex-direction: column; gap: 6px; }
 .help-search input { min-width: 0; }
 }
+.sr-only {
+  border: 0;
+  clip: rect(0, 0, 0, 0);
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  padding: 0;
+  position: absolute;
+  white-space: nowrap;
+  width: 1px;
+}
 .main-content:focus { outline: none; }
 :root {
   --workspace-canvas: var(--panel);
