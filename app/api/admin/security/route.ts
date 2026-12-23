@@ -6,13 +6,17 @@ import {
   consumeAdminChallenge,
   createAdminChallenge,
 } from "@/src/lib/admin/challenges";
-import { getPlatformOwnerIdentity } from "@/src/lib/admin/authorization";
+import { getPlatformOwnerIdentity, openedEmailLinkLately } from "@/src/lib/admin/authorization";
 import { adminRouteError, runAuditedAdminMutation } from "@/src/lib/admin/http";
 import { currentAdminKeyPrincipal } from "@/src/lib/admin/mcp/principal";
 import {
   requireAdminIdentityWrite,
   requireAdminWrite,
 } from "@/src/lib/admin/request-guard";
+import { askedAgainTooSoon, noteAuthEmailFailure } from "@/src/lib/auth/auth-email-failures";
+import { LoginRateLimitStore } from "@/src/lib/auth/rate-limit";
+import { getServerEnv } from "@/src/lib/env";
+import { OWNER_SECURITY_PATH } from "@/src/lib/site-routing";
 import { createSupabaseServerClient } from "@/src/lib/supabase/server";
 import {
   loadAdminSecurityFactors,
@@ -22,6 +26,7 @@ import {
 
 const FactorId = z.string().trim().min(1).max(200);
 const SecurityAction = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("email_proof") }).strict(),
   z.object({ action: z.literal("enroll") }).strict(),
   z.object({ action: z.literal("verify"), factorId: FactorId, code: z.string().regex(/^\d{6}$/) }).strict(),
   z.object({ action: z.literal("prepare_unenroll"), factorId: FactorId }).strict(),
@@ -59,6 +64,32 @@ function removableFactor(factors: AdminSecurityFactor[], factorId: string): Admi
     throw new SecurityRouteError(409, "last_verified_factor");
   }
   return factor;
+}
+
+// Once an authenticator is verified, its code is the proof.
+async function requireProofForFirst(factors: AdminSecurityFactor[]): Promise<void> {
+  if (factors.some((factor) => factor.status === "verified")) return;
+  if (!await openedEmailLinkLately()) throw new SecurityRouteError(403, "email_proof_required");
+}
+
+let proofEmails: LoginRateLimitStore | undefined;
+
+/** Supabase's password email: its link signs in whoever can read the mailbox, and leaves the password alone. */
+async function sendEmailProof(owner: { userId: string; email: string }): Promise<{ sent: true }> {
+  const env = getServerEnv();
+  proofEmails ??= new LoginRateLimitStore(env.redisUrl, 5, 15 * 60_000, "owner-proof");
+  if (!await proofEmails.consume(owner.userId)) throw new SecurityRouteError(429, "too_many_emails");
+  const confirmUrl = new URL("/auth/confirm", env.appUrl);
+  confirmUrl.searchParams.set("type", "recovery");
+  confirmUrl.searchParams.set("next", OWNER_SECURITY_PATH);
+  const supabase = await createSupabaseServerClient();
+  const { error } = await supabase.auth.resetPasswordForEmail(owner.email, { redirectTo: confirmUrl.toString() });
+  // One sent less than a minute ago is still on its way.
+  if (error && !askedAgainTooSoon(error)) {
+    await noteAuthEmailFailure("password reset", error);
+    throw new SecurityRouteError(502, "proof_email_not_sent");
+  }
+  return { sent: true };
 }
 
 const FRIENDLY_NAME = "Linkar Operator";
@@ -100,6 +131,16 @@ export async function POST(request: Request): Promise<NextResponse> {
   try {
     const input = SecurityAction.parse(await request.json());
 
+    if (input.action === "email_proof") {
+      const identity = await getPlatformOwnerIdentity();
+      const context = await requireAdminIdentityWrite(request, {
+        action: "security.owner.email_proof",
+        targetType: "owner",
+        targetId: identity.userId,
+      });
+      return noStoreJson({ data: await runAuditedAdminMutation(context, () => sendEmailProof(context.owner)) });
+    }
+
     if (input.action === "enroll") {
       const identity = await getPlatformOwnerIdentity();
       const { supabase, factors } = await loadAdminSecurityFactors();
@@ -115,6 +156,7 @@ export async function POST(request: Request): Promise<NextResponse> {
         : await requireAdminIdentityWrite(request, guard);
       const friendlyName = uniqueFriendlyName(factors);
       const data = await runAuditedAdminMutation(context, async () => {
+        await requireProofForFirst(factors);
         const result = await supabase.auth.mfa.enroll({
           factorType: "totp",
           friendlyName,
@@ -144,8 +186,9 @@ export async function POST(request: Request): Promise<NextResponse> {
         targetType: "mfa_factor",
         targetId: input.factorId,
       });
-      const supabase = await createSupabaseServerClient();
+      const { supabase, factors } = await loadAdminSecurityFactors();
       await runAuditedAdminMutation(context, async () => {
+        await requireProofForFirst(factors);
         const result = await supabase.auth.mfa.challengeAndVerify({
           factorId: input.factorId,
           code: input.code,

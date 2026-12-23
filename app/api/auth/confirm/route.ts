@@ -16,7 +16,7 @@ import { parseCookieHeader } from "@/src/lib/auth/session-cookie-cleanup";
 import { hasSignupProof, SIGNUP_PROOF_COOKIE, signupProofCookieOptions } from "@/src/lib/auth/signup-proof";
 import { visitorMayAsk } from "@/src/lib/auth/visitor-limits";
 import { rejectCrossSiteRequest } from "@/src/lib/security/same-origin";
-import { WORKSPACES_PATH, applicationOriginForPath } from "@/src/lib/site-routing";
+import { OWNER_SECURITY_PATH, WORKSPACES_PATH, applicationOriginForPath } from "@/src/lib/site-routing";
 import { createSupabaseServerClient } from "@/src/lib/supabase/server";
 import { parsePlanIntent } from "@/src/lib/billing/plan-intent";
 import { clearPlanIntentCookie, planIntentFromRequest, setPlanIntentCookie } from "@/src/lib/billing/plan-intent-cookie";
@@ -93,6 +93,9 @@ export async function POST(request: Request) {
     const user = data.user;
 
     if (type === "recovery") {
+        // Asked for in the owner console, to add the first authenticator. The
+        // session itself says how it began; the password is not in question.
+        if (next === OWNER_SECURITY_PATH) return NextResponse.redirect(new URL(next, env.adminUrl), 303);
         // The reset form only accepts a session that comes with this proof,
         // bound to the recovering user and valid for 15 minutes.
         const response = NextResponse.redirect(new URL("/reset-password", env.appUrl), 303);
