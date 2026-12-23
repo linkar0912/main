@@ -21,6 +21,7 @@ describe.skipIf(!url)("billing on Postgres", async () => {
   const { createPrismaBillingWebhookRepository, createWebhookProcessor } = await import("./webhook");
   const { reconcileBilling } = await import("./reconcile");
   const { sweepLapsedBillingEntitlements } = await import("./expiry-sweep");
+  const { paymentFailedUntil } = await import("./failed-payment");
   const { createEntitlementService } = await import("@/src/lib/entitlements/service");
   const { createPrismaEntitlementRepository } = await import("@/src/lib/entitlements/repository");
 
@@ -191,12 +192,14 @@ describe.skipIf(!url)("billing on Postgres", async () => {
         workspaceId = `workspace_${randomUUID()}`;
         await prisma.workspace.create({ data: { id: workspaceId, name: "Test", slug: workspaceId, entitlement: { create: { planId: "plan_free" } } } });
         const id = await subscribed("creator", "ANNUAL");
+        expect(await paymentFailedUntil(workspaceId)).toBeNull();
         const paid = { current_start: Date.parse("2026-12-01T10:00:00Z") / 1_000, current_end: Date.parse("2027-12-01T10:00:00Z") / 1_000 };
         clock = new Date("2027-12-01T10:05:00Z");
         razorpay.endCycle(id, "failed");
         await deliver("subscription.pending", id, dates === "new cycle" ? {} : { entity: dates === "none" ? { current_start: null, current_end: null } : paid });
         expect(await plan(), dates).toBe("plan_creator");
         expect(await row(), dates).toMatchObject({ status: "PENDING", paidThroughAt: new Date("2027-12-01T10:00:00Z"), currentPeriodEnd: new Date("2027-12-01T10:00:00Z") });
+        expect(await paymentFailedUntil(workspaceId), dates).toBe("2027-12-06T10:00:00.000Z");
         later(4);
         await sweep();
         expect(await plan(), dates).toBe("plan_creator");

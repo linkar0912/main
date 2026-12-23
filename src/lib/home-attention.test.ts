@@ -33,6 +33,18 @@ describe("deriveAttentionItems", () => {
     expect(items.map((item) => item.key)).toEqual(["connection:instagram:studio.kavya", "paused"]);
   });
 
+  it("says that a payment failed and until when the plan stays, before anything stops", () => {
+    expect(deriveAttentionItems(input({ paymentFailedUntil: "2026-10-14T06:00:00.000Z" }))).toEqual([{
+      key: "payment-failed",
+      tone: "danger",
+      chip: "Payment failed",
+      text: "Your last payment did not go through. Paid features stay on until 14 Oct 2026.",
+      action: { kind: "link", label: "Fix payment", href: "/settings?section=billing" },
+    }]);
+    expect(deriveAttentionItems(input({ paymentFailedUntil: "2026-10-10T06:00:00.000Z" }))[0].text).toBe("Your last payment did not go through. Paid features have ended.");
+    expect(deriveAttentionItems(input({ paymentFailedUntil: "2026-10-04T06:00:00.000Z" }))).toEqual([]);
+  });
+
   it("says what waits after a move to a smaller plan, and that it comes back", () => {
     const connections: AttentionInput["connections"] = [
       { kind: "instagram", name: "studio.kavya", status: "CONNECTED" },

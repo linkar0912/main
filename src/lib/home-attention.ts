@@ -40,6 +40,8 @@ export type AttentionInput = {
   automationsKnown: boolean;
   failures: Array<{ updatedAt: string; lastError?: string; resultCode?: string; retrying?: boolean }> | null;
   usage: { deliveriesThisMonth: number; monthlyDeliveryLimit: number | null } | null;
+  /** The last payment failed, and paid features stay on until then. Only for whoever can pay. */
+  paymentFailedUntil?: string | null;
   now?: number;
 };
 
@@ -107,7 +109,7 @@ function connectionName(connection: AttentionConnection): string {
   return connection.kind === "instagram" ? `@${connection.name.replace(/^@/, "")}` : connection.name;
 }
 
-export function deriveAttentionItems({ connections, automations, automationsKnown, failures, usage, now = Date.now() }: AttentionInput): AttentionItem[] {
+export function deriveAttentionItems({ connections, automations, automationsKnown, failures, usage, paymentFailedUntil, now = Date.now() }: AttentionInput): AttentionItem[] {
   const items: AttentionItem[] = [];
 
   for (const connection of connections ?? []) {
@@ -119,6 +121,21 @@ export function deriveAttentionItems({ connections, automations, automationsKnow
       chip: expired ? "Expired" : "Disconnected",
       text: `${connectionName(connection)} needs reconnecting. Nothing replies on it until you do${connection.kind === "instagram" ? ", and messages from that time are not answered later. Check the Inbox and the Instagram app." : "."}`,
       action: { kind: "link", label: "Reconnect", href: "/settings" },
+    });
+  }
+
+  // Once the plan has been over for a while, going on without it was a choice.
+  const planUntil = Date.parse(paymentFailedUntil ?? "");
+  if (now - planUntil <= RECENT_FAILURE_WINDOW_MS) {
+    const access = planUntil > now
+      ? `Paid features stay on until ${formatDateParts(new Date(planUntil), { day: "numeric", month: "short", year: "numeric" })}.`
+      : "Paid features have ended.";
+    items.push({
+      key: "payment-failed",
+      tone: "danger",
+      chip: "Payment failed",
+      text: `Your last payment did not go through. ${access}`,
+      action: { kind: "link", label: "Fix payment", href: "/settings?section=billing" },
     });
   }
 
