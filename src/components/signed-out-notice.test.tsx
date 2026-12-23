@@ -11,6 +11,8 @@ const answer = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 let next: () => Response;
+/** What GET /api/account says when it is asked whether the sign-in really ended. */
+let account: () => Promise<Response>;
 
 function Shell({ unsaved = false }: { unsaved?: boolean }) {
   useUnsavedChangesGuard(unsaved, "Leave without saving?");
@@ -28,7 +30,8 @@ async function ask(url: string, response: Response) {
 }
 
 beforeEach(async () => {
-  vi.stubGlobal("fetch", vi.fn(async () => next()));
+  account = async () => answer(401, { error: "Unauthorized" });
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => url === "/api/account" ? account() : next()));
   watchSession();
   window.history.replaceState(null, "", "/automations/auto_1/edit?step=review");
 });
@@ -84,6 +87,32 @@ describe("an ended session", () => {
 
     await ask("/api/workspace/bootstrap", answer(200, { data: {} }));
     expect(screen.getByText("Signed in")).toBeTruthy();
+  });
+
+  it("is not said while the sign-in only could not be checked", async () => {
+    render(<Shell />);
+    account = async () => answer(503, { error: "account_unavailable", retryable: true });
+    await ask("/api/insights?days=14", answer(401, { error: "Unauthorized" }));
+    account = async () => { throw new TypeError("Failed to fetch"); };
+    await ask("/api/insights?days=14", answer(401, { error: "Unauthorized" }));
+    expect(screen.getByText("Signed in")).toBeTruthy();
+
+    account = async () => answer(401, { error: "Unauthorized" });
+    await ask("/api/insights?days=14", answer(401, { error: "Unauthorized" }));
+    expect(screen.getByRole("alert").textContent).toContain("You’ve been signed out.");
+  });
+
+  it("is looked up once when a whole screen is refused at the same time", async () => {
+    render(<Shell />);
+    const asked = vi.fn(async () => answer(401, { error: "Unauthorized" }));
+    account = asked;
+    next = () => answer(401, { error: "Unauthorized" });
+    await act(async () => {
+      await Promise.all([fetch("/api/insights"), fetch("/api/automations"), fetch("/api/contacts")]);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(asked).toHaveBeenCalledOnce();
+    expect(screen.getByRole("alert")).toBeTruthy();
   });
 
   it("is not guessed from other refusals", async () => {
