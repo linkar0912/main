@@ -132,6 +132,13 @@ export class Queue {
     return counts;
   }
 
+  /** By when a job was made: this fake does not note when one finished. */
+  async clean(graceMs: number, limit: number, state: string): Promise<string[]> {
+    const old = (await this.getJobs([state])).filter((job) => job.timestamp <= Date.now() - graceMs).slice(0, limit);
+    for (const job of old) await job.remove();
+    return old.map((job) => job.id);
+  }
+
   async isPaused() { return false; }
   async pause() {}
   async resume() {}
