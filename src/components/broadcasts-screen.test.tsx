@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BroadcastPreview } from "@/src/lib/automation/broadcast-start";
 import { ANSWER_LIMIT_MS } from "@/src/lib/client/time-limit";
+import { noAnswer } from "@/src/test/no-answer";
 import { BroadcastsScreen } from "./broadcasts-screen";
 
 // En and em dashes, built from char codes so the branding check never sees the characters in source.
@@ -187,9 +188,7 @@ describe("BroadcastsScreen", () => {
     it("can still be sent when the check gets no answer", async () => {
       stubCheck(new Response(null));
       const listed = vi.mocked(fetch).getMockImplementation()!;
-      vi.mocked(fetch).mockImplementation((input, init) => String(input).startsWith("/api/broadcasts/audience")
-        ? new Promise((_resolve, reject) => { init?.signal?.addEventListener("abort", () => reject(init.signal!.reason)); })
-        : listed(input, init));
+      vi.mocked(fetch).mockImplementation((input, init) => String(input).startsWith("/api/broadcasts/audience") ? noAnswer(init) : listed(input, init));
       vi.useFakeTimers({ shouldAdvanceTime: true });
       await fillAndAsk();
       expect(screen.getByRole<HTMLButtonElement>("button", { name: "Confirm send" }).disabled).toBe(true);

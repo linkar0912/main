@@ -326,7 +326,7 @@ export function SettingsScreen() {
     // call setFacebookChoices/setFacebookError after the picker it's for is
     // long gone.
     const controller = new AbortController();
-    void fetch("/api/facebook/oauth/pages", { signal: controller.signal })
+    void fetch("/api/facebook/oauth/pages", { signal: timeLimit(controller.signal) })
       .then(async (response) => {
         // A 502 from the edge is an HTML page, not JSON: never show a parse error.
         const payload = (await response.json().catch(() => ({}))) as { data?: Array<{ id: string; name: string; category?: string }>; error?: string };
@@ -337,8 +337,8 @@ export function SettingsScreen() {
         setFacebookChoicesFailed(false);
       })
       .catch((error) => {
-        if (error instanceof DOMException && error.name === "AbortError") return;
-        setFacebookError(error instanceof Error && !(error instanceof TypeError) ? error.message : "Could not reach Linkar to load your Facebook Pages. Check your connection and try again.");
+        if (controller.signal.aborted) return;
+        setFacebookError(requestErrorMessage(error, "Could not reach Linkar to load your Facebook Pages"));
         setFacebookChoicesFailed(true);
       });
     return () => controller.abort();

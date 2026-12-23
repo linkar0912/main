@@ -278,7 +278,7 @@ export function TrackedLinksPanel() {
   async function loadStats(slug: string) {
     setError("");
     try {
-      const response = await fetch(`/api/links/${encodeURIComponent(slug)}/stats`);
+      const response = await fetch(`/api/links/${encodeURIComponent(slug)}/stats`, { signal: timeLimit() });
       const payload = (await response.json().catch(() => ({}))) as { data?: Stats; error?: string };
       if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload.error, "Could not load stats"));
       setStats((current) => ({ ...current, [slug]: payload.data! }));
