@@ -118,7 +118,10 @@ describe("a reply that did not go out", () => {
     const sent = await reply();
     await repository.suppressContact("workspace_1", "ig_1", "person_1", new Date(Date.now() + 1_000).toISOString());
     await connect("EXPIRED");
-    expect((await reply()).data!.message).toEqual(sent.data!.message);
+    const again = (await reply()).data!.message;
+    // The stored time is the send's, a few milliseconds before the first answer's.
+    expect(again).toEqual({ ...sent.data!.message, at: expect.any(String) });
+    expect(Math.abs(Date.parse(again.at) - Date.parse(sent.data!.message.at))).toBeLessThan(1_000);
     expect(mocks.send).toHaveBeenCalledTimes(1);
   });
 
