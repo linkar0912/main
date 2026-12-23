@@ -859,7 +859,7 @@ async function closeLeadForm(
   }
   if (!contact.email || Object.keys(answers).length === 0) return;
   if (!capture.notifyUrl) {
-    // Without a webhook the answers reach the owner no other way.
+    // Without a webhook nothing else tells the owner that answers came in.
     tellTeamTheAnswers(mapping, automation, contact.id, contact.email, answers);
     return;
   }
