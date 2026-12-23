@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { useAccountIdentity } from "./app-shell";
 import { FacebookGlyph } from "./facebook-glyph";
+import { facebookPagesWaiting } from "./marketing/facebook-availability";
 import { InstagramGlyph } from "./instagram-glyph";
 import { CLOSED_WORKSPACE_DAYS } from "@/src/lib/auth/membership";
 import { helpArticleMatchesQuery, normalizeHelpQuery } from "@/src/lib/help-search";
@@ -47,7 +48,7 @@ const TOPICS: Topic[] = [
         q: "What is Linkar?",
         a: (
           <>
-            A workspace for Instagram conversations and Facebook Page comment automation. You write
+            A workspace for Instagram conversations{facebookPagesWaiting ? "" : " and Facebook Page comment automation"}. You write
             deterministic rules - a trigger plus the actions it should take - and Linkar runs them
             against the events Meta sends you. Nothing is guessed and nothing is scraped: a reply
             only ever goes out because a rule you saved matched.
@@ -59,7 +60,7 @@ const TOPICS: Topic[] = [
         a: (
           <>
             Three steps, and <Link href="/dashboard">Home</Link> tracks them for you. Connect an
-            Instagram account or Facebook Page in <Link href="/settings">Settings</Link>, open{" "}
+            Instagram account{facebookPagesWaiting ? "" : " or Facebook Page"} in <Link href="/settings">Settings</Link>, open{" "}
             <Link href="/automations">Automations</Link> and pick a ready-made template from the
             picker, then activate it. Most templates need nothing but a keyword and a message.
           </>
@@ -154,6 +155,10 @@ const TOPICS: Topic[] = [
     blurb: "Page connections, why Facebook replies are public, and keeping the feed subscription healthy.",
     icon: FacebookGlyph,
     articles: [
+      ...(facebookPagesWaiting ? [{
+        q: "Can I connect a Facebook Page?",
+        a: <>Not yet. {facebookPagesWaiting} Pages that are already connected keep replying.</>,
+      }] : []),
       {
         q: "What can Facebook automations reply to?",
         a: (

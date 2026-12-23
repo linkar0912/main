@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BILLING_PLANS, FREE_BILLING_PLAN } from "@/src/lib/billing/catalog";
 import { PricingPage } from "./pricing-page";
 
+vi.mock("@/src/lib/facebook/availability", () => import("@/src/test/facebook-waiting"));
+
 const pricingCss = () => readFileSync(path.join(process.cwd(), "src/components/marketing/pricing-page.module.css"), "utf8");
 const KICKER = "Instagram automation pricing in India";
 

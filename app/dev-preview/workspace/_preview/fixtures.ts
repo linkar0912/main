@@ -86,6 +86,8 @@ function bootstrap(scenario: PreviewScenario) {
       planName: empty ? "Free" : "Growth",
       igAvatarUrl: null,
       platformOwner: true,
+      // "empty" is a new customer, who is not offered Pages until Meta approves them.
+      facebookPages: !empty,
       supportEmail: "support@linkar.in",
       mode: "configured",
     },

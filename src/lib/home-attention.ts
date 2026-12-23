@@ -145,7 +145,7 @@ export function deriveAttentionItems({ connections, automations, automationsKnow
       key: "connection:none",
       tone: "danger",
       chip: "Not connected",
-      text: "Connect Instagram or a Facebook Page so your automations can reply.",
+      text: "Connect an account so your automations can reply.",
       action: { kind: "link", label: "Connect", href: "/settings" },
     });
   }

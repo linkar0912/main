@@ -1154,6 +1154,8 @@ export interface AutomationRepository extends WorkspaceMembershipStore, Broadcas
   // Facebook Page connections (parallel to the IG block above; never the
   // two are bridged - an automation pins to either one or the other).
   listFacebookPages(workspaceId: string): Promise<FacebookPageConnectionRecord[]>;
+  /** Also yes after the last one is disconnected. */
+  hasHadFacebookPage(workspaceId: string): Promise<boolean>;
   findWorkspaceByFacebookPage(pageId: string): Promise<{
     workspaceId: string;
     page: FacebookPageConnectionRecord;

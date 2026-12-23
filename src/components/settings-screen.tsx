@@ -31,6 +31,8 @@ import { CopyDiagnosticsButton } from "./copy-diagnostics-button";
 import { InlineConfirm } from "./inline-confirm";
 import { InstagramGlyph } from "./instagram-glyph";
 import { FacebookGlyph } from "./facebook-glyph";
+import { useFacebookOffer } from "./facebook-offer";
+import { facebookPagesWaiting } from "./marketing/facebook-availability";
 import { SocialAvatar } from "./social-avatar";
 import { Collapse } from "./ui/collapse";
 import { RelativeTime } from "./ui/relative-time";
@@ -710,6 +712,7 @@ export function SettingsScreen() {
     "page-listing": "Signed in, but Linkar could not read the Pages from Meta. This is usually transient - retry the connection.",
     "already-connected": "That Facebook Page already belongs to another Linkar workspace. Disconnect it there before connecting it here.",
     forbidden: "Only workspace owners and admins can connect Facebook Pages. Ask one of them to connect it.",
+    ...(facebookPagesWaiting ? { "waiting-for-meta": facebookPagesWaiting } : {}),
     "limit-reached": FACEBOOK_PAGE_LIMIT_MESSAGE,
     "plan-required": PLAN_REQUIRED_MESSAGE,
     unavailable: SIGN_IN_UNAVAILABLE_MESSAGE,
@@ -749,7 +752,8 @@ export function SettingsScreen() {
   const connectedChannelCount = Number(connections.length > 0) + Number(facebookPages.length > 0);
   // Members cannot connect or disconnect accounts, so they get no button that ends in a refusal.
   const canManage = viewerRole === null || viewerRole === "OWNER" || viewerRole === "ADMIN";
-  const canConnectFacebook = canManage;
+  const facebookOffer = useFacebookOffer(facebookPages.length > 0 || facebookState === "select-page");
+  const canConnectFacebook = canManage && facebookOffer.offered;
   const instagramRefusal = usePlanRefusal("instagram", connections.length);
   const facebookRefusal = usePlanRefusal("facebook", facebookPages.length);
   const inviteRefusal = usePlanRefusal("members", sectionCounts.team);
@@ -984,9 +988,9 @@ export function SettingsScreen() {
                         <div className="prefs-row prefs-empty">
                           <div className="prefs-row-copy">
                             <strong id="facebook-channel-title">No Page connected</strong>
-                            <small>{canConnectFacebook
+                            <small>{facebookOffer.waiting ?? (canManage
                               ? "Connect a Facebook Page to auto-reply to comments on its public posts."
-                              : "Only workspace owners and admins can connect a Facebook Page. Ask one of them to connect it."}</small>
+                              : "Only workspace owners and admins can connect a Facebook Page. Ask one of them to connect it.")}</small>
                           </div>
                           {canConnectFacebook ? (
                             <div className="prefs-row-control">

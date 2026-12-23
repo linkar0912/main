@@ -106,9 +106,11 @@ type AccountIdentityState = Omit<AccountIdentity, "role"> & {
   onboarding: OnboardingSummary | null;
   /** What the plan allows (usePlanRefusal in plan-notice.tsx reads it); null until known. */
   limits: WorkspaceLimits | null;
+  /** Whether Facebook Pages are offered here (useFacebookOffer reads it); null until known. */
+  facebookPages: boolean | null;
 };
 
-const AccountIdentityContext = createContext<AccountIdentityState>({ email: "", plan: "free", role: "", supportEmail: "", mode: "", onboarding: null, limits: null });
+const AccountIdentityContext = createContext<AccountIdentityState>({ email: "", plan: "free", role: "", supportEmail: "", mode: "", onboarding: null, limits: null, facebookPages: null });
 
 export function useAccountIdentity(): AccountIdentityState {
   return useContext(AccountIdentityContext);
@@ -191,6 +193,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
   const [role, setRole] = useState<AccountIdentity["role"] | "">("");
   const [plan, setPlan] = useState("free");
   const [limits, setLimits] = useState<WorkspaceLimits | null>(null);
+  const [facebookPages, setFacebookPages] = useState<boolean | null>(null);
   const [supportEmail, setSupportEmail] = useState("");
   const [mode, setMode] = useState<AccountIdentityState["mode"]>("");
   const [igAvatarUrl, setIgAvatarUrl] = useState("");
@@ -216,8 +219,8 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
 
   const palettePages = useMemo(() => workspacePages({ platformOwner }), [platformOwner]);
   const paletteActions = useMemo(
-    () => workspaceActions({ canManage: role !== "MEMBER", canExport: limits?.exportsEnabled !== false }),
-    [role, limits],
+    () => workspaceActions({ canManage: role !== "MEMBER", canExport: limits?.exportsEnabled !== false, facebookPages: facebookPages === true }),
+    [role, limits, facebookPages],
   );
   const paletteSearch = useMemo(() => workspaceSources(), []);
   usePaletteHotkey(paletteOpen, setPaletteOpen);
@@ -320,6 +323,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
         setRole(data.role ?? "");
         setPlan(data.plan ?? "free");
         setLimits(data.limits ?? null);
+        setFacebookPages(data.facebookPages ?? null);
         setSupportEmail(data.supportEmail ?? "");
         setMode(data.mode ?? "");
         setIgAvatarUrl(data.igAvatarUrl ?? "");
@@ -358,6 +362,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
           setRole(data.role ?? "");
           setPlan(data.plan ?? "free");
           setLimits(data.limits ?? null);
+          setFacebookPages(data.facebookPages ?? null);
           setSupportEmail(data.supportEmail ?? "");
           setMode(data.mode ?? "");
           setIgAvatarUrl(data.igAvatarUrl ?? "");
@@ -431,7 +436,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
   );
 
   return (
-    <AccountIdentityContext.Provider value={{ email, role, plan, supportEmail, mode, onboarding, limits }}>
+    <AccountIdentityContext.Provider value={{ email, role, plan, supportEmail, mode, onboarding, limits, facebookPages }}>
       <a className="skip-link" href="#main-content">Skip to content</a>
       <div className="app-frame">
       {drawer.mounted && (

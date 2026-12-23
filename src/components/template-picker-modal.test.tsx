@@ -5,6 +5,8 @@ import { basicAutomationTemplates } from "@/src/lib/automation/templates";
 
 const push = vi.fn();
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
+// Facebook Pages are offered here; facebook-offer.test.tsx has the workspaces where they are not.
+vi.mock("./facebook-offer", () => ({ useFacebookOffer: () => ({ offered: true, waiting: null }) }));
 
 const { TemplatePickerModal } = await import("./template-picker-modal");
 

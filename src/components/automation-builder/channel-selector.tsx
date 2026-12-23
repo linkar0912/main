@@ -2,6 +2,7 @@ import Link from "next/link";
 import { AlertTriangle } from "lucide-react";
 import type { FacebookPageSummary } from "@/src/lib/client/workspace-data";
 import { FacebookGlyph } from "../facebook-glyph";
+import { useFacebookOffer } from "../facebook-offer";
 import { InstagramGlyph } from "../instagram-glyph";
 import { ChoiceCards, Field, FieldError } from "./wizard";
 
@@ -51,6 +52,7 @@ export function ChannelSelector({
   onInstagramAccountChange: (accountId: string) => void;
   onFacebookPageChange: (pageId: string) => void;
 }) {
+  const facebook = useFacebookOffer(facebookPages.length > 0);
   const instagramAccounts = instagramConnections.filter((item) => item.igUserId);
   const selectedAccount = instagramAccounts.find((item) => item.igUserId === instagramAccountId);
   // Only live Pages can be picked; a disconnected Page that an existing
@@ -65,17 +67,19 @@ export function ChannelSelector({
 
   return (
     <div className="channel-selector" role="group" aria-label="Automation target">
-      <ChoiceCards
-        legend="Channel"
-        name="automation-channel"
-        className="is-compact"
-        value={channel}
-        onChange={onChannelChange}
-        options={[
-          { value: "INSTAGRAM", label: "Instagram", description: "Comments, DMs and Stories", icon: <InstagramGlyph size={20} brand /> },
-          { value: "FACEBOOK", label: "Facebook Page", description: "Comments on your Page posts", icon: <FacebookGlyph size={20} brand /> },
-        ]}
-      />
+      {(facebook.offered || channel === "FACEBOOK") && (
+        <ChoiceCards
+          legend="Channel"
+          name="automation-channel"
+          className="is-compact"
+          value={channel}
+          onChange={onChannelChange}
+          options={[
+            { value: "INSTAGRAM", label: "Instagram", description: "Comments, DMs and Stories", icon: <InstagramGlyph size={20} brand /> },
+            { value: "FACEBOOK", label: "Facebook Page", description: "Comments on your Page posts", icon: <FacebookGlyph size={20} brand /> },
+          ]}
+        />
+      )}
 
       {channel === "INSTAGRAM" && instagramAccounts.length > 1 && (
         <Field label="Instagram account">
@@ -119,9 +123,13 @@ export function ChannelSelector({
       {channel === "FACEBOOK" && facebookLoaded && connectedPages.length === 0 && (
         <p className="builder-callout is-warning" role="status">
           <AlertTriangle size={16} aria-hidden />
-          <span>No Facebook Page is connected yet. <Link className="text-link" href="/settings">Connect a Facebook Page</Link> to build Page automations.</span>
+          {facebook.waiting
+            ? <span>{facebook.waiting}</span>
+            : <span>No Facebook Page is connected yet. <Link className="text-link" href="/settings">Connect a Facebook Page</Link> to build Page automations.</span>}
         </p>
       )}
+
+      {channel === "INSTAGRAM" && facebook.waiting && <p className="builder-field-hint">{facebook.waiting}</p>}
 
       {onRetry && <AccountsFailed what={channel === "FACEBOOK" ? "Facebook Pages" : "Instagram accounts"} onRetry={onRetry} />}
       <FieldError message={error} />

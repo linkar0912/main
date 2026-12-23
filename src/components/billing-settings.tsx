@@ -17,6 +17,7 @@ import {
 } from "@/src/lib/billing/subscription-words";
 import type { BillingInterval, BillingPlanKey } from "@/src/lib/billing/types";
 import { ActionNotice } from "./action-notice";
+import { useFacebookOffer } from "./facebook-offer";
 import { InlineConfirm } from "./inline-confirm";
 import { InlineContentSkeleton } from "./skeleton";
 import { StatusBadge, type StatusTone } from "./ui/status-badge";
@@ -91,6 +92,7 @@ export function BillingSettings({ usage, back, preselect, paymentPageFailed = fa
   paymentPageFailed?: boolean;
 } = {}) {
   const [view, setView] = useState<BillingView | null>(null);
+  const facebook = useFacebookOffer(Boolean(usage?.facebook));
   const [pickedInterval, setPickedInterval] = useState<BillingInterval | null>(preselect?.interval ?? null);
   const [busyPlan, setBusyPlan] = useState("");
   const [message, setMessage] = useState("");
@@ -488,7 +490,7 @@ export function BillingSettings({ usage, back, preselect, paymentPageFailed = fa
             {usage ? (
               <>
                 <UsageMeter kind="count" label="Instagram accounts" used={usage.instagram} limit={limits.instagramConnectionLimit} />
-                <UsageMeter kind="count" label="Facebook Pages" used={usage.facebook} limit={limits.facebookConnectionLimit} />
+                {facebook.offered ? <UsageMeter kind="count" label="Facebook Pages" used={usage.facebook} limit={limits.facebookConnectionLimit} /> : null}
                 {usage.seats !== undefined ? <UsageMeter kind="count" label="Team seats" used={usage.seats} limit={limits.memberLimit} /> : null}
               </>
             ) : null}
@@ -516,7 +518,7 @@ export function BillingSettings({ usage, back, preselect, paymentPageFailed = fa
         <PrefsGroupHead
           id="billing-plans-title"
           title="Plans"
-          description="A bigger plan starts right away. A smaller one starts when your current billing cycle ends."
+          description={`A bigger plan starts right away. A smaller one starts when your current billing cycle ends.${facebook.waiting ? ` ${facebook.waiting}` : ""}`}
           action={(
             <fieldset ref={slidingThumbRef} className="segmented billing-period" aria-label="Billing period">
               <legend>Billing period</legend>
@@ -544,7 +546,9 @@ export function BillingSettings({ usage, back, preselect, paymentPageFailed = fa
                   <ul className="billing-capacity" aria-label={`${plan.name} limits`}>
                     <li><strong>{plan.monthlyDeliveryLimit.toLocaleString("en-IN")}</strong> deliveries a month</li>
                     <li><strong>{plan.automationLimit}</strong> automations</li>
-                    <li><strong>{plan.instagramConnectionLimit} + {plan.facebookConnectionLimit}</strong> Instagram + Facebook</li>
+                    {facebook.offered
+                      ? <li><strong>{plan.instagramConnectionLimit} + {plan.facebookConnectionLimit}</strong> Instagram + Facebook</li>
+                      : <li><strong>{plan.instagramConnectionLimit}</strong> Instagram accounts</li>}
                     <li><strong>{plan.memberLimit}</strong> team {plan.memberLimit === 1 ? "seat" : "seats"}</li>
                   </ul>
                   <ul className="billing-features">{plan.features.map((feature) => <li key={feature}><Check size={14} aria-hidden="true" />{feature}</li>)}</ul>

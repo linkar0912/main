@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getValidatedSession } from "@/src/lib/auth/session";
 import { getServerEnv } from "@/src/lib/env";
+import { mayConnectFacebookPages } from "@/src/lib/facebook/access";
 import { getRuntimeMode } from "@/src/lib/health";
 import { loadProfilePictureUrl, peekProfilePictureUrl } from "@/src/lib/meta/profile-picture";
 import { getRepository } from "@/src/lib/repository-provider";
@@ -19,7 +20,7 @@ export async function GET(request: Request) {
 
     const env = getServerEnv();
     const repository = getRepository();
-    const [role, connections, entitlements, workspaceOnboarding, memberOnboarding, workspaces] = await measureServerOperation(
+    const [role, connections, entitlements, workspaceOnboarding, memberOnboarding, workspaces, facebookPages] = await measureServerOperation(
         "workspace.bootstrap.repository",
         () => Promise.all([
             repository.getMemberRole(session.workspaceId, session.email),
@@ -32,6 +33,7 @@ export async function GET(request: Request) {
             repository.getMemberOnboarding(session.workspaceId, session.email).catch(() => undefined),
             // For the switcher only; the shell works without it.
             repository.listWorkspaceAccess(session.userId).catch(() => []),
+            mayConnectFacebookPages(session).catch(() => null),
         ]),
     );
     const onboarding = workspaceOnboarding === undefined || memberOnboarding === undefined
@@ -64,6 +66,8 @@ export async function GET(request: Request) {
             limits,
             igAvatarUrl,
             platformOwner: env.platformOwnerUserIds.includes(session.userId.toLowerCase()),
+            // Whether the screens offer Facebook Pages; null when it could not be read.
+            facebookPages,
             // Read at request time (never baked into the image build) so the
             // help centre can render statically and still show the deployment value.
             supportEmail: env.supportEmail,
