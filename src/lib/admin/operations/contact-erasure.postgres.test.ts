@@ -16,6 +16,7 @@ describe.skipIf(!url)("deleting a contact, on Postgres", async () => {
   const { processBroadcastSend } = await import("@/src/lib/automation/broadcast-runner");
   const { deliveryKeys } = await import("@/src/lib/automation/outbound-delivery");
   const { sealSecret } = await import("@/src/lib/security/secrets");
+  const { MetaApiError } = await import("@/src/lib/meta/client");
   const { executeAdminOperation } = await import("./service");
   const { createAdminOperationsRepository } = await import("./repository");
 
@@ -29,8 +30,10 @@ describe.skipIf(!url)("deleting a contact, on Postgres", async () => {
   /** Stands for everything personal in this run, so it can be searched for. */
   let mark = "";
   let sent: string[] = [];
+  /** Instagram refuses the first message of a campaign. */
+  let refused = false;
   const client = {
-    sendPrivateReply: async (_connection: unknown, _comment: string, message: unknown) => { sent.push(JSON.stringify(message)); return { recipient_id: person, message_id: `mid_${randomUUID()}` }; },
+    sendPrivateReply: async (_connection: unknown, _comment: string, message: unknown) => { if (refused) throw new MetaApiError("Not possible", 400, false); sent.push(JSON.stringify(message)); return { recipient_id: person, message_id: `mid_${randomUUID()}` }; },
     replyToComment: async () => ({ id: `reply_${randomUUID()}` }),
     sendDirectMessage: async (_connection: unknown, _to: string, message: unknown) => { sent.push(JSON.stringify(message)); return { message_id: `mid_${randomUUID()}` }; },
     getUserFollowStatus: async () => ({ isUserFollowingBusiness: true }),
@@ -59,6 +62,7 @@ describe.skipIf(!url)("deleting a contact, on Postgres", async () => {
 
   beforeEach(async () => {
     sent = [];
+    refused = false;
     workspaceId = await createTestWorkspace(prisma);
     workspaceIds.push(workspaceId);
     person = `person_${randomUUID()}`;
@@ -119,6 +123,24 @@ describe.skipIf(!url)("deleting a contact, on Postgres", async () => {
     // The Contacts screen adds everybody it finds in events and conversations.
     expect((await repository.listRecentParticipants(workspaceId, 10)).map((row) => row.igScopedUserId)).toEqual([undefined]);
     expect(await prisma.automationParticipant.findFirstOrThrow({ where: { workspaceId } })).toMatchObject({ state: "EXPIRED" });
+  });
+
+  it("finds a comment whose campaign message never went out, too", async () => {
+    await createTestAutomation(prisma, workspaceId, { name: "Campaign", instagramAccountId: account, definition: {
+      version: 2, trigger: { type: "comment", source: "any_media", match: "keyword", keywords: ["guide"], mediaIds: [], mediaSnapshots: [] },
+      publicReplies: ["Check your messages, @{username}!"], openingMessage: { text: "Want the guide, {name}?", optInButtonLabel: "Yes please" },
+      followGate: { required: false, notFollowingMessage: "Follow us first", recheckButtonLabel: "I follow you" }, delivery: { text: "Here it is", url: "https://example.com/guide" },
+    } });
+    await work(message("hello"));
+    refused = true;
+    await work(comment());
+    const { id: contactId } = await contactOf();
+    expect(await prisma.automationParticipant.findFirstOrThrow({ where: { workspaceId } })).toMatchObject({ state: "FAILED", igScopedUserId: null, username: `asha.${mark}` });
+    expect(await whereFound(person, mark)).toEqual(expect.arrayContaining([`AutomationParticipant: ${person}`, `AutomationParticipant: ${mark}`, `OutboundDelivery: ${mark}`]));
+
+    await run("delete");
+    expect(await whereFound(person, mark, contactId)).toEqual([]);
+    expect(await prisma.automationParticipant.count({ where: { workspaceId, state: "FAILED" } })).toBe(1);
   });
 
   it("remembers that the person said STOP", async () => {
