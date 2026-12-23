@@ -202,6 +202,15 @@ class DailySendLimitError extends Error {
   }
 }
 
+/** Nothing has gone out yet, so a database that is away for a moment is a reason to try again, not to give up. */
+async function beforeSending<T>(work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    throw new MetaApiError(error instanceof Error ? error.message : String(error), 503);
+  }
+}
+
 async function executeActionDelivery(
   repository: AutomationRepository,
   request: {
@@ -223,15 +232,15 @@ async function executeActionDelivery(
   client: AutomationRunnerClient,
   connection: MetaConnection,
 ): Promise<DeliveryExecutionResult> {
-  const existing = request.existingDelivery
+  const existing = await beforeSending(async () => request.existingDelivery
     ? unwrap(await request.existingDelivery)
-    : await repository.getOutboundDelivery(request.deliveryKey);
+    : repository.getOutboundDelivery(request.deliveryKey));
   const needsProviderAttempt = !existing
     || existing.state === "PENDING"
     || (existing.state === "FAILED" && existing.retryable);
   let reservation: SendLimitReservation | undefined;
   if (needsProviderAttempt) {
-    reservation = await reserveDailySendSlots({
+    reservation = await beforeSending(() => reserveDailySendSlots({
       repository,
       automationId: request.automationId,
       workspaceId: request.workspaceId,
@@ -239,7 +248,7 @@ async function executeActionDelivery(
       lastReplyAt: async () => request.recipientId
         ? repository.lastClassicReplyAt(request.workspaceId, request.automationId, request.instagramAccountId, request.recipientId)
         : null,
-    }, 1);
+    }, 1));
     if (!reservation.allowed) {
       return { status: "FAILED", retryable: false, error: DAILY_LIMIT_ERROR };
     }
@@ -878,8 +887,23 @@ async function closeLeadForm(
   });
 }
 
-/** How long an open question waits for its answer. Later messages are about something else. */
+/** How long an open question takes any message for its answer. Later ones are mostly about something else. */
 const OPEN_QUESTION_MS = 24 * 60 * 60 * 1_000;
+
+/** Answers to "By the window?", also when another automation waits for the same word. */
+const YES_OR_NO = ["yes", "yeah", "yep", "no", "nope", "ok", "okay", "sure", "haan", "han", "nahi", "nahin", "हाँ", "जी", "नहीं"];
+
+/**
+ * Whether a message can hardly be anything but the answer to the open question.
+ * An address or a phone number is one whenever it comes. A number is one when
+ * it stands alone, for in a sentence it can be about anything.
+ */
+function isPlainAnswer({ state, awaitingFields }: AutomationContactRecord, text: string, late: boolean): boolean {
+  if (state === "AWAITING_EMAIL") return extractEmailAddress(text) !== undefined;
+  const kind = awaitingFields?.[0]?.kind ?? "text";
+  if (kind === "text") return !late && isOnlyAKeyword(text, YES_OR_NO);
+  return validateFieldAnswer(text, kind) !== undefined && !(kind === "number" && /\p{L}{2}/u.test(text));
+}
 
 /** The form an open question belongs to, while its automation still runs. */
 function runningForm(
@@ -1107,8 +1131,9 @@ async function claimAnswer(
  * Intercepts DMs from people who are mid email capture: validates their reply, stores
  * the address, and confirms (or asks again within a small retry budget). Returns a
  * result when the event was fully handled by the capture flow - the normal automation
- * loop must not also fire on the same message. "closed" means the question was open for
- * too long or its automation is off: it is gone, and the message gets its normal answer.
+ * loop must not also fire on the same message. After a day a question no longer takes every
+ * message for its answer, only one that clearly is. "closed" means that such a question, or
+ * one whose automation is off, is gone, and the message gets its normal answer.
  */
 async function processEmailCaptureReply(
   event: NormalizedEvent,
@@ -1138,16 +1163,17 @@ async function processEmailCaptureReply(
     await repository.clearContactAwaitingEmail(mapping.workspaceId, event.accountId, senderId);
     return "closed";
   }
-  if (contact.awaitingSince && event.timestamp - Date.parse(contact.awaitingSince) > OPEN_QUESTION_MS) {
-    if (contact.state === "AWAITING_FIELD") {
-      await closeLeadForm(repository, mapping, form.automation, form.capture, contact, contact.awaitingFields ?? [], new Date().toISOString());
-    }
+  const late = Boolean(contact.awaitingSince) && event.timestamp - Date.parse(contact.awaitingSince!) > OPEN_QUESTION_MS;
+  if (late && !isPlainAnswer(contact, event.text, late)) {
+    // The address is the lead: that question stays, silently, for when it comes after all.
+    if (contact.state === "AWAITING_EMAIL") return null;
+    await closeLeadForm(repository, mapping, form.automation, form.capture, contact, contact.awaitingFields ?? [], new Date().toISOString());
     await repository.clearContactAwaitingEmail(mapping.workspaceId, event.accountId, senderId);
     return "closed";
   }
   const askedHere = await askedOpenQuestion(repository, event, contact, form);
   if (askedHere) return askedHere === "trigger" ? null : { matched: 1, sent: 1, skipped: 0, failed: 0 };
-  if (isKeywordOfAnother(form.automation.id)) return null;
+  if (isKeywordOfAnother(form.automation.id) && !isPlainAnswer(contact, event.text, late)) return null;
   if (contact.state === "AWAITING_FIELD") {
     return processFieldAnswer(event, mapping, contact, form.automation, form.capture, repository, options);
   }

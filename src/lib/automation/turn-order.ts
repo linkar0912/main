@@ -33,9 +33,21 @@ export function replyIdOf(execution: { automationId: string; externalEventId: st
 }
 
 /**
+ * How much an ordinary automation answers: 0 waits for certain words, 1 takes
+ * everything of its kind, 2 greets whoever comes from an ad, whatever they say.
+ */
+function breadth({ definition }: AutomationRecord): 0 | 1 | 2 {
+  if (definition.version !== 1) return 0;
+  const { trigger } = definition;
+  if (trigger.type === "referral") return 2;
+  return "match" in trigger && trigger.match === "any" && definition.conditions.length === 0 ? 1 : 0;
+}
+
+/**
  * The order in which automations get their turn at a comment or message. The
- * list comes in by priority, then name; with the same priority a campaign
- * goes before an ordinary automation, as campaigns always ran first. A "reply
+ * list comes in by priority, then name. With the same priority a campaign goes
+ * before an ordinary automation, as campaigns always ran first, and the one
+ * that was asked for by its words before one that answers everything. A "reply
  * to any message" automation answers only what nobody else did, so it comes
  * last whatever its number.
  */
@@ -43,5 +55,6 @@ export function inTurnOrder(automations: AutomationRecord[]): AutomationRecord[]
   return [...automations].sort((a, b) =>
     Number(isDefaultReplyFlow(a)) - Number(isDefaultReplyFlow(b))
     || b.priority - a.priority
-    || b.definition.version - a.definition.version);
+    || b.definition.version - a.definition.version
+    || breadth(a) - breadth(b));
 }

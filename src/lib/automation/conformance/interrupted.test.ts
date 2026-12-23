@@ -129,6 +129,19 @@ async function stopAt(method: keyof AutomationRepository, applies: (...args: nev
   };
   return () => stopped;
 }
+/** The database is away for this one call; with `done` it did what was asked, and only its answer is lost. */
+function failAt(method: keyof AutomationRepository, { done = false, applies = () => true }: { done?: boolean; applies?: (...args: never[]) => boolean } = {}) {
+  const store = repository as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+  const original = store[method];
+  let failed = false;
+  store[method] = async (...args) => {
+    if (failed || !applies(...args as never[])) return original.apply(store, args);
+    failed = true;
+    if (done) await original.apply(store, args);
+    throw new Error("Can't reach database server");
+  };
+  return () => failed;
+}
 /** The worker is gone while it waits for Meta's answer. */
 function stopAtMeta(text: string) {
   let stopped = false;
@@ -236,6 +249,37 @@ describe("an answer to a message", () => {
     later(7 * MINUTE);
     await drain();
     expect(texts()).toEqual([]);
+  });
+});
+
+describe("a database that is away for one moment", () => {
+  it.each([
+    ["while it looks for an earlier answer", () => failAt("getOutboundDelivery")],
+    ["while it looks for the second message", () => failAt("getOutboundDelivery", { applies: (key: string) => key.endsWith(":action:1") })],
+    ["while it counts today's people", () => failAt("lastClassicReplyAt")],
+    ["while it takes the message off the plan", () => failAt("prepareOutboundDelivery")],
+    ["while it writes down that the message went out", () => failAt("completeOutboundDelivery")],
+    ["after it had written that down", () => failAt("completeOutboundDelivery", { done: true })],
+  ])("costs nobody their answer %s", async (_when, breakIt) => {
+    const guide = await addAutomation(repository, "Guide", onMessage("guide", ["Happy to share it"], {
+      dailySendLimit: 50, emailCapture: { promptText: "What's your email?", confirmationText: "Thanks!" },
+    }));
+    const failed = breakIt();
+    await deliverInstagram(messagePayload({ from: person(), text: "guide" }));
+    expect(failed()).toBe(true);
+    expect(texts()).toEqual(["Happy to share it", "What's your email?"]);
+    expect(await runs(guide)).toMatchObject([{ status: "SENT" }]);
+  });
+
+  it("costs nobody the reply under their Facebook comment", async () => {
+    await seedFacebookPage(repository);
+    const link = await addAutomation(repository, "Link", onComment("It is in our bio"), { provider: "FACEBOOK", instagramAccountId: undefined, facebookPageId: PAGE_ID });
+    const failed = failAt("prepareOutboundDelivery");
+    await postFacebookWebhook(facebookCommentPayload({ from: person(), text: "link please" }));
+    await drain();
+    expect(failed()).toBe(true);
+    expect(texts()).toEqual(["It is in our bio"]);
+    expect(await runs(link)).toMatchObject([{ status: "SENT" }]);
   });
 });
 

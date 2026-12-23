@@ -429,14 +429,16 @@ export async function executeOutboundDelivery<
 
   const providerMessageId = providerResult.id ?? providerResult.message_id;
   const sentAt = new Date().toISOString();
+  const writeDown = () => repository.completeOutboundDelivery(request.deliveryKey, owner, providerMessageId, sentAt, providerResult.recipient_id);
   try {
-    const completed = await repository.completeOutboundDelivery(
-      request.deliveryKey,
-      owner,
-      providerMessageId,
-      sentAt,
-      providerResult.recipient_id,
-    );
+    // The message is out. When the database was away for a moment it is asked
+    // once more, or the rest of the answer would never go; the first time may
+    // have worked all the same, with only its answer lost.
+    const completed = await writeDown().catch(async () => {
+      if (await writeDown()) return true;
+      const record = await repository.getOutboundDelivery(request.deliveryKey);
+      return record?.state === "SENT" && record.providerMessageId === providerMessageId;
+    });
     if (!completed) {
       const message = "Provider succeeded but the delivery claim could not be completed";
       await markUnknown(repository, request.deliveryKey, owner, message);

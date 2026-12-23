@@ -261,6 +261,54 @@ describe("the higher number replies", () => {
   });
 });
 
+describe("with the same number, the one that waits for certain words goes first", () => {
+  const every = (trigger: "message" | "story_reply", text: string): FlowDefinitionV1 =>
+    ({ version: 1, trigger: { type: trigger, match: "any", keywords: [] }, conditions: [], actions: [{ type: "send_text", text }] });
+  const fromAd = (text: string) => {
+    const payload = messagePayload({ from: person(), text });
+    Object.assign((payload.entry[0].messaging[0] as unknown as { message: object }).message, { referral: { ad_id: "1202", source: "ADS", type: "OPEN_THREAD" } });
+    return payload;
+  };
+
+  it("answers a Story reply by its word before thanking for any reply", async () => {
+    await addAutomation(repository, "All story replies", every("story_reply", "Thanks for the reply!"));
+    await addAutomation(repository, "Story reply link", { ...every("story_reply", "Here's the link"), trigger: { type: "story_reply", match: "keyword", keywords: ["link"] } });
+    await deliverInstagram(messagePayload({ from: person(), text: "link please", storyId: "story_1" }));
+    await deliverInstagram(messagePayload({ from: person(), text: "so nice", storyId: "story_1" }));
+    expect(texts()).toEqual(["Here's the link", "Thanks for the reply!"]);
+  });
+
+  it("answers the question of somebody from an ad before greeting them", async () => {
+    await addAutomation(repository, "Ad referral welcome", { version: 1, trigger: { type: "referral" }, conditions: [], actions: [{ type: "send_text", text: "Thanks for tapping through!" }] });
+    await addAutomation(repository, "Anything else", every("message", "We'll get back to you"));
+    await addAutomation(repository, "Guide", onMessage("guide", "Happy to share it", form("What's your email?")));
+    await addAutomation(repository, "Price list", onMessage("price", "Rs 499"));
+    for (const text of ["price", "guide", "hello"]) await deliverInstagram(fromAd(text));
+    expect(texts()).toEqual(["Rs 499", "Happy to share it", "What's your email?", "Thanks for tapping through!"]);
+  });
+
+  it("does the same for comments, on Instagram and on a Facebook Page", async () => {
+    await seedFacebookPage(repository);
+    const page = { provider: "FACEBOOK" as const, instagramAccountId: undefined, facebookPageId: PAGE_ID };
+    const thanks = onComment("Thank you!", { trigger: { type: "comment", match: "any", keywords: [], mediaIds: [] } });
+    for (const target of [{}, page]) {
+      await addAutomation(repository, "All comments", thanks, target);
+      await addAutomation(repository, "Price list", onComment("Rs 499"), target);
+    }
+    await deliverInstagram(linkComment());
+    await deliverFacebook(facebookCommentPayload({ from: person(), text: "link" }));
+    await deliverFacebook(facebookCommentPayload({ from: person(), text: "lovely" }));
+    expect(texts()).toEqual(["Rs 499", "Rs 499", "Thank you!"]);
+  });
+
+  it("still goes by the number first", async () => {
+    await addAutomation(repository, "All story replies", every("story_reply", "Thanks for the reply!"), { priority: 1 });
+    await addAutomation(repository, "Story reply link", { ...every("story_reply", "Here's the link"), trigger: { type: "story_reply", match: "keyword", keywords: ["link"] } });
+    await deliverInstagram(messagePayload({ from: person(), text: "link please", storyId: "story_1" }));
+    expect(texts()).toEqual(["Thanks for the reply!"]);
+  });
+});
+
 describe("a message whose first choice stays silent", () => {
   it("goes to the next automation when the first is at its daily limit", async () => {
     await addAutomation(repository, "New price list", onMessage("price", "Rs 499", { dailySendLimit: 1 }), { priority: 10 });

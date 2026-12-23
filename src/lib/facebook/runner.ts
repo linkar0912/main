@@ -14,6 +14,7 @@ import {
   type SendLimitReservation,
 } from "../automation/send-limits";
 import { evaluateTrigger, resolveReplyForMedia, type TriggerMatch } from "../automation/match";
+import { inTurnOrder } from "../automation/turn-order";
 import { OUTSIDE_SCHEDULE_REASON } from "../automation/engine";
 import { cutText } from "../automation/cut-text";
 import { waitForClaim } from "../automation/held-claim";
@@ -186,7 +187,7 @@ async function deliverPublicReply(
     leaseUntil: new Date(now.getTime() + request.claimLeaseMs).toISOString(),
     periodStart: currentPeriodStart(now),
     monthlyLimit,
-  });
+  }).catch((error: unknown) => { throw retryableFacebookError(error); });
   if (claim.status === "QUOTA_REJECTED") {
     void notifyMonthlyLimitReached(request.workspaceId, monthlyLimit);
     return { status: "OVER_PLAN" };
@@ -288,7 +289,7 @@ async function expireFacebookPage(
  * causes a public reply, posted as a nested comment under the original.
  *
  * The runner mirrors the Instagram processNormalizedEvent's filtering order
- * (active status, channel-scoped to the page, priority sort, reply-once-per
+ * (active status, channel-scoped to the page, turn order, reply-once-per
  * check, schedule check) but does NOT share the IG engine - the action model
  * is intentionally tiny because Facebook comment-reply is a one-shot flow.
  */
@@ -329,13 +330,13 @@ export async function processNormalizedFacebookEvent(
   options.onEventStored?.(mapping.workspaceId, storing);
 
   // More Pages than the plan allows: this one answers nobody until the plan has room.
-  const automations = (mapping.page.planLimitedAt ? [] : pageAutomations)
+  const automations = inTurnOrder((mapping.page.planLimitedAt ? [] : pageAutomations)
     .filter(
       (automation) =>
         automation.status === "ACTIVE"
         && (automation.facebookPageId === undefined || automation.facebookPageId === event.pageId),
     )
-    .sort((a, b) => b.priority - a.priority || a.name.localeCompare(b.name));
+    .sort((a, b) => a.name.localeCompare(b.name)));
 
   const result: FacebookRunnerResult = { matched: 0, sent: 0, skipped: 0, failed: 0 };
   let winnerSelected = false;

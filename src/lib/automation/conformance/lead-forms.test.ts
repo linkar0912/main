@@ -417,7 +417,70 @@ describe("a question somebody left open", () => {
     await openedAt(sender, Date.now() - 21 * DAY);
     await say(sender, "hello again");
     expect(texts()).toHaveLength(2);
-    expect((await contactOf(sender))?.state).toBe("NONE");
+  });
+
+  it.each([
+    ["the evening after", 25, ["asha@example.com"]],
+    ["weeks later, in a sentence", 21 * 24, ["Sorry, just saw this. asha@example.com"]],
+    ["in a message of its own after an apology", 49, ["Sorry for the delay!", "asha@example.com"]],
+  ])("still takes the email address when it comes %s", async (_when, hours, answers) => {
+    await addAutomation(repository, "Guide", form("guide"));
+    await addAutomation(repository, "Anything else", { ...keywordReply("x", "We'll get back to you"), trigger: { type: "message", match: "any", keywords: [] } });
+    const sender = person();
+    await say(sender, "guide");
+    await openedAt(sender, Date.now() - hours * HOUR);
+    for (const text of answers) await say(sender, text);
+    expect(texts().at(-1)).toBe("The guide is on its way");
+    expect(texts().filter((text) => text === "We'll get back to you")).toHaveLength(answers.length - 1);
+    expect(await contactOf(sender)).toMatchObject({ state: "CAPTURED", email: "asha@example.com" });
+    expect(hooks()).toMatchObject([{ event: "lead.captured", email: "asha@example.com" }]);
+  });
+
+  it("starts the form again for somebody who comes back with its keyword", async () => {
+    await addAutomation(repository, "Guide", form("guide"));
+    const sender = person();
+    await say(sender, "guide");
+    await openedAt(sender, Date.now() - 3 * DAY);
+    await say(sender, "guide");
+    expect(texts().slice(-2)).toEqual(["About the guide", "What's your email?"]);
+    await say(sender, "I don't have one");
+    expect(texts().at(-1)).toBe("That doesn't look like an email");
+  });
+
+  it("does not wait for the address any more once another form has it", async () => {
+    await addAutomation(repository, "Guide", form("guide"));
+    await addAutomation(repository, "Catalogue", { ...form("catalogue"), trigger: { type: "story_reply", match: "any", keywords: [] } });
+    const sender = person();
+    await say(sender, "guide");
+    await openedAt(sender, Date.now() - 3 * DAY);
+    await repository.captureContactEmail(WORKSPACE_ID, IG_ACCOUNT, sender, "asha@example.com", new Date().toISOString());
+    await deliverInstagram(messagePayload({ from: sender, text: "love this", storyId: "story_1" }));
+    expect(texts().at(-1)).toBe("The catalogue is on its way");
+    expect((await contactOf(sender))?.state).toBe("CAPTURED");
+  });
+
+  it.each([
+    ["a phone number", PHONE, "+91 98765 43210", { phone: "+919876543210" }],
+    ["a number on its own", { id: "people", question: "How many people?", kind: "number" } as const, "12", { people: "12" }],
+  ])("still takes %s the day after", async (_label, field, answer, fields) => {
+    await addAutomation(repository, "Guide", form("guide", [field]));
+    const sender = person();
+    await say(sender, "guide asha@example.com");
+    await openedAt(sender, Date.now() - 25 * HOUR);
+    await say(sender, answer);
+    expect(texts().at(-1)).toBe("The guide is on its way");
+    expect((await contactOf(sender))?.fields).toEqual(fields);
+  });
+
+  it("does not take a number in a question of theirs for the answer the day after", async () => {
+    await addAutomation(repository, "Guide", form("guide", [{ id: "people", question: "How many people?", kind: "number" }]));
+    await addAutomation(repository, "Delivery", keywordReply("delivery", "We deliver everywhere"));
+    const sender = person();
+    await say(sender, "guide asha@example.com");
+    await openedAt(sender, Date.now() - 25 * HOUR);
+    await say(sender, "is delivery free above 500?");
+    expect(texts().at(-1)).toBe("We deliver everywhere");
+    expect((await contactOf(sender))?.fields ?? {}).toEqual({});
   });
 
   it("still takes an answer that comes the same day", async () => {
@@ -462,6 +525,21 @@ describe("a question somebody left open", () => {
     expect(texts().at(-1)).toBe("It is ₹500");
     await say(sender, "asha@example.com");
     expect(texts().at(-1)).toBe("The guide is on its way");
+  });
+
+  it.each([
+    ["the number asked for", { id: "people", question: "How many people?", kind: "number" } as const, "2", { people: "2" }],
+    ["yes", { id: "window", question: "By the window?" }, "Yes!", { window: "Yes!" }],
+  ])("keeps an answer that is exactly another automation's keyword when it is %s", async (_label, field, answer, fields) => {
+    await addAutomation(repository, "Guide", form("guide", [field]));
+    await addAutomation(repository, "Menu", { ...keywordReply("2", "Our address: MG Road"), trigger: { type: "message", match: "keyword", keywords: ["2", "yes"] } });
+    const sender = person();
+    await say(sender, "guide asha@example.com");
+    await say(sender, answer);
+    expect(texts().at(-1)).toBe("The guide is on its way");
+    expect((await contactOf(sender))?.fields).toEqual(fields);
+    await say(sender, answer);
+    expect(texts().at(-1)).toBe("Our address: MG Road");
   });
 
   it("keeps an answer that only contains another automation's keyword", async () => {
