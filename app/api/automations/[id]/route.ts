@@ -5,7 +5,6 @@ import { getRepository } from "@/src/lib/repository-provider";
 import { getValidatedSession } from "@/src/lib/auth/session";
 import { requireManager } from "@/src/lib/auth/require-role";
 import { resolveInstagramAccountId } from "@/src/lib/automation/account-pin";
-import { findMisplacedPosts } from "@/src/lib/automation/post-accounts";
 import { resolveFacebookPageId } from "@/src/lib/automation/facebook-page-pin";
 import type { UpdateAutomationInput } from "@/src/lib/repository";
 import { toReadableValidationError } from "@/src/lib/validation-error";
@@ -117,11 +116,6 @@ export async function PATCH(request: Request, context: RouteContext) {
     }
     const [tooLong] = patch.definition && resultingProvider === "INSTAGRAM" ? lengthIssues(patch.definition) : [];
     if (tooLong) return NextResponse.json({ error: tooLong.message }, { status: 400 });
-    const accountId = patch.instagramAccountId ?? current.instagramAccountId;
-    const misplaced = resultingProvider === "INSTAGRAM" && accountId
-      ? await findMisplacedPosts({ workspaceId: session.workspaceId, instagramAccountId: accountId, definition: resultingDefinition }, repository)
-      : null;
-    if (misplaced) return NextResponse.json(misplaced, { status: 400 });
   }
 
   if (body.status === "ACTIVE" && current.status !== "ACTIVE") {

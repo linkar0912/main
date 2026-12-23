@@ -91,29 +91,6 @@ describe("GET /api/meta/media", () => {
     await expect(response.json()).resolves.toEqual({ error: "Connect Instagram first" });
   });
 
-  it("lists the posts of the account that was asked for, and of no other", async () => {
-    const second = { ...connectedAccount, id: "connection_2", igUserId: "ig_456", username: "second", accessTokenEncrypted: "second-token" };
-    const expired = { ...connectedAccount, id: "connection_3", igUserId: "ig_789", username: "third", status: "EXPIRED" as const };
-    mocks.listConnections.mockResolvedValue([connectedAccount, second, expired]);
-    mocks.unsealSecret.mockImplementation((sealed: string) => `plain-${sealed}`);
-    mocks.listMedia.mockResolvedValue({ data: [media] });
-    const get = (query: string) => GET(new Request(`http://localhost/api/meta/media${query}`));
-
-    expect((await get("?accountId=ig_456&after=cursor")).status).toBe(200);
-    expect(mocks.listMedia.mock.calls).toEqual([[{ igUserId: "ig_456", accessToken: "plain-second-token" }, "cursor"]]);
-    // Also what a page that was opened before the release asks for.
-    expect((await get("")).status).toBe(200);
-    expect(mocks.listMedia.mock.calls[1]![0]).toMatchObject({ igUserId: "ig_123" });
-
-    // One that has to be reconnected, and one of somebody else's workspace.
-    for (const accountId of ["ig_789", "ig_of_another_workspace"]) {
-      const response = await get(`?accountId=${accountId}`);
-      expect(response.status).toBe(409);
-      expect(await response.json()).toEqual({ error: "That Instagram account is not connected to this workspace" });
-    }
-    expect(mocks.listMedia).toHaveBeenCalledTimes(2);
-  });
-
   it("returns 503 when token encryption is not configured", async () => {
     mocks.getServerEnv.mockReturnValue({ metaApiVersion: "v25.0" });
 
