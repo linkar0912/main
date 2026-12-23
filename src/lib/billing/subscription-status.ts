@@ -13,6 +13,12 @@ export const PAID_ACCESS_STATUSES: readonly BillingSubscriptionStatus[] = [
   BillingSubscriptionStatus.AUTHENTICATED,
 ];
 
+/**
+ * Kept as `providerStatus` of a subscription Razorpay says it does not have:
+ * made in test mode or in another Razorpay account, or never there.
+ */
+export const UNKNOWN_AT_RAZORPAY = "not_found";
+
 export function isLiveSubscriptionStatus(status: BillingSubscriptionStatus): boolean {
   return !TERMINAL_STATUSES.has(status);
 }
