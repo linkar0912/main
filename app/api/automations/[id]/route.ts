@@ -12,6 +12,7 @@ import { toReadableValidationError } from "@/src/lib/validation-error";
 import { parseAutomationTarget } from "@/src/lib/automation/channel-target";
 import { deriveAutomationSurface, validateDefinitionForTarget } from "@/src/lib/automation/channels/registry";
 import { checkActivationReadiness } from "@/src/lib/automation/activation-readiness";
+import { AutomationStatusChangedError } from "@/src/lib/automation/status-changed";
 import { entitlementErrorResponse } from "@/src/lib/entitlements/http";
 import { getEntitlementService } from "@/src/lib/entitlements/service";
 import { isNextPostCampaign, nextPostPatch } from "@/src/lib/automation/next-post";
@@ -33,7 +34,7 @@ export async function PATCH(request: Request, context: RouteContext) {
   const session = await getValidatedSession(request);
   if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const { id } = await context.params;
-  let body: { provider?: unknown; name?: unknown; status?: unknown; definition?: unknown; priority?: unknown; instagramAccountId?: unknown; facebookPageId?: unknown; waitForNextPost?: unknown };
+  let body: { provider?: unknown; name?: unknown; status?: unknown; expectedStatus?: unknown; definition?: unknown; priority?: unknown; instagramAccountId?: unknown; facebookPageId?: unknown; waitForNextPost?: unknown };
   try {
     body = (await request.json()) as typeof body;
   } catch {
@@ -170,10 +171,14 @@ export async function PATCH(request: Request, context: RouteContext) {
       patch,
       {
         ...(patch.definition !== undefined || patch.name !== undefined || waitForNextPost ? { snapshotBy: session.userId } : {}),
+        ...(body.expectedStatus === "DRAFT" || body.expectedStatus === "ACTIVE" || body.expectedStatus === "PAUSED" ? { expectedStatus: body.expectedStatus } : {}),
         ...(goesLive ? { activeLimit: await getEntitlementService().assertEntitled(session.workspaceId, "automations", 0) } : {}),
       },
     );
   } catch (error) {
+    if (error instanceof AutomationStatusChangedError) {
+      return NextResponse.json({ error: error.message, code: error.code, data: error.automation }, { status: 409 });
+    }
     const refusal = entitlementErrorResponse(error);
     if (refusal) return refusal;
     throw error;

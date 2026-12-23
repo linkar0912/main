@@ -153,6 +153,42 @@ describe("a paused automation saved with a short link before short links were re
   });
 });
 
+describe("a save from an editor that was opened before somebody changed the status", () => {
+  const corrected: FlowDefinition = { ...definition, actions: [{ type: "send_text", text: "Here you go, with the new prices" }] };
+
+  beforeEach(async () => {
+    repository = createMemoryRepository();
+    await repository.ensureWorkspace("workspace_1", "owner@linkar.in");
+    mocks.getValidatedSession.mockReset().mockResolvedValue({ userId: "user_1", email: "owner@linkar.in", workspaceId: "workspace_1" });
+    await seedConnection();
+  });
+
+  it("leaves a live automation as it is, says what happened and how it is now", async () => {
+    const live = await repository.createAutomation("workspace_1", { name: "Flow", definition, instagramAccountId: "ig_1", status: "ACTIVE" });
+
+    const refused = await patch(live.id, { definition: corrected, status: "DRAFT", expectedStatus: "DRAFT" });
+
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toEqual({
+      error: "Not saved yet: this automation was turned on while you were editing it. “Save changes” puts your changes live.",
+      code: "status_changed",
+      data: live,
+    });
+    expect(await repository.getAutomation("workspace_1", live.id)).toEqual(live);
+
+    const again = await patch(live.id, { definition: corrected, expectedStatus: "ACTIVE" });
+    expect((await again.json()).data).toMatchObject({ status: "ACTIVE", definition: corrected });
+  });
+
+  it("saves what a page sends that was opened before the update, or that says something unknown", async () => {
+    for (const expectedStatus of [undefined, null, "LIVE", 1]) {
+      const live = await repository.createAutomation("workspace_1", { name: "Flow", definition, instagramAccountId: "ig_1", status: "ACTIVE" });
+      const response = await patch(live.id, { definition: corrected, status: "DRAFT", ...(expectedStatus === undefined ? {} : { expectedStatus }) });
+      expect((await response.json()).data).toMatchObject({ status: "DRAFT", definition: corrected });
+    }
+  });
+});
+
 describe("DELETE /api/automations/[id]", () => {
   beforeEach(async () => {
     repository = createMemoryRepository();

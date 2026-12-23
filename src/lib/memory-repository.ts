@@ -1,4 +1,5 @@
 import { pauseColumnsFor } from "./automation/pause-reason";
+import { AutomationStatusChangedError, meantForAnotherStatus } from "./automation/status-changed";
 import { createId } from "./id";
 import { describeInboundWithoutText } from "./inbox";
 import { tallyVariantPerformance } from "./insights/variant-performance";
@@ -840,6 +841,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
     async updateAutomation(workspaceId, id, patch: UpdateAutomationInput, options) {
       const current = automations.get(id);
       if (!current || current.workspaceId !== workspaceId) return null;
+      if (meantForAnotherStatus(current.status, patch.status, options?.expectedStatus)) throw new AutomationStatusChangedError(copy(current));
       const { boundMediaId, instagramAccountId, facebookPageId, provider, pausedReason, ...rest } = patch;
       if (options?.activeLimit !== undefined) {
         assertMayRun(workspaceId, current, {

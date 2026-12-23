@@ -1137,7 +1137,8 @@ export interface AutomationRepository extends WorkspaceMembershipStore, Broadcas
     workspaceId: string,
     id: string,
     patch: UpdateAutomationInput,
-    options?: { snapshotBy?: string } & ActivePlanRoom,
+    /** `expectedStatus` is what the editor shows; see ./automation/status-changed. */
+    options?: { snapshotBy?: string; expectedStatus?: AutomationStatus } & ActivePlanRoom,
   ): Promise<AutomationRecord | null>;
   listConnections(workspaceId: string): Promise<InstagramConnectionRecord[]>;
   listConnectionsExpiringBefore(before: string): Promise<InstagramConnectionRecord[]>;
