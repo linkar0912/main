@@ -434,7 +434,8 @@ export function BuilderFooter({
     <div className={`builder-footer${isLast ? " is-last" : ""}`}>
       <Presence>{notice ? <div className="builder-footer-notice">{notice}</div> : null}</Presence>
       <div className="builder-footer-bar">
-        <button type="button" className="button button-secondary builder-mobile-preview-trigger" aria-expanded={previewOpen} onClick={onPreview}>
+        {/* The answer to a save can change the address or the page, and the open preview has a history entry of its own. */}
+        <button type="button" className="button button-secondary builder-mobile-preview-trigger" aria-expanded={previewOpen} disabled={pendingIntent !== null} onClick={onPreview}>
           <Eye size={16} /> Preview
         </button>
         <p className="builder-save-state">{status}</p>

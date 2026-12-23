@@ -115,3 +115,36 @@ describe("a text that gets too long while it is written", () => {
     expect(describedBy(screen.getByLabelText(/link button text/i))).toContain("Button text must be 20 characters or fewer.");
   });
 });
+
+describe("the message when they stop", () => {
+  const long = "न".repeat(400);
+  const form = (exitKeywords?: string[]) => classic([{ type: "send_text", text: "Hi" }], {
+    emailCapture: { promptText: "Your email?", confirmationText: "Thanks", fields: [{ id: "name", question: "Your name?", ...(exitKeywords ? { exitKeywords } : {}) }], exitText: long },
+  });
+  const lastStep = () => fireEvent.click(screen.getAllByRole("button", { name: /^Step \d+:/ }).at(-1)!);
+
+  it("holds up no save while it is not used, and is still there when a word stops the questions again", async () => {
+    render(<AutomationBuilder automationId="automation_1" initialName="Prices" initialStatus="ACTIVE" initialDefinition={form()} />);
+    lastStep();
+    fireEvent.click(screen.getByRole("button", { name: /save changes/i }));
+    expect(await screen.findByText("Saved. It’s still live, with your changes.")).toBeTruthy();
+    const saved = JSON.parse(String(vi.mocked(fetch).mock.calls.find(([, init]) => init?.method === "PATCH")![1]!.body));
+    expect(saved.definition.emailCapture.exitText).toBe(long);
+
+    type(/words that end the questions/i, "no");
+    expect(describedBy(screen.getByLabelText(/message when they stop/i))).toContain("This message is too long for Instagram.");
+  });
+
+  it("is unfolded when it is too long, so nobody has to look for what stops the save", () => {
+    render(<AutomationBuilder automationId="automation_1" initialName="Prices" initialStatus="ACTIVE" initialDefinition={form(["no"])} />);
+    const message = screen.getByLabelText(/message when they stop/i);
+    const section = message.closest("details")!;
+    section.open = false;
+    fireEvent(section, new Event("toggle"));
+    expect(section.open).toBe(false);
+
+    lastStep();
+    expect(section.open).toBe(true);
+    expect(document.activeElement).toBe(message);
+  });
+});

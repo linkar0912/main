@@ -3,11 +3,13 @@ import "server-only";
 import type { Prisma } from "@prisma/client";
 
 import { checkActivationReadiness, checkConnectedPin, checkDefinitionForTarget, type ReadinessResult } from "@/src/lib/automation/activation-readiness";
+import { findMisplacedPosts } from "@/src/lib/automation/post-accounts";
 import { assertRoom, EntitlementError } from "@/src/lib/entitlements/error";
 import { assertAutomationMayRun, lockPlanCounts } from "@/src/lib/entitlements/plan-room";
 import { getEntitlementService } from "@/src/lib/entitlements/service";
 import { prisma } from "@/src/lib/prisma";
 import { resolveSnapshotProvider, type AutomationProvider } from "@/src/lib/repository";
+import { getRepository } from "@/src/lib/repository-provider";
 import { AdminWorkspaceError } from "../workspace-service";
 import type { AdminAutomationVersion } from "./types";
 
@@ -25,6 +27,8 @@ function reasonOf(result: Extract<ReadinessResult, { ok: false }>): string {
 export async function assertAutomationCanRun(row: Row): Promise<void> {
   const readiness = await checkActivationReadiness(row.workspaceId, row);
   if (!readiness.ok) throw new AdminWorkspaceError(409, "activation_blocked", reasonOf(readiness));
+  const misplaced = await findMisplacedPosts({ workspaceId: row.workspaceId, instagramAccountId: row.instagramAccountId, definition: readiness.definition }, getRepository());
+  if (misplaced) throw new AdminWorkspaceError(409, "activation_blocked", misplaced.error);
 }
 
 /** Returns the channel the version belongs to; versions saved long ago did not name it. */
@@ -39,6 +43,11 @@ export async function assertVersionCanBeRestored(current: Row, snapshot: Snapsho
   if (pinError) throw new AdminWorkspaceError(409, "restore_blocked", `This version can't be restored yet. ${pinError}`);
   const definition = checkDefinitionForTarget(target);
   if (!definition.ok) throw new AdminWorkspaceError(409, "restore_blocked", `This version can't be restored. ${reasonOf(definition)}`);
+  // One that was off comes back as it was; turning it on looks at its posts.
+  const misplaced = snapshot.status === "ACTIVE"
+    ? await findMisplacedPosts({ workspaceId: current.workspaceId, instagramAccountId: snapshot.instagramAccountId, definition: definition.definition }, getRepository())
+    : null;
+  if (misplaced) throw new AdminWorkspaceError(409, "restore_blocked", `This version can't be restored. ${misplaced.error}`);
   return provider;
 }
 

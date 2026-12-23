@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { FlowDefinitionV1 } from "@/src/lib/automation/types";
+import type { FlowDefinition, FlowDefinitionV1, FlowDefinitionV2 } from "@/src/lib/automation/types";
 import { answerConfirm } from "@/src/test/answer-confirm";
 import { AutomationBuilder } from "../automation-builder";
 
@@ -13,6 +13,15 @@ const definition: FlowDefinitionV1 = {
   trigger: { type: "message", match: "keyword", keywords: ["menu"] },
   conditions: [],
   actions: [{ type: "send_text", text: "Here is the menu." }],
+};
+
+const campaign: FlowDefinitionV2 = {
+  version: 2,
+  trigger: { type: "comment", source: "all_media", mediaIds: [], mediaSnapshots: [], match: "keyword", keywords: ["menu"] },
+  publicReplies: ["Sent!"],
+  openingMessage: { text: "Want the menu?", optInButtonLabel: "Get it" },
+  followGate: { required: false, notFollowingMessage: "", recheckButtonLabel: "I followed" },
+  delivery: { text: "Here is the menu.", url: "https://shop.example.in/menu", buttonLabel: "Open" },
 };
 
 beforeEach(() => {
@@ -174,5 +183,97 @@ describe("Back inside the builder", () => {
     await screen.findByTestId("instagram-account-used");
     await press();
     await waitFor(() => expect(window.location.pathname).toBe("/automations"));
+  });
+});
+
+/** On a phone the preview covers the whole editor; its button is only there then. */
+describe.each<{ form: string; flow: FlowDefinition }>([
+  { form: "the classic form", flow: definition },
+  { form: "the campaign form", flow: campaign },
+])("Back while the preview is open, in $form", ({ flow }) => {
+  const isOpen = () => screen.getByLabelText(/message preview/i).classList.contains("is-open");
+  async function openPreview() {
+    const button = screen.getByRole("button", { name: /^preview$/i });
+    button.focus();
+    fireEvent.click(button);
+    expect(isOpen()).toBe(true);
+    await settle();
+  }
+  const settle = () => new Promise((resolve) => window.setTimeout(resolve, 80));
+
+  beforeEach(async () => {
+    render(<AutomationBuilder initialName="Menu" initialDefinition={flow} initialInstagramAccountId="1784" />);
+    await settle();
+  });
+
+  it("closes the preview and leaves the step and what was typed as they are", async () => {
+    const confirm = answerConfirm(false);
+    const first = heading();
+    fireEvent.change(screen.getByLabelText(/automation name/i), { target: { value: "Lunch menu" } });
+    pressNext();
+    const second = heading();
+    expect(second).not.toBe(first);
+
+    await openPreview();
+    await press();
+    await waitFor(() => expect(isOpen()).toBe(false));
+    expect(heading()).toBe(second);
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: /^preview$/i }));
+
+    // Forward has nothing to show there, and the next Back goes one step back as ever.
+    await press("forward");
+    expect([isOpen(), heading()]).toEqual([false, second]);
+    await press();
+    await waitFor(() => expect(heading()).toBe(first));
+    expect((screen.getByLabelText(/automation name/i) as HTMLInputElement).value).toBe("Lunch menu");
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it("stays in the editor on the first step", async () => {
+    await openPreview();
+    await press();
+    await waitFor(() => expect(isOpen()).toBe(false));
+    expect(window.location.pathname).toBe("/automations/new");
+    await press();
+    expect(window.location.pathname).toBe("/automations");
+  });
+
+  // The answer to the first save changes the address of the step on screen.
+  it("opens once a running save has its answer, and leaves the saved automation's address alone", async () => {
+    const answered = vi.mocked(fetch).getMockImplementation()!;
+    let answer: (() => void) | undefined;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (init?.method) await new Promise<void>((resolve) => { answer = resolve; });
+      return answered(input, init);
+    });
+    while (screen.queryByRole("button", { name: /^next$/i })) pressNext();
+    const last = heading();
+    const preview = screen.getByRole("button", { name: /^preview$/i }) as HTMLButtonElement;
+    expect(preview.disabled).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: /save draft/i }));
+    expect(preview.disabled).toBe(true);
+    await waitFor(() => expect(answer).toBeTruthy());
+    expect(preview.disabled).toBe(true);
+    answer!();
+    await waitFor(() => expect(window.location.pathname).toBe("/automations/automation_1/edit"));
+    await waitFor(() => expect(preview.disabled).toBe(false));
+
+    await openPreview();
+    await press();
+    await waitFor(() => expect(isOpen()).toBe(false));
+    expect([window.location.pathname, heading()]).toEqual(["/automations/automation_1/edit", last]);
+  });
+
+  it("needs no extra press after the preview was closed with its own button", async () => {
+    const first = heading();
+    pressNext();
+    await openPreview();
+    fireEvent.click(screen.getByRole("button", { name: "Close phone mockup" }));
+    await settle();
+    expect(isOpen()).toBe(false);
+    await press();
+    await waitFor(() => expect(heading()).toBe(first));
+    await press();
+    expect(window.location.pathname).toBe("/automations");
   });
 });

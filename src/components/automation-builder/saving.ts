@@ -55,7 +55,7 @@ export function saveChoices(status: AutomationStatus): SaveChoices {
 
 /** What the notice says afterwards. `status` is what the server answered. */
 export function savedMessage(intent: SaveIntent, status: AutomationStatus, dirty: boolean): string {
-  if (intent === "activate") return "Saved and turned on.";
+  if (intent === "activate") return `Saved and turned on.${dirty ? " What you changed since then isn’t saved yet." : ""}`;
   if (intent === "off") return `Turned off. It won’t reply until you turn it on again.${dirty ? " Your changes here aren’t saved yet." : ""}`;
   if (intent === "draft") return "Saved to your workspace as a draft.";
   return status === "ACTIVE" ? "Saved. It’s still live, with your changes." : status === "PAUSED" ? "Saved. It’s still paused." : "Saved.";

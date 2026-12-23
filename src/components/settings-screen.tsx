@@ -26,7 +26,7 @@ import { useEffect, useEffectEvent, useId, useRef, useState, type ReactNode } fr
 import { BillingSettings } from "./billing-settings";
 import { ContextHelpLink } from "./context-help-link";
 import { ErrorText } from "./error-text";
-import { LockedAction, PlanNotice, usePlanRefusal } from "./plan-notice";
+import { LockedAction, NoRoomForAccount, PlanNotice, usePlanRefusal } from "./plan-notice";
 import { CopyDiagnosticsButton } from "./copy-diagnostics-button";
 import { InlineConfirm } from "./inline-confirm";
 import { InstagramGlyph } from "./instagram-glyph";
@@ -886,7 +886,7 @@ export function SettingsScreen() {
                     <PrefsGroupHead
                       id="instagram-group-title"
                       title={<><InstagramGlyph size={18} brand /> Instagram</>}
-                      description={connections.length > 0 ? `${replyingCount(connections)} ${connections.length === 1 ? "account" : "accounts"} replying to comments and direct messages` : undefined}
+                      description={connections.length > 0 ? <>{`${replyingCount(connections)} ${connections.length === 1 ? "account" : "accounts"} replying to comments and direct messages`}{canManage ? <NoRoomForAccount refusal={instagramRefusal} /> : null}</> : undefined}
                       action={connections.length === 0 || !canManage ? null : instagramRefusal
                         ? <LockedAction refusal={instagramRefusal} className="button button-secondary button-small">Connect another account</LockedAction>
                         : <a className="button button-secondary button-small" href="/api/meta/oauth/start"><Plus size={14} aria-hidden="true" /> Connect another account</a>}
@@ -955,7 +955,7 @@ export function SettingsScreen() {
                     <PrefsGroupHead
                       id="facebook-group-title"
                       title={<><FacebookGlyph size={18} brand /> Facebook Pages</>}
-                      description={facebookPages.length > 0 ? `${replyingCount(facebookPages)} ${facebookPages.length === 1 ? "Page" : "Pages"} replying to public comments` : undefined}
+                      description={facebookPages.length > 0 ? <>{`${replyingCount(facebookPages)} ${facebookPages.length === 1 ? "Page" : "Pages"} replying to public comments`}{canConnectFacebook ? <NoRoomForAccount refusal={facebookRefusal} /> : null}</> : undefined}
                       action={facebookPages.length === 0 || !canConnectFacebook ? null : facebookRefusal
                         ? <LockedAction refusal={facebookRefusal} className="button button-secondary button-small">Connect another Page</LockedAction>
                         : <a className="button button-secondary button-small" href="/api/facebook/oauth/start"><Plus size={14} aria-hidden="true" /> Connect another Page</a>}

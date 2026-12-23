@@ -57,6 +57,7 @@ import {
 import { ActionNotice } from "./action-notice";
 import { useCanManage, usePlanRefusal } from "./plan-notice";
 import { toReadableApiError } from "@/src/lib/api-error-message";
+import { useBackToClose } from "@/src/lib/client/back-to-close";
 import type { AutomationRecord, AutomationStatus } from "@/src/lib/repository";
 import { formatDateTime } from "@/src/lib/format-date";
 import { keywordPhrases } from "@/src/lib/automation/keyword-phrases";
@@ -211,6 +212,13 @@ class PostsRefusedError extends Error {
   }
 }
 
+/** A save refused because somebody turned the automation on, paused it or took it back to a draft meanwhile. */
+class StatusChangedError extends Error {
+  constructor(message: string, readonly automation: AutomationRecord) {
+    super(message);
+  }
+}
+
 /** A saved-snapshot value no form state serializes to (snapshots are JSON objects). */
 const SERVER_HOLDS_EARLIER_TRY = "";
 
@@ -228,8 +236,9 @@ async function sendAutomation(
     },
     body,
   });
-  const payload = (await response.json().catch(() => ({}))) as { data?: SavedAutomation; replayed?: boolean; error?: string; mediaIds?: string[] };
+  const payload = (await response.json().catch(() => ({}))) as { data?: SavedAutomation; replayed?: boolean; error?: string; code?: string; mediaIds?: string[] };
   if (!response.ok && payload.error && payload.mediaIds) throw new PostsRefusedError(payload.error, payload.mediaIds);
+  if (!response.ok && payload.error && payload.code === "status_changed" && payload.data) throw new StatusChangedError(payload.error, payload.data as AutomationRecord);
   if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload, "Could not save this automation"));
   return { data: payload.data, replayed: payload.replayed === true };
 }
@@ -241,19 +250,23 @@ async function sendAutomation(
  * try already made it, `adopt` takes its id and the current body is PATCHed
  * onto it straight away: the form may have changed since that try, and the
  * caller only marks the builder saved once the server holds this content.
+ * A PATCH says which status the pressed button was for (`shown`; after a
+ * replay the one that earlier try left), so it changes no other one.
  */
 async function writeAutomation(
   savedAutomationId: string | undefined,
+  shown: AutomationStatus,
   createKey: () => string,
-  body: unknown,
+  body: object,
   adopt: (id: string) => void,
 ): Promise<SavedAutomation> {
-  const json = JSON.stringify(body);
-  if (savedAutomationId) return (await sendAutomation(`/api/automations/${savedAutomationId}`, "PATCH", json)).data;
-  const created = await sendAutomation("/api/automations", "POST", json, createKey());
+  const patch = async (id: string, expectedStatus: AutomationStatus | undefined) =>
+    (await sendAutomation(`/api/automations/${id}`, "PATCH", JSON.stringify({ ...body, expectedStatus }))).data;
+  if (savedAutomationId) return patch(savedAutomationId, shown);
+  const created = await sendAutomation("/api/automations", "POST", JSON.stringify(body), createKey());
   if (!created.replayed || !created.data.id) return created.data;
   adopt(created.data.id);
-  return (await sendAutomation(`/api/automations/${created.data.id}`, "PATCH", json)).data;
+  return patch(created.data.id, created.data.status);
 }
 
 /** "Save changes" sends no status, so it can neither switch a live automation off nor a paused one on. */
@@ -448,6 +461,15 @@ function limitsIssue(root: ParentNode | null, { dailyLimit, scheduleStart, sched
   if (startsAt && endsAt && startsAt > endsAt) return { field: "schedule", message: "The start must come before the end of the schedule." };
   const order = priorityProblem(priority, root);
   return order ? { field: "priority", message: order } : null;
+}
+
+/** What the form holds by now, for a save whose answer comes after somebody went on writing. */
+function useNewest(value: string) {
+  const newest = useRef(value);
+  useEffect(() => {
+    newest.current = value;
+  });
+  return newest;
 }
 
 /**
@@ -697,6 +719,8 @@ function AutomationBuilderV1({
     onEscape: () => setMobilePreviewOpen(false),
     initialFocusRef: previewCloseRef,
   });
+  // Its button is only there where the preview covers the page.
+  useBackToClose(mobilePreviewOpen, () => setMobilePreviewOpen(false));
   const { connections, loaded: connectionsLoaded, failed: connectionsFailed, retry: retryConnections } = useInstagramConnections();
   // Same rule as the campaign builder: an unpicked account defaults to the
   // first connected one, because the API requires every automation to be pinned.
@@ -1098,7 +1122,9 @@ function AutomationBuilderV1({
     return JSON.stringify({ name, channel, account: isFacebook ? facebookPageId : instagramAccountId, priority, definition: buildDefinition(answerAddress.edited) });
   }
   const [savedSnapshot, setSavedSnapshot] = useState(dirtySnapshot);
-  const dirty = dirtySnapshot() !== savedSnapshot;
+  const snapshotNow = dirtySnapshot();
+  const newestSnapshot = useNewest(snapshotNow);
+  const dirty = snapshotNow !== savedSnapshot;
   useUnsavedChangesGuard(dirty, UNSAVED_AUTOMATION_MESSAGE);
   useStepHistory(clampedStep, goToStep, savedAutomationId);
 
@@ -1149,6 +1175,7 @@ function AutomationBuilderV1({
       const snapshot = dirtySnapshot();
       const saved = await writeAutomation(
         savedAutomationId,
+        status,
         () => (createKeyRef.current ??= newCreateKey()),
         body,
         (id) => {
@@ -1167,10 +1194,16 @@ function AutomationBuilderV1({
       answerAddress.saved();
       setStatus((current) => savedStatus(saved, intent, current));
       setSavedIntent(intent);
-      if (saved.id) onSaved?.(saved as AutomationRecord, intent);
+      // Once it is on, the page around opens the automation; not over what somebody wrote meanwhile.
+      if (saved.id) onSaved?.(saved as AutomationRecord, intent === "activate" && newestSnapshot.current !== snapshot ? "keep" : intent);
     } catch (caught) {
       if (caught instanceof PostsRefusedError) takeOutPosts(caught);
-      else errors.fail(toReadableApiError(caught instanceof Error ? caught.message : caught, "Could not save this automation"));
+      else if (caught instanceof StatusChangedError) {
+        // The buttons and the page around follow what it does now; what was typed stays.
+        setStatus(caught.automation.status);
+        onSaved?.(caught.automation, "keep");
+        errors.fail(caught.message);
+      } else errors.fail(toReadableApiError(caught instanceof Error ? caught.message : caught, "Could not save this automation"));
     } finally {
       setPendingIntent(null);
     }
@@ -1774,6 +1807,7 @@ function AutomationBuilderV1({
                 <Disclosure
                   summary="Extra questions and other apps"
                   initiallyOpen={captureFields.length > 0 || Boolean(notifyUrl.trim()) || Boolean(exitText.trim())}
+                  hasError={errors.errorField === "length"}
                 >
                   <StepGroup
                     title="Extra questions"
@@ -2097,6 +2131,8 @@ function AutomationBuilderV2({
     onEscape: () => setMobilePreviewOpen(false),
     initialFocusRef: previewCloseRef,
   });
+  // Its button is only there where the preview covers the page.
+  useBackToClose(mobilePreviewOpen, () => setMobilePreviewOpen(false));
   const { connections, loaded: connectionsLoaded, failed: connectionsFailed, retry: retryConnections } = useInstagramConnections();
   const selectedInstagramAccountId = instagramAccountId || defaultInstagramAccountId(connections);
   const connection = connections.find((item) => item.igUserId === selectedInstagramAccountId) ?? null;
@@ -2237,7 +2273,9 @@ function AutomationBuilderV2({
     });
   }
   const [savedSnapshot, setSavedSnapshot] = useState(dirtySnapshot);
-  const dirty = dirtySnapshot() !== savedSnapshot;
+  const snapshotNow = dirtySnapshot();
+  const newestSnapshot = useNewest(snapshotNow);
+  const dirty = snapshotNow !== savedSnapshot;
   useUnsavedChangesGuard(dirty, UNSAVED_AUTOMATION_MESSAGE);
   useStepHistory(activeStep, goToStep, savedAutomationId);
 
@@ -2269,6 +2307,7 @@ function AutomationBuilderV2({
       const snapshot = dirtySnapshot();
       const saved = await writeAutomation(
         savedAutomationId,
+        status,
         () => (createKeyRef.current ??= newCreateKey()),
         {
           provider: "INSTAGRAM",
@@ -2293,10 +2332,16 @@ function AutomationBuilderV2({
       setSavedSnapshot(snapshot);
       setStatus((current) => savedStatus(saved, intent, current));
       setSavedIntent(intent);
-      if (saved.id) onSaved?.(saved as AutomationRecord, intent);
+      // Once it is on, the page around opens the automation; not over what somebody wrote meanwhile.
+      if (saved.id) onSaved?.(saved as AutomationRecord, intent === "activate" && newestSnapshot.current !== snapshot ? "keep" : intent);
     } catch (caught) {
       if (caught instanceof PostsRefusedError) takeOutPosts(caught);
-      else errors.fail(toReadableApiError(caught instanceof Error ? caught.message : caught, "Could not save this automation"));
+      else if (caught instanceof StatusChangedError) {
+        // The buttons and the page around follow what it does now; what was typed stays.
+        setStatus(caught.automation.status);
+        onSaved?.(caught.automation, "keep");
+        errors.fail(caught.message);
+      } else errors.fail(toReadableApiError(caught instanceof Error ? caught.message : caught, "Could not save this automation"));
     } finally {
       setPendingIntent(null);
     }

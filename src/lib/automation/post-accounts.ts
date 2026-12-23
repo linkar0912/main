@@ -5,24 +5,26 @@ import { unsealSecret } from "../security/secrets";
 import { pickedPosts, postsOnAnotherAccount } from "./picked-posts";
 import type { FlowDefinition } from "./types";
 
-/** A save never waits longer for Instagram than this. */
+/** A save or a switch-on never waits longer for Instagram than this. */
 const CHECK_TIMEOUT_MS = 4_000;
 const POSTS_AT_ONCE = 5;
 
-/** Why a save is refused, as the routes answer it; the builder takes `mediaIds` out of what is picked. */
+/** Why it is refused, as the routes answer it; the builder takes `mediaIds` out of what is picked. */
 export type MisplacedPosts = { error: string; code: "posts_on_another_account"; mediaIds: string[] };
 
 /**
  * The picked posts that are on another of the workspace's accounts. Comments
  * on those never reach the automation's own account, so it would look live and
  * answer nobody. Only said on Instagram's word: a post that is gone, or a
- * question Instagram doesn't answer in time, never stops a save.
+ * question Instagram doesn't answer in time, never stops anybody. Asked when
+ * an automation is saved, copied or switched on, a version that was live
+ * included; without an Instagram account there is nothing to ask.
  */
 export async function findMisplacedPosts(
-  { workspaceId, instagramAccountId, definition }: { workspaceId: string; instagramAccountId: string; definition: FlowDefinition },
+  { workspaceId, instagramAccountId, definition }: { workspaceId: string; instagramAccountId: string | null | undefined; definition: FlowDefinition },
   repository: Pick<AutomationRepository, "listConnections">,
 ): Promise<MisplacedPosts | null> {
-  const picked = pickedPosts(definition);
+  const picked = instagramAccountId ? pickedPosts(definition) : [];
   if (picked.length === 0) return null;
   const connections = await repository.listConnections(workspaceId);
   const own = connections.find((connection) => connection.igUserId === instagramAccountId);
@@ -60,5 +62,5 @@ export async function findMisplacedPosts(
   const mediaIds = picked.filter((id) => accounts.has(id));
   if (mediaIds.length === 0) return null;
   const theirs = [...new Set(mediaIds.map((id) => accounts.get(id)!))];
-  return { error: postsOnAnotherAccount(mediaIds.length, theirs, own.username), code: "posts_on_another_account", mediaIds };
+  return { error: postsOnAnotherAccount(mediaIds.length, theirs, own.username, picked.length), code: "posts_on_another_account", mediaIds };
 }

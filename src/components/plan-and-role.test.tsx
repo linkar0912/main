@@ -150,6 +150,24 @@ describe("a full plan", () => {
     expect((screen.getByLabelText("Automation name") as HTMLInputElement).value).toBe("Diwali offer");
   });
 
+  it("says why no further account can be connected once no plan has room for one, and what helps", async () => {
+    const accounts = (count: number) => Array.from({ length: count }, (_, index) => ({ id: `c${index}`, igUserId: `ig_${index}`, username: `shop_${index}`, status: "CONNECTED", connectedAt: "2026-12-01T10:00:00.000Z" }));
+    identity.limits = planRows.agency;
+    data["/api/meta/connection"] = accounts(10);
+    const { unmount } = render(<SettingsScreen />);
+    expect(await screen.findByText("10 accounts replying to comments and direct messages. Your plan allows 10 Instagram accounts, and you have 10. To connect another, disconnect one first.")).toBeTruthy();
+    expect(screen.queryByText(/Connect another account/)).toBeNull();
+    unmount();
+
+    // With a bigger plan on sale the button says so itself.
+    clearWorkspaceDataCache();
+    identity.limits = planRows.growth;
+    data["/api/meta/connection"] = accounts(5);
+    render(<SettingsScreen />);
+    expect(await screen.findByRole("link", { name: "Connect another account (Agency plan)" })).toBeTruthy();
+    expect(screen.getByText("5 accounts replying to comments and direct messages")).toBeTruthy();
+  });
+
   it("explains a refused copy in a sentence with a link", async () => {
     data["/api/automations"] = five;
     answers["POST /api/automations/1/duplicate"] = () => Response.json({ error: "limit_reached", capability: "automations", used: 5, limit: 5 }, { status: 409 });

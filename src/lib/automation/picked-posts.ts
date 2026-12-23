@@ -12,11 +12,11 @@ export function pickedPosts(definition: FlowDefinition): string[] {
 /**
  * Why picked posts cannot stay: an automation runs on one account and only
  * hears about comments on that account's posts. `theirs` is empty when the
- * posts' account is not connected any more.
+ * posts' account is not connected any more; `picked` counts the others in.
  */
-export function postsOnAnotherAccount(count: number, theirs: string[], ours: string): string {
+export function postsOnAnotherAccount(count: number, theirs: string[], ours: string, picked = count): string {
   const where = theirs.length > 0 ? `on ${theirs.map((name) => `@${name}`).join(" and ")}` : "on an account that isn’t connected any more";
   return count === 1
-    ? `The post you picked is ${where}. Comments there don’t reach @${ours}, so pick a post on @${ours} instead.`
+    ? `${picked > 1 ? "One of the posts" : "The post"} you picked is ${where}. Comments there don’t reach @${ours}, so pick a post on @${ours} instead.`
     : `${count} of the posts you picked are ${where}. Comments there don’t reach @${ours}, so pick posts on @${ours} instead.`;
 }

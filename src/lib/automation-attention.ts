@@ -162,3 +162,11 @@ export function automationAttention(automation: AttentionAutomation, input: Auto
   }
   return null;
 }
+
+/** Why it is paused when nobody here paused it, for the list and its own page. A missing account is automationAttention's to say. */
+export function pauseNote({ status, pausedReason }: Pick<AttentionAutomation, "status" | "pausedReason">): string | null {
+  if (status !== "PAUSED") return null;
+  if (pausedReason === "plan_limit") return "Over your plan’s limit. It comes back with a bigger plan, or switch it on yourself once there is room.";
+  if (pausedReason === "workspace_paused") return "Paused by Linkar support. Ask us if you didn’t expect this.";
+  return null;
+}

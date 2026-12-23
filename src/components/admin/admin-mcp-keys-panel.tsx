@@ -5,8 +5,8 @@ import { useState } from "react";
 import { Check, Copy, Plus, Trash2, TriangleAlert } from "lucide-react";
 
 import { Presence } from "@/src/components/ui/use-presence";
+import { LocalTime } from "@/src/components/ui/local-time";
 import { StatusBadge } from "@/src/components/ui/status-badge";
-import { formatDate, formatDateTime } from "@/src/lib/format-date";
 import type { AdminMcpKeySummary } from "@/src/lib/admin/mcp/keys";
 import { adminCommand, adminErrorMessage, AdminCommandError } from "./shared/admin-request";
 import { AdminDialog } from "./shared/admin-dialog";
@@ -170,7 +170,7 @@ function KeysPanel({ initialKeys, mcpUrl }: { initialKeys: AdminMcpKeySummary[];
               <span className="admin-list-main">
                 <strong>{key.label}</strong>
                 <span className="cell-meta">
-                  {key.scope === "WRITE" ? "Read and write" : "Read only"} · {key.tokenPrefix}… · Expires {formatDate(key.expiresAt)} · {key.lastUsedAt ? `Last used ${formatDateTime(key.lastUsedAt)}` : "Never used"}
+                  {key.scope === "WRITE" ? "Read and write" : "Read only"} · {key.tokenPrefix}… · Expires <LocalTime value={key.expiresAt} dateOnly /> · {key.lastUsedAt ? <>Last used <LocalTime value={key.lastUsedAt} /></> : "Never used"}
                 </span>
               </span>
               <span className="admin-list-side">

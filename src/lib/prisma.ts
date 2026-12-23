@@ -1,4 +1,5 @@
 import { pauseColumnsFor, toPauseReason } from "./automation/pause-reason";
+import { AutomationStatusChangedError, meantForAnotherStatus } from "./automation/status-changed";
 import { Prisma, PrismaClient, type WebhookEvent } from "@prisma/client";
 import { createId } from "./id";
 import { WEB_QUERY_LIMIT_SECONDS, WORKER_QUERY_LIMIT_SECONDS, withQueryLimit } from "./database-time-limit";
@@ -1504,6 +1505,7 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
         if (activeLimit !== undefined) await lockPlanCounts(transaction, workspaceId);
         const existing = await transaction.automation.findFirst({ where: { workspaceId, id } });
         if (!existing) return null;
+        if (meantForAnotherStatus(existing.status, patch.status, options?.expectedStatus)) throw new AutomationStatusChangedError(mapAutomation(existing));
         if (activeLimit !== undefined) {
           const pins = {
             instagramAccountId: "instagramAccountId" in data ? data.instagramAccountId as string | null : existing.instagramAccountId,

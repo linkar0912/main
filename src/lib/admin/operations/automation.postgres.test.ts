@@ -1,10 +1,16 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { sealSecret } from "@/src/lib/security/secrets";
 import { createTestAutomation, createTestInstagramAccount, createTestWorkspace, TEST_DEFINITION } from "@/src/test/console-fixtures";
 import { testDatabaseUrl } from "@/src/test/postgres";
 
 vi.mock("server-only", () => ({}));
+const KEY = "ab".repeat(32);
+vi.mock("@/src/lib/env", async (importOriginal) => {
+  const { getServerEnv } = await importOriginal<typeof import("@/src/lib/env")>();
+  return { getServerEnv: () => ({ ...getServerEnv(), metaTokenEncryptionKey: KEY }) };
+});
 const url = testDatabaseUrl();
 
 describe.skipIf(!url)("turning on and restoring a customer's automation, on Postgres", async () => {
@@ -121,5 +127,46 @@ describe.skipIf(!url)("turning on and restoring a customer's automation, on Post
     await expect(run(row, "restore_version", { versionNumber: 1 })).rejects.toMatchObject({ status: 409, code: "restore_blocked", publicMessage: expect.stringMatching(/^This version can't be restored yet\. The Instagram account this automation uses is no longer connected/) });
     expect(await state(row.id)).toMatchObject({ status: "PAUSED", instagramAccountId: account, version: 1 });
     expect(await prisma.automationVersion.count({ where: { automationId: row.id } })).toBe(1);
+  });
+
+  describe("with posts of another account of the workspace", () => {
+    const REASON = "The post you picked is on @shop_a. Comments there don’t reach @shop_b, so pick a post on @shop_b instead.";
+    const onPosts = (...mediaIds: string[]) => ({ ...TEST_DEFINITION, trigger: { ...TEST_DEFINITION.trigger, mediaIds } });
+    let shop = "";
+
+    beforeEach(async () => {
+      const connect = (name: string) => createTestInstagramAccount(prisma, workspaceId, { username: `shop_${name}`, accessTokenEncrypted: sealSecret(`token-${name}`, KEY) });
+      await connect("a");
+      shop = (await connect("b")).igUserId;
+      // Instagram shows an account its own posts: a1 is on shop_a, b1 on shop_b.
+      vi.stubGlobal("fetch", vi.fn(async (input: string | URL, init?: RequestInit) => {
+        const mediaId = new URL(String(input)).pathname.split("/").at(-1)!;
+        const name = new Headers(init?.headers).get("authorization")!.replace("Bearer token-", "");
+        return mediaId.startsWith(name)
+          ? Response.json({ id: mediaId, owner: { id: "1" }, username: `shop_${name}` })
+          : Response.json({ error: { message: "Unsupported get request.", code: 100 } }, { status: 400 });
+      }));
+    });
+    afterEach(() => { vi.unstubAllGlobals(); });
+
+    it("refuses to turn it on, with the reason the customer would get", async () => {
+      const wrong = await createTestAutomation(prisma, workspaceId, { status: "PAUSED", instagramAccountId: shop, definition: onPosts("a1") });
+      await expect(run(wrong, "activate")).rejects.toMatchObject({ status: 409, code: "activation_blocked", publicMessage: REASON });
+      expect(await state(wrong.id)).toMatchObject({ status: "PAUSED", version: 1 });
+      const right = await createTestAutomation(prisma, workspaceId, { status: "PAUSED", instagramAccountId: shop, definition: onPosts("b1", "b2") });
+      await run(right, "activate");
+      expect(await state(right.id)).toMatchObject({ status: "ACTIVE" });
+    });
+
+    it("refuses to bring back a version that was live, and brings back one that was off", async () => {
+      const row = await createTestAutomation(prisma, workspaceId, { name: "New", instagramAccountId: shop, definition: onPosts("b1") });
+      const version = (number: number, status: "ACTIVE" | "PAUSED") => prisma.automationVersion.create({ data: { id: randomUUID(), automationId: row.id, workspaceId, version: number, name: "Old", provider: "INSTAGRAM", definition: onPosts("a1"), status, priority: 0, instagramAccountId: shop, snapshotBy: "customer" } });
+      await version(1, "ACTIVE");
+      await version(2, "PAUSED");
+      await expect(run(row, "restore_version", { versionNumber: 1 })).rejects.toMatchObject({ status: 409, code: "restore_blocked", publicMessage: `This version can't be restored. ${REASON}` });
+      expect(await prisma.automation.findUniqueOrThrow({ where: { id: row.id } })).toMatchObject({ name: "New", status: "ACTIVE", version: 1 });
+      await run(row, "restore_version", { versionNumber: 2 });
+      expect(await prisma.automation.findUniqueOrThrow({ where: { id: row.id } })).toMatchObject({ name: "Old", status: "PAUSED", version: 2 });
+    });
   });
 });

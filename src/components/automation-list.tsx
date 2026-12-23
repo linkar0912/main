@@ -16,7 +16,7 @@ import { RelativeTime } from "./ui/relative-time";
 import { StatusBadge } from "./ui/status-badge";
 import type { AutomationRecord, AutomationStatus } from "@/src/lib/repository";
 import type { FacebookPageSummary, InstagramConnectionSummary } from "@/src/lib/client/workspace-data";
-import { isFacebookAutomation, type AutomationAttention } from "@/src/lib/automation-attention";
+import { isFacebookAutomation, pauseNote, type AutomationAttention } from "@/src/lib/automation-attention";
 import { groupAutomations, type AutomationGroupKey, type AutomationView } from "@/src/lib/automation-groups";
 import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
 import { timeLimit } from "@/src/lib/client/time-limit";
@@ -295,8 +295,8 @@ export function AutomationList({
     if (automation.status === "DRAFT") {
       return <span>Not turned on yet. Edited <RelativeTime value={automation.updatedAt} inline /></span>;
     }
-    if (automation.pausedReason === "plan_limit") return <span>Over your plan’s limit. It comes back with a bigger plan, or switch it on yourself once there is room.</span>;
-    if (automation.pausedReason === "workspace_paused") return <span>Paused by Linkar support. Ask us if you didn’t expect this.</span>;
+    const paused = pauseNote(automation);
+    if (paused) return <span>{paused}</span>;
     if (!stats) return <span>Edited <RelativeTime value={automation.updatedAt} inline /></span>;
     const row = stats.get(automation.id);
     const sent = row?.sent ?? 0;

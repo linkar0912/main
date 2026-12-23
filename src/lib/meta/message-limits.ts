@@ -108,7 +108,8 @@ export function lengthIssues(definition: FlowDefinition): LengthIssue[] {
     check("email", "The thank-you message", capture.confirmationText);
     check("email", "The message if their reply isn’t an email", capture.retryText);
     capture.fields?.forEach((field, index) => check("email", `Question ${index + 1}`, field.question));
-    check("email", "The message when they stop", capture.exitText);
+    // Without a word that stops the questions it is never sent, and the builder does not show it.
+    if (capture.fields?.some((field) => field.exitKeywords?.length)) check("email", "The message when they stop", capture.exitText);
   }
   return issues;
 }
