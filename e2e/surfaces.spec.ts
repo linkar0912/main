@@ -1,3 +1,4 @@
+import { offerFacebookPages } from "./facebook-pages";
 import { expect, test, type Owner } from "./fixtures";
 import { showPaidPlan } from "./plan";
 
@@ -46,6 +47,7 @@ test("builder wraps the preview in a phone shell with status bar and a live-prev
 });
 
 test("template picker tiles show example flows and search narrows them", async ({ page }) => {
+  await offerFacebookPages(page);
   await page.route("**/api/facebook/connection", (route) => route.fulfill({
     json: { data: [
       { id: "page_record_1", pageId: "page_1", pageName: "Linkar Demo Page", status: "CONNECTED" },

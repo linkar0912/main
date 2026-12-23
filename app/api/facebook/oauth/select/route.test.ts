@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { facebookPagesWaiting } from "@/src/components/marketing/facebook-availability";
 import { FacebookPageOwnershipError } from "@/src/lib/repository";
 import { FacebookOAuthError } from "@/src/lib/facebook/oauth";
 import { createEntitlementService } from "@/src/lib/entitlements/service";
@@ -17,8 +18,10 @@ const mocks = vi.hoisted(() => ({
   assertEntitled: vi.fn(),
   getMemberRole: vi.fn(),
   restoreChannelAutomations: vi.fn(),
+  hasHadFacebookPage: vi.fn(),
 }));
 
+vi.mock("@/src/lib/facebook/availability", () => import("@/src/test/facebook-waiting"));
 vi.mock("@/src/lib/automation/channel-return", () => ({ restoreChannelAutomations: mocks.restoreChannelAutomations }));
 
 vi.mock("@/src/lib/auth/session", () => ({
@@ -26,7 +29,7 @@ vi.mock("@/src/lib/auth/session", () => ({
 }));
 
 vi.mock("@/src/lib/env", () => ({
-  getServerEnv: () => ({ facebookApiVersion: "v25.0", facebookTokenEncryptionKey: "a".repeat(64) }),
+  getServerEnv: () => ({ facebookApiVersion: "v25.0", facebookTokenEncryptionKey: "a".repeat(64), platformOwnerUserIds: [] }),
 }));
 
 vi.mock("next/headers", () => ({
@@ -52,7 +55,7 @@ vi.mock("@/src/lib/security/secrets", () => ({
 }));
 
 vi.mock("@/src/lib/repository-provider", () => ({
-  getRepository: () => ({ getMemberRole: mocks.getMemberRole, upsertFacebookPage: mocks.upsertFacebookPage, listFacebookPages: mocks.listStoredPages }),
+  getRepository: () => ({ getMemberRole: mocks.getMemberRole, upsertFacebookPage: mocks.upsertFacebookPage, listFacebookPages: mocks.listStoredPages, hasHadFacebookPage: mocks.hasHadFacebookPage }),
 }));
 vi.mock("@/src/lib/entitlements/service", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/src/lib/entitlements/service")>()),
@@ -88,6 +91,7 @@ describe("POST /api/facebook/oauth/select", () => {
       { id: "page_1", name: "Linkar Page", accessToken: "page-token" },
     ]);
     mocks.listStoredPages.mockReset().mockResolvedValue([]);
+    mocks.hasHadFacebookPage.mockReset().mockResolvedValue(true);
     mocks.subscribe.mockReset().mockResolvedValue({ subscribed: true });
     mocks.upsertFacebookPage.mockReset();
     mocks.deleteCookie.mockReset();
@@ -114,6 +118,17 @@ describe("POST /api/facebook/oauth/select", () => {
     await expect(response.json()).resolves.toEqual({ error: "forbidden" });
     expect(mocks.readSelection).not.toHaveBeenCalled();
     expect(mocks.subscribe).not.toHaveBeenCalled();
+  });
+
+  it("adds no first Page to a workspace while Meta's approval is missing, and says why", async () => {
+    mocks.hasHadFacebookPage.mockResolvedValue(false);
+
+    const response = await POST(selectRequest());
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: facebookPagesWaiting });
+    expect(mocks.subscribe).not.toHaveBeenCalled();
+    expect(mocks.upsertFacebookPage).not.toHaveBeenCalled();
   });
 
   it("returns a specific conflict when the selected Page belongs to another workspace", async () => {

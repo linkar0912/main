@@ -9,6 +9,8 @@ import { Presence } from "./ui/use-presence";
 vi.mock("next/navigation", () => import("@/src/test/next-navigation"));
 // next/link needs the app's router; the picker handles plain clicks itself.
 vi.mock("next/link", () => ({ default: "a" }));
+// Facebook Pages are offered here; facebook-offer.test.tsx has the workspaces where they are not.
+vi.mock("./facebook-offer", () => ({ useFacebookOffer: () => ({ offered: true, waiting: null }) }));
 
 /** The app frame: it stays when the page behind the picker changes. */
 function Frame() {

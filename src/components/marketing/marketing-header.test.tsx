@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { MarketingHeader } from "./marketing-header";
 
 const pathname = vi.hoisted(() => ({ current: "/" }));
+vi.mock("@/src/lib/facebook/availability", () => import("@/src/test/facebook-waiting"));
 vi.mock("next/navigation", () => ({ usePathname: () => pathname.current }));
 // The real next/link still renders every link; this only marks its anchors so
 // a test can tell them from plain <a> elements.

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { FACEBOOK_PAGES_OPEN } from "@/src/lib/facebook/availability";
 
 const mocks = vi.hoisted(() => ({
   session: vi.fn(),
@@ -7,15 +8,16 @@ const mocks = vi.hoisted(() => ({
   pages: vi.fn(),
   entitlements: vi.fn(),
   listMedia: vi.fn(),
+  hasHadFacebookPage: vi.fn(),
 }));
 
 vi.mock("@/src/lib/auth/session", () => ({ getValidatedSession: mocks.session }));
-vi.mock("@/src/lib/env", () => ({ getServerEnv: () => ({ metaTokenEncryptionKey: "k".repeat(64), metaApiVersion: "v25.0" }) }));
+vi.mock("@/src/lib/env", () => ({ getServerEnv: () => ({ metaTokenEncryptionKey: "k".repeat(64), metaApiVersion: "v25.0", platformOwnerUserIds: [] }) }));
 vi.mock("@/src/lib/security/secrets", () => ({ unsealSecret: () => "token" }));
 vi.mock("@/src/lib/meta/client", () => ({ MetaClient: class { listMedia = mocks.listMedia; } }));
 vi.mock("@/src/lib/entitlements/service", () => ({ getEntitlementService: () => ({ getEffectiveEntitlements: mocks.entitlements }) }));
 vi.mock("@/src/lib/repository-provider", () => ({
-  getRepository: () => ({ getWorkspaceOnboarding: mocks.onboarding, listConnections: mocks.connections, listFacebookPages: mocks.pages }),
+  getRepository: () => ({ getWorkspaceOnboarding: mocks.onboarding, listConnections: mocks.connections, listFacebookPages: mocks.pages, hasHadFacebookPage: mocks.hasHadFacebookPage }),
 }));
 
 const { GET } = await import("./route");
@@ -29,6 +31,7 @@ describe("GET /api/onboarding/plan", () => {
     mocks.onboarding.mockResolvedValue({ workspaceId: "w1", answers: { name: "Priya", goals: ["sell"], dailyVolume: "10_50", replyMode: "myself" }, step: 8, existingWorkspace: false, createdAt: "", updatedAt: "" });
     mocks.connections.mockResolvedValue([]);
     mocks.pages.mockResolvedValue([]);
+    mocks.hasHadFacebookPage.mockResolvedValue(false);
     mocks.entitlements.mockResolvedValue({ planKey: "free" });
   });
 
@@ -45,6 +48,14 @@ describe("GET /api/onboarding/plan", () => {
     expect(data.recommendations).toHaveLength(3);
     expect(data.planFit).toMatchObject({ key: expect.any(String) });
     expect(mocks.listMedia).not.toHaveBeenCalled();
+  });
+
+  it("recommends replies for a Facebook Page only where one can be connected", async () => {
+    mocks.onboarding.mockResolvedValue({ workspaceId: "w1", answers: { goals: ["sell"], channels: ["facebook"] }, step: 8, existingWorkspace: false, createdAt: "", updatedAt: "" });
+    const providers = async () => (await (await GET(request())).json()).data.recommendations.map((item: { provider: string }) => item.provider);
+    expect(await providers()).toEqual(Array(3).fill(FACEBOOK_PAGES_OPEN ? "FACEBOOK" : "INSTAGRAM"));
+    mocks.hasHadFacebookPage.mockResolvedValue(true);
+    expect(await providers()).toEqual(Array(3).fill("FACEBOOK"));
   });
 
   it("adds real post numbers from the connected Instagram account", async () => {

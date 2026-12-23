@@ -18,6 +18,7 @@ import type { FlowAction, FlowCondition, FlowDefinition, FlowDefinitionV1, FlowD
 import { MediaPicker } from "./media-picker";
 import { FollowGateFields } from "./follow-gate-fields";
 import { InstagramPreview, type DmBubble, type PreviewView } from "./instagram-preview";
+import { useFacebookOffer } from "./facebook-offer";
 import { FacebookPagePreview } from "./facebook-page-preview";
 import { getInstagramConnections, getFacebookPages, type FacebookPageSummary } from "@/src/lib/client/workspace-data";
 import { AccountsFailed, ChannelSelector } from "./automation-builder/channel-selector";
@@ -553,6 +554,7 @@ function AutomationBuilderV1({
     initialFacebookPageId ? "FACEBOOK" : "INSTAGRAM",
   );
   const { pages: facebookPages, loaded: facebookPagesLoaded, failed: facebookPagesFailed, retry: retryFacebookPages } = useFacebookPages();
+  const facebookOffer = useFacebookOffer(facebookPages.length > 0);
   // Default the channel off; once a Facebook page is selected the preview +
   // pin all use Facebook. If both fields are set on the server, the API will
   // return 400 so we clear the other channel when the user picks one.
@@ -725,6 +727,7 @@ function AutomationBuilderV1({
    * Page or account surfaces before the person writes the whole flow. */
   function targetError(): string | null {
     if (channel === "FACEBOOK") {
+      if (facebookOffer.waiting) return "Choose Instagram for now.";
       if (facebookPageId) return null;
       if (facebookPagesFailed) return "Your Facebook Pages didn’t load, so none can be picked yet.";
       return facebookPagesLoaded && connectedFacebookPageIds.size === 0

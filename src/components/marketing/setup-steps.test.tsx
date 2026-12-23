@@ -5,6 +5,8 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SetupSteps } from "./setup-steps";
 
+vi.mock("@/src/lib/facebook/availability", () => import("@/src/test/facebook-waiting"));
+
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
