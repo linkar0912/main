@@ -338,15 +338,16 @@ describe.skipIf(!url)("billing on Postgres", async () => {
 
     it("tells the owner about a second subscription that was paid anyway", async () => {
       const first = await checkout("creator");
-      // Sold before this was prevented: both are open, and both get paid.
+      // Sold before this was prevented, and given up here: both get paid.
       const second = await razorpay.createSubscription({ planId: "plan_gm", totalCount: 120, workspaceId, attemptId: "attempt_old" });
-      await prisma.billingCheckoutAttempt.create({ data: { id: `checkout_${randomUUID()}`, workspaceId, planId: "plan_growth", interval: "MONTHLY", state: "EXPIRED", providerSubscriptionId: second.id, expiresAt: clock, createdAt: clock } });
+      await prisma.billingCheckoutAttempt.create({ data: { id: `checkout_${randomUUID()}`, workspaceId, planId: "plan_growth", interval: "MONTHLY", state: "EXPIRED", settledAt: clock, providerSubscriptionId: second.id, expiresAt: clock, createdAt: clock } });
       razorpay.pay(first);
       razorpay.pay(second.id);
       await deliver("subscription.charged", first);
       await expect(deliver("subscription.charged", second.id)).resolves.toEqual({ outcome: "ignored" });
       expect(await lastEvent()).toMatchObject({ entityId: second.id, failureCode: "paid_second_subscription" });
       expect(await row()).toMatchObject({ providerSubscriptionId: first });
+      expect(await prisma.billingCheckoutAttempt.findUnique({ where: { providerSubscriptionId: second.id } })).toMatchObject({ failureCode: "paid_second_subscription", settledAt: null });
       later(1);
       await expect(reconcile()).resolves.toMatchObject({ problems: 1 });
       expect(await prisma.billingCheckoutAttempt.findUnique({ where: { providerSubscriptionId: second.id } })).toMatchObject({ failureCode: "paid_second_subscription", settledAt: null });
@@ -674,6 +675,66 @@ describe.skipIf(!url)("billing on Postgres", async () => {
         expect(await plan()).toBe("plan_free");
         later(30);
         await expect(reconcile()).resolves.toMatchObject({ checked: 0 });
+      });
+
+      it("keeps watching a payment it has proof of, so nobody pays twice", async () => {
+        const id = await checkout("growth");
+        await reportPayment(id);
+        const rightKeys = wrongKeys(id);
+        later(0.01);
+        await expect(reconcile()).resolves.toEqual({ checked: 1, changed: 0, problems: 1, unavailable: false });
+        await expect(service().getBillingView(workspaceId, "OWNER")).resolves.toMatchObject({ paymentProcessing: true });
+        await expect(service().createCheckout(workspaceId, "growth", "MONTHLY")).rejects.toMatchObject({ code: "payment_processing" });
+        // Every few minutes on the first day, then every hour.
+        later(0.005);
+        await expect(reconcile()).resolves.toMatchObject({ checked: 1 });
+        later(1);
+        await expect(reconcile()).resolves.toMatchObject({ checked: 1, problems: 1 });
+        later(0.005);
+        await expect(reconcile()).resolves.toMatchObject({ checked: 0 });
+
+        rightKeys();
+        razorpay.pay(id, "emandate");
+        later(0.05);
+        await expect(reconcile()).resolves.toMatchObject({ checked: 1, changed: 1, problems: 0 });
+        expect(await plan()).toBe("plan_growth");
+      });
+
+      it("does not take back the alarm about a second subscription that was paid", async () => {
+        await subscribed("creator");
+        const { id } = await razorpay.createSubscription({ planId: "plan_gm", totalCount: 120, workspaceId, attemptId: "attempt_old" });
+        await prisma.billingCheckoutAttempt.create({ data: { id: `checkout_${randomUUID()}`, workspaceId, planId: "plan_growth", interval: "MONTHLY", state: "READY", providerSubscriptionId: id, expiresAt: clock, createdAt: clock } });
+        razorpay.pay(id);
+        await deliver("subscription.charged", id);
+        wrongKeys(id);
+        later(0.3);
+        await expect(reconcile()).resolves.toMatchObject({ checked: 1, problems: 1 });
+        const alarm = () => prisma.billingCheckoutAttempt.findUnique({ where: { providerSubscriptionId: id } });
+        expect(await alarm()).toMatchObject({ failureCode: "paid_second_subscription", settledAt: null });
+        later(7);
+        await reconcile();
+        expect(await alarm()).toMatchObject({ settledAt: clock });
+      });
+
+      it("closes a checkout that can still be paid at Razorpay, not only in its own books", async () => {
+        const id = await checkout("creator");
+        const rightKeys = wrongKeys(id);
+        later(0.01);
+        await expect(reconcile()).resolves.toMatchObject({ checked: 1, problems: 0 });
+        // The worker's keys were wrong, not those of the server that sells.
+        rightKeys();
+        await checkout("growth");
+        expect(razorpay.answer(id).status).toBe("cancelled");
+      });
+
+      it("lets the customer buy again a week after a payment that never turned up", async () => {
+        const id = await checkout();
+        await reportPayment(id);
+        wrongKeys(id);
+        later(7.1);
+        await expect(reconcile()).resolves.toMatchObject({ checked: 1, problems: 0 });
+        await expect(service().getBillingView(workspaceId, "OWNER")).resolves.toMatchObject({ paymentProcessing: false });
+        await expect(checkout("growth")).resolves.toEqual(expect.any(String));
       });
 
       it("does not keep the customer from starting over", async () => {

@@ -164,7 +164,8 @@ describe.skipIf(!url)("alerts on Postgres", async () => {
       await paidCheckout(2 * HOUR, { settledAt: new Date() }); // confirmed
       expect(await counted()).toBe(before + 2);
       await paidCheckout(2 * HOUR);
-      expect(await counted()).toBe(before + 3);
+      await paidCheckout(2 * HOUR, { failureCode: "not_found" }); // a deletion stopped, because Razorpay does not know it
+      expect(await counted()).toBe(before + 4);
     } finally {
       await prisma.workspace.deleteMany({ where: { id: { in: workspaceIds } } });
     }

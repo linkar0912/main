@@ -208,7 +208,11 @@ async function applyToNew(
     if (attempt.settledAt && attempt.state === BillingCheckoutState.VERIFIED) return { outcome: "ignored", workspaceId };
     const neverPaid = NOT_STARTED.has(occupant.status) && !occupant.paidThroughAt;
     if (occupantLive && !(neverPaid && paid)) {
-      return { outcome: "ignored", workspaceId, ...(paid ? { problem: "paid_second_subscription" as const } : {}) };
+      if (!paid) return { outcome: "ignored", workspaceId };
+      // The owner is told from the checkout, so one that was closed is open again until the money is dealt with.
+      const problem = "paid_second_subscription" satisfies BillingProblem;
+      await transaction.billingCheckoutAttempt.update({ where: { id: attempt.id }, data: { settledAt: null, failureCode: problem } });
+      return { outcome: "ignored", workspaceId, problem };
     }
     // Days already paid for on the old subscription are not given up for one that is not paid yet.
     const started = paid || seen.status === BillingSubscriptionStatus.ACTIVE;

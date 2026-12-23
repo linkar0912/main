@@ -314,6 +314,8 @@ export function createBillingService(dependencies: BillingServiceDependencies) {
     for (const checkout of await repository.getOpenCheckouts(workspaceId)) {
       const answer = await ask(checkout.providerSubscriptionId);
       if (!answer) {
+        // Razorpay signed a payment for it, so it is not for this answer to say that there is none.
+        if (checkout.paymentId) throw new BillingServiceError("payment_processing");
         await repository.closeCheckout(checkout.id, now());
         continue;
       }
