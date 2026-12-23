@@ -24,6 +24,7 @@ import { FacebookGlyph } from "./facebook-glyph";
 import { useFocusTrap } from "./use-focus-trap";
 import { InstagramGlyph } from "./instagram-glyph";
 import { navigateFromLayer, useBackToClose, useNarrowScreen } from "@/src/lib/client/back-to-close";
+import { timeLimit } from "@/src/lib/client/time-limit";
 import { mayOpen } from "./unsaved-changes";
 import { basicAutomationTemplates, getCompatibleTemplates, triggerLabel, type PremadeTemplate, type TemplateTriggerType } from "@/src/lib/automation/templates";
 import type { Goal } from "@/src/lib/onboarding/answers";
@@ -151,7 +152,7 @@ export function TemplatePickerModal({ onClose, goals = [] }: {
   useEffect(() => {
     if (provider !== "FACEBOOK") return;
     let active = true;
-    fetch("/api/facebook/connection")
+    fetch("/api/facebook/connection", { signal: timeLimit() })
       .then(async (response) => {
         const payload = (await response.json().catch(() => ({}))) as { data?: { pageId: string; pageName: string; status: string }[] };
         if (!active) return;

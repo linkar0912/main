@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { noAnswer } from "@/src/test/no-answer";
 
 const push = vi.fn();
 vi.mock("next/navigation", () => ({
@@ -943,9 +944,7 @@ describe("SettingsScreen confirmations and team feedback", () => {
     vi.useFakeTimers();
     stubSettingsFetch(() => undefined, { connections: [creator] });
     const answered = vi.mocked(fetch).getMockImplementation()!;
-    vi.mocked(fetch).mockImplementation((input, init) => String(input).includes("/connection/health")
-      ? new Promise((_resolve, reject) => { init?.signal?.addEventListener("abort", () => reject(init.signal!.reason)); })
-      : answered(input, init));
+    vi.mocked(fetch).mockImplementation((input, init) => String(input).includes("/connection/health") ? noAnswer(init) : answered(input, init));
 
     await act(async () => { render(<SettingsScreen />); });
     const status = screen.getByRole("group", { name: "Incoming messages status" });
@@ -1076,6 +1075,7 @@ describe("SettingsScreen layout", () => {
 describe("SettingsScreen Facebook Page picker failures", () => {
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     window.history.replaceState({}, "", "/settings");
   });
@@ -1100,6 +1100,18 @@ describe("SettingsScreen Facebook Page picker failures", () => {
     const picker = await screen.findByLabelText("Choose Facebook Page");
     await vi.waitFor(() => expect(picker.textContent).toContain("Acme Co"));
     expect(screen.queryByText(/Could not load your Facebook Pages/)).toBeNull();
+  });
+
+  it("says so when the Page list gets no answer, and does not load for ever", async () => {
+    vi.useFakeTimers();
+    window.history.replaceState({}, "", "/settings?facebook=select-page");
+    const base = stubSettingsFetch(() => undefined).getMockImplementation()!;
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => String(input).startsWith("/api/facebook/oauth/pages") ? noAnswer(init) : base(input, init)));
+    await act(async () => { render(<SettingsScreen />); });
+    await act(() => vi.advanceTimersByTimeAsync(16_000));
+
+    const alert = screen.getByText(/Could not reach Linkar to load your Facebook Pages\. Check your connection and try again\./);
+    expect(within(alert).getByRole("button", { name: "Retry" })).toBeTruthy();
   });
 
   it("does not report a connected Page as failed when the refresh after it fails", async () => {

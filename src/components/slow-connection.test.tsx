@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { forgetMedia } from "@/src/lib/client/media-pages";
 import { ANSWER_LIMIT_MS } from "@/src/lib/client/time-limit";
+import { noAnswer } from "@/src/test/no-answer";
 
 vi.mock("next/navigation", () => ({ usePathname: () => "/insights", useSearchParams: () => new URLSearchParams(), useRouter: () => ({ push: vi.fn() }) }));
 
@@ -17,7 +18,10 @@ const { FacebookActivity } = await import("./inbox/facebook-activity");
 const { InsightsPanel } = await import("./insights-panel");
 const { InsightsScreen } = await import("./insights-screen");
 const { MediaPicker } = await import("./media-picker");
+const { YourPlanCard } = await import("./onboarding/home-onboarding");
 const { SequencesScreen } = await import("./sequences-screen");
+const { TemplatePickerModal } = await import("./template-picker-modal");
+const { TrackedLinksPanel } = await import("./tracked-links-panel");
 
 afterEach(() => {
   cleanup();
@@ -45,15 +49,44 @@ const SCREENS: Array<[string, () => React.ReactElement]> = [
 describe("on a connection that hangs", () => {
   it.each(SCREENS)("%s says so in the end, and does not load for ever", async (_name, screenOf) => {
     vi.useFakeTimers();
-    vi.stubGlobal("fetch", vi.fn((_input: unknown, init?: RequestInit) => new Promise((_resolve, reject) => {
-      init?.signal?.addEventListener("abort", () => reject(init.signal!.reason));
-    })));
+    vi.stubGlobal("fetch", vi.fn((_input: unknown, init?: RequestInit) => noAnswer(init)));
     render(screenOf());
     await act(() => vi.advanceTimersByTimeAsync(ANSWER_LIMIT_MS - 1_000));
     expect(screen.queryAllByRole("alert")).toEqual([]);
     await act(() => vi.advanceTimersByTimeAsync(2_000));
     expect(screen.getAllByRole("alert").length).toBeGreaterThan(0);
     expect(document.body.textContent).not.toMatch(/signal|aborted|undefined/i);
+  });
+
+  it("Home's setup card still offers every template", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("fetch", vi.fn((_input: unknown, init?: RequestInit) => noAnswer(init)));
+    render(<YourPlanCard connected onDismiss={() => undefined} onBrowseTemplates={() => undefined} />);
+    expect(document.body.textContent).not.toContain("couldn’t load");
+    await act(() => vi.advanceTimersByTimeAsync(ANSWER_LIMIT_MS + 1_000));
+    expect(screen.getByText("Your recommendations couldn’t load. You can still pick from every template.")).toBeTruthy();
+  });
+
+  it("the template picker says that the Pages did not load", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("fetch", vi.fn((_input: unknown, init?: RequestInit) => noAnswer(init)));
+    render(<TemplatePickerModal onClose={() => undefined} />);
+    fireEvent.click(screen.getByRole("button", { name: "Facebook" }));
+    expect(screen.getAllByText(/Loading your/i).length).toBeGreaterThan(0);
+    await act(() => vi.advanceTimersByTimeAsync(ANSWER_LIMIT_MS + 1_000));
+    expect(screen.getByRole("alert").textContent).toMatch(/could not load/i);
+    expect(screen.queryByText(/Loading your/i)).toBeNull();
+  });
+
+  it("a link says that its clicks did not load", async () => {
+    vi.useFakeTimers();
+    const link = { id: "link_1", slug: "sale", destination: "https://example.com/sale", createdAt: "2026-12-20T10:00:00.000Z" };
+    vi.stubGlobal("fetch", vi.fn(async (input: unknown, init?: RequestInit) => String(input).endsWith("/stats") ? noAnswer(init) : Response.json({ data: [link] })));
+    render(<TrackedLinksPanel />);
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    fireEvent.click(screen.getByRole("button", { name: /View stats/ }));
+    await act(() => vi.advanceTimersByTimeAsync(ANSWER_LIMIT_MS + 1_000));
+    expect(screen.getByRole("alert").textContent).toContain("Could not load stats. Check your connection and try again.");
   });
 });
 

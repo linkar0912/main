@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState, type CSSProperties } from "react";
 import { Check, ListChecks, X } from "lucide-react";
+import { timeLimit } from "@/src/lib/client/time-limit";
 import { invalidateWorkspaceResource } from "@/src/lib/client/workspace-data";
 import type { OnboardingPlan } from "@/src/lib/onboarding/build-plan";
 import { formatDurationRange } from "@/src/lib/onboarding/plan";
@@ -70,7 +71,7 @@ export function YourPlanCard({ connected, onDismiss, onBrowseTemplates, enterDel
 
   useEffect(() => {
     let active = true;
-    fetch("/api/onboarding/plan")
+    fetch("/api/onboarding/plan", { signal: timeLimit() })
       .then(async (response) => {
         const payload = (await response.json().catch(() => ({}))) as { data?: OnboardingPlan };
         if (!response.ok || !payload.data) throw new Error("unavailable");
