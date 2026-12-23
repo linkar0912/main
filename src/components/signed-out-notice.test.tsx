@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createPrivateMemory, forgetPrivateMemory } from "@/src/lib/client/private-memory";
 import { useSessionEnded, watchSession } from "@/src/lib/client/session";
 import { WORKSPACE_CHANGE_EVENT } from "@/src/lib/client/workspace-data";
 import { SignedOutNotice } from "./signed-out-notice";
@@ -56,6 +57,20 @@ describe("an ended session", () => {
 
     expect(screen.getByRole("alert").textContent).toContain("Your changes are still here: sign in, then come back to this tab and save.");
     expect(screen.getByRole("link", { name: "Sign in" }).getAttribute("target")).toBe("_blank");
+  });
+
+  it("keeps a reply that is only half typed, also on another page than the inbox", async () => {
+    const drafts = createPrivateMemory("");
+    render(<Shell />);
+    await ask("/api/inbox", answer(401, { error: "Unauthorized" }));
+    expect(screen.getByRole("link", { name: "Sign in" }).hasAttribute("target")).toBe(false);
+
+    act(() => { drafts.change("contact_1", () => "Yes, we ship to"); });
+    expect(screen.getByRole("alert").textContent).toContain("What you typed is still here: sign in, then come back to this tab.");
+    expect(screen.getByRole("link", { name: "Sign in" }).getAttribute("target")).toBe("_blank");
+
+    act(() => { forgetPrivateMemory(); });
+    expect(screen.getByRole("alert").textContent).toContain("Sign in again to carry on.");
   });
 
   it("asks again when the tab is back in front, and goes once an answer comes", async () => {

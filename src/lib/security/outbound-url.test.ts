@@ -1,6 +1,6 @@
-import { createServer, request as httpRequest } from "node:http";
+import http, { createServer, request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createPinnedLookup,
   findPublicUrlShortenerLink,
@@ -12,6 +12,8 @@ import {
   publicUrlShortenerHost,
   publicUrlShortenerMessage,
   resolveSafeOutboundTarget,
+  UnansweredRequestError,
+  UnsafeOutboundTargetError,
 } from "./outbound-url";
 
 describe("isSafeOutboundUrl", () => {
@@ -100,7 +102,7 @@ describe("resolveSafeOutboundTarget", () => {
         { address: "2606:2800:220:1:248:1893:25c8:1946", family: 6 },
       ],
     });
-    expect(result.href).toBe("https://hooks.example.com/lead");
+    expect(result.url.href).toBe("https://hooks.example.com/lead");
   });
 
   it.each([
@@ -190,11 +192,108 @@ describe("pinned outbound connections", () => {
     }
   });
 
+  it("goes on to the next checked address when the first one can't be reached", async () => {
+    const server = createServer((_request, response) => { response.end("reached"); });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    try {
+      const status = await new Promise<number | undefined>((resolve, reject) => {
+        const request = httpRequest(`http://two-addresses.invalid:${port}/hook`, {
+          lookup: createPinnedLookup([{ address: "::1", family: 6 }, { address: "127.0.0.1", family: 4 }]) as never,
+        }, (response) => { response.resume(); resolve(response.statusCode); });
+        request.on("error", reject);
+        request.end();
+      });
+      expect(status).toBe(200);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
   it("refuses to POST to an unsafe destination before opening a socket", async () => {
     await expect(postJsonToSafeOutboundTarget("http://[::7f00:1]/hook", { ok: true })).rejects.toThrow(/publicly routable/i);
     await expect(postJsonToSafeOutboundTarget("https://hooks.example.com/lead", { ok: true }, {
       lookup: async () => [{ address: "64:ff9b::a9fe:a9fe", family: 6 }],
     })).rejects.toThrow(/publicly routable/i);
+  });
+});
+
+describe("what comes back from a destination", () => {
+  // The check sees a public address; the connection goes to a server of this test.
+  async function answeredBy(listener: Parameters<typeof createServer>[1], timeoutMs = 2_000) {
+    const server = createServer(listener!);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    const real = http.request;
+    const local = [{ address: "127.0.0.1", family: 4 }, { address: "::1", family: 6 }];
+    vi.spyOn(http, "request").mockImplementation(((url: URL, options: object, onResponse: () => void) =>
+      real(url, { ...options, lookup: createPinnedLookup(local) as never }, onResponse)) as never);
+    const close = () => new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); });
+    const post = () => postJsonToSafeOutboundTarget(`http://hooks.example.com:${port}/lead`, { email: "a@b.test" }, {
+      lookup: async () => [{ address: "93.184.216.34", family: 4 }], timeoutMs, headers: { "idempotency-key": "delivery_1" },
+    });
+    return { post, close };
+  }
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it("is the status, and where it was passed on to, without going there", async () => {
+    const seen: Array<Record<string, unknown>> = [];
+    const { post, close } = await answeredBy((request, response) => {
+      let body = "";
+      request.on("data", (chunk) => { body += chunk; });
+      request.on("end", () => {
+        seen.push({ method: request.method, body, key: request.headers["idempotency-key"], type: request.headers["content-type"] });
+        response.writeHead(307, { location: "https://eu.example.com/lead" }).end();
+      });
+    });
+    expect(await post()).toEqual({ status: 307, location: "https://eu.example.com/lead" });
+    expect(seen).toEqual([{ method: "POST", body: '{"email":"a@b.test"}', key: "delivery_1", type: "application/json" }]);
+    await close();
+  });
+
+  it("is settled by the status, also when the rest of the answer never ends", async () => {
+    const { post, close } = await answeredBy((_request, response) => { response.writeHead(200).write("and"); }, 60);
+    expect(await post()).toEqual({ status: 200, location: undefined });
+    // The time limit still ends the connection, and nothing breaks when it does.
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    await close();
+  });
+
+  it("tells a server that got the request and stays silent from one that can't be reached", async () => {
+    let answers = true;
+    const { post, close } = await answeredBy((request, response) => {
+      request.resume();
+      if (answers) response.end("ok");
+    }, 150);
+    // The first request leaves its connection open, and the second one uses it.
+    expect(await post()).toMatchObject({ status: 200 });
+    answers = false;
+    await expect(post()).rejects.toBeInstanceOf(UnansweredRequestError);
+    await expect(post()).rejects.toThrow("no answer within 0.15 seconds");
+    await close();
+    const refused = post();
+    await expect(refused).rejects.toThrow(/ECONNREFUSED/);
+    await expect(refused).rejects.not.toBeInstanceOf(UnansweredRequestError);
+  });
+});
+
+describe("a slow or broken look-up", () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("is given up after a few seconds", async () => {
+    vi.useFakeTimers();
+    const outcome = resolveSafeOutboundTarget("https://hooks.example.com/lead", { lookup: () => new Promise(() => undefined) })
+      .then(() => "resolved", (error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(await Promise.race([outcome, Promise.resolve("still waiting")])).toMatchObject({ message: expect.stringMatching(/DNS lookup failed: no answer/) });
+  });
+
+  it("can be told apart from an address that is never allowed", async () => {
+    const failed = resolveSafeOutboundTarget("https://hooks.example.com/lead", { lookup: async () => { throw new Error("getaddrinfo EAI_AGAIN"); } });
+    await expect(failed).rejects.not.toBeInstanceOf(UnsafeOutboundTargetError);
+    const inside = resolveSafeOutboundTarget("https://hooks.example.com/lead", { lookup: async () => [{ address: "10.0.0.8", family: 4 }] });
+    await expect(inside).rejects.toBeInstanceOf(UnsafeOutboundTargetError);
+    await expect(resolveSafeOutboundTarget("http://postgres:5432/")).rejects.toBeInstanceOf(UnsafeOutboundTargetError);
   });
 });
 

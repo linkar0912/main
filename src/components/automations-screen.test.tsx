@@ -52,7 +52,8 @@ function stubApi({ automations = LIST, automationsStatus = 200 }: { automations?
     }
     if (url.includes("/api/facebook/connection")) return new Response(JSON.stringify({ data: [] }));
     if (url.startsWith("/api/automations/deliveries")) {
-      return new Response(JSON.stringify({ data: [{ kind: "CLASSIC_ACTION", state: "FAILED", attemptCount: 1, automationId: "a_broken", updatedAt: new Date().toISOString() }] }));
+      // The newest ones can all belong to a busier automation.
+      return new Response(JSON.stringify({ data: [{ kind: "CLASSIC_ACTION", state: "FAILED", attemptCount: 1, automationId: "a_other", updatedAt: new Date().toISOString() }], failedLastWeek: { a_broken: 1, a_other: 100 } }));
     }
     if (url.startsWith("/api/insights")) {
       return new Response(JSON.stringify({ automations: [{ automationId: "a_live", sent: 126, failed: 0, skipped: 0 }] }));

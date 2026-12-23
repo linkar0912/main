@@ -40,9 +40,8 @@ export type AutomationAttentionInput = {
   /** null while unknown: never claim "not connected" before the answer arrives. */
   instagram: Array<{ igUserId: string; username: string; status: ConnectionState }> | null;
   facebook: Array<{ pageId: string; pageName: string; status: ConnectionState }> | null;
-  /** Recent delivery problems (GET /api/automations/deliveries); null while unknown. */
-  failures: Array<{ automationId?: string; updatedAt: string; retrying?: boolean }> | null;
-  now?: number;
+  /** How many messages each automation could not send in the last 7 days (GET /api/automations/deliveries); null while unknown. */
+  failures: Record<string, number> | null;
 };
 
 function count(value: number): string {
@@ -127,13 +126,10 @@ function connectionAttention(automation: AttentionAutomation, input: AutomationA
   };
 }
 
-/** Messages this automation couldn't send inside Home's 7-day failure window; one that is still being retried is not among them. */
-export function recentFailureCount(automationId: string, failures: AutomationAttentionInput["failures"], now = Date.now()): number {
-  return (failures ?? []).filter((failure) => {
-    if (failure.automationId !== automationId || failure.retrying) return false;
-    const time = Date.parse(failure.updatedAt);
-    return Number.isFinite(time) && now - time <= RECENT_FAILURE_WINDOW_MS;
-  }).length;
+/** Whether a delivery problem falls inside the 7 days those counts cover. */
+export function isRecentFailure(failure: { updatedAt: string }, now = Date.now()): boolean {
+  const time = Date.parse(failure.updatedAt);
+  return Number.isFinite(time) && now - time <= RECENT_FAILURE_WINDOW_MS;
 }
 
 /**
@@ -151,7 +147,7 @@ export function automationAttention(automation: AttentionAutomation, input: Auto
   if (automation.status !== "ACTIVE") return null;
   const connection = connectionAttention(automation, input);
   if (connection) return connection;
-  const failed = recentFailureCount(automation.id, input.failures, input.now);
+  const failed = input.failures?.[automation.id] ?? 0;
   if (failed > 0) {
     return {
       reason: "failures",

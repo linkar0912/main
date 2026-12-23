@@ -70,6 +70,8 @@ function inCurrentPeriod(updatedAt: string, now: number): boolean {
 
 /** Failures older than this are history, not something to act on today. */
 export const RECENT_FAILURE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+/** GET /api/insights/failures lists the newest ones, at most this many. */
+export const FAILURES_LISTED = 50;
 /** Plan use at or above this share is flagged before it runs out. */
 export const USAGE_WARNING_RATIO = 0.8;
 
@@ -201,13 +203,16 @@ export function deriveAttentionItems({ connections, automations, automationsKnow
     return Number.isFinite(time) && now - time <= RECENT_FAILURE_WINDOW_MS;
   });
   if (recentFailures.length > 0) {
+    // A full list that does not reach back 7 days leaves some out.
+    const listEnd = failures && failures.length >= FAILURES_LISTED ? Date.parse(failures[failures.length - 1].updatedAt) : 0;
+    const more = now - listEnd <= RECENT_FAILURE_WINDOW_MS ? " or more" : "";
     items.push({
       key: "failures",
       tone: "warning",
       chip: "Failed",
-      text: recentFailures.length === 1
+      text: recentFailures.length === 1 && !more
         ? "1 message couldn't be sent in the last 7 days."
-        : `${count(recentFailures.length)} messages couldn't be sent in the last 7 days.`,
+        : `${count(recentFailures.length)}${more} messages couldn't be sent in the last 7 days.`,
       action: { kind: "failures", label: "Review" },
     });
   }

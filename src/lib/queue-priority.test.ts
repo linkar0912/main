@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { LEAD_RETRY_SPAN_MS } from "./automation/lead-retry";
 
 const mocks = vi.hoisted(() => ({
   add: vi.fn(),
@@ -41,6 +42,18 @@ describe("queue priority tiers", () => {
     await enqueueLeadDelivery({ deliveryKey: "lead_1", workspaceId: "workspace_1", kind: "LEAD_WEBHOOK" });
 
     expect(mocks.names).toEqual(["linkar-webhooks", "linkar-bulk"]);
+  });
+
+  it("tries a lead again for about a day, waiting longer each time", async () => {
+    await enqueueLeadDelivery({ deliveryKey: "lead_1", workspaceId: "workspace_1", kind: "LEAD_WEBHOOK" });
+    const { attempts, backoff } = mocks.add.mock.lastCall![2] as { attempts: number; backoff: { type: string; delay: number } };
+    expect(backoff.type).toBe("exponential");
+    // BullMQ waits delay * 2^(n-1) before retry n.
+    const waits = Array.from({ length: attempts - 1 }, (_, retry) => backoff.delay * 2 ** retry);
+    const total = waits.reduce((sum, wait) => sum + wait, 0);
+    expect(waits[0]).toBeLessThanOrEqual(60_000);
+    expect(total).toBeGreaterThan(24 * 60 * 60_000);
+    expect(total).toBeLessThan(LEAD_RETRY_SPAN_MS);
   });
 
   it("keeps interactive follow-ups ahead of bulk delivery", async () => {

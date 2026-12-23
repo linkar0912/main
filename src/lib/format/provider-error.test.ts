@@ -7,6 +7,10 @@ describe("humanizeProviderError", () => {
     ["(#4) Application request limit reached", /limiting how fast/],
     ["(#551) This person isn't available right now.", /can't receive messages right now/],
     ["Webhook responded with HTTP 502 Bad Gateway", /lead webhook didn't accept/],
+    ["Lead webhook returned HTTP 503", /lead webhook didn't accept/],
+    ["Lead webhook could not be reached: connect ECONNREFUSED 93.184.216.34:443", /couldn't reach your lead webhook/],
+    ["Lead webhook did not answer: no answer within 10 seconds", /check there whether the lead arrived/],
+    ["Outbound destination is not publicly routable", /not on the public internet/],
     // Rows stored before Meta errors were requested in English.
     ["Der gesuchte Nutzer wurde nicht gefunden.", /couldn't find that Instagram user/],
     // The plan limit is not a Meta failure and points at Billing.

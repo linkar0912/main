@@ -2279,13 +2279,30 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       return records.map(mapOutboundDelivery);
     },
 
-    async listOutboundDeliveryProblems(workspaceId, limit) {
+    async listOutboundDeliveryProblems(workspaceId, limit, automationId) {
       const records = await client.outboundDelivery.findMany({
-        where: { workspaceId, state: { in: ["FAILED", "UNKNOWN"] }, ...NOT_SKIPPED },
+        where: { workspaceId, ...(automationId ? { automationId } : {}), state: { in: ["FAILED", "UNKNOWN"] }, ...NOT_SKIPPED },
         orderBy: { updatedAt: "desc" },
         take: Math.min(100, Math.max(0, limit)),
       });
       return records.map(mapOutboundDelivery);
+    },
+
+    async countDeliveryProblemsByAutomation(workspaceId, sinceIso) {
+      const rows = await client.outboundDelivery.groupBy({
+        by: ["automationId"],
+        where: {
+          workspaceId,
+          automationId: { not: null },
+          state: { in: ["FAILED", "UNKNOWN"] },
+          updatedAt: { gte: new Date(sinceIso) },
+          ...NOT_SKIPPED,
+          // The same rule as isRetryComing() in reply-counts.ts.
+          NOT: { state: "FAILED", retryable: true, kind: { not: "MANUAL_INBOX" }, updatedAt: { gt: new Date(Date.now() - RETRY_GAP_MS) } },
+        },
+        _count: { _all: true },
+      });
+      return Object.fromEntries(rows.map((row) => [row.automationId, row._count._all]));
     },
 
     async claimAutomationSendSlots(automationId, utcDate, amount, limit) {
