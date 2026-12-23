@@ -4,18 +4,22 @@ import { describeLinkarLine } from "@/src/test/linkar-line-cases";
 import { getEntitlementService } from "../entitlements/service";
 import { createMemoryRepository } from "../memory-repository";
 import { withBroadcastOptOutLine } from "./broadcast-opt-out";
-import { LINKAR_LINE, payloadWithLinkarLine, withLinkarLine, withoutLinkarLine } from "./linkar-line";
+import { LINKAR_LINE, payloadWithLinkarLine, withLinkarButton, withLinkarLine, withoutLinkarLine } from "./linkar-line";
 
 const bytes = (text: string) => new TextEncoder().encode(text).length;
+/** The line of the first messages that had one (23 December 2026). */
+const FIRST_LINE = "Powered by Linkar · linkar.in";
 /** What the line takes with the blank line above it. */
 const LINE_BYTES = bytes(withLine(""));
 
 describe("withLinkarLine", () => {
   it("puts the line under the text after a blank line, once", () => {
-    expect(withLinkarLine("Here is the guide")).toBe("Here is the guide\n\nPowered by Linkar · linkar.in");
+    expect(withLinkarLine("Here is the guide")).toBe("Here is the guide\n\nNeed automation like this? Visit https://linkar.in");
     expect(withLinkarLine(withLine("Here is the guide"))).toBe(withLine("Here is the guide"));
     expect(withLinkarLine(`${withLine("Here is the guide")}\n`)).toBe(`${withLine("Here is the guide")}\n`);
     expect(withLinkarLine("Here is the guide \n\n")).toBe(withLine("Here is the guide"));
+    // Nor a second one under the line of an earlier version.
+    expect(withLinkarLine(`Here is the guide\n\n${FIRST_LINE}`)).toBe(`Here is the guide\n\n${FIRST_LINE}`);
   });
 
   it("leaves a message without text alone", () => {
@@ -28,8 +32,8 @@ describe("withLinkarLine", () => {
     expect(bytes(withLinkarLine(fits))).toBe(1_000);
     expect(withLinkarLine(`${fits}a`)).toBe(`${fits}a`);
     // A Hindi letter takes three bytes, an emoji four.
-    expect(withLinkarLine("न".repeat(320))).toBe(withLine("न".repeat(320)));
-    expect(withLinkarLine("न".repeat(330))).toBe("न".repeat(330));
+    expect(withLinkarLine("न".repeat(315))).toBe(withLine("न".repeat(315)));
+    expect(withLinkarLine("न".repeat(320))).toBe("न".repeat(320));
     expect(withLinkarLine("😍".repeat(245))).toBe("😍".repeat(245));
     // What comes before the text counts for Instagram as well.
     expect(bytes(withLinkarLine(`   ${fits}`))).toBe(1_000);
@@ -57,6 +61,27 @@ describe("withoutLinkarLine", () => {
     expect(withoutLinkarLine("  Thanks, I will check  ")).toBe("Thanks, I will check");
     expect(withoutLinkarLine(`${LINKAR_LINE}, they say`)).toBe(`${LINKAR_LINE}, they say`);
     expect(withoutLinkarLine(LINKAR_LINE)).toBe("");
+  });
+
+  it("knows it above its button, and as an earlier version wrote it", () => {
+    expect(withoutLinkarLine("Here is the guide\n\nNeed automation like this?")).toBe("Here is the guide");
+    expect(withoutLinkarLine(`Here is the guide\n\n${FIRST_LINE}`)).toBe("Here is the guide");
+  });
+});
+
+describe("withLinkarButton", () => {
+  const getIt = { type: "postback", title: "Get it", payload: "signed" } as const;
+  const link = { type: "web_url", title: "Visit linkar.in", url: "https://linkar.in" };
+
+  it("makes the address of the line the last button", () => {
+    expect(withLinkarButton(withLine("Want the link?"), [getIt])).toEqual({ text: "Want the link?\n\nNeed automation like this?", buttons: [getIt, link] });
+    expect(withLinkarButton(withLine("Follow us first"), [getIt, getIt])?.buttons).toEqual([getIt, getIt, link]);
+  });
+
+  it("leaves a message alone that has no line, the line of an earlier version, or three buttons", () => {
+    expect(withLinkarButton("Want the link?", [getIt])).toBeNull();
+    expect(withLinkarButton(`Want the link?\n\n${FIRST_LINE}`, [getIt])).toBeNull();
+    expect(withLinkarButton(withLine("Want the link?"), [getIt, getIt, getIt])).toBeNull();
   });
 });
 

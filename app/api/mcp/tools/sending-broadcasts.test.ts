@@ -12,7 +12,7 @@ const HOUR = 60 * 60_000;
 const NOW = new Date("2026-12-23T06:00:00.000Z");
 const at = (hours: number) => new Date(NOW.getTime() + hours * HOUR).toISOString();
 const STOP = "Reply STOP to stop these messages.";
-const LINE = "Powered by Linkar · linkar.in";
+const LINE = "Need automation like this? Visit https://linkar.in";
 
 const row = (change: Partial<BroadcastRecord> = {}): BroadcastRecord => ({
   id: "broadcast_1", workspaceId: "workspace_1", name: "Sale", text: "20% off today", segment: "all_contacts", status: "COMPLETED",
@@ -92,11 +92,11 @@ describe("create_broadcast, before it is confirmed", () => {
     expect(value.lines.at(-1)).toContain("{username} becomes each person's Instagram name");
     expect(value.warnings).toEqual(["People would read “{first_name}” exactly like that: a broadcast only fills in {username}."]);
     // A long name can push the last line out.
-    const long = await create({ text: `Hi {username} ${"x".repeat(905)}` });
+    const long = await create({ text: `Hi {username} ${"x".repeat(885)}` });
     const onlyWhereItFits = `“${LINE}” stands under it only where the person's name leaves room for it.`;
     expect(long.value.lines.at(-1)).toBe(onlyWhereItFits);
     // Twice in the text: a short name leaves room, one of 15 letters does not, and for one of 30 there is no room, so it reads "there".
-    expect((await create({ text: `Hi {username}, {username} ${"x".repeat(905)}` })).value.lines.at(-1)).toBe(onlyWhereItFits);
+    expect((await create({ text: `Hi {username}, {username} ${"x".repeat(885)}` })).value.lines.at(-1)).toBe(onlyWhereItFits);
     expect((await create({ text: "Hi {username}, {username}" })).value.lines).not.toContain(onlyWhereItFits);
   });
 

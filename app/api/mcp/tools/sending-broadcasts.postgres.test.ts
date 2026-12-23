@@ -117,9 +117,9 @@ describe.skipIf(!url)("broadcasts from a key to the message, on Postgres", async
       // Room for the line about STOP and not for Linkar's.
       "x".repeat(950),
       // Linkar's own lines, typed or copied from the question.
-      "30% off today\n\nReply STOP to stop these messages.\n\nPowered by Linkar · linkar.in",
+      "30% off today\n\nReply STOP to stop these messages.\n\nNeed automation like this? Visit https://linkar.in",
       // Room for Linkar's line under a short name only.
-      `Hi {username} ${"y".repeat(910)}`,
+      `Hi {username} ${"y".repeat(890)}`,
     ];
     for (const text of texts) {
       const asked = await create(token, { text });
@@ -132,7 +132,7 @@ describe.skipIf(!url)("broadcasts from a key to the message, on Postgres", async
       expect(got.no_name).toBe(expected("there"));
       const leavesNoRoom = asked.value.lines.some((line: string) => line.includes("only where the person's name leaves room"));
       expect(leavesNoRoom).toBe(text === texts.at(-1));
-      expect(got.long_name).toBe(leavesNoRoom ? expected(longName).replace("\n\nPowered by Linkar · linkar.in", "") : expected(longName));
+      expect(got.long_name).toBe(leavesNoRoom ? expected(longName).replace("\n\nNeed automation like this? Visit https://linkar.in", "") : expected(longName));
     }
     expect((await call(token, "list_broadcasts", { limit: 1 })).value).toMatchObject({ broadcasts: [{ status: "Sent", people: 3, sent: 3, failed: 0 }], hasMore: true });
   });

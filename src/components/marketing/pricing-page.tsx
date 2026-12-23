@@ -3,7 +3,7 @@ import Link from "next/link";
 import { ArrowUpRight, Check } from "lucide-react";
 import type { CSSProperties } from "react";
 
-import { LINKAR_LINE } from "@/src/lib/automation/linkar-line";
+import { LINKAR_LINE_IN_WORDS } from "@/src/lib/automation/linkar-line";
 import { BILLING_PLANS, FREE_BILLING_PLAN } from "@/src/lib/billing/catalog";
 import { FacebookGlyph } from "../facebook-glyph";
 import { InstagramGlyph } from "../instagram-glyph";
@@ -444,7 +444,7 @@ export function PricingPage() {
                 {/* The owner can switch the line off for a plan. This page does
                     not ask the database, so that plan's card then has to say so. */}
                 <p className={styles.note}>
-                  Unless a plan says otherwise, automatic direct messages end with the line &#8220;{LINKAR_LINE}&#8221;.
+                  Unless a plan says otherwise, automatic direct messages end with the line &#8220;{LINKAR_LINE_IN_WORDS}&#8221;.
                 </p>
                 {/* The table compares limits. This link leads on to the
                     feature guides that explain what each feature does. */}

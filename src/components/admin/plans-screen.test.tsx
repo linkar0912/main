@@ -181,7 +181,7 @@ it("saves a plan without sending serialized timestamps or other response metadat
 });
 
 describe("Linkar's line under automatic messages", () => {
-  const LINE = "End with “Powered by Linkar · linkar.in”";
+  const LINE = "End with “Need automation like this? Visit linkar.in”";
   const saves = () => {
     const fetchMock = vi.fn(async (_path: string, init: RequestInit) => Response.json({ data: JSON.parse(String(init.body)) }));
     vi.stubGlobal("fetch", fetchMock);

@@ -1219,12 +1219,12 @@ function AutomationBuilderV1({
     if (action.type === "send_image" && action.imageUrl.trim()) {
       bubbles.push({ id: `action-${index}`, from: "bot", imageUrl: action.imageUrl });
     } else if (action.type !== "send_image" && action.text.trim()) {
-      const answers = action.type === "quick_replies" ? action.replies.map((reply) => renderTemplate(reply.trim(), previewVars)).filter(Boolean) : [];
       const limit = action.type === "send_link" || action.type === "send_button" ? "withButton" : "message";
-      bubbles.push({ id: `action-${index}`, from: "bot", text: renderTemplate(action.text, previewVars), limit, ...(answers.length > 0 ? { actions: answers } : {}) });
-    }
-    if (action.type === "send_button" && action.buttonLabel.trim()) {
-      bubbles.push({ id: `action-${index}-button`, from: "tap", button: renderTemplate(action.buttonLabel, previewVars) });
+      const under = action.type === "quick_replies" ? action.replies : action.type === "send_button" ? [action.buttonLabel] : action.type === "send_link" ? ["Open link"] : [];
+      bubbles.push({
+        id: `action-${index}`, from: "bot", text: renderTemplate(action.text, previewVars), limit,
+        actions: under.map((title) => renderTemplate(title.trim(), previewVars)).filter(Boolean),
+      });
     }
     return bubbles;
   });
@@ -2438,7 +2438,7 @@ function AutomationBuilderV2({
       from: "bot",
       text: renderTemplate(deliveryText, previewVars),
       limit: "withButton",
-      ...(deliveryButtonLabel.trim() ? { actions: [renderTemplate(deliveryButtonLabel.trim(), previewVars)] } : {}),
+      actions: [renderTemplate(deliveryButtonLabel.trim(), previewVars) || "Open link"],
     });
   }
 

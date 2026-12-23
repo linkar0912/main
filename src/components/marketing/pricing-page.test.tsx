@@ -3,7 +3,6 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { LINKAR_LINE } from "@/src/lib/automation/linkar-line";
 import { BILLING_PLANS, FREE_BILLING_PLAN } from "@/src/lib/billing/catalog";
 import { PricingPage } from "./pricing-page";
 
@@ -128,7 +127,7 @@ describe("PricingPage", () => {
     render(<PricingPage />);
     const comparison = screen.getByRole("region", { name: "Every plan, side by side" });
     const note = within(comparison).getByText(/automatic direct messages end with the line/);
-    expect(note.textContent).toBe(`Unless a plan says otherwise, automatic direct messages end with the line \u201c${LINKAR_LINE}\u201d.`);
+    expect(note.textContent).toBe(`Unless a plan says otherwise, automatic direct messages end with the line \u201cNeed automation like this? Visit linkar.in\u201d.`);
     expect(note.closest("table")).toBeNull();
   });
 

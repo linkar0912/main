@@ -29,7 +29,7 @@ export const PlanValuesSchema = z.object({
   facebookEnabled: z.boolean(),
   exportsEnabled: z.boolean(),
   // A console page opened before this switch existed sends the rest without it.
-  linkarLineEnabled: z.boolean().optional().describe("Whether automatic messages on this plan end with \"Powered by Linkar\". Left out, a plan keeps what it has and a new plan has it on."),
+  linkarLineEnabled: z.boolean().optional().describe("Whether automatic messages on this plan end with \"Need automation like this? Visit linkar.in\". Left out, a plan keeps what it has and a new plan has it on."),
 }).strict();
 
 const planSelect = {

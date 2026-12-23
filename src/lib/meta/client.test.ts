@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { withLine } from "@/src/test/linkar-line";
 import { MetaApiError, MetaClient, buildDirectMessagePayload, buildPrivateReplyPayload } from "./client";
 import { META_RATE_LIMIT_CODES } from "./errors";
 
@@ -600,5 +601,85 @@ describe("Meta message payloads", () => {
         new MetaApiError("Meta did not return valid media", 502),
       );
     }
+  });
+});
+
+describe("the link of Linkar's line in a message with buttons", () => {
+  const account = { igUserId: "ig_1", accessToken: "secret" };
+  const getIt = { type: "postback" as const, title: "Get it", payload: "signed" };
+  const link = { type: "web_url", title: "Visit linkar.in", url: "https://linkar.in" };
+  const opening = { text: withLine("Want the link?"), buttons: [getIt] };
+  type Template = { text: string; buttons: unknown[] };
+
+  /** Meta answers each request with the next of these, then takes everything. */
+  function meta(...refusals: { status: number; error: Record<string, unknown> }[]) {
+    const sent: (Template | { text: string })[] = [];
+    const client = new MetaClient({
+      apiVersion: "v25.0",
+      fetcher: async (_url, init) => {
+        const { message } = JSON.parse(String(init?.body)) as { message: { text: string } & { attachment?: { payload: Template } } };
+        sent.push(message.attachment ? { text: message.attachment.payload.text, buttons: message.attachment.payload.buttons } : { text: message.text });
+        const refusal = refusals.shift();
+        return refusal ? Response.json({ error: refusal.error }, { status: refusal.status }) : Response.json({ message_id: "mid_1", recipient_id: "person_1" });
+      },
+    });
+    return { client, sent };
+  }
+
+  it("is a button after the message's own, in the answer to a comment and in every later message", async () => {
+    const { client, sent } = meta();
+    await client.sendPrivateReply(account, "comment_1", opening);
+    await client.sendDirectMessage(account, "person_1", { type: "button_template", text: withLine("Follow us first"), buttons: [{ type: "web_url", title: "Visit Profile", url: "https://instagram.com/acme" }, getIt] });
+    await client.sendDirectMessage(account, "person_1", { type: "link", text: withLine("The list"), url: "https://example.com" });
+    await client.sendDirectMessage(account, "person_1", { type: "button", text: withLine("The shop"), buttonLabel: "Open", url: "https://example.com" });
+    const question = "\n\nNeed automation like this?";
+    expect(sent).toEqual([
+      { text: `Want the link?${question}`, buttons: [getIt, link] },
+      { text: `Follow us first${question}`, buttons: [{ type: "web_url", title: "Visit Profile", url: "https://instagram.com/acme" }, getIt, link] },
+      { text: `The list${question}`, buttons: [{ type: "web_url", title: "Open link", url: "https://example.com" }, link] },
+      { text: `The shop${question}`, buttons: [{ type: "web_url", title: "Open", url: "https://example.com" }, link] },
+    ]);
+  });
+
+  it("stays in the text of a message without buttons, and is not added where there is no line", async () => {
+    const { client, sent } = meta();
+    await client.sendDirectMessage(account, "person_1", { type: "text", text: withLine("From 499") });
+    await client.sendPrivateReply(account, "comment_1", withLine("Thanks"));
+    await client.sendPrivateReply(account, "comment_1", { text: "Want the link?", buttons: [getIt] });
+    expect(sent).toEqual([{ text: withLine("From 499") }, { text: withLine("Thanks") }, { text: "Want the link?", buttons: [getIt] }]);
+  });
+
+  it("gives way when Instagram refuses the message with it", async () => {
+    const { client, sent } = meta({ status: 400, error: { message: "(#100) Invalid parameter", code: 100 } });
+    await expect(client.sendPrivateReply(account, "comment_1", opening)).resolves.toEqual({ message_id: "mid_1", recipient_id: "person_1" });
+    expect(sent).toEqual([{ text: "Want the link?\n\nNeed automation like this?", buttons: [getIt, link] }, opening]);
+  });
+
+  it("is not the reason when the message is refused without it too", async () => {
+    const refusal = { status: 400, error: { message: "(#100) Invalid parameter", code: 100 } };
+    const { client, sent } = meta(refusal, refusal);
+    await expect(client.sendPrivateReply(account, "comment_1", opening)).rejects.toMatchObject({ status: 400, code: 100, retryable: false });
+    expect(sent).toHaveLength(2);
+  });
+
+  it.each([
+    ["the account is slowed down", 400, { message: "Slow down", code: 613 }],
+    ["the account is blocked", 400, { message: "Blocked", code: 368 }],
+    ["the sign-in ended", 400, { message: "Expired", code: 190 }],
+    ["the 24 hours are over", 400, { message: "Outside", code: 10, error_subcode: 2534022 }],
+    ["the comment was answered already", 400, { message: "Only one private reply is allowed", code: 100 }],
+    ["the person cannot be found", 400, { message: "No matching user found", code: 100, error_subcode: 2018001 }],
+    ["Instagram has a problem of its own", 500, { message: "Try again", code: 2 }],
+  ])("asks only once when %s", async (_what, status, error) => {
+    const { client, sent } = meta({ status, error });
+    await expect(client.sendPrivateReply(account, "comment_1", opening)).rejects.toBeInstanceOf(MetaApiError);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("asks only once when nobody knows whether the message arrived", async () => {
+    let asked = 0;
+    const client = new MetaClient({ apiVersion: "v25.0", fetcher: async () => { asked += 1; throw new TypeError("fetch failed"); } });
+    await expect(client.sendPrivateReply(account, "comment_1", opening)).rejects.toMatchObject({ responseReceived: false });
+    expect(asked).toBe(1);
   });
 });

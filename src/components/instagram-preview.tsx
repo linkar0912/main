@@ -2,7 +2,7 @@
 
 import { phoneFitRef } from "@/src/components/ui/phone-fit";
 import { slidingThumbRef } from "@/src/components/ui/use-sliding-thumb";
-import { LINKAR_LINE, withLinkarLine } from "@/src/lib/automation/linkar-line";
+import { LINKAR_BUTTON, LINKAR_QUESTION, withLinkarButton, withLinkarLine } from "@/src/lib/automation/linkar-line";
 import type { TextKind } from "@/src/lib/meta/message-limits";
 import { useEffect, useRef } from "react";
 import {
@@ -193,6 +193,16 @@ function photoAddress(url: string): string {
   return url.trim().replace(/^https?:\/\//i, "").replace(/[?#].*$/, "") || "a link";
 }
 
+/** The message as it goes out, by the same rules: Linkar's line under its text, or the link of that line as its last button. */
+function asSent({ from, text = "", limit, actions = [] }: DmBubble, lineOn: boolean) {
+  const whole = lineOn && from === "bot" ? withLinkarLine(text, limit) : text;
+  if (whole === text) return { line: null, actions };
+  const linked = limit === "withButton" ? withLinkarButton(whole, actions.map((title) => ({ type: "postback", title, payload: "" }))) : null;
+  return linked
+    ? { line: <div className="ig-dm-line">{LINKAR_QUESTION}</div>, actions: linked.buttons.map(({ title }) => title) }
+    : { line: <div className="ig-dm-line">{LINKAR_QUESTION} Visit <u>{LINKAR_BUTTON.url}</u></div>, actions };
+}
+
 function DmView({ username, avatarUrl, messages }: { username: string; avatarUrl?: string; messages: DmBubble[] }) {
   // Like a real chat, the thread opens on its newest message, so the last
   // message of a long flow (usually the link) is never hidden below the fold.
@@ -200,9 +210,6 @@ function DmView({ username, avatarUrl, messages }: { username: string; avatarUrl
     messages.map((bubble) => `${bubble.id}:${bubble.text ?? ""}:${bubble.button ?? ""}`).join("|"),
   );
   const lineOn = useLinkarLine();
-  // By the same rule as the message that goes out: none when there is no room, or when the text ends with it already.
-  const line = ({ from, text = "", limit }: DmBubble) => lineOn && from === "bot" && withLinkarLine(text, limit) !== text
-    ? <div className="ig-dm-line">{LINKAR_LINE}</div> : null;
   return (
     <div className="ig-screen ig-screen-dm">
       <div className="ig-topbar">
@@ -215,11 +222,12 @@ function DmView({ username, avatarUrl, messages }: { username: string; avatarUrl
       </div>
       <div className="ig-dm-thread" ref={threadRef}>
         {messages.length === 0 && <p className="ig-dm-empty muted">Your messages will appear here</p>}
-        {messages.map((bubble) =>
-          bubble.actions?.length ? (
+        {messages.map((bubble) => {
+          const { line, actions } = asSent(bubble, lineOn);
+          return actions.length > 0 ? (
             <div className="ig-dm-template" data-testid="instagram-button-template" key={bubble.id}>
-              <div className="ig-dm-template-copy">{bubble.text}{line(bubble)}</div>
-              {bubble.actions.map((action, index) => (
+              <div className="ig-dm-template-copy">{bubble.text}{line}</div>
+              {actions.map((action, index) => (
                 <div className="ig-dm-template-action" key={`${bubble.id}-${index}`}>{action}</div>
               ))}
             </div>
@@ -231,9 +239,9 @@ function DmView({ username, avatarUrl, messages }: { username: string; avatarUrl
               <span>Your photo from {photoAddress(bubble.imageUrl)}</span>
             </div>
           ) : (
-            <div className={`ig-dm-bubble ${bubble.from === "tap" ? "is-tap" : "is-bot"}`} key={bubble.id}>{bubble.text}{line(bubble)}</div>
-          ),
-        )}
+            <div className={`ig-dm-bubble ${bubble.from === "tap" ? "is-tap" : "is-bot"}`} key={bubble.id}>{bubble.text}{line}</div>
+          );
+        })}
       </div>
       <div className="ig-dm-composer">
         <Camera size={19} strokeWidth={1.8} />

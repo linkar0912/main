@@ -1,5 +1,5 @@
 import { MAX_KEYWORD_LENGTH, MAX_KEYWORDS, MAX_MEDIA_IDS } from "@/src/lib/automation/definition";
-import { LINKAR_LINE } from "@/src/lib/automation/linkar-line";
+import { LINKAR_LINE_IN_WORDS } from "@/src/lib/automation/linkar-line";
 import { MAX_REGEX_KEYWORD_LENGTH } from "@/src/lib/automation/match";
 import { toolText } from "@/src/lib/mcp/tool-result";
 
@@ -153,7 +153,7 @@ Each text up to 500 characters, a question 300, its id 40.
 - Length: 640 characters in a message with a button or link, 20 on a button, 1000 bytes in any other message (a Hindi letter takes 3, an emoji 4).
 - {username} becomes the person's name, or "there" when it is not known. With keywords, {keyword} becomes the one that fitted. For comments, {media} becomes "your post", and in version 2 {post_link} the address of the post. Used elsewhere, they stay as they are.
 - Links start with https://. Short links such as bit.ly are refused.
-- Linkar puts "${LINKAR_LINE}" under automatic messages by itself. Do not write it.
+- Linkar ends automatic messages with "${LINKAR_LINE_IN_WORDS}" by itself, as a link, and where there is a button as one more button. Do not write it.
 - One comment or message gets one answer. When several automations fit, the higher priority goes first (-100 to 100, 0 when left out; it is not part of the definition), then version 2, then the one with keywords, then the name. A "message" automation with "any" and no conditions only answers what no other one does.
 
 # Examples`;

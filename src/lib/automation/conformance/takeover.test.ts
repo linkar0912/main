@@ -267,7 +267,7 @@ describe("the person's name", () => {
 
     // Meta sends the message back under another id: not a teammate's reply.
     await at(later + MINUTE, async () => {
-      await postInstagramWebhook(echoPayload({ to: asha, text: `${textsTo(asha)[0]}\n\nPowered by Linkar · linkar.in` }));
+      await postInstagramWebhook(echoPayload({ to: asha, text: `${textsTo(asha)[0]}\n\nNeed automation like this? Visit https://linkar.in` }));
       await drain();
     });
     await at(later + 2 * MINUTE, () => drain());

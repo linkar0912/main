@@ -28,7 +28,7 @@ import { FacebookGlyph } from "./facebook-glyph";
 import { facebookPagesWaiting } from "./marketing/facebook-availability";
 import { InstagramGlyph } from "./instagram-glyph";
 import { CLOSED_WORKSPACE_DAYS } from "@/src/lib/auth/membership";
-import { LINKAR_LINE } from "@/src/lib/automation/linkar-line";
+import { LINKAR_LINE_IN_WORDS, LINKAR_QUESTION } from "@/src/lib/automation/linkar-line";
 import { helpArticleMatchesQuery, normalizeHelpQuery } from "@/src/lib/help-search";
 import { PageHeader } from "./page-header";
 
@@ -351,13 +351,14 @@ const TOPICS: Topic[] = [
         ),
       },
       {
-        q: "What is the “Powered by Linkar” line under my messages?",
+        q: `What is the “${LINKAR_QUESTION}” line under my messages?`,
         a: (
           <>
             <p>
               Direct messages that Linkar sends for you on Instagram end with an empty line and
-              &ldquo;{LINKAR_LINE}&rdquo;: replies to comments and messages, links, follow-ups, sequences and
-              broadcasts. <WhenYourPlanLeavesItOut />
+              &ldquo;{LINKAR_LINE_IN_WORDS}&rdquo;: replies to comments and messages, links, follow-ups, sequences
+              and broadcasts. The address is a link people can tap. In a message with buttons it is one more
+              button, after yours. <WhenYourPlanLeavesItOut />
             </p>
             <p>
               It is not under public replies to comments, what you type in the Inbox, the answers to STOP and
