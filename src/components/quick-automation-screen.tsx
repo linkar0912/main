@@ -89,9 +89,10 @@ export function QuickAutomationScreen() {
     }
     if (!from) reelsCache = { data: found, after, fetchedAt: Date.now(), fetcher: fetch };
     setReels((current) => {
-      const byId = new Map(current.map((item) => [item.id, item]));
-      for (const reel of found) byId.set(reel.id, reel);
-      return [...byId.values()];
+      const fresh = new Set(found.map((reel) => reel.id));
+      const others = current.filter((reel) => !fresh.has(reel.id));
+      // A Reel published since the last look goes first, an older page last.
+      return from ? [...others, ...found] : [...found, ...others];
     });
     setCursor(after);
     setReachedEnd(found.length === 0 && !after);
