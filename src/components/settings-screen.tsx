@@ -19,6 +19,7 @@ import {
   FileText,
   LockKeyhole,
   Plug,
+  Sparkles,
   UserPlus,
   Users,
 } from "lucide-react";
@@ -38,9 +39,11 @@ import { Collapse } from "./ui/collapse";
 import { RelativeTime } from "./ui/relative-time";
 import { StatusBadge, type StatusTone } from "./ui/status-badge";
 import { StatusSummary } from "./ui/status-summary";
+import { ClaudeSettings } from "./settings/claude-connection";
 import { InvitationLink, type SharedInvitation } from "./settings/invitation-link";
 import { PrefsGroupHead, PrefsRow, PrefsSectionHead } from "./settings/prefs";
 import { GeneralSettings } from "./settings/workspace-general";
+import { mayLeave } from "./unsaved-changes";
 import type { ConnectionStatus } from "@/src/lib/repository";
 import { PRODUCT_NAME } from "@/src/lib/branding";
 import { parsePlanIntent } from "@/src/lib/billing/plan-intent";
@@ -112,13 +115,14 @@ type FacebookHealth = {
   requiredFields: string[];
 };
 
-const SETTINGS_SECTIONS = ["connections", "delivery", "billing", "team", "general", "policies", "security"] as const;
+const SETTINGS_SECTIONS = ["connections", "delivery", "billing", "team", "claude", "general", "policies", "security"] as const;
 
 /** One line per section for the phone drill-in list (hidden on wider screens). */
 const SECTION_HINTS: Record<(typeof SETTINGS_SECTIONS)[number], string> = {
   connections: "Instagram accounts and Facebook Pages",
   delivery: "Quiet hours, time zone and safeguards",
   team: "Members and invitations",
+  claude: "Connect Claude and manage its keys",
   general: "Workspace name, leaving and closing",
   billing: "Plan, usage and invite codes",
   policies: "Support, terms and privacy",
@@ -233,6 +237,8 @@ export function SettingsScreen() {
   if (picked && picked.from !== currentSearch) setPicked(null);
   const section = picked && picked.from === currentSearch ? picked.section : urlSection;
   const setSection = (next: SettingsSection) => {
+    // A new key that was not copied yet goes with the section it is shown in.
+    if (next !== section && !mayLeave()) return;
     setPicked({ from: currentSearch, section: next });
     router.push(`${settingsPath}?section=${next}`, { scroll: false });
   };
@@ -775,6 +781,7 @@ export function SettingsScreen() {
         { key: "connections", label: "Connections", icon: Plug, count: connectionsLoading || connectionsLoadError ? undefined : connections.length + facebookPages.length },
         { key: "delivery", label: "Delivery", icon: Clock },
         { key: "team", label: "Team", icon: Users, count: team ? sectionCounts.team : undefined },
+        { key: "claude", label: "Claude", icon: Sparkles },
         { key: "general", label: "General", icon: Building2 },
       ],
     },
@@ -802,7 +809,7 @@ export function SettingsScreen() {
       <PageHeader
         title="Settings"
         description="Channels, delivery, team and billing for this workspace."
-        help={<ContextHelpLink topic="connecting-instagram" />}
+        help={<ContextHelpLink topic={section === "claude" ? "claude" : "connecting-instagram"} />}
       />
 
       {metaState && <div className={`notice-banner ${metaState === "connected" ? "notice-success" : "notice-warning"}`} role="status">{metaState === "connected" ? <Check size={17} /> : <AlertCircle size={17} />}<p>{describeInstagramReturn(metaState, connectResult) ?? statusMessage[metaState] ?? "Connection status updated."}</p></div>}
@@ -1338,6 +1345,8 @@ export function SettingsScreen() {
               )}
             </section>
           )}
+
+          {section === "claude" && <ClaudeSettings back={back} />}
 
           {section === "general" && <GeneralSettings back={back} />}
 

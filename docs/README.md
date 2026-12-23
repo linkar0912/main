@@ -4,6 +4,7 @@ Current operational guidance:
 
 - [Owner setup](owner-setup.md): what only the owner can do, step by step
 - [Admin console](admin-console-operations.md)
+- [Claude connection](claude-connection.md): how a customer's key reaches a route, and how to add a tool
 - [Permanent deletion](admin-console-deletion-runbook.md)
 - [Performance](performance-runbook.md)
 - [Reply latency](reply-latency-runbook.md)

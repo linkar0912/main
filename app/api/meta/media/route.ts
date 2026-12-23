@@ -10,6 +10,7 @@ import { unsealSecret } from "@/src/lib/security/secrets";
 export const runtime = "nodejs";
 
 const MAX_CURSOR_LENGTH = 500;
+const MAX_POSTS_PER_PAGE = 50;
 
 export async function GET(request: Request) {
   const session = await getValidatedSession(request);
@@ -26,6 +27,10 @@ export async function GET(request: Request) {
   if (after !== undefined && (!after.trim() || after.length > MAX_CURSOR_LENGTH)) {
     return Response.json({ error: "Invalid cursor" }, { status: 400 });
   }
+  const limit = params.get("limit");
+  if (limit !== null && !(/^\d{1,2}$/.test(limit) && Number(limit) >= 1 && Number(limit) <= MAX_POSTS_PER_PAGE)) {
+    return Response.json({ error: `Limit must be a whole number from 1 to ${MAX_POSTS_PER_PAGE}` }, { status: 400 });
+  }
 
   try {
     const repository = getRepository();
@@ -41,7 +46,7 @@ export async function GET(request: Request) {
     const page = await client.listMedia({
       igUserId: connection.igUserId,
       accessToken: unsealSecret(connection.accessTokenEncrypted, env.metaTokenEncryptionKey),
-    }, after);
+    }, after, ...(limit === null ? [] : [Number(limit)]));
 
     return Response.json({
       data: page.data.map(toPublicMedia),

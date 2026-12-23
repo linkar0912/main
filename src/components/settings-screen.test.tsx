@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { answerConfirm } from "@/src/test/answer-confirm";
 import { noAnswer } from "@/src/test/no-answer";
 
 const push = vi.fn();
@@ -1007,6 +1008,7 @@ describe("SettingsScreen layout", () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
     window.history.replaceState({}, "", "/settings");
   });
 
@@ -1039,12 +1041,56 @@ describe("SettingsScreen layout", () => {
     const nav = screen.getByRole("navigation", { name: "Settings sections" });
     expect(nav.querySelector(".prefs-nav-tile")).toBeTruthy();
     expect(within(nav).getAllByRole("button").map((button) => button.querySelector(".prefs-nav-name")?.textContent))
-      .toEqual(["Connections", "Delivery", "Team", "General", "Billing", "Policies", "Security"]);
+      .toEqual(["Connections", "Delivery", "Team", "Claude", "General", "Billing", "Policies", "Security"]);
     expect(within(nav).getAllByRole("button").filter((button) => button.getAttribute("aria-pressed") === "true")).toHaveLength(1);
     expect(within(nav).getByRole("button", { name: /Billing/ }).classList.contains("is-active")).toBe(true);
     // A team that fails to load only leaves the seat meter out of Billing.
     expect(await screen.findByRole("heading", { name: "Plan and usage" })).toBeTruthy();
     expect(screen.queryByText(/Could not load team settings/)).toBeNull();
+  });
+
+  const claudeKeys = (url: string, init?: RequestInit) => {
+    if (url !== "/api/workspace/mcp-keys") return undefined;
+    const key = { id: "key_1", label: "Claude on my computer", canWrite: true, tokenPrefix: "lkapp_test00", createdAt: "2026-12-23T10:00:00.000Z", expiresAt: "2027-03-23T10:00:00.000Z", lastUsedAt: null, status: "ACTIVE", owner: { email: "owner@example.com", you: true } };
+    return init?.method === "POST"
+      ? { status: 201, body: { data: { key, token: "lkapp_test-key" } } }
+      : { body: { data: { address: "https://app.example.com/api/mcp", days: [30, 90, 365], seesAll: true, keys: [] } } };
+  };
+
+  it("opens Claude from the list of sections, with its own Help topic", async () => {
+    stubSettingsFetch(claudeKeys);
+    await act(async () => { render(<SettingsScreen />); });
+    expect(screen.getByRole("link", { name: "Need help?" }).getAttribute("href")).toBe("/help?topic=connecting-instagram");
+
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /Claude/ })); });
+    expect(push).toHaveBeenCalledWith("/settings?section=claude", { scroll: false });
+    expect(screen.getByRole("region", { name: "Claude" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Make a key" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Need help?" }).getAttribute("href")).toBe("/help?topic=claude");
+  });
+
+  it("asks before another section takes a new key away that was not copied yet", async () => {
+    window.history.replaceState({}, "", "/settings?section=claude");
+    stubSettingsFetch(claudeKeys);
+    await act(async () => { render(<SettingsScreen />); });
+    await act(async () => { fireEvent.submit((await screen.findByRole("button", { name: "Make a key" })).closest("form")!); });
+    expect(screen.getByRole("group", { name: "Your key is ready" })).toBeTruthy();
+
+    // Its own button in the list changes nothing, so there is nothing to ask.
+    const stay = answerConfirm(false);
+    fireEvent.click(screen.getByRole("button", { name: /^Claude/ }));
+    expect(stay).not.toHaveBeenCalled();
+
+    push.mockReset();
+    fireEvent.click(screen.getByRole("button", { name: /Security/ }));
+    expect(stay).toHaveBeenCalledWith("You have not copied your new key yet, and it is not shown again. Leave without it?");
+    expect(push).not.toHaveBeenCalled();
+    expect(screen.getByRole("group", { name: "Your key is ready" })).toBeTruthy();
+
+    answerConfirm(true);
+    fireEvent.click(screen.getByRole("button", { name: /Security/ }));
+    expect(push).toHaveBeenCalledWith("/settings?section=security", { scroll: false });
+    expect(screen.queryByRole("group", { name: "Your key is ready" })).toBeNull();
   });
 
   it("keeps sign-in and account links under Security", async () => {

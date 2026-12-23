@@ -140,6 +140,20 @@ describe("PATCH /api/contacts/[id] while a teammate has the same contact open", 
     expect((await stored()).notes).toBe("Wants size M");
   });
 
+  it("puts a line under the notes, whoever changed those meanwhile, and says when there is no room", async () => {
+    await repository.updateContactProfile("workspace_1", id, { notes: "Promised a refund" });
+    const added = await patch({ addNote: "  Refund paid  ", leadStatus: "CUSTOMER", base: { notes: null } });
+    expect(added).toMatchObject({ status: 200, body: { data: { notes: "Promised a refund\nRefund paid", leadStatus: "CUSTOMER", noteAdded: true } } });
+    expect((await patch({ leadStatus: "NEW" })).body.data).not.toHaveProperty("noteAdded");
+    expect((await patch({ notes: "New start", addNote: "Size M" })).body.data.notes).toBe("New start\nSize M");
+
+    const full = "x".repeat(3_998);
+    await repository.updateContactProfile("workspace_1", id, { notes: full });
+    expect((await patch({ addNote: "Size M" })).body.data).toMatchObject({ notes: full, noteAdded: false });
+    for (const addNote of ["  ", "", null, 5, "x".repeat(4_001)]) expect((await patch({ addNote })).status).toBe(400);
+    expect((await stored()).notes).toBe(full);
+  });
+
   it("keeps a label a teammate added meanwhile", async () => {
     await repository.setContactTags("workspace_1", "ig_1", "person_1", ["vip", "pune"]);
     const answer = await patch({ tags: ["vip", "diwali"], base: { tags: ["vip"] } });

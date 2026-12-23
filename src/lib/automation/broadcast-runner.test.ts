@@ -5,6 +5,7 @@ import { deliveryKeys } from "./outbound-delivery";
 import { processBroadcastSend } from "./broadcast-runner";
 import { BROADCAST_OPT_OUT_LINE } from "./broadcast-opt-out";
 import { SendDeferredError } from "./send-deferral";
+import { withLine } from "@/src/test/linkar-line";
 
 const TOKEN_KEY = "c".repeat(64);
 
@@ -371,9 +372,9 @@ describe("broadcast opt-out line", () => {
     expect(client.sendDirectMessage).toHaveBeenCalledTimes(1);
     expect(client.sendDirectMessage.mock.calls[0][2]).toEqual({
       type: "text",
-      text: `Big news!\n\n${BROADCAST_OPT_OUT_LINE}`,
+      text: withLine(`Big news!\n\n${BROADCAST_OPT_OUT_LINE}`),
     });
-    // The ledger keeps the text as composed; only the sent message carries the line.
-    expect((await repository.getOutboundDelivery(jobs[0].deliveryKey))?.payload).toEqual({ type: "text", text: "Big news!" });
+    // The ledger has the message as it went out, for the inbox and for a retry.
+    expect((await repository.getOutboundDelivery(jobs[0].deliveryKey))?.payload).toEqual(client.sendDirectMessage.mock.calls[0][2]);
   });
 });

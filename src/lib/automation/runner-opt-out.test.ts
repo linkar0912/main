@@ -3,6 +3,7 @@ import type { FlowDefinitionV1, NormalizedEvent } from "./types";
 import { isOptOutCommand, processNormalizedEvent, type AutomationRunnerClient } from "./runner";
 import { createMemoryRepository } from "../memory-repository";
 import { sealSecret } from "../security/secrets";
+import { withLine } from "@/src/test/linkar-line";
 
 vi.mock("../mailer", () => ({ sendEmail: vi.fn().mockResolvedValue({ delivered: true, id: "email_1" }) }));
 vi.mock("./send-rate-limiter", () => ({ checkSendRateLimit: vi.fn().mockResolvedValue({ allowed: true }) }));
@@ -198,7 +199,7 @@ describe("opt-out through the runner", () => {
       "person_1",
       { type: "text", text: expect.stringContaining("you won't receive any more automated messages") },
     );
-    expect(runnerClient.sendDirectMessage).not.toHaveBeenCalledWith(expect.anything(), "person_1", expect.objectContaining({ text: "Welcome!" }));
+    expect(runnerClient.sendDirectMessage).not.toHaveBeenCalledWith(expect.anything(), "person_1", expect.objectContaining({ text: expect.stringContaining("Welcome!") }));
     expect((await repository.getContact("workspace_a", "ig_1", "person_1"))?.suppressedAt).toBeTruthy();
   });
 
@@ -211,7 +212,7 @@ describe("opt-out through the runner", () => {
       await processNormalizedEvent(message("m2", text), repository, { client: runnerClient, tokenEncryptionKey: TOKEN_KEY });
 
       expect(runnerClient.sendDirectMessage).toHaveBeenCalledTimes(1);
-      expect(runnerClient.sendDirectMessage).toHaveBeenCalledWith(expect.anything(), "person_1", { type: "text", text: "Welcome!" });
+      expect(runnerClient.sendDirectMessage).toHaveBeenCalledWith(expect.anything(), "person_1", { type: "text", text: withLine("Welcome!") });
       expect((await repository.getContact("workspace_a", "ig_1", "person_1"))?.suppressedAt).toBeFalsy();
     },
   );

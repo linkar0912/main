@@ -47,8 +47,13 @@ export function broadcastBlocked(check: BroadcastCheck, now = new Date()): strin
   return null;
 }
 
-/** How many people get it and what it uses up, in plain sentences. */
-export function broadcastFacts(check: BroadcastPreview, askedFor: Date | null, now = new Date()): { facts: string[]; warnings: string[] } {
+/** How many people get it and what it uses up, in plain sentences. `startLabel` is for a reader whose time zone is not this computer's. */
+export function broadcastFacts(
+  check: BroadcastPreview,
+  askedFor: Date | null,
+  now = new Date(),
+  startLabel: (at: Date) => string = broadcastStartLabel,
+): { facts: string[]; warnings: string[] } {
   const facts: string[] = [];
   const warnings: string[] = [];
   const startsAt = new Date(check.startsAt);
@@ -58,8 +63,8 @@ export function broadcastFacts(check: BroadcastPreview, askedFor: Date | null, n
   if (check.startsLater) {
     const heldByQuietHours = !askedFor || startsAt.getTime() - askedFor.getTime() > 60_000;
     facts.push(heldByQuietHours
-      ? `Your quiet hours are on then, so it starts on ${broadcastStartLabel(startsAt)}.`
-      : `It starts on ${broadcastStartLabel(startsAt)}.`);
+      ? `Your quiet hours are on then, so it starts on ${startLabel(startsAt)}.`
+      : `It starts on ${startLabel(startsAt)}.`);
     facts.push(`Its people are chosen when it starts: everyone in this group who messaged you in the 24 hours before, ${check.maximum.toLocaleString()} at most. Right now that would be ${countPeople(check.people)}.`);
   } else if (check.people > check.maximum && !shortOfMessages) {
     facts.push(`${countPeople(check.people)} can get it. One broadcast reaches the ${check.maximum.toLocaleString()} who wrote to you most recently.`);

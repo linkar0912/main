@@ -35,6 +35,7 @@ export default function DataProcessingPage() {
       <h2>Sub-processors</h2>
       <p>You authorise the providers listed on the <a href="/service-providers">service providers</a> page, which says what each one does and receives. Each works under its own terms. We update that page before a new provider starts, and you may object to an addition by writing to us; if we cannot resolve the objection you may terminate the affected service.</p>
       <p>Meta is the platform the conversations take place on, and Razorpay handles your payments. Both also use data for their own purposes, under their own terms, and not only on our instructions.</p>
+      <p>If a member of your workspace connects an assistant such as Claude with a key, what they ask it for goes to the provider of that assistant, under their own agreement with it. That provider works for you and is not our sub-processor. What is asked of us with the key counts as your instruction.</p>
       <h2>Helping you meet your obligations</h2>
       <p>If someone asks you for access to, correction of, or deletion of their data, we will help you answer within a reasonable time. You can disconnect a channel or request deletion at <a href="/data-deletion">/data-deletion</a>.</p>
       <p>We will tell you without undue delay after becoming aware of a personal data breach affecting data we process for you, with the detail you need to meet your own notification duties.</p>

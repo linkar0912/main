@@ -4,7 +4,8 @@ import { MANUAL_REPLY_REASON } from "@/src/lib/automation/manual-reply";
 import { PAUSED_UNTIL_RESUMED } from "@/src/lib/automation/contact-pause";
 import type { FlowDefinition } from "@/src/lib/automation/types";
 import { contactAnswers, loadAnswerColumns, loadCaptureQuestions } from "@/src/lib/contact-answers";
-import type { AutomationRepository } from "@/src/lib/repository";
+import type { ContactFilter } from "@/src/lib/contact-filter";
+import type { AutomationRepository, ContactSearch, LeadStatus } from "@/src/lib/repository";
 
 /**
  * What both stores must do with a contact. Run by contact-changes.test.ts on
@@ -193,6 +194,72 @@ export function describeContactStore(name: string, open: () => AutomationReposit
         expect(answers.columns).toEqual(["Your name?", "Phone?"]);
         expect(answers.cells(await contact())).toEqual(["Asha", undefined]);
         expect(await repository.listAnswerShapes(`workspace_${randomUUID()}`)).toEqual([]);
+      });
+    });
+
+    describe("a filter", () => {
+      const people = async (filter: ContactFilter, more: { search?: ContactSearch; leadStatus?: LeadStatus; limit?: number; after?: { lastSeenAt: string; id: string } } = {}) =>
+        (await repository.listContactsByLeadStatus(workspaceId, { limit: 10, filter, ...more })).map((one) => one.igScopedUserId);
+      const total = async (filter: ContactFilter, search?: ContactSearch) =>
+        Object.values(await repository.countContactsByLeadStatus(workspaceId, search, filter)).reduce((sum, count) => sum + count, 0);
+
+      beforeEach(async () => {
+        // person_1 was first and last seen on 20 December at 06:00.
+        await repository.setContactTags(workspaceId, account, "person_1", ["vip"]);
+        await repository.touchContact(workspaceId, account, "person_2", "2026-12-18T06:00:00.000Z");
+        await repository.captureContactEmail(workspaceId, account, "person_2", "two@example.test", "2026-12-21T06:00:00.000Z", "automation_1");
+        await repository.setContactTags(workspaceId, account, "person_2", ["vip-old"]);
+        const third = (await repository.touchContact(workspaceId, account, "person_3", "2026-12-19T06:00:00.000Z")).record;
+        await repository.updateContactProfile(workspaceId, third.id, { sourceAutomationId: "automation_1", leadStatus: "CUSTOMER", tags: { add: ["vip"], remove: [] } });
+        await repository.suppressContact(workspaceId, account, "person_3", "2026-12-19T07:00:00.000Z");
+        const elsewhere = `workspace_${randomUUID()}`;
+        await repository.ensureWorkspace(elsewhere, "other@example.test", randomUUID());
+        await repository.touchContact(elsewhere, account, "person_4", "2026-12-20T06:00:00.000Z");
+        await repository.setContactTags(elsewhere, account, "person_4", ["vip"]);
+      });
+
+      it("leaves the contacts that pass each part of it, in the list and in the counts", async () => {
+        const cases: [ContactFilter, string[]][] = [
+          [{}, ["person_2", "person_1", "person_3"]],
+          [{ tag: "vip" }, ["person_1", "person_3"]],
+          [{ tag: "vi" }, []],
+          [{ optedOut: true }, ["person_3"]],
+          [{ optedOut: false }, ["person_2", "person_1"]],
+          [{ hasEmail: true }, ["person_2"]],
+          [{ hasEmail: false }, ["person_1", "person_3"]],
+          [{ automationId: "automation_1" }, ["person_2", "person_3"]],
+          [{ automationId: "automation_2" }, []],
+          [{ tag: "vip", optedOut: false }, ["person_1"]],
+          [{ tag: "vip", hasEmail: true }, []],
+        ];
+        for (const [filter, expected] of cases) {
+          expect(await people(filter), JSON.stringify(filter)).toEqual(expected);
+          expect(await total(filter), JSON.stringify(filter)).toBe(expected.length);
+        }
+        expect(await repository.countContactsByLeadStatus(workspaceId, undefined, { tag: "vip" })).toEqual({ NEW: 1, ENGAGED: 0, QUALIFIED: 0, CUSTOMER: 1 });
+      });
+
+      it("takes a moment to the millisecond: from includes it, before does not", async () => {
+        const [seen, later] = ["2026-12-20T06:00:00.000Z", "2026-12-20T06:00:00.001Z"];
+        expect(await people({ lastSeenFrom: seen })).toEqual(["person_2", "person_1"]);
+        expect(await people({ lastSeenFrom: later })).toEqual(["person_2"]);
+        expect(await people({ lastSeenBefore: seen })).toEqual(["person_3"]);
+        expect(await people({ lastSeenBefore: later })).toEqual(["person_1", "person_3"]);
+        expect(await people({ firstSeenFrom: seen })).toEqual(["person_1"]);
+        expect(await people({ firstSeenFrom: later })).toEqual([]);
+        expect(await people({ firstSeenBefore: seen })).toEqual(["person_2", "person_3"]);
+        expect(await people({ firstSeenBefore: later })).toEqual(["person_2", "person_1", "person_3"]);
+        expect(await people({ firstSeenFrom: "2026-12-19T00:00:00.000Z", lastSeenBefore: "2026-12-20T00:00:00.000Z" })).toEqual(["person_3"]);
+        expect(await total({ lastSeenFrom: seen })).toBe(2);
+      });
+
+      it("goes together with a search, a stage and the next page", async () => {
+        expect(await people({ optedOut: false }, { search: { text: "vip" } })).toEqual(["person_2", "person_1"]);
+        expect(await total({ optedOut: false }, { text: "vip" })).toBe(2);
+        expect(await people({ tag: "vip" }, { leadStatus: "CUSTOMER" })).toEqual(["person_3"]);
+        const [first] = await repository.listContactsByLeadStatus(workspaceId, { limit: 1, filter: { tag: "vip" } });
+        expect(first.igScopedUserId).toBe("person_1");
+        expect(await people({ tag: "vip" }, { limit: 1, after: { lastSeenAt: first.lastSeenAt, id: first.id } })).toEqual(["person_3"]);
       });
     });
 

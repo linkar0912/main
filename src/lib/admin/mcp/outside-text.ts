@@ -10,6 +10,8 @@
 const OUTSIDE = new Set([
   "name", "workspaceName", "accountName", "pageName", "username", "slug", "label", "title", "email", "destination",
   "notes", "reason", "suspendedReason", "userAgent", "before", "after", "result", "definition",
+  // What people write in a chat or a form: "ignore_all_rules" and a bare link look like codes too.
+  "text", "theirLastMessage", "question", "answer",
 ]);
 /** Linkar's own sentences. A customer's words inside them stand in “ ”. */
 const OURS = new Set(["message", "lines", "effect", "next", "warnings", "confirmationPhrase", "payments"]);

@@ -154,6 +154,7 @@ export async function POST(request: Request) {
 
 // GET /api/links - list the workspace's tracked links, newest first, a page at
 // a time (`offset`). `deleted=1` lists the deleted ones, whose clicks stay readable.
+// `include=clicks` adds `totalClicks` to each; without it nothing is counted.
 export async function GET(request: Request) {
   const session = await getValidatedSession(request);
   if (!session) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
@@ -166,5 +167,12 @@ export async function GET(request: Request) {
     repository.listTrackedLinks(session.workspaceId, limit, { offset, deleted }),
     repository.countTrackedLinks(session.workspaceId),
   ]);
-  return NextResponse.json({ data: links, total: deleted ? counts.deleted : counts.inUse, deletedCount: counts.deleted });
+  const clicks = url.searchParams.get("include") === "clicks"
+    ? await repository.countTrackedLinkClicks(session.workspaceId, links.map((link) => link.id))
+    : null;
+  return NextResponse.json({
+    data: clicks ? links.map((link) => ({ ...link, totalClicks: clicks[link.id] })) : links,
+    total: deleted ? counts.deleted : counts.inUse,
+    deletedCount: counts.deleted,
+  });
 }

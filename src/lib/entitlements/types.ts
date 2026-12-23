@@ -66,6 +66,8 @@ export type PlanEntitlements = {
   teamEnabled: boolean;
   facebookEnabled: boolean;
   exportsEnabled: boolean;
+  /** Automatic messages end with "Powered by Linkar". Not a feature a customer gets, so not in `featureKeys`. */
+  linkarLineEnabled: boolean;
 };
 
 export type EffectiveEntitlements = Omit<PlanEntitlements, "key" | "name"> & {

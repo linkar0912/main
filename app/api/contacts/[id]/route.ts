@@ -94,7 +94,7 @@ export async function GET(
 // editing: if a teammate changed one meanwhile, nothing is saved and the answer
 // (409) carries the current values. Labels merge instead: only the ones added
 // or removed here change, and automatic labels ("email_captured", "opted_out",
-// "clicked") are always preserved.
+// "clicked") are always preserved. `addNote` puts a line under the notes.
 export async function PATCH(
   request: Request,
   context: { params: Promise<{ id: string }> },
@@ -114,6 +114,7 @@ export async function PATCH(
     leadStatus?: unknown;
     assigneeUserId?: unknown;
     notes?: unknown;
+    addNote?: unknown;
     sourceAutomationId?: unknown;
     base?: unknown;
   };
@@ -125,10 +126,11 @@ export async function PATCH(
     && payload.leadStatus === undefined
     && payload.assigneeUserId === undefined
     && payload.notes === undefined
+    && payload.addNote === undefined
     && payload.sourceAutomationId === undefined
   ) {
     return NextResponse.json(
-      { error: "Provide tags, leadStatus, assigneeUserId, notes, or sourceAutomationId." },
+      { error: "Provide tags, leadStatus, assigneeUserId, notes, addNote, or sourceAutomationId." },
       { status: 400 },
     );
   }
@@ -200,6 +202,13 @@ export async function PATCH(
     }
   }
 
+  // One more line under the notes, whoever wrote those. Never cut, neither the
+  // line nor what is there: `noteAdded` in the answer says whether it fitted.
+  const addNote = typeof payload.addNote === "string" ? payload.addNote.trim() : undefined;
+  if (payload.addNote !== undefined && (!addNote || addNote.length > MAX_NOTES_LENGTH)) {
+    return NextResponse.json({ error: `addNote must be text of up to ${MAX_NOTES_LENGTH} characters.` }, { status: 400 });
+  }
+
   let sourceAutomationId: string | null | undefined;
   if (payload.sourceAutomationId !== undefined) {
     if (payload.sourceAutomationId === null) {
@@ -233,6 +242,7 @@ export async function PATCH(
     ...(leadStatus !== undefined ? { leadStatus } : {}),
     ...(assigneeUserId !== undefined ? { assigneeUserId } : {}),
     ...(notes !== undefined ? { notes } : {}),
+    ...(addNote ? { appendNote: addNote } : {}),
     ...(sourceAutomationId !== undefined ? { sourceAutomationId } : {}),
     ...(tags !== undefined ? {
       tags: base.tags
@@ -264,5 +274,5 @@ export async function PATCH(
       data,
     }, { status: 409 });
   }
-  return NextResponse.json({ data });
+  return NextResponse.json({ data: { ...data, ...(addNote ? { noteAdded: Boolean(saved.notes?.endsWith(addNote)) } : {}) } });
 }

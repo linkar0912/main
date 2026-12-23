@@ -123,7 +123,7 @@ describe("broadcasts", () => {
 
     const blast = dms().slice(sentBefore);
     expect(blast.map((call) => call.recipient?.id).sort()).toEqual([lead, recent].sort());
-    expect(blast.every((call) => call.text === `Diwali sale is live!\n\n${BROADCAST_OPT_OUT_LINE}`)).toBe(true);
+    expect(blast.every((call) => call.text === `Diwali sale is live!\n\n${BROADCAST_OPT_OUT_LINE}` && call.hasLinkarLine)).toBe(true);
     const [broadcast] = await repository.listBroadcasts(WORKSPACE_ID, 5);
     expect(broadcast).toMatchObject({ status: "COMPLETED", sent: 2, total: 2 });
   });

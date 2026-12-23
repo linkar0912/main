@@ -3,6 +3,8 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { LINKAR_LINE } from "@/src/lib/automation/linkar-line";
+import { WORKSPACE_KEY_LIMITS } from "@/src/lib/workspace-mcp/key-limits";
 
 vi.mock("next/navigation", () => ({ usePathname: () => "/help", useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }));
 
@@ -161,6 +163,8 @@ describe("HelpScreen search", () => {
 });
 
 describe("what Help says about the app", () => {
+  const LINE_QUESTION = "What is the “Powered by Linkar” line under my messages?";
+
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
@@ -210,6 +214,103 @@ describe("what Help says about the app", () => {
     const text = answer("Who can do what in a workspace?");
     expect(text).toContain("Owners and admins also connect accounts, invite people, send broadcasts, export, set quiet hours and delete automations, sequences and links.");
     expect(text).toContain("Only the owner chooses and pays for the plan");
+  });
+
+  it("says where Linkar's own line stands, where it does not, and what happens without room for it", () => {
+    const text = answer(LINE_QUESTION);
+    expect(text).toContain(`end with an empty line and “${LINKAR_LINE}”`);
+    expect(text).toContain("not under public replies to comments, what you type in the Inbox, the answers to STOP and START");
+    expect(text).toContain("On Facebook, Linkar only sends public replies, so there is no line there");
+    expect(text).toContain("no room left for the line goes out without it");
+    expect(text).not.toMatch(/every plan|all plans|Your plan leaves it out/);
+  });
+
+  it("says that a plan leaves the line out when it does", async () => {
+    const withLimits = async (limits: Record<string, unknown>) => {
+      vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => ({
+        ok: true,
+        json: async () => ({ data: String(input).includes("/api/workspace/bootstrap") ? { email: "owner@example.com", role: "OWNER", plan: "growth", supportEmail: "runtime@linkar.in", limits } : [] }),
+      }) as Response));
+      const { container } = render(<AppShell><HelpScreen /></AppShell>);
+      await screen.findByRole("link", { name: /runtime@linkar\.in/ });
+      fireEvent.click(screen.getByText(LINE_QUESTION));
+      const text = container.querySelector(".faq-answer")?.textContent;
+      cleanup();
+      return text;
+    };
+    expect(await withLimits({ linkarLineEnabled: false })).toContain("Your plan leaves it out");
+    expect(await withLimits({ linkarLineEnabled: true })).not.toContain("Your plan leaves it out");
+    expect(await withLimits({})).not.toContain("Your plan leaves it out");
+  });
+
+  it("keeps an answer in one box, so that a bold word or a link does not start a new row", () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ data: {} }), { status: 200 })));
+    const { container } = render(<HelpScreen supportEmail="support@example.com" />);
+    fireEvent.click(screen.getByText("Can I test before going live?"));
+    // The answer's column holds the answer and the feedback row, nothing else.
+    const column = container.querySelector(".faq-answer") as HTMLElement;
+    expect([...column.childNodes].map((node) => node.nodeName)).toEqual(["DIV", "DIV"]);
+    expect(column.firstElementChild?.querySelectorAll("strong")).toHaveLength(2);
+  });
+
+  describe("about Claude", () => {
+    it("opens from the link on the settings page", async () => {
+      window.history.replaceState({}, "", "/help?topic=claude");
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ data: {} }), { status: 200 })));
+      render(<HelpScreen supportEmail="support@example.com" />);
+      await waitFor(() => expect(screen.getByRole("heading", { name: "Connect Claude" })).toBeTruthy());
+      window.history.replaceState({}, "", "/help");
+    });
+
+    it("promises only the apps it works in, and says that Claude itself costs money", () => {
+      const text = answer("What do I need for it?");
+      expect(text).toContain("The free Claude plan doesn't");
+      expect(text).toContain("part of every Linkar plan and costs nothing extra");
+      expect(text).toContain("The claude.ai website and Claude's phone app can't be connected this way");
+    });
+
+    it("gives the whole command, with a stand-in for the key, and lets it wrap on a phone", () => {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ data: {} }), { status: 200 })));
+      render(<HelpScreen supportEmail="support@example.com" />);
+      fireEvent.click(screen.getByText("How do I connect Claude?"));
+      const command = screen.getByText('claude mcp add --transport http --scope user linkar https://app.linkar.in/api/mcp --header "Authorization: Bearer <key>"');
+      expect(command.style.overflowWrap).toBe("anywhere");
+      cleanup();
+      expect(answer("How do I replace a key?")).toContain("claude mcp remove linkar --scope user");
+    });
+
+    it("gives the same commands as the settings page", () => {
+      const settings = readFileSync(join(process.cwd(), "src/components/settings/claude-connection.tsx"), "utf8");
+      const help = readFileSync(join(process.cwd(), "src/components/help-screen.tsx"), "utf8");
+      const shown = (text: string) => [...text.matchAll(/claude mcp (?:add|remove) [^\n`'<]*/g)]
+        .map(([command]) => command.replace("https://app.linkar.in/api/mcp", "${address}").replace(/(Bearer ).*/, "$1").replace(/"?;?$/, "").trim());
+      expect(shown(settings)).toHaveLength(2);
+      expect(new Set(shown(help))).toEqual(new Set(shown(settings)));
+    });
+
+    it("says what stays in the app, what Claude asks about first, and that it can be wrong", () => {
+      const text = answer("What can Claude do, and what can't it?");
+      expect(text).toContain("paying or changing the plan, connecting an account, closing the workspace, and making keys");
+      expect(text).toContain(`up to ${WORKSPACE_KEY_LIMITS.changes.max} changes an hour`);
+      expect(text).toContain("Claude is told to show you what would happen and to wait for your yes");
+      expect(text).toContain("It can still get something wrong");
+    });
+
+    it("names every way a key ends, and the numbers the app uses", () => {
+      const ending = answer("How do I end a key, and what else ends it?");
+      for (const way of ["Press End", "on its last day", "when you set a new password", "when you sign out everywhere", "when you leave the workspace"]) expect(ending).toContain(way);
+      const keys = readFileSync(join(process.cwd(), "src/lib/workspace-mcp/keys.ts"), "utf8");
+      const [first, second, last] = (/WORKSPACE_KEY_DAYS = \[([^\]]+)\]/.exec(keys)?.[1] ?? "").split(",").map((days) => days.trim());
+      expect(answer("How do I connect Claude?")).toContain(`works for ${first}, ${second} or ${last} days`);
+      expect(answer("How careful do I have to be with a key?")).toContain(`up to ${/MAX_KEYS_PER_MEMBER = (\d+)/.exec(keys)?.[1]} working keys each`);
+      expect(answer("How do I change my password?")).toContain("Both also end the keys you made for Claude");
+    });
+
+    it("says where what Claude reads goes", () => {
+      const text = answer("Where does the data go that Claude reads?");
+      expect(text).toContain("To Anthropic, the company that makes Claude, under your own agreement with it");
+      expect(text).toContain("names and messages of people who wrote to you");
+    });
   });
 
   it("names only buttons, choices and templates that are in the app", () => {

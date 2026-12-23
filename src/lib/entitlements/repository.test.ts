@@ -6,7 +6,7 @@ const free = {
   key: "free", name: "Free", memberLimit: 1, automationLimit: 5, instagramConnectionLimit: 1,
   facebookConnectionLimit: 1, sequenceLimit: 0, monthlyBroadcastLimit: 0, monthlyDeliveryLimit: 1_000,
   sequencesEnabled: false, broadcastsEnabled: false, trackedLinksEnabled: false, teamEnabled: false,
-  facebookEnabled: true, exportsEnabled: false,
+  facebookEnabled: true, exportsEnabled: false, linkarLineEnabled: true,
 };
 const creator = { ...free, key: "creator", name: "Creator", memberLimit: 2, automationLimit: 20, monthlyDeliveryLimit: 5_000, sequencesEnabled: true };
 const agency = { ...free, key: "agency", name: "Agency", memberLimit: 10, automationLimit: 100, monthlyDeliveryLimit: 50_000, sequencesEnabled: true };

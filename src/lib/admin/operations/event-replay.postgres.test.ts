@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { FacebookNormalizedEvent } from "@/src/lib/facebook/types";
+import { withoutLinkarLine } from "@/src/lib/automation/linkar-line";
 import type { NormalizedEvent } from "@/src/lib/automation/types";
 import type { ReplayedEvent } from "@/src/lib/automation/event-job";
 import { createTestAutomation, createTestInstagramAccount, createTestWorkspace, TEST_DEFINITION } from "@/src/test/console-fixtures";
@@ -51,7 +52,8 @@ describe.skipIf(!url)("replaying an event Linkar handled before, on Postgres", a
     sent.push(`${endpoint}: ${text}`);
     return `mid_${randomUUID()}`;
   };
-  const textOf = (message: unknown) => typeof message === "string" ? message : (message as { text: string }).text;
+  /** A direct message as it was written, without the line Linkar ends it with. */
+  const textOf = (message: unknown) => withoutLinkarLine(typeof message === "string" ? message : (message as { text: string }).text);
   const client = {
     sendPrivateReply: async (_connection: unknown, commentId: string, message: unknown) => ({ recipient_id: writers.get(commentId), message_id: answer("private", textOf(message)) }),
     replyToComment: async (_connection: unknown, _comment: string, text: string) => ({ id: answer("public", text) }),

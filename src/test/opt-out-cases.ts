@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
+import { withoutLinkarLine } from "@/src/lib/automation/linkar-line";
 import type { AutomationRunnerClient } from "@/src/lib/automation/runner";
 import type { FlowDefinition, NormalizedEvent } from "@/src/lib/automation/types";
 import type { AutomationRepository, WorkspaceStatus } from "@/src/lib/repository";
@@ -49,7 +50,7 @@ async function shop(store: AutomationRepository) {
   let sent: string[] = [];
   let whileSending: { text: string; work: () => Promise<unknown> } | undefined;
   const send = async (message: unknown) => {
-    const text = typeof message === "string" ? message : (message as { text: string }).text;
+    const text = withoutLinkarLine(typeof message === "string" ? message : (message as { text: string }).text);
     sent.push(text);
     if (whileSending?.text === text) await whileSending.work();
     return { message_id: `mid_${randomUUID()}`, recipient_id: "somebody", id: `reply_${randomUUID()}` };

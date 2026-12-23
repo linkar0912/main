@@ -23,6 +23,8 @@ import type {
 } from "../repository";
 import { executionClaimEndsAt, type ParticipantPatch } from "../repository";
 import { unsealSecret } from "../security/secrets";
+import { withLinkarLine } from "./linkar-line";
+import { linkarLineOn } from "./linkar-line-switch";
 import { personalize, personalizeAboveButton } from "./personalize";
 import { releaseDailySendSlots, renderTemplate, reserveDailySendSlots } from "./send-limits";
 import { deliveryKeys, executeOutboundDelivery, markUnknown, providerAccountSignal } from "./outbound-delivery";
@@ -1263,6 +1265,7 @@ async function sendCooldownNotice(
     return;
   }
 
+  const text = await linkarLineOn(participant.workspaceId) ? withLinkarLine(COOLDOWN_NOTICE_TEXT, "withButton") : COOLDOWN_NOTICE_TEXT;
   const providerStartedAt = performance.now();
   ctx.timingObserver?.providerStarted();
   try {
@@ -1271,7 +1274,7 @@ async function sendCooldownNotice(
       event.recipientId!,
       {
         type: "button_template",
-        text: COOLDOWN_NOTICE_TEXT,
+        text,
         buttons: [{
           type: "postback",
           title: renderButtonLabel(definition.followGate.recheckButtonLabel, templateVars(participant)),
@@ -1293,7 +1296,7 @@ async function sendCooldownNotice(
       instagramAccountId: participant.instagramAccountId,
       recipientId: event.recipientId!,
       kind: "CAMPAIGN_ACTION",
-      payload: { type: "text", text: COOLDOWN_NOTICE_TEXT },
+      payload: { type: "text", text },
       providerMessageId: response.message_id,
     });
   } catch (error) {

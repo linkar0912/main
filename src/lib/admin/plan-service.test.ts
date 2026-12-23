@@ -18,6 +18,11 @@ describe("admin plan services", () => {
     expect(await createAdminPlan({ ...values, key: "Launch" })).toMatchObject({ key: "launch", name: "Growth" });
     expect(mocks.create).toHaveBeenCalledOnce();
   });
+  it("still takes a plan from a console page opened before the switch for Linkar's line existed", () => {
+    expect(PlanValuesSchema.parse(values)).toEqual(values);
+    expect(PlanValuesSchema.parse({ ...values, linkarLineEnabled: false })).toEqual({ ...values, linkarLineEnabled: false });
+    expect(PlanValuesSchema.safeParse({ ...values, linkarLineEnabled: null }).success).toBe(false);
+  });
   it("refuses a limit larger than the database can count to", async () => {
     expect(PlanValuesSchema.safeParse({ ...values, monthlyDeliveryLimit: MAX_PLAN_LIMIT }).success).toBe(true);
     await expect(createAdminPlan({ ...values, key: "huge", monthlyDeliveryLimit: MAX_PLAN_LIMIT + 1 })).rejects.toThrow();

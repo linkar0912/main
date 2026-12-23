@@ -5,6 +5,7 @@ import { ArrowDown, ArrowUp, Check, ListOrdered, Pause, Pencil, Play, Plus, Rota
 import { firstLateStep, hoursAfterJoining, nextStepDelay } from "@/src/lib/automation/sequence-timing";
 import { InlineConfirm } from "./inline-confirm";
 import { ErrorText } from "./error-text";
+import { LinkarLineNote } from "./linkar-line";
 import { PlanNotice, useCanManage, usePlanRefusal } from "./plan-notice";
 import { InlineContentSkeleton } from "./skeleton";
 import { MessageRoom } from "./message-room";
@@ -393,6 +394,7 @@ export function SequencesScreen() {
               </label>
 
               <h3 className="composer-subhead field-spaced">Steps</h3>
+              <LinkarLineNote />
               {steps.map((step, index) => (
                 <div className="sequence-step-row field-spaced" key={step.id}>
                   <div className="sequence-step-head">

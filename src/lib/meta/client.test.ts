@@ -477,6 +477,20 @@ describe("Meta message payloads", () => {
     expect(requestUrl.searchParams.get("after")).toBe("");
   });
 
+  it("asks for as many posts as it is told to, and for no number when it is not", async () => {
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async () => new Response(JSON.stringify({ data: [] }), { status: 200 }));
+    const client = new MetaClient({ apiVersion: "v25.0", fetcher });
+    const connection = { igUserId: "ig_1", accessToken: "access-token" };
+
+    await client.listMedia(connection, undefined, 50);
+    await client.listMedia(connection, "current-page");
+
+    const [asked, usual] = fetcher.mock.calls.map(([url]) => new URL(String(url)).searchParams);
+    expect(asked!.get("limit")).toBe("50");
+    expect(asked!.has("after")).toBe(false);
+    expect(usual!.has("limit")).toBe(false);
+  });
+
   it("normalizes one media item", async () => {
     const client = new MetaClient({
       apiVersion: "v25.0",

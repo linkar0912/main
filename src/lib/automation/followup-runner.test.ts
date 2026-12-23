@@ -5,6 +5,7 @@ import { sealSecret } from "../security/secrets";
 import type { FlowFollowUpJob } from "../queue";
 import { SendDeferredError } from "./send-deferral";
 import type { FlowDefinitionV1, FlowFollowUp } from "./types";
+import { withLine } from "@/src/test/linkar-line";
 
 const TOKEN_KEY = "a".repeat(64);
 
@@ -148,13 +149,13 @@ describe("flow follow-up runner", () => {
 
     it("sends an unchanged reminder as it was written", async () => {
       const { sent } = await sentAfter([offer], waiting(0, [offer]));
-      expect(sent).toEqual([{ type: "text", text: "asha, 20% off with SALE ends tonight!" }]);
+      expect(sent).toEqual([{ type: "text", text: withLine("asha, 20% off with SALE ends tonight!") }]);
     });
 
     it("sends the corrected words, with the person's name still filled in", async () => {
       const corrected = { ...offer, text: "{username}, 10% off with {keyword} ends tonight!", buttonLabel: "Shop", url: "https://shop.example.com" };
       const { sent } = await sentAfter([corrected], waiting(0, [offer]));
-      expect(sent).toEqual([{ type: "button", text: "asha, 10% off with SALE ends tonight!", buttonLabel: "Shop", url: "https://shop.example.com" }]);
+      expect(sent).toEqual([{ type: "button", text: withLine("asha, 10% off with SALE ends tonight!"), buttonLabel: "Shop", url: "https://shop.example.com" }]);
     });
 
     it("drops a removed reminder and says why", async () => {
@@ -166,7 +167,7 @@ describe("flow follow-up runner", () => {
     it("does not send the second reminder twice when the first was removed", async () => {
       expect((await sentAfter([second], waiting(0, [offer, second]))).sent).toEqual([]);
       const own = { ...waiting(1, [offer, second]), message: { type: "button" as const, text: "Shop here", buttonLabel: "Open", url: "https://shop.example.com" } };
-      expect((await sentAfter([second], own)).sent).toEqual([own.message]);
+      expect((await sentAfter([second], own)).sent).toEqual([{ ...own.message, text: withLine("Shop here") }]);
     });
 
     it("drops one whose wait and words both changed", async () => {
@@ -175,7 +176,7 @@ describe("flow follow-up runner", () => {
 
     it("sends a job queued by the previous release while its reminder is still there", async () => {
       const old = job({ delayMinutes: 60 });
-      expect((await sentAfter([offer], old)).sent).toEqual([old.message]);
+      expect((await sentAfter([offer], old)).sent).toEqual([{ ...old.message, text: withLine(old.message.text) }]);
       expect((await sentAfter([], old)).sent).toEqual([]);
     });
   });

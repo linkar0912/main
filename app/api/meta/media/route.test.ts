@@ -134,6 +134,23 @@ describe("GET /api/meta/media", () => {
     expect(mocks.listMedia).not.toHaveBeenCalled();
   });
 
+  it("asks Instagram for as many posts as the page wants, 50 at most", async () => {
+    mocks.listMedia.mockResolvedValue({ data: [media] });
+    const get = (query: string) => GET(new Request(`http://localhost/api/meta/media${query}`));
+
+    expect((await get("?limit=50")).status).toBe(200);
+    expect((await get("?after=cursor&limit=1")).status).toBe(200);
+    expect(mocks.listMedia.mock.calls.map(([, ...rest]) => rest)).toEqual([[undefined, 50], ["cursor", 1]]);
+
+    mocks.listMedia.mockClear();
+    for (const limit of ["0", "51", "", "-1", "2.5", "1e1", "ten", "100"]) {
+      const response = await get(`?limit=${limit}`);
+      expect(response.status, limit).toBe(400);
+      await expect(response.json()).resolves.toEqual({ error: "Limit must be a whole number from 1 to 50" });
+    }
+    expect(mocks.listMedia).not.toHaveBeenCalled();
+  });
+
   it("returns normalized paginated media without token-shaped fields", async () => {
     mocks.listMedia.mockResolvedValue({
       data: [{ ...media, accessToken: "must-not-escape", accessTokenEncrypted: "must-not-escape" }],

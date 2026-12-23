@@ -280,6 +280,25 @@ describe("what a customer is told before confirming", () => {
     });
   });
 
+  it("says how many of them hear from which account, without those who run out of time", async () => {
+    await repository.upsertConnection({ workspaceId: WORKSPACE, igUserId: "ig_2", username: "shop.two", accessTokenEncrypted: "sealed", status: "CONNECTED" });
+    // Messages of one account go out one after another, so the second of these two is too late.
+    for (const [person, secondsLeft] of [["just_in_time", 5], ["too_late", 6]] as const) {
+      const receivedAt = new Date(now.getTime() - 24 * HOUR + secondsLeft * 1_000).toISOString();
+      await repository.touchContact(WORKSPACE, "ig_2", person, receivedAt);
+      await repository.recordWebhookEvent(WORKSPACE, {
+        providerEventId: person, eventType: "message.received", receivedAt, payload: { accountId: "ig_2", recipientId: person, text: "hi" },
+      });
+    }
+    const ask = (startAt: Date | null) => previewBroadcast(repository, WORKSPACE, { segment: "all_contacts", startAt, broadcastsLimit: 10 });
+    const expected = {
+      people: 5, willMessage: 4, outOfTime: 1,
+      accounts: [{ instagramAccountId: "ig_1", people: 3 }, { instagramAccountId: "ig_2", people: 1 }],
+    };
+    expect(await ask(null)).toMatchObject(expected);
+    expect(await ask(new Date(now.getTime() + 2 * 24 * HOUR))).toMatchObject({ startsLater: true, ...expected });
+  });
+
   it("says who runs out of time while quiet hours hold a later start", async () => {
     await repository.setMessagingWindow(WORKSPACE, { startHour: 21, endHour: 8, timezone: "Asia/Kolkata" });
     const preview = await previewBroadcast(repository, WORKSPACE, { segment: "all_contacts", startAt: null, broadcastsLimit: null });

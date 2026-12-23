@@ -31,6 +31,8 @@ import {
 } from "./account-pause";
 import type { DeliveryTimingObserver } from "./delivery-timing";
 import { leadDeliveryKey } from "./lead-form-keys";
+import { payloadWithLinkarLine } from "./linkar-line";
+import { linkarLineOn } from "./linkar-line-switch";
 import { SendDeferredError } from "./send-deferral";
 
 export type ProviderFailureClass =
@@ -49,6 +51,7 @@ export type DeliveryExecutionRequest<
   networkFailuresAreRetryable?: boolean;
   entitlementService?: {
     getMonthlyDeliveryLimit(workspaceId: string): Promise<number | null>;
+    getLinkarLineEnabled?(workspaceId: string): Promise<boolean>;
   };
 };
 
@@ -341,9 +344,17 @@ export async function executeOutboundDelivery<
     if (NON_META_KINDS.has(request.kind)) {
       preparation = await claimUncounted(repository, deliveryInput, owner, leaseUntil);
     } else {
-      monthlyLimit = await entitlementService.getMonthlyDeliveryLimit(request.workspaceId);
+      // Asked in the same moment, the two are one lookup.
+      const [limit, withLine] = await Promise.all([
+        entitlementService.getMonthlyDeliveryLimit(request.workspaceId),
+        linkarLineOn(request.workspaceId, entitlementService),
+      ]);
+      monthlyLimit = limit;
       preparation = await repository.prepareOutboundDelivery({
         ...deliveryInput,
+        // A row that is there already keeps its own payload, so a retry sends
+        // the same message again.
+        payload: withLine && request.kind !== "MANUAL_INBOX" ? payloadWithLinkarLine(request.payload) : request.payload,
         owner,
         leaseUntil,
         periodStart: currentPeriodStart(new Date()),

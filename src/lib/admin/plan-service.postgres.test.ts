@@ -7,12 +7,13 @@ vi.mock("server-only", () => ({}));
 
 const url = testDatabaseUrl();
 
-describe.skipIf(!url)("retiring a plan, on Postgres", async () => {
+describe.skipIf(!url)("plans, on Postgres", async () => {
   if (!url) return;
   const { prisma } = await import("@/src/lib/prisma");
   const { createPrismaBillingRepository } = await import("@/src/lib/billing/repository");
   const { getEntitlementService } = await import("@/src/lib/entitlements/service");
-  const { bringBackAdminPlan, createAdminPlan, listAdminPlans, retireAdminPlan, updateAdminWorkspaceEntitlement } = await import("./plan-service");
+  const { planAuditSnapshot } = await import("./audit-snapshots");
+  const { bringBackAdminPlan, createAdminPlan, listAdminPlans, retireAdminPlan, updateAdminPlan, updateAdminWorkspaceEntitlement } = await import("./plan-service");
 
   const values = {
     name: "Scale", memberLimit: 5, automationLimit: 50, instagramConnectionLimit: 5, facebookConnectionLimit: 5, sequenceLimit: 25, monthlyBroadcastLimit: 10,
@@ -50,6 +51,45 @@ describe.skipIf(!url)("retiring a plan, on Postgres", async () => {
     await retireAdminPlan(plan.id, plan.version);
     await expect(updateAdminWorkspaceEntitlement(workspaceId, { planId: plan.id, overrides: { automationLimit: 60 }, version: 2 }))
       .resolves.toMatchObject({ plan: { id: plan.id }, effective: { automationLimit: 60 } });
+  });
+
+  it("keeps Linkar's line on for a new plan, and as it is when a plan is saved without a word about it", async () => {
+    expect(plan.linkarLineEnabled).toBe(true);
+    const off = await updateAdminPlan(plan.id, { ...values, linkarLineEnabled: false, version: plan.version });
+    expect(off.linkarLineEnabled).toBe(false);
+    // What a console page opened before the release sends.
+    const renamed = await updateAdminPlan(plan.id, { ...values, name: "Scale up", version: off.version });
+    expect(renamed).toMatchObject({ name: "Scale up", linkarLineEnabled: false });
+    expect(await planAuditSnapshot(plan.id)).toMatchObject({ name: "Scale up", linkarLineEnabled: false });
+    expect((await listAdminPlans()).find((item) => item.id === plan.id)).toMatchObject({ linkarLineEnabled: false });
+    expect(await updateAdminPlan(plan.id, { ...values, linkarLineEnabled: true, version: renamed.version })).toMatchObject({ linkarLineEnabled: true });
+    expect(await createAdminPlan({ ...values, linkarLineEnabled: false, key: `quiet-${randomUUID().slice(0, 8)}` })).toMatchObject({ linkarLineEnabled: false });
+  });
+
+  it("has the line on for the plans that were there before, and for one the previous release creates", async () => {
+    expect(await prisma.planDefinition.findMany({ where: { id: { in: ["plan_free", "plan_creator", "plan_growth", "plan_agency"] } }, select: { linkarLineEnabled: true } }))
+      .toEqual(Array.from({ length: 4 }, () => ({ linkarLineEnabled: true })));
+    // The previous release does not know the column, so it does not name it.
+    const id = `plan_${randomUUID()}`;
+    await prisma.$executeRaw`INSERT INTO "PlanDefinition" ("id", "key", "name", "updatedAt") VALUES (${id}, ${id}, 'Old', now())`;
+    expect(await prisma.planDefinition.findUniqueOrThrow({ where: { id } })).toMatchObject({ linkarLineEnabled: true });
+  });
+
+  it("takes the line off for a workspace as soon as one of its plans is without it", async () => {
+    const workspaceId = await workspace();
+    const line = async () => {
+      getEntitlementService().invalidateWorkspace(workspaceId);
+      return getEntitlementService().getLinkarLineEnabled(workspaceId);
+    };
+    expect(await line()).toBe(true);
+    const off = await updateAdminPlan(plan.id, { ...values, linkarLineEnabled: false, version: plan.version });
+    // Beside the free plan it is on, as a gift; then as its only plan.
+    await prisma.workspaceEntitlement.update({ where: { workspaceId }, data: { grantPlanId: plan.id } });
+    expect(await line()).toBe(false);
+    await prisma.workspaceEntitlement.update({ where: { workspaceId }, data: { planId: plan.id, grantPlanId: null, overrides: { automationLimit: 60 }, overrideFloors: ["automationLimit"] } });
+    expect(await line()).toBe(false);
+    await updateAdminPlan(plan.id, { ...values, linkarLineEnabled: true, version: off.version });
+    expect(await line()).toBe(true);
   });
 
   it("still enforces a custom limit saved before there was a largest one", async () => {

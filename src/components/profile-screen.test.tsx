@@ -258,12 +258,20 @@ describe("ProfileScreen", () => {
     fireEvent.click(signOutAll);
 
     const confirm = screen.getByRole("group", { name: "Confirm signing out everywhere" });
+    expect(confirm.textContent).toContain("the keys you made for Claude end too");
     const submit = within(confirm).getByRole("button", { name: "Sign out everywhere" });
     expect(submit.getAttribute("type")).toBe("submit");
     expect(submit.closest("form")?.querySelector<HTMLInputElement>('input[name="action"]')?.value).toBe("logout-all");
 
     fireEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("group", { name: "Confirm signing out everywhere" })).toBeNull();
+  });
+
+  it("says next to the password form that a new password ends the keys made for Claude", () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => ({ data: [] }) }) as unknown as Response));
+    render(<ProfileScreen email="owner@example.com" memberSince="2026-08-20T00:00:00.000Z" emailVerified={true} role="OWNER" />);
+    const password = screen.getByRole("region", { name: "Password" });
+    expect(password.textContent).toContain("signs out your other devices within an hour and ends the keys you made for Claude");
   });
 
   it("says when something did not load, instead of naming a plan and channels it does not know", async () => {

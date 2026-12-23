@@ -144,6 +144,8 @@ describe("template catalogue", () => {
       // Every action's text went out, in order, through the right Meta call.
       const texts = sent.map((call) => call.kind === "facebook_comment_reply" ? call.body?.message : call.text).filter(Boolean);
       expect(expectedTexts.every((text) => texts.includes(text))).toBe(true);
+      // Each of them leaves room for the line that ends every private message.
+      expect(sent.filter((call) => call.text).map((call) => call.hasLinkarLine ?? false)).toEqual(texts.map(() => template.provider !== "FACEBOOK"));
       const expectedKind = template.provider === "FACEBOOK"
         ? "facebook_comment_reply"
         : definition.trigger.type === "comment" ? "private_reply" : "direct_message";

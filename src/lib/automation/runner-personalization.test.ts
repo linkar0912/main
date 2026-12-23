@@ -4,6 +4,7 @@ import type { NormalizedEvent } from "./types";
 import { createMemoryRepository } from "../memory-repository";
 import { sealSecret } from "../security/secrets";
 import { processNormalizedEvent, type AutomationRunnerClient } from "./runner";
+import { withLine } from "@/src/test/linkar-line";
 
 // Comments must be < 7 days old for Meta to accept a private reply.
 const RECENT_COMMENT_AT = Date.now();
@@ -86,7 +87,7 @@ describe("personalization tokens and follow-up scheduling", () => {
     expect(client.sendPrivateReply).toHaveBeenCalledWith(
       expect.anything(),
       "comment_1",
-      "Thanks ravi! The guide for your post is on its way.",
+      withLine("Thanks ravi! The guide for your post is on its way."),
     );
   });
 
@@ -112,7 +113,7 @@ describe("personalization tokens and follow-up scheduling", () => {
     expect(client.sendDirectMessage).toHaveBeenCalledWith(
       expect.anything(),
       "person_2",
-      expect.objectContaining({ type: "text", text: "Hi there! Welcome." }),
+      expect.objectContaining({ type: "text", text: withLine("Hi there! Welcome.") }),
     );
   });
 

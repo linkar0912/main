@@ -14,6 +14,7 @@ import { createSupabaseServerClient } from "@/src/lib/supabase/server";
 import { getEntitlementService } from "@/src/lib/entitlements/service";
 import { readForm } from "@/src/lib/security/request-body";
 import { rejectCrossSiteRequest } from "@/src/lib/security/same-origin";
+import { endKeysOfPerson } from "@/src/lib/workspace-mcp/keys";
 
 export const runtime = "nodejs";
 
@@ -95,6 +96,10 @@ export async function POST(request: Request) {
         });
         if (problem) return profile({ accountError: problem });
         await passwordLimiter.reset(session.userId);
+        // The keys that Claude uses go the same way as the other sessions.
+        await endKeysOfPerson(session.userId).catch((error: unknown) => {
+            logger.error("Keys from before a new password still work", { userId: session.userId, error: error instanceof Error ? error.message : String(error) });
+        });
         // Supabase has ended the account's other sessions, this browser's old
         // one included, so it goes on in the one that made the change.
         const supabase = await createSupabaseServerClient();

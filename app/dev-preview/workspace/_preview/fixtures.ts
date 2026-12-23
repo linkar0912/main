@@ -10,6 +10,7 @@
 import type { AutomationRecord } from "@/src/lib/repository";
 import { BILLING_PLANS } from "@/src/lib/billing/catalog";
 import { DEFAULT_TIME_ZONE, recentDays } from "@/src/lib/workspace-day";
+import { claudeAnswer } from "./claude-fixtures";
 import { peopleAnswer } from "./people-fixtures";
 import { buildOnboardingPlan } from "@/src/lib/onboarding/build-plan";
 
@@ -1142,6 +1143,8 @@ export function answer(method: string, url: URL, requested: PreviewScenario, raw
   if (scenario === "error" && verb === "GET" && (INSIGHTS_PATHS.test(path) || AUTOMATIONS_PATHS.test(path))) {
     return json({ error: "Service temporarily unavailable" }, 500);
   }
+  const claude = claudeAnswer(verb, path, scenario, rawBody);
+  if (claude) return claude;
 
   // The ⌘K palette searches conversations through the inbox's ?query=.
   const inboxQuery = path === "/api/inbox" && verb === "GET" ? url.searchParams.get("query")?.trim().toLowerCase() : undefined;

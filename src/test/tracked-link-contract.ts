@@ -48,7 +48,14 @@ export function describeDeletedLinks(store: { repository: () => AutomationReposi
     expect(await repository.getTrackedLinkStats(own, link.id)).toMatchObject({
       totalClicks: 5, uniqueClicks: 4, lastClickedAt: expect.any(String), topCountries: [{ country: "IN", count: 3 }, { country: "SG", count: 1 }],
     });
-    expect(await repository.getTrackedLinkStats(await store.newWorkspace(), link.id)).toBeNull();
+    const stranger = await store.newWorkspace();
+    expect(await repository.getTrackedLinkStats(stranger, link.id)).toBeNull();
+
+    // The same numbers for a page of links at once.
+    const unopened = await repository.createTrackedLink(own, { slug: `new-${randomUUID().slice(0, 8)}`, destination: "https://example.com/" });
+    expect(await repository.countTrackedLinkClicks(own, [link.id, other.id, unopened.id])).toEqual({ [link.id]: 5, [other.id]: 1, [unopened.id]: 0 });
+    expect(await repository.countTrackedLinkClicks(own, [])).toEqual({});
+    expect(await repository.countTrackedLinkClicks(stranger, [link.id])).toEqual({ [link.id]: 0 });
   });
 
   it("does not bring back a link that was taken offline before it was deleted", async () => {

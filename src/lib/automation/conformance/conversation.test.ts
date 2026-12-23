@@ -92,6 +92,8 @@ async function thread(): Promise<InboxMessage[]> {
   return ((await response.json()) as { data: { messages: InboxMessage[] } }).data.messages;
 }
 const lines = async () => (await thread()).map(({ direction, text }) => `${direction === "inbound" ? "them" : "us"}: ${text}`);
+/** An automatic message as it went out, with the line Linkar ends it with. */
+const automatic = (text: string) => `us: ${text}\n\nPowered by Linkar · linkar.in`;
 const row = async () => (await repository.listInboxContacts(WORKSPACE_ID, { limit: 10, sort: "newest", now: new Date().toISOString() })).rows
   .find(({ record }) => record.igScopedUserId === sender);
 const pausedUntil = async () => (await repository.getContact(WORKSPACE_ID, IG_ACCOUNT, sender))?.automationsPausedUntil;
@@ -142,7 +144,7 @@ describe("what Linkar sent", () => {
     await next(commentPayload({ from: sender, text: "guide please" }));
     await taps("Get the guide");
 
-    expect(await lines()).toEqual(["us: Want the size guide?", "them: Get the guide", "us: Here you go"]);
+    expect(await lines()).toEqual([automatic("Want the size guide?"), "them: Get the guide", automatic("Here you go")]);
   });
 
   it("shows a picture as a picture", async () => {
@@ -183,8 +185,8 @@ describe("what Linkar sent", () => {
     await taps("I follow now");
 
     expect(await lines()).toEqual([
-      "us: Want the size guide?", "them: Get the guide", "us: Follow us first",
-      "them: I follow now", "us: Give it a few more seconds, then tap the button below again.",
+      automatic("Want the size guide?"), "them: Get the guide", automatic("Follow us first"),
+      "them: I follow now", automatic("Give it a few more seconds, then tap the button below again."),
     ]);
     // The plan has room for one more message, and there still is.
     await setMonthlyDeliveryLimit(used + 1);

@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
+import { withoutLinkarLine } from "@/src/lib/automation/linkar-line";
 import { createInteractionPayload } from "@/src/lib/automation/postback";
 import type { AutomationRunnerClient } from "@/src/lib/automation/runner";
 import { findSendDeferral } from "@/src/lib/automation/send-deferral";
@@ -66,9 +67,10 @@ async function shop(store: AutomationRepository, automations: FlowDefinition[]) 
     during.delete(text);
     await work?.();
   };
-  const send = async (message: unknown) => {
-    messages.push(message as Message);
-    await reached((message as Message).text);
+  const send = async (sent: unknown) => {
+    const message = { ...sent as Message, text: withoutLinkarLine((sent as Message).text) };
+    messages.push(message);
+    await reached(message.text);
     return { message_id: `mid_${randomUUID()}`, recipient_id: "asha" };
   };
   let follows = false;

@@ -7,6 +7,7 @@ import { processManualReplyEcho } from "./manual-reply";
 import { isOptInCommand } from "./opt-in";
 import { isOptOutCommand, processNormalizedEvent, type AutomationRunnerClient } from "./runner";
 import type { NormalizedEvent } from "./types";
+import { withLine } from "@/src/test/linkar-line";
 
 vi.mock("./send-rate-limiter", () => ({ checkSendRateLimit: vi.fn().mockResolvedValue({ allowed: true }) }));
 
@@ -94,7 +95,7 @@ describe("the way back in after a STOP", () => {
   const contact = () => repository.getContact(WORKSPACE, "ig_1", "person_1");
 
   it.each(["START", "message phir se shuru karo", "मैसेज फिर से शुरू करो"])("lets somebody who writes %j back in, tells them, and answers them again", async (text) => {
-    expect((await says("price")).answers).toEqual(["Welcome!"]);
+    expect((await says("price")).answers).toEqual([withLine("Welcome!")]);
     expect((await says("STOP")).answers).toEqual([expect.stringContaining(STOPPED)]);
     expect((await says("price")).answers).toEqual([]);
 
@@ -102,7 +103,7 @@ describe("the way back in after a STOP", () => {
     expect(back.result).toEqual({ matched: 1, sent: 1, skipped: 0, failed: 0 });
     expect(back.answers).toEqual([expect.stringContaining(BACK)]);
     expect(await contact()).toMatchObject({ suppressedAt: undefined, tags: [] });
-    expect((await says("price")).answers).toEqual(["Welcome!"]);
+    expect((await says("price")).answers).toEqual([withLine("Welcome!")]);
 
     // And out again, as often as they like.
     expect((await says("STOP")).answers).toEqual([expect.stringContaining(STOPPED)]);
@@ -114,7 +115,7 @@ describe("the way back in after a STOP", () => {
   });
 
   it("is a word like any other for somebody who never opted out", async () => {
-    expect((await says("START")).answers).toEqual(["Welcome!"]);
+    expect((await says("START")).answers).toEqual([withLine("Welcome!")]);
   });
 
   it("also works when the contact was deleted after the STOP", async () => {
@@ -130,7 +131,7 @@ describe("the way back in after a STOP", () => {
     expect((await says("START")).answers).toEqual([]);
     expect((await contact())?.suppressedAt).toBeUndefined();
     await connect("CONNECTED");
-    expect((await says("price")).answers).toEqual(["Welcome!"]);
+    expect((await says("price")).answers).toEqual([withLine("Welcome!")]);
   });
 
   it("does not undo a STOP that was written after it", async () => {
@@ -178,7 +179,7 @@ describe("the way back in after a STOP", () => {
     await says("START");
     expect(await contact()).toMatchObject({ suppressedAt: undefined });
     expect(await kept()).toMatchObject({ state });
-    expect((await says("price")).answers).toEqual(["Welcome!"]);
+    expect((await says("price")).answers).toEqual([withLine("Welcome!")]);
   });
 
   it("stands without an answer while Meta has the account blocked", async () => {
@@ -193,6 +194,6 @@ describe("the way back in after a STOP", () => {
     const event = { id: "start_1", timestamp: Date.parse("2026-12-22T10:05:00.000Z") };
     expect((await says("START", event)).answers).toHaveLength(1);
     // Back in already, so the second time it is a word like any other.
-    expect((await says("START", event)).answers).toEqual(["Welcome!"]);
+    expect((await says("START", event)).answers).toEqual([withLine("Welcome!")]);
   });
 });

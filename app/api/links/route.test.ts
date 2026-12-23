@@ -5,11 +5,12 @@ const mocks = vi.hoisted(() => ({
   createTrackedLink: vi.fn(),
   countTrackedLinks: vi.fn(),
   listTrackedLinks: vi.fn(),
+  countTrackedLinkClicks: vi.fn(),
   assertEntitled: vi.fn(),
 }));
 
 vi.mock("@/src/lib/auth/session", () => ({ getValidatedSession: mocks.getValidatedSession }));
-vi.mock("@/src/lib/repository-provider", () => ({ getRepository: () => ({ createTrackedLink: mocks.createTrackedLink, countTrackedLinks: mocks.countTrackedLinks, listTrackedLinks: mocks.listTrackedLinks }) }));
+vi.mock("@/src/lib/repository-provider", () => ({ getRepository: () => ({ createTrackedLink: mocks.createTrackedLink, countTrackedLinks: mocks.countTrackedLinks, listTrackedLinks: mocks.listTrackedLinks, countTrackedLinkClicks: mocks.countTrackedLinkClicks }) }));
 vi.mock("@/src/lib/entitlements/service", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/src/lib/entitlements/service")>()),
   getEntitlementService: () => ({ assertEntitled: mocks.assertEntitled }),
@@ -110,5 +111,18 @@ describe("GET /api/links", () => {
     expect(mocks.listTrackedLinks.mock.calls.map(([, limit, { offset }]) => [limit, offset])).toEqual([
       [25, 0], [10, 50], [2, 7], [100, 2_147_483_647], [1, 0], [25, 0],
     ]);
+  });
+
+  it("counts clicks only when they are asked for", async () => {
+    mocks.getValidatedSession.mockReset().mockResolvedValue({ userId: "u1", workspaceId: "w1" });
+    mocks.countTrackedLinks.mockReset().mockResolvedValue({ inUse: 2, deleted: 0 });
+    mocks.listTrackedLinks.mockReset().mockResolvedValue([{ id: "a", slug: "bio" }, { id: "b", slug: "sale" }]);
+    mocks.countTrackedLinkClicks.mockReset().mockResolvedValue({ a: 12, b: 0 });
+    const list = async (query: string) => (await (await GET(new Request(`https://app.linkar.in/api/links${query}`))).json()).data;
+
+    expect(await list("")).toEqual([{ id: "a", slug: "bio" }, { id: "b", slug: "sale" }]);
+    expect(mocks.countTrackedLinkClicks).not.toHaveBeenCalled();
+    expect(await list("?include=clicks")).toEqual([{ id: "a", slug: "bio", totalClicks: 12 }, { id: "b", slug: "sale", totalClicks: 0 }]);
+    expect(mocks.countTrackedLinkClicks).toHaveBeenCalledExactlyOnceWith("w1", ["a", "b"]);
   });
 });

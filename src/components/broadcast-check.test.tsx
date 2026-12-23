@@ -4,7 +4,8 @@ import { broadcastBlocked, broadcastFacts } from "./broadcast-check";
 
 const now = new Date("2026-12-20T06:00:00.000Z");
 const preview: BroadcastPreview = {
-  startsLater: false, startsAt: now.toISOString(), people: 64, maximum: 500, willMessage: 64, outOfTime: 0,
+  startsLater: false, startsAt: now.toISOString(), people: 64, maximum: 500, willMessage: 64,
+  accounts: [{ instagramAccountId: "ig_1", people: 64 }], outOfTime: 0,
   endsAt: now.toISOString(), heldByQuietHours: false, messagesLeft: 5_000, messagesLimit: 10_000, broadcastsLeft: 9, broadcastsLimit: 10,
 };
 const facts = (change: Partial<BroadcastPreview>, askedFor: Date | null = null) => {

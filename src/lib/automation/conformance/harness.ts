@@ -73,12 +73,20 @@ export async function resetWorld(): Promise<AutomationRepository> {
   const { resetNotificationDedupeForTests } = await import("../../notifications");
   resetNotificationDedupeForTests();
   await setMonthlyDeliveryLimit(null);
+  await setLinkarLine(true);
   return repository;
 }
 
 /** The plan's monthly message allowance for the scenario (null = unlimited). */
 export async function setMonthlyDeliveryLimit(limit: number | null): Promise<void> {
   planStore.monthlyDeliveryLimit = limit;
+  const { getEntitlementService } = await import("../../entitlements/service");
+  getEntitlementService().invalidateWorkspace(WORKSPACE_ID);
+}
+
+/** Whether the plan puts Linkar's line under automatic messages (for files whose plan mock passes it on). */
+export async function setLinkarLine(on: boolean): Promise<void> {
+  planStore.linkarLineEnabled = on;
   const { getEntitlementService } = await import("../../entitlements/service");
   getEntitlementService().invalidateWorkspace(WORKSPACE_ID);
 }

@@ -236,10 +236,12 @@ export class MetaClient {
     });
   }
 
-  async listMedia(connection: MetaConnection, after?: string): Promise<MetaMediaPage> {
+  /** `limit` is how many posts to ask for; Instagram decides how many it sends. */
+  async listMedia(connection: MetaConnection, after?: string, limit?: number): Promise<MetaMediaPage> {
     const url = new URL(`${this.baseUrl}/${this.apiVersion}/${connection.igUserId}/media`);
     url.searchParams.set("fields", MEDIA_FIELDS);
     if (after !== undefined) url.searchParams.set("after", after);
+    if (limit !== undefined) url.searchParams.set("limit", String(limit));
     const data = asRecord(await this.request(url, connection.accessToken));
     if (!data || !Array.isArray(data.data)) throw new MetaApiError("Meta did not return valid media", 502);
     const paging = asRecord(data.paging);

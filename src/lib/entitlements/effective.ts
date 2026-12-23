@@ -17,7 +17,7 @@ export function higherPlan(base: PlanEntitlements, premium: PlanEntitlements): P
 }
 
 type PlanValues = Omit<PlanEntitlements, "key" | "name">;
-type CustomKey = keyof PlanValues;
+type CustomKey = (typeof limitKeys)[number] | (typeof featureKeys)[number];
 const customKeys: readonly CustomKey[] = [...limitKeys, ...featureKeys];
 
 /** Null is unlimited. */
@@ -33,7 +33,8 @@ function lowerLimit(left: number | null, right: number | null): number | null {
 /**
  * What a workspace gets from several plans at once: the one it pays for, one
  * the owner gave it, one from an invite code. Each limit is the highest of
- * them, and the plan is called by the name of the highest one.
+ * them, and the plan is called by the name of the highest one. One plan without
+ * Linkar's line under messages is enough to be rid of it.
  */
 export function bestOfPlans(base: PlanEntitlements, others: Array<PlanEntitlements | null | undefined>): PlanEntitlements {
   return others.reduce<PlanEntitlements>((best, other) => {
@@ -41,7 +42,8 @@ export function bestOfPlans(base: PlanEntitlements, others: Array<PlanEntitlemen
     const { key, name } = higherPlan(best, other);
     const limits = Object.fromEntries(limitKeys.map((limit) => [limit, higherLimit(best[limit], other[limit])]));
     const features = Object.fromEntries(featureKeys.map((feature) => [feature, best[feature] || other[feature]]));
-    return { ...limits, ...features, key, name } as PlanEntitlements;
+    const linkarLineEnabled = best.linkarLineEnabled !== false && other.linkarLineEnabled !== false;
+    return { ...limits, ...features, linkarLineEnabled, key, name } as PlanEntitlements;
   }, base);
 }
 

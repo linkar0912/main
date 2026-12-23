@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { LINKAR_LINE } from "@/src/lib/automation/linkar-line";
 import { BILLING_PLANS, FREE_BILLING_PLAN } from "@/src/lib/billing/catalog";
 import { PricingPage } from "./pricing-page";
 
@@ -114,6 +115,21 @@ describe("PricingPage", () => {
     for (const value of ["1,000", "5,000", "25,000", "50,000"]) {
       expect(within(deliveries).getByRole("cell", { name: value })).toBeTruthy();
     }
+  });
+
+  it("shows that every plan includes the Claude connection", () => {
+    render(<PricingPage />);
+    const comparison = screen.getByRole("region", { name: "Every plan, side by side" });
+    const row = within(comparison).getByRole("row", { name: /Claude connection/ });
+    expect(within(row).getAllByRole("cell").map((cell) => cell.textContent)).toEqual(["Included", "Included", "Included", "Included"]);
+  });
+
+  it("says under the comparison which line automatic messages end with, without promising it for every plan", () => {
+    render(<PricingPage />);
+    const comparison = screen.getByRole("region", { name: "Every plan, side by side" });
+    const note = within(comparison).getByText(/automatic direct messages end with the line/);
+    expect(note.textContent).toBe(`Unless a plan says otherwise, automatic direct messages end with the line \u201c${LINKAR_LINE}\u201d.`);
+    expect(note.closest("table")).toBeNull();
   });
 
   it("leads from the comparison table to every feature guide", () => {
@@ -353,6 +369,16 @@ describe("PricingPage billing sections", () => {
     for (const script of container.querySelectorAll('script[type="application/ld+json"]')) {
       expect(script.textContent).not.toContain("FAQPage");
     }
+  });
+
+  it("answers what the Claude connection is, what it costs and where it works", () => {
+    render(<PricingPage />);
+    const trigger = screen.getByRole("button", { name: "What is the Claude connection, and does it cost extra?" });
+    fireEvent.click(trigger);
+    const answer = document.getElementById(trigger.getAttribute("aria-controls") ?? "")?.textContent ?? "";
+    expect(answer).toContain("Linkar charges nothing extra for this, on any plan");
+    expect(answer).toContain("Claude itself is paid for separately, to Anthropic");
+    expect(answer).toContain("not on the claude.ai website or in Claude's phone app");
   });
 
   it("opens one billing question at a time", () => {

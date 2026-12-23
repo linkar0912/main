@@ -15,8 +15,9 @@ const querySchema = z.object({
 
 /**
  * GET /api/broadcasts/audience?segment=&startAt= - what a broadcast would do,
- * shown before the customer confirms it: how many people, how many messages
- * that leaves, and who would run out of time. Changes nothing.
+ * shown before the customer confirms it: how many people, from which Instagram
+ * accounts, how many messages that leaves, and who would run out of time.
+ * Changes nothing.
  */
 export async function GET(request: Request) {
   const guard = await requireManager(request);

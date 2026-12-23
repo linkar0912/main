@@ -6,6 +6,7 @@ import { validateFlowDefinition } from "./definition";
 import { matchesTrigger } from "./match";
 import { processNormalizedEvent } from "./runner";
 import type { FlowDefinitionV1, NormalizedEvent } from "./types";
+import { withLine } from "@/src/test/linkar-line";
 
 vi.mock("../repository-provider", () => ({ getRepository: vi.fn() }));
 
@@ -82,7 +83,7 @@ describe("story reply trigger", () => {
     await processNormalizedEvent(storyReply("link please"), repository, { client, tokenEncryptionKey: TOKEN_KEY });
 
     expect(sendDirectMessage).toHaveBeenCalledTimes(1);
-    expect(sendDirectMessage.mock.calls[0]![2]).toMatchObject({ text: "Here is the Story link" });
+    expect(sendDirectMessage.mock.calls[0]![2]).toMatchObject({ text: withLine("Here is the Story link") });
   });
 
   it("leaves a non-matching Story reply to the regular DM flows", async () => {
@@ -91,6 +92,6 @@ describe("story reply trigger", () => {
     await processNormalizedEvent(storyReply("love this", "mid_2"), repository, { client, tokenEncryptionKey: TOKEN_KEY });
 
     expect(sendDirectMessage).toHaveBeenCalledTimes(1);
-    expect(sendDirectMessage.mock.calls[0]![2]).toMatchObject({ text: "Thanks for your message" });
+    expect(sendDirectMessage.mock.calls[0]![2]).toMatchObject({ text: withLine("Thanks for your message") });
   });
 });

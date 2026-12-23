@@ -17,6 +17,7 @@ const FREE_PLAN: PlanEntitlements = {
   teamEnabled: false,
   facebookEnabled: true,
   exportsEnabled: false,
+  linkarLineEnabled: true,
 };
 
 export function createMemoryEntitlementRepository(seed: {
