@@ -9,6 +9,8 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push }),
   useSearchParams: () => new URLSearchParams(window.location.search),
 }));
+// Facebook Pages are offered here; facebook-offer.test.tsx has the workspaces where they are not.
+vi.mock("./facebook-offer", () => ({ useFacebookOffer: () => ({ offered: true, waiting: null }) }));
 
 const { SettingsScreen } = await import("./settings-screen");
 

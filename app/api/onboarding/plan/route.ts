@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getValidatedSession } from "@/src/lib/auth/session";
 import { getServerEnv } from "@/src/lib/env";
 import { getEntitlementService } from "@/src/lib/entitlements/service";
+import { mayConnectFacebookPages } from "@/src/lib/facebook/access";
 import { MetaClient } from "@/src/lib/meta/client";
 import { buildOnboardingPlan } from "@/src/lib/onboarding/build-plan";
 import { readStoredAnswers } from "@/src/lib/onboarding/answers-schema";
@@ -34,13 +35,16 @@ export async function GET(request: Request) {
 
   const env = getServerEnv();
   const repository = getRepository();
-  const [onboarding, connections, pages, entitlements] = await Promise.all([
+  const [onboarding, connections, pages, entitlements, facebookPages] = await Promise.all([
     repository.getWorkspaceOnboarding(session.workspaceId),
     repository.listConnections(session.workspaceId).catch(() => []),
     repository.listFacebookPages(session.workspaceId).catch(() => []),
     getEntitlementService().getEffectiveEntitlements(session.workspaceId).catch(() => null),
+    mayConnectFacebookPages(session).catch(() => false),
   ]);
-  const answers = readStoredAnswers(onboarding?.answers);
+  const saved = readStoredAnswers(onboarding?.answers);
+  // Nothing to recommend for a Page that cannot be connected.
+  const answers = facebookPages ? saved : { ...saved, channels: undefined };
 
   let instagram: { username: string; media: PostSample[] } | null = null;
   const connection = connections.find((item) => item.status === "CONNECTED");

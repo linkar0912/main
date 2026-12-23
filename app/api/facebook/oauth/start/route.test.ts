@@ -8,13 +8,15 @@ const mocks = vi.hoisted(() => ({
   listFacebookPages: vi.fn(),
   assertEntitled: vi.fn(),
   getMemberRole: vi.fn(),
+  hasHadFacebookPage: vi.fn(),
 }));
 
+vi.mock("@/src/lib/facebook/availability", () => import("@/src/test/facebook-waiting"));
 vi.mock("@/src/lib/auth/session", () => ({
   checkValidatedSession: mocks.checkValidatedSession,
   getValidatedSession: async (...args: unknown[]) => (await mocks.checkValidatedSession(...args)).session,
 }));
-vi.mock("@/src/lib/repository-provider", () => ({ getRepository: () => ({ getMemberRole: mocks.getMemberRole, listFacebookPages: mocks.listFacebookPages }) }));
+vi.mock("@/src/lib/repository-provider", () => ({ getRepository: () => ({ getMemberRole: mocks.getMemberRole, listFacebookPages: mocks.listFacebookPages, hasHadFacebookPage: mocks.hasHadFacebookPage }) }));
 vi.mock("@/src/lib/entitlements/service", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/src/lib/entitlements/service")>()),
   getEntitlementService: () => ({ assertEntitled: mocks.assertEntitled }),
@@ -26,6 +28,7 @@ vi.mock("@/src/lib/env", () => ({ getServerEnv: () => ({
   facebookRedirectUri: "https://app.linkar.in/api/facebook/oauth/callback",
   facebookScopes: ["pages_manage_metadata"],
   facebookApiVersion: "v25.0",
+  platformOwnerUserIds: ["linkar_owner"],
 }) }));
 
 const { GET } = await import("./route");
@@ -53,6 +56,20 @@ describe("GET /api/facebook/oauth/start", () => {
     mocks.listFacebookPages.mockReset().mockResolvedValue([]);
     mocks.assertEntitled.mockReset().mockResolvedValue(undefined);
     mocks.getMemberRole.mockReset().mockResolvedValue("OWNER");
+    mocks.hasHadFacebookPage.mockReset().mockResolvedValue(true);
+  });
+
+  it("does not send a new customer to a dialog that Facebook ends in a refusal", async () => {
+    mocks.hasHadFacebookPage.mockResolvedValue(false);
+    expect((await GET(start())).headers.get("location")).toBe("https://app.linkar.in/settings?facebook=waiting-for-meta");
+    expect((await GET(start("?return=onboarding"))).headers.get("location")).toBe("https://app.linkar.in/onboarding?facebook=waiting-for-meta");
+    expect(mocks.assertEntitled).not.toHaveBeenCalled();
+  });
+
+  it("lets Linkar's owner through, who can test it", async () => {
+    mocks.hasHadFacebookPage.mockResolvedValue(false);
+    mocks.checkValidatedSession.mockResolvedValue({ session: { ...SESSION, userId: "linkar_owner" }, authUnavailable: false });
+    expect((await GET(start())).headers.get("location")).toMatch(FACEBOOK_DIALOG);
   });
 
   it("sends a plan without Facebook back to Settings as a banner instead of raw JSON", async () => {

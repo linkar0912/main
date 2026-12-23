@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useEffectEvent, useSyncExternalStore } from "react";
+import { beforeRouter } from "./before-router";
 
 /**
  * On a phone, Back closes what covers the screen (an open conversation, the
@@ -76,7 +77,7 @@ function onPopState(): void {
 
 // Before every other listener for Back, whichever screen adds one later: a form
 // with steps or unsaved work must not take the press that closes a layer.
-if (typeof window !== "undefined") window.addEventListener("popstate", onPopState, true);
+if (typeof window !== "undefined") beforeRouter(onPopState, { ahead: true });
 
 /** While `active`, Back calls `close` instead of leaving the page. */
 export function useBackToClose(active: boolean, close: () => void): void {
