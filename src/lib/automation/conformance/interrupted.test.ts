@@ -575,6 +575,82 @@ describe("a run nobody came back for", () => {
     expect((await repository.listParticipants(WORKSPACE_ID, launch.id, 5))[0]).toMatchObject({ state: "LINK_SENT", finalDeliveryStatus: "SENT" });
   });
 
+  it("leaves the first tap to finish when they tap again while its link may be on the way", async () => {
+    const launch = await addAutomation(repository, "Launch", campaign({ publicReplies: [] }));
+    const record = async () => (await repository.listParticipants(WORKSPACE_ID, launch.id, 5)).find(({ state }) => state !== "OPENING_SENT")!;
+    const fan = person();
+    await comment(fan)();
+    await drain();
+    const button = fakeMeta.sends()[0].buttons![0];
+    const tap = () => postInstagramWebhook(postbackPayload({ from: fan, payload: String(button.payload) }));
+    await tap();
+    const first = lastJob();
+    await startAndStop(first, stopAtMeta("Here it is!"));
+    // The queue hands it to the next worker after about half a minute.
+    Object.assign(first, { state: "delayed", processAt: Date.now() + 35_000 });
+    later(18_000);
+    await tap();
+    await drain();
+    expect(texts()).toEqual(["Want the link?", "Here it is!"]);
+
+    later(30_000);
+    await drain();
+    expect(await record()).toMatchObject({ state: "FAILED", finalDeliveryStatus: "FAILED", finalDeliveryError: expect.stringContaining("ambiguous") });
+    later(MINUTE);
+    await tap();
+    await drain();
+    expect(texts()).toEqual(["Want the link?", "Here it is!", "Here it is!"]);
+    expect(await record()).toMatchObject({ state: "LINK_SENT" });
+  });
+
+  it("brings the link to someone who taps again once the first try is over, before the queue takes it up", async () => {
+    const launch = await addAutomation(repository, "Launch", campaign({ publicReplies: [] }));
+    const fan = person();
+    await comment(fan)();
+    await drain();
+    const button = fakeMeta.sends()[0].buttons![0];
+    const tap = () => postInstagramWebhook(postbackPayload({ from: fan, payload: String(button.payload) }));
+    await tap();
+    const first = lastJob();
+    await startAndStop(first, stopAtMeta("Here it is!"));
+    Object.assign(first, { state: "delayed", processAt: Date.now() + 60_000 });
+    later(40_000);
+    await tap();
+    await drain();
+    expect(texts()).toEqual(["Want the link?", "Here it is!", "Here it is!"]);
+
+    later(MINUTE);
+    await drain();
+    await sweep();
+    expect(texts()).toHaveLength(3);
+    expect((await repository.listParticipants(WORKSPACE_ID, launch.id, 5))[0]).toMatchObject({ state: "LINK_SENT", finalDeliveryStatus: "SENT" });
+    expect(await repository.listOutboundDeliveryProblems(WORKSPACE_ID, 10, launch.id)).toEqual([]);
+  });
+
+  it.each([
+    ["first message", "Want the link?", { openingStatus: "FAILED", openingError: "Interrupted while sending - the reply may have gone out" }],
+    ["link", "Here it is!", { openingStatus: "SENT", finalDeliveryStatus: "FAILED", finalDeliveryError: "Interrupted while sending - the reply may have gone out" }],
+  ])("shows the person under Failed when a campaign's %s is given up, and starts anew when they comment again", async (_what, text, shown) => {
+    const launch = await addAutomation(repository, "Launch", campaign({ publicReplies: [] }));
+    const fan = person();
+    if (text === "Want the link?") await lost(comment(fan), stopAtMeta(text));
+    else {
+      await comment(fan)();
+      await drain();
+      await lost(() => postInstagramWebhook(postbackPayload({ from: fan, payload: String(fakeMeta.sends()[0].buttons![0].payload) })), stopAtMeta(text));
+    }
+    later(3 * 60 * MINUTE);
+    await sweep();
+    expect(await repository.listParticipants(WORKSPACE_ID, launch.id, 5)).toEqual([expect.objectContaining({ state: "FAILED", ...shown })]);
+
+    await comment(fan, "comment_2")();
+    await drain();
+    expect(texts().at(-1)).toBe("Want the link?");
+    await postInstagramWebhook(postbackPayload({ from: fan, payload: String(fakeMeta.sends().at(-1)!.buttons![0].payload) }));
+    await drain();
+    expect(texts().at(-1)).toBe("Here it is!");
+  });
+
   it("counts as sent when the tap was answered and only that was not written down", async () => {
     const launch = await addAutomation(repository, "Launch", campaign({ publicReplies: [] }));
     const fan = person();

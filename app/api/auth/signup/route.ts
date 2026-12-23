@@ -15,6 +15,7 @@ import { passwordProblem } from "@/src/lib/auth/password-rules";
 import { visitorMayAsk } from "@/src/lib/auth/visitor-limits";
 import { SIGNUP_ID_METADATA_KEY, SIGNUP_PROOF_COOKIE, createSignupProof, newSignupId, signupMadeAccount, signupProofCookieOptions } from "@/src/lib/auth/signup-proof";
 import { logger } from "@/src/lib/logger";
+import { readForm } from "@/src/lib/security/request-body";
 import { rejectCrossSiteRequest } from "@/src/lib/security/same-origin";
 import { WORKSPACES_PATH } from "@/src/lib/site-routing";
 import { createSupabaseServerClient } from "@/src/lib/supabase/server";
@@ -39,7 +40,7 @@ export async function POST(request: Request) {
     const repository = getRepository();
     signupLimiter ??= new LoginRateLimitStore(env.redisUrl, 5, 15 * 60 * 1_000, "signup");
     const address = clientAddress(request, env.trustedProxyHops);
-    const form = await request.formData();
+    const form = await readForm(request);
     const email = String(form.get("email") ?? "").trim().toLowerCase();
     const password = String(form.get("password") ?? "");
     const nextPath = safeNextPath(String(form.get("next") ?? "/automations"));

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import type { SetAllCookies } from "@supabase/ssr";
 import { getServerEnv } from "@/src/lib/env";
 import { logger } from "@/src/lib/logger";
+import { readForm } from "@/src/lib/security/request-body";
 import { createSupabaseServerClient } from "@/src/lib/supabase/server";
 import { ADMIN_HOST, resolveRequestHostname } from "@/src/lib/site-routing";
 import { authPageUrl, sanitizeInvite } from "@/src/lib/auth/auth-redirect";
@@ -24,7 +25,7 @@ export async function POST(request: Request) {
   // /api/account instead.
   const { error } = await supabase.auth.signOut({ scope: "local" });
   // The workspaces page sends along an invitation meant for another account.
-  const invite = sanitizeInvite(await request.formData().then((form) => String(form.get("invite") ?? ""), () => ""));
+  const invite = sanitizeInvite(String((await readForm(request)).get("invite") ?? ""));
   const hostname = resolveRequestHostname(request.headers, new URL(request.url).hostname).toLowerCase().replace(/:\d+$/, "");
   // Signing out of the owner console comes back to its own sign-in page, with
   // next=/admin so signing in again returns to the console on this host.

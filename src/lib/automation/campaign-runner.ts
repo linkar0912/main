@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { matchCampaign, matchCampaignText, selectPublicReply } from "./campaign-match";
-import { ALREADY_REPLIED_REASON, continueEarlierComment, hadTheMessage, isWithoutFirstMessage, startOncePerPerson } from "./campaign-person";
+import { ALREADY_REPLIED_REASON, continueEarlierComment, hadTheMessage, isWithoutFirstMessage, MAX_RECHECKS, startOncePerPerson } from "./campaign-person";
 import { cutText } from "./cut-text";
 import { OUTSIDE_SCHEDULE_REASON } from "./engine";
 import { waitForClaim } from "./held-claim";
@@ -21,11 +21,11 @@ import type {
   InstagramConnectionRecord,
   ParticipantState,
 } from "../repository";
-import type { ParticipantPatch } from "../repository";
+import { executionClaimEndsAt, type ParticipantPatch } from "../repository";
 import { unsealSecret } from "../security/secrets";
 import { personalize, personalizeAboveButton } from "./personalize";
 import { releaseDailySendSlots, renderTemplate, reserveDailySendSlots } from "./send-limits";
-import { deliveryKeys, executeOutboundDelivery, providerAccountSignal } from "./outbound-delivery";
+import { deliveryKeys, executeOutboundDelivery, markUnknown, providerAccountSignal } from "./outbound-delivery";
 import {
   checkAccountSendGate,
   pauseAccountAfterBlock,
@@ -46,7 +46,6 @@ import { logger } from "../logger";
 import type { DeliveryTimingObserver } from "./delivery-timing";
 
 const RECHECK_COOLDOWN_MS = 10_000;
-export const MAX_RECHECKS = 10;
 
 const DEFAULT_DISPATCH_LEASE_MS = 30_000;
 
@@ -1797,18 +1796,21 @@ export async function reopenForTap(
 }
 
 /** Lets a step that never reached the person be tried again; false when it did, or may have (unless `evenIfUnsure`). */
-export function reopenStep(
+export async function reopenStep(
   participant: AutomationParticipantRecord,
   action: string,
   repository: AutomationRepository,
   evenIfUnsure = false,
 ): Promise<boolean> {
-  return repository.clearUndeliveredStep(
-    participant.workspaceId,
-    deliveryKeys.campaignAction(participant.id, action),
-    actionDedupeKey(participant.id, action),
-    evenIfUnsure,
-  );
+  const deliveryKey = deliveryKeys.campaignAction(participant.id, action);
+  if (evenIfUnsure) {
+    // Left behind by a worker that stopped, and the clean-up has not been by yet.
+    const delivery = await repository.getOutboundDelivery(deliveryKey);
+    if (delivery?.state === "CLAIMED" && Date.parse(delivery.claimExpiresAt ?? "") <= Date.now()) {
+      await markUnknown(repository, deliveryKey, delivery.claimOwner, "Interrupted while sending");
+    }
+  }
+  return repository.clearUndeliveredStep(participant.workspaceId, deliveryKey, actionDedupeKey(participant.id, action), evenIfUnsure);
 }
 
 /**
@@ -1896,6 +1898,10 @@ export async function processPendingCampaignInteraction(
     return { handled: true, result: handledResult(participant.id, { skipped: 1 }) };
   }
   if (participant.state === "EXPIRED" || participant.state === "FAILED") {
+    // The second half of a double tap, and a tap after the last check, get no
+    // answer. The record goes on saying what went wrong before.
+    const again = event.timestamp - Date.parse(participant.followCheckedAt ?? "") < RECHECK_COOLDOWN_MS;
+    if (again || participant.recheckCount >= MAX_RECHECKS) return { handled: true, result: handledResult(participant.id) };
     const reopened = await reopenForTap(participant, event, repository, payload.action);
     if (!reopened) return { handled: true, result: handledResult(participant.id) };
     participant = reopened;
@@ -2010,8 +2016,16 @@ export async function processPendingCampaignInteraction(
       }
       return { handled: true, result: handledResult(participant.id) };
     }
-    // Cleared for a link that nobody knows the fate of, and they ask again.
-    if (participant.state === "FOLLOW_VERIFIED") await reopenStep(participant, "final_delivery", repository, true);
+    if (participant.state === "FOLLOW_VERIFIED") {
+      // The link is on its way right now, for the tap before this one. Left as
+      // it is, that one can finish, also after its worker stopped.
+      const sending = await getActionExecution(participant, repository, "final_delivery");
+      if (sending?.status === "PROCESSING" && executionClaimEndsAt(sending) > Date.now()) {
+        return { handled: true, result: handledResult(participant.id) };
+      }
+      // Nobody knows what became of it, and they ask again.
+      await reopenStep(participant, "final_delivery", repository, true);
+    }
   } else if (participant.state !== "OPTED_IN") {
     return { handled: true, result: handledResult(participant.id) };
   }

@@ -5,6 +5,7 @@ import { WORKSPACE_CHOICE_COOKIE, workspaceChoiceCookieOptions } from "@/src/lib
 import { getServerEnv } from "@/src/lib/env";
 import { logger } from "@/src/lib/logger";
 import { getRepository } from "@/src/lib/repository-provider";
+import { readForm } from "@/src/lib/security/request-body";
 import { rejectCrossSiteRequest } from "@/src/lib/security/same-origin";
 import { WORKSPACES_PATH } from "@/src/lib/site-routing";
 
@@ -18,7 +19,7 @@ export async function POST(request: Request) {
 
   const env = getServerEnv();
   const back = (pathname: string, error?: string) => NextResponse.redirect(authPageUrl(pathname, { error }, env.appUrl), 303);
-  const workspaceId = String((await request.formData().catch(() => null))?.get("workspaceId") ?? "");
+  const workspaceId = String((await readForm(request)).get("workspaceId") ?? "");
   try {
     const { person, access, authUnavailable } = await checkSignedInPerson();
     if (!person) return authUnavailable ? back(WORKSPACES_PATH, "unavailable") : back("/login");

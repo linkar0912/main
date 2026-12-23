@@ -53,6 +53,11 @@ export async function readBoundedFormData(request: Request, maxBytes = PROVIDER_
   return new Response(bytes, { headers: { "content-type": contentType } }).formData();
 }
 
+/** The fields of a form Linkar's own pages send. None when the request holds no form, so the route answers as for an empty one. */
+export async function readForm(request: Request): Promise<FormData> {
+  return request.formData().catch(() => new FormData());
+}
+
 export function payloadTooLargeResponse(): Response {
   return new Response("Payload too large", { status: 413 });
 }

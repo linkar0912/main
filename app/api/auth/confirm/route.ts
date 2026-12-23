@@ -15,6 +15,7 @@ import { replacePassword } from "@/src/lib/auth/replace-password";
 import { parseCookieHeader } from "@/src/lib/auth/session-cookie-cleanup";
 import { hasSignupProof, SIGNUP_PROOF_COOKIE, signupProofCookieOptions } from "@/src/lib/auth/signup-proof";
 import { visitorMayAsk } from "@/src/lib/auth/visitor-limits";
+import { readForm } from "@/src/lib/security/request-body";
 import { rejectCrossSiteRequest } from "@/src/lib/security/same-origin";
 import { OWNER_SECURITY_PATH, WORKSPACES_PATH, applicationOriginForPath } from "@/src/lib/site-routing";
 import { createSupabaseServerClient } from "@/src/lib/supabase/server";
@@ -59,7 +60,7 @@ export async function POST(request: Request) {
     if (crossSite) return crossSite;
 
     const env = getServerEnv();
-    const form = await request.formData();
+    const form = await readForm(request);
     const tokenHash = String(form.get("token_hash") ?? "");
     const type = parseEmailOtpType(String(form.get("type") ?? ""));
     const next = safeNextPath(String(form.get("next") ?? ""));

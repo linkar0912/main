@@ -71,6 +71,19 @@ async function eventToTryAgain(repository: AutomationRepository, execution: Exec
   return event;
 }
 
+/**
+ * A campaign step that is given up shows on the person's record too: the owner
+ * finds it under Failed, and whoever comments or taps again starts anew.
+ */
+async function failCampaignStep(repository: AutomationRepository, execution: ExecutionRecord, reason: string): Promise<void> {
+  const [, participantId, step] = /^campaign:([^:]+):(opening_reply|final_delivery)$/.exec(execution.dedupeKey) ?? [];
+  if (step === "opening_reply") {
+    await repository.transitionParticipant(participantId, ["COMMENT_MATCHED"], { state: "FAILED", openingStatus: "FAILED", openingError: reason });
+  } else if (step === "final_delivery") {
+    await repository.transitionParticipant(participantId, ["FOLLOW_VERIFIED"], { state: "FAILED", finalDeliveryStatus: "FAILED", finalDeliveryError: reason });
+  }
+}
+
 async function interruptionReason(repository: AutomationRepository, execution: ExecutionRecord): Promise<string> {
   const keyAt = ledgerKeysFor(execution);
   if (!keyAt || isShortNotice(execution)) return INTERRUPTED_UNKNOWN;
@@ -126,7 +139,9 @@ export async function reconcileStaleExecutions(
       continue;
     }
     const reason = await interruptionReason(repository, execution);
-    if (await repository.failStaleExecutionClaim(execution.id, cutoffIso, reason)) settled.failed += 1;
+    if (!await repository.failStaleExecutionClaim(execution.id, cutoffIso, reason)) continue;
+    settled.failed += 1;
+    await failCampaignStep(repository, execution, reason);
   }
   return settled;
 }

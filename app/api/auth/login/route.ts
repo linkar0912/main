@@ -10,6 +10,7 @@ import { pendingInviteFromUser } from "@/src/lib/auth/invitations";
 import { getServerEnv } from "@/src/lib/env";
 import { logger } from "@/src/lib/logger";
 import { getRepository } from "@/src/lib/repository-provider";
+import { readForm } from "@/src/lib/security/request-body";
 import { rejectCrossSiteRequest } from "@/src/lib/security/same-origin";
 import { createSupabaseServerClient } from "@/src/lib/supabase/server";
 import { WORKSPACES_PATH, applicationOriginForPath } from "@/src/lib/site-routing";
@@ -32,7 +33,7 @@ export async function POST(request: Request) {
   loginLimiter ??= new LoginRateLimitStore(env.redisUrl);
   networkLimiter ??= new LoginRateLimitStore(env.redisUrl, NETWORK_ATTEMPTS_PER_WINDOW);
   const address = clientAddress(request, env.trustedProxyHops);
-  const form = await request.formData();
+  const form = await readForm(request);
   const email = String(form.get("email") ?? "").trim().toLowerCase();
   const password = String(form.get("password") ?? "");
   const nextPath = safeNextPath(String(form.get("next") ?? "/dashboard"));

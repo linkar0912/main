@@ -10,6 +10,7 @@ import { replacePassword } from "@/src/lib/auth/replace-password";
 import { proveSecondStep } from "@/src/lib/auth/second-step";
 import { safeNextPath, sessionRevocationInstant } from "@/src/lib/auth/session";
 import { RECOVERY_PROOF_COOKIE, readRecoveryProof, recoveryProofCookieOptions } from "@/src/lib/auth/recovery-proof";
+import { readForm } from "@/src/lib/security/request-body";
 import { rejectCrossSiteRequest } from "@/src/lib/security/same-origin";
 import { applicationOriginForPath } from "@/src/lib/site-routing";
 import { createSupabaseServerClient } from "@/src/lib/supabase/server";
@@ -26,7 +27,7 @@ export async function POST(request: NextRequest) {
     if (crossSite) return crossSite;
 
     const env = getServerEnv();
-    const form = await request.formData();
+    const form = await readForm(request);
     const password = String(form.get("password") ?? "");
     const next = safeNextPath(form.get("next"));
     const resetPage = (error: string) =>

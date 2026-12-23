@@ -4,7 +4,6 @@ import { MESSAGING_WINDOW_MS } from "../messaging-window";
 import type { AutomationParticipantRecord, AutomationRecord, AutomationRepository, ParticipantPatch, ParticipantState } from "../repository";
 import {
   automationIsLive,
-  MAX_RECHECKS,
   mayHaveArrived,
   OPEN_STATES,
   PRIVATE_REPLY_EXPIRED_ERROR,
@@ -16,7 +15,7 @@ import {
   type CampaignMapping,
   type CampaignRunnerOptions,
 } from "./campaign-runner";
-import { commenterOf, hadTheMessage, reachedElsewhere, turnOf } from "./campaign-person";
+import { commenterOf, hadTheMessage, MAX_RECHECKS, reachedElsewhere, turnOf } from "./campaign-person";
 import { lastInboundDmAt } from "./last-inbound-dm";
 import { contactAutomationsPaused } from "./manual-reply";
 import { deliveryKeys } from "./outbound-delivery";
@@ -115,7 +114,7 @@ export async function retryCampaignParticipant(
     return refused("Instagram only lets Linkar write to someone within 24 hours of their last message or tap. The button in their chat still works: when they tap it, the link goes out.");
   }
   if (participant.recheckCount >= MAX_RECHECKS) {
-    return refused(`Linkar checked ${MAX_RECHECKS} times whether this person follows you, and stops there.`);
+    return refused(`Linkar checked ${MAX_RECHECKS} times whether this person follows you, and stops there. If they comment again, they start anew.`);
   }
   const action = participant.followStatus === undefined ? "opt_in" : "recheck";
   const tap: NormalizedEvent = {

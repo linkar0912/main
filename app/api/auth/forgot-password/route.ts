@@ -4,6 +4,7 @@ import { noteAuthEmailFailure, refusesEveryone } from "@/src/lib/auth/auth-email
 import { LoginRateLimitStore, loginRateLimitKey } from "@/src/lib/auth/rate-limit";
 import { clientAddress } from "@/src/lib/auth/client-address";
 import { visitorMayAsk } from "@/src/lib/auth/visitor-limits";
+import { readForm } from "@/src/lib/security/request-body";
 import { rejectCrossSiteRequest } from "@/src/lib/security/same-origin";
 import { createSupabaseServerClient } from "@/src/lib/supabase/server";
 
@@ -20,7 +21,7 @@ export async function POST(request: Request) {
     const env = getServerEnv();
     limiter ??= new LoginRateLimitStore(env.redisUrl, 5, 15 * 60 * 1_000, "forgot-password");
     const address = clientAddress(request, env.trustedProxyHops);
-    const form = await request.formData();
+    const form = await readForm(request);
     const email = String(form.get("email") ?? "").trim().toLowerCase();
     const limitKey = loginRateLimitKey(env.authSessionSecret, email || "-", address);
     if (!(await visitorMayAsk("email", request, env)) || !(await limiter.consume(limitKey))) {

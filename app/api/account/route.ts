@@ -12,6 +12,7 @@ import { LoginRateLimitStore } from "@/src/lib/auth/rate-limit";
 import { logger } from "@/src/lib/logger";
 import { createSupabaseServerClient } from "@/src/lib/supabase/server";
 import { getEntitlementService } from "@/src/lib/entitlements/service";
+import { readForm } from "@/src/lib/security/request-body";
 import { rejectCrossSiteRequest } from "@/src/lib/security/same-origin";
 
 export const runtime = "nodejs";
@@ -68,7 +69,7 @@ export async function POST(request: Request) {
     const session = await getValidatedSession(request);
     if (!session) return NextResponse.redirect(new URL("/login", env.appUrl), 303);
 
-    const form = await request.formData();
+    const form = await readForm(request);
     const action = String(form.get("action") ?? "");
     const profile = (outcome: { accountError: string } | { accountSaved: string }) =>
         NextResponse.redirect(new URL(`/profile?${new URLSearchParams(outcome)}`, env.appUrl), 303);

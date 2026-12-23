@@ -326,6 +326,25 @@ describe("a link message that fails", () => {
     expect(count(isLink)).toBe(2);
   });
 
+  it("stays under Failed when they tap twice in a row, so the owner can retry and a new comment starts anew", async () => {
+    const automation = await addAutomation(repository, "Launch", campaign(NO_GATE));
+    const start = Date.now();
+    const from = person();
+    await at(start, () => comment(from));
+    fakeMeta.fail(isLink, refuse);
+    await at(start + MINUTE, () => tap(from, button(isOpening)));
+    const failed = await only(automation);
+    expect(failed).toMatchObject({ state: "FAILED", finalDeliveryStatus: "FAILED" });
+    await at(start + MINUTE + 4_000, () => tap(from, button(isOpening)));
+    expect(await only(automation)).toMatchObject({ state: "FAILED", finalDeliveryStatus: "FAILED", finalDeliveryError: failed.finalDeliveryError });
+    expect(count(isLink)).toBe(1);
+
+    await at(start + 2 * MINUTE, () => comment(from));
+    expect(count(isOpening)).toBe(2);
+    await at(start + 3 * MINUTE, () => tap(from, button(isOpening)));
+    expect(count(isLink)).toBe(2);
+  });
+
   it("brings the first message again to someone who comments again, once", async () => {
     for (const failure of [refuse, noAnswer]) {
       const automation = await addAutomation(repository, "Launch", campaign(NO_GATE));
@@ -415,6 +434,25 @@ describe("the first button, after “please follow”", () => {
     await tap(from, first, Date.now() + MINUTE);
     expect(count(isLink)).toBe(1);
     expect(await only(automation)).toMatchObject({ state: "LINK_SENT", followStatus: true });
+  });
+
+  it.each([["the same day", false], ["days later, when their record is closed", true]])("starts anew for someone who used up the checks and comments again %s", async (_when, closed) => {
+    await addAutomation(repository, "Launch", campaign());
+    const start = Date.now();
+    const from = person();
+    await at(start, () => comment(from));
+    await at(start + MINUTE, () => tap(from, button(isOpening)));
+    for (let check = 1; check <= 11; check += 1) await at(start + (check + 1) * MINUTE, () => tap(from, button(isPrompt)));
+    expect(count(isPrompt)).toBe(11);
+
+    fakeMeta.follows.set(from, true);
+    const back = start + (closed ? 72 * HOUR : HOUR);
+    if (closed) await at(back, () => runSweep("Participant retention sweep"));
+    await at(back, () => tap(from, button(isPrompt)));
+    expect(count(isLink)).toBe(0);
+    await at(back + MINUTE, () => comment(from));
+    await at(back + 2 * MINUTE, () => tap(from, button(isOpening)));
+    expect(count(isLink)).toBe(1);
   });
 
   it("answers a double tap once", async () => {

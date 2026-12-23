@@ -7,6 +7,9 @@ export const ALREADY_REPLIED_REASON = "This automation replies once per person, 
 /** A comment's first message is on its way for about this long. Later it is waiting for something, or stuck. */
 const ON_ITS_WAY_MS = 2 * 60_000;
 
+/** How often a campaign looks again whether someone follows by now. After that, their taps get no answer. */
+export const MAX_RECHECKS = 10;
+
 /** The key of a person's one turn in a campaign; only one record at a time holds it. */
 export function turnOf(automationId: string, personId: string): string {
   return `${automationId}:${personId}`;
@@ -33,10 +36,12 @@ export function isWithoutFirstMessage(participant: { state: ParticipantState; op
 
 /**
  * Whether a person who comments once more has had this campaign's message.
- * Where it failed on the way from there to the link, they start anew.
+ * Where it failed on the way from there to the link, or their taps get no
+ * answer any more, they start anew.
  */
-export function hadTheMessage(record: { state: ParticipantState; openingStatus: string }): boolean {
-  return record.openingStatus === "SENT" && record.state !== "FAILED";
+export function hadTheMessage(record: Pick<AutomationParticipantRecord, "state" | "openingStatus" | "recheckCount">): boolean {
+  const checkedOut = record.recheckCount >= MAX_RECHECKS && (record.state === "FOLLOW_REQUIRED" || record.state === "EXPIRED");
+  return record.openingStatus === "SENT" && record.state !== "FAILED" && !checkedOut;
 }
 
 /** The records of other comments for which this campaign's first message reached a person, newest first. */

@@ -8,6 +8,7 @@ import { WORKSPACE_CHOICE_COOKIE, workspaceChoiceCookieOptions } from "@/src/lib
 import { getServerEnv } from "@/src/lib/env";
 import { logger } from "@/src/lib/logger";
 import { getRepository } from "@/src/lib/repository-provider";
+import { readForm } from "@/src/lib/security/request-body";
 import { rejectCrossSiteRequest } from "@/src/lib/security/same-origin";
 import { WORKSPACES_PATH } from "@/src/lib/site-routing";
 
@@ -22,7 +23,7 @@ export async function POST(request: Request) {
   if (crossSite) return crossSite;
 
   const env = getServerEnv();
-  const form = await request.formData();
+  const form = await readForm(request);
   const inviteRaw = sanitizeInvite(String(form.get("invite") ?? ""));
   const next = safeNextPath(String(form.get("next") ?? ""));
   const back = (pathname: string, error?: string) =>

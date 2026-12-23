@@ -94,7 +94,7 @@ export function WorkspaceBillingCard({ workspaceId, billing }: { workspaceId: st
               <div><dt>Paid until</dt><dd>{subscription.paidThroughAt ? billingDay(subscription.paidThroughAt) : "Nothing paid yet"}</dd></div>
               {subscription.nextPlanName ? <div><dt>Changes to</dt><dd>{subscription.nextPlanName}</dd></div> : null}
               <div><dt>Pays by</dt><dd>{paymentMethodName(subscription.paymentMethod)}</dd></div>
-              <div><dt>Razorpay subscription</dt><dd><IdChip id={subscription.subscriptionId} prefix="Subscription ID" /></dd></div>
+              <div><dt>Razorpay subscription</dt><dd><IdChip id={subscription.subscriptionId} /></dd></div>
               <div><dt>Last checked with Razorpay</dt><dd><RelativeTime inline value={subscription.lastCheckedAt} fallback="Not yet" /></dd></div>
             </dl>
             {goesOn(subscription) ? <button type="button" className="button button-secondary is-danger button-small" onClick={() => open("stop_renewal")}>Stop the subscription</button> : null}

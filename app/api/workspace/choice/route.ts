@@ -5,6 +5,7 @@ import { WORKSPACE_CHOICE_COOKIE, workspaceChoiceCookieOptions } from "@/src/lib
 import { getServerEnv } from "@/src/lib/env";
 import { logger } from "@/src/lib/logger";
 import { getRepository } from "@/src/lib/repository-provider";
+import { readForm } from "@/src/lib/security/request-body";
 import { rejectCrossSiteRequest } from "@/src/lib/security/same-origin";
 import { WORKSPACES_PATH } from "@/src/lib/site-routing";
 
@@ -19,7 +20,7 @@ export async function POST(request: Request) {
 
   const env = getServerEnv();
   const wantsJson = (request.headers.get("accept") ?? "").includes("application/json");
-  const form = await request.formData();
+  const form = await readForm(request);
   const workspaceId = String(form.get("workspaceId") ?? "");
   const next = safeNextPath(String(form.get("next") ?? ""));
   const refuse = (pathname: string, status: number, error: string) => wantsJson

@@ -221,15 +221,16 @@ export function describeEarlyTaps(name: string, store: () => AutomationRepositor
         }
       });
 
-      it("waits for the newer message while that is on its way", async () => {
+      it("leads on at once while the newer message is on its way, and so does the newer one", async () => {
         const { while_, comments, commentsAgain, button, presses, taps, texts } = await shop(store(), [campaign(false)]);
         while_("Want the link?", async () => { throw new MetaApiError("Meta request timed out", 0, false); });
         await comments();
         const older = button("Want the link?");
         while_("Want the link?", () => presses(older));
         await commentsAgain();
-        await taps("Want the link?");
         expect(texts()).toEqual(["Want the link?", "Want the link?", "Here it is!"]);
+        await taps("Want the link?");
+        expect(texts().slice(3)).toEqual(["Here it is!"]);
       });
     });
 

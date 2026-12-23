@@ -8,6 +8,7 @@ import { authPageUrl, sanitizeInvite } from "@/src/lib/auth/auth-redirect";
 import { clientAddress } from "@/src/lib/auth/client-address";
 import { LoginRateLimitStore, loginRateLimitKey } from "@/src/lib/auth/rate-limit";
 import { visitorMayAsk } from "@/src/lib/auth/visitor-limits";
+import { readForm } from "@/src/lib/security/request-body";
 import { rejectCrossSiteRequest } from "@/src/lib/security/same-origin";
 import { createSupabaseServerClient } from "@/src/lib/supabase/server";
 import { planIntentFromRequest } from "@/src/lib/billing/plan-intent-cookie";
@@ -42,7 +43,7 @@ export async function POST(request: Request) {
     const env = getServerEnv();
     resendLimiter ??= new LoginRateLimitStore(env.redisUrl, 3, 60 * 60 * 1_000, "resend-confirmation");
     const address = clientAddress(request, env.trustedProxyHops);
-    const form = await request.formData();
+    const form = await readForm(request);
     const email = String(form.get("email") ?? "").trim().toLowerCase();
     const next = safeNextPath(String(form.get("next") ?? ""));
     const invite = sanitizeInvite(String(form.get("invite") ?? ""));
