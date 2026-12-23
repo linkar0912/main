@@ -11,6 +11,11 @@ import { paidUntil, type SubscriptionObservation } from "./subscription-state";
 import { isLiveSubscriptionStatus, UNKNOWN_AT_RAZORPAY } from "./subscription-status";
 
 const TRANSACTION_ATTEMPTS = 20;
+/**
+ * A plan change goes through all accounts, automations and team members of a
+ * workspace, one round trip after the other: about 10 seconds for a big one.
+ */
+const TRANSACTION_TIMEOUT_MS = 60_000;
 
 /**
  * Serializable conflicts (P2034) are expected when several things about one
@@ -23,7 +28,10 @@ export async function serializable<T>(
 ): Promise<T> {
   for (let attempt = 1; ; attempt += 1) {
     try {
-      return await client.$transaction(operation, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+      return await client.$transaction(operation, {
+        isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+        timeout: TRANSACTION_TIMEOUT_MS,
+      });
     } catch (error) {
       if ((error as { code?: string }).code !== "P2034" || attempt >= TRANSACTION_ATTEMPTS) throw error;
     }
