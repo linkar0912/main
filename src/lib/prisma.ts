@@ -2439,16 +2439,16 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
 
     async expireStaleParticipants(now, reason) {
       const nowDate = new Date(now);
-      // Rows that never got an explicit window still expire 24h after they
-      // were created - Meta's opening window cannot outlive that. The open
-      // states are listed (not "not in terminal") so the (state, window)
-      // index can serve the sweep.
-      const createdCutoff = new Date(nowDate.getTime() - MESSAGING_WINDOW_MS);
+      // Rows that never got an explicit window expire 24h after their last
+      // step, so a first message that went out late still leaves a day to tap
+      // it. The open states are listed (not "not in terminal") so the
+      // (state, window) index can serve the sweep.
+      const lastStepCutoff = new Date(nowDate.getTime() - MESSAGING_WINDOW_MS);
       const where: Prisma.AutomationParticipantWhereInput = {
         state: { in: ["COMMENT_MATCHED", "OPENING_SENT", "OPTED_IN", "FOLLOW_REQUIRED", "FOLLOW_VERIFIED"] },
         OR: [
           { messagingWindowExpiresAt: { not: null, lte: nowDate } },
-          { messagingWindowExpiresAt: null, createdAt: { lte: createdCutoff } },
+          { messagingWindowExpiresAt: null, updatedAt: { lte: lastStepCutoff } },
         ],
       };
       // Bounded batches keep each statement's row locks and WAL burst small.
