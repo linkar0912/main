@@ -38,5 +38,7 @@ describe("parseNewAutomationTarget", () => {
       initialMediaIds: ["reel_1"],
     });
     expect(parseNewAutomationTarget({ media: "   " })).toEqual({});
+    // Together with the account the Reel is on.
+    expect(parseNewAutomationTarget({ media: "reel_1", account: " ig_2 " })).toEqual({ initialMediaIds: ["reel_1"], initialInstagramAccountId: "ig_2" });
   });
 });

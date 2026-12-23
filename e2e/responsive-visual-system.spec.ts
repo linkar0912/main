@@ -87,7 +87,7 @@ test.beforeEach(async ({ page }) => {
     },
   }));
   await page.route("**/api/facebook/connection", (route) => route.fulfill({ json: { data: [] } }));
-  await page.route("**/api/meta/media", (route) => route.fulfill({
+  await page.route("**/api/meta/media**", (route) => route.fulfill({
     json: {
       data: [{
         id: "reel_responsive",

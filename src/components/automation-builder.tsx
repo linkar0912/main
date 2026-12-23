@@ -21,9 +21,9 @@ import { InstagramPreview, type DmBubble, type PreviewView } from "./instagram-p
 import { useFacebookOffer } from "./facebook-offer";
 import { FacebookPagePreview } from "./facebook-page-preview";
 import { getInstagramConnections, getFacebookPages, type FacebookPageSummary } from "@/src/lib/client/workspace-data";
-import { AccountsFailed, ChannelSelector } from "./automation-builder/channel-selector";
+import { AccountsFailed, ChannelSelector, InstagramAccountField } from "./automation-builder/channel-selector";
 import { CommentKeywordControls, type CommentKeywordMode } from "./automation-builder/trigger-section";
-import { CommentPostsField, ReplyOncePerPersonToggle } from "./automation-builder/comment-conditions-section";
+import { CommentPostsField, PostsNotice, ReplyOncePerPersonToggle } from "./automation-builder/comment-conditions-section";
 import { PublicPageReplyVariants, ReplyVarietyHint } from "./automation-builder/action-section";
 import { AnswerAddressField, answerAddressProblem, useAnswerAddress } from "./automation-builder/email-answers";
 import { EmailNotReadyNote, useCanSendEmail } from "./automation-builder/email-not-ready";
@@ -60,6 +60,7 @@ import { toReadableApiError } from "@/src/lib/api-error-message";
 import type { AutomationRecord, AutomationStatus } from "@/src/lib/repository";
 import { formatDateTime } from "@/src/lib/format-date";
 import { keywordPhrases } from "@/src/lib/automation/keyword-phrases";
+import { postsOnAnotherAccount } from "@/src/lib/automation/picked-posts";
 import { DEFAULT_REMINDER_MINUTES, reminderReachProblem } from "@/src/lib/automation/reminder";
 import { renderTemplate } from "@/src/lib/automation/send-limits";
 import { lengthIssues } from "@/src/lib/meta/message-limits";
@@ -122,6 +123,11 @@ function useInstagramConnections() {
   return { connections, loaded, failed, retry };
 }
 
+/** Why the posts picked on one account are gone after the automation moved to another; "" when there were none. */
+function leftBehind(postIds: string[], from: ConnectionSummary | null, to: ConnectionSummary | undefined): string {
+  return postIds.length > 0 && to ? postsOnAnotherAccount(postIds.length, from ? [from.username] : [], to.username) : "";
+}
+
 /** A list that did not load, and asking for it again. */
 function useRetry() {
   const [failed, setFailed] = useState(false);
@@ -144,6 +150,14 @@ function defaultInstagramAccountId(connections: { igUserId?: string; status?: st
   return connections.find((item) => item.igUserId && item.status === "CONNECTED")?.igUserId
     || connections.find((item) => item.igUserId)?.igUserId
     || "";
+}
+
+/** What a save has to wait for when the automation's own account was disconnected since. */
+function chooseAccountFirst(connections: ConnectionSummary[]): StepIssue {
+  return {
+    field: "target",
+    message: connections.length > 0 ? "Choose a connected Instagram account." : "Connect an Instagram account in Settings before saving this automation.",
+  };
 }
 
 /** The account a save pins to. The API requires one; "all accounts" (null) was
@@ -190,6 +204,13 @@ function newCreateKey(): string {
 
 type SavedAutomation = Partial<AutomationRecord>;
 
+/** A save refused because these picked posts are on another account. */
+class PostsRefusedError extends Error {
+  constructor(message: string, readonly mediaIds: string[]) {
+    super(message);
+  }
+}
+
 /** A saved-snapshot value no form state serializes to (snapshots are JSON objects). */
 const SERVER_HOLDS_EARLIER_TRY = "";
 
@@ -207,7 +228,8 @@ async function sendAutomation(
     },
     body,
   });
-  const payload = (await response.json().catch(() => ({}))) as { data?: SavedAutomation; replayed?: boolean; error?: string };
+  const payload = (await response.json().catch(() => ({}))) as { data?: SavedAutomation; replayed?: boolean; error?: string; mediaIds?: string[] };
+  if (!response.ok && payload.error && payload.mediaIds) throw new PostsRefusedError(payload.error, payload.mediaIds);
   if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload, "Could not save this automation"));
   return { data: payload.data, replayed: payload.replayed === true };
 }
@@ -590,6 +612,9 @@ function AutomationBuilderV1({
   );
   // "Any post" keeps the chosen ones for when someone goes back to them.
   const [limitPosts, setLimitPosts] = useState(mediaIds !== "");
+  // Posts picked while another account was chosen, and the word about them being gone.
+  const [otherAccounts, setOtherAccounts] = useState<Record<string, { mediaIds: string; condition: string }>>({});
+  const [postsNotice, setPostsNotice] = useState({ trigger: "", condition: "" });
   const [conditionType, setConditionType] = useState<"" | FlowCondition["type"]>(
     initialDefinition.conditions[0]?.type ?? "",
   );
@@ -671,7 +696,11 @@ function AutomationBuilderV1({
   // Same rule as the campaign builder: an unpicked account defaults to the
   // first connected one, because the API requires every automation to be pinned.
   const selectedInstagramAccountId = instagramAccountId || defaultInstagramAccountId(connections);
-  const connection = connections.find((item) => item.igUserId === selectedInstagramAccountId) ?? connections[0] ?? null;
+  const connection = connections.find((item) => item.igUserId === selectedInstagramAccountId) ?? null;
+  // Disconnected since it was saved. The automation keeps the link, so connecting it again is enough.
+  const accountGone = connectionsLoaded && Boolean(instagramAccountId) && !connection;
+  const pageGone = facebookPagesLoaded && Boolean(facebookPageId) && !facebookPages.some((page) => page.pageId === facebookPageId);
+  const postsOf = selectedInstagramAccountId || (connectionsLoaded || connectionsFailed ? "" : null);
   const connectedFacebookPageIds = new Set(
     facebookPages.filter((page) => page.status === "CONNECTED").map((page) => page.pageId),
   );
@@ -793,18 +822,50 @@ function AutomationBuilderV1({
     return issue ? { field: "length", message: issue.message } : null;
   }
 
+  function openIssue(step: number, issue: StepIssue) {
+    setHighestUnlockedStep((current) => Math.max(current, step));
+    setActiveStep(step);
+    setPreviewView(previewViewForStep(wizardSteps[step]));
+    errors.showIssue(issue, true);
+  }
+
   /** Opens the first of these steps with something missing, its problem shown on the field. False when all are fine. */
   function openFirstIssue(from: number, to: number): boolean {
     for (let i = from; i < to; i++) {
       const issue = validateStep(wizardSteps[i]);
       if (!issue) continue;
-      setHighestUnlockedStep((current) => Math.max(current, i));
-      setActiveStep(i);
-      setPreviewView(previewViewForStep(wizardSteps[i]));
-      errors.showIssue(issue, true);
+      openIssue(i, issue);
       return true;
     }
     return false;
+  }
+
+  /** Posts belong to the account they were picked on: another one starts without them, and going back finds them again. */
+  function changeAccount(next: string) {
+    const checksPosts = conditionType === "media_is";
+    const there = otherAccounts[next] ?? { mediaIds: "", condition: "" };
+    const notice = (before: string, now: string) => now ? "" : leftBehind(parseCommaSeparated(before), connection, connections.find((item) => item.igUserId === next));
+    setOtherAccounts({ ...otherAccounts, [selectedInstagramAccountId]: { mediaIds, condition: checksPosts ? conditionValue : "" } });
+    setPostsNotice({ trigger: notice(mediaIds, there.mediaIds), condition: checksPosts ? notice(conditionValue, there.condition) : "" });
+    setMediaIds(there.mediaIds);
+    if (checksPosts) setConditionValue(there.condition);
+    setInstagramAccountId(next);
+    errors.clear();
+  }
+
+  function pickPosts(field: "trigger" | "condition", value: string) {
+    (field === "trigger" ? setMediaIds : setConditionValue)(value);
+    setPostsNotice((current) => ({ ...current, [field]: "" }));
+    if (errors.errorField === (field === "trigger" ? "posts" : "condition")) errors.clear();
+  }
+
+  /** Posts the server found on another account come out, and the step they were on says why. */
+  function takeOutPosts({ message, mediaIds: refused }: PostsRefusedError) {
+    const without = (value: string) => commaSeparated(parseCommaSeparated(value).filter((id) => !refused.includes(id)));
+    const inTrigger = chosenPosts.some((id) => refused.includes(id));
+    setMediaIds(without);
+    if (conditionType === "media_is") setConditionValue(without);
+    openIssue(stepIndex(inTrigger ? "trigger" : "condition"), { field: inTrigger ? "posts" : "condition", message });
   }
 
   // Any step can be opened from the stepper. Jumping ahead checks the steps
@@ -1056,6 +1117,8 @@ function AutomationBuilderV1({
     errors.clear();
     setSavedIntent(null);
     if (intent === "off") return turnOff();
+    // Its messages can still be read; only a save needs a connected account or Page.
+    if (isFacebook ? pageGone : accountGone) return openIssue(0, isFacebook ? { field: "target", message: "Select a connected Facebook Page." } : chooseAccountFirst(connections));
     if (openFirstIssue(0, wizardSteps.length)) return;
     setPendingIntent(intent);
     try {
@@ -1101,7 +1164,8 @@ function AutomationBuilderV1({
       setSavedIntent(intent);
       if (saved.id) onSaved?.(saved as AutomationRecord, intent);
     } catch (caught) {
-      errors.fail(toReadableApiError(caught instanceof Error ? caught.message : caught, "Could not save this automation"));
+      if (caught instanceof PostsRefusedError) takeOutPosts(caught);
+      else errors.fail(toReadableApiError(caught instanceof Error ? caught.message : caught, "Could not save this automation"));
     } finally {
       setPendingIntent(null);
     }
@@ -1335,12 +1399,13 @@ function AutomationBuilderV1({
               facebookPageId={facebookPageId}
               instagramConnections={connections}
               instagramLoaded={connectionsLoaded}
+              instagramGone={accountGone}
               facebookPages={facebookPages}
               facebookLoaded={facebookPagesLoaded}
               onRetry={channel === "FACEBOOK" ? facebookPagesFailed && retryFacebookPages : connectionsFailed && retryConnections}
               error={fieldError("target")}
               onChannelChange={changeChannel}
-              onInstagramAccountChange={setInstagramAccountId}
+              onInstagramAccountChange={changeAccount}
               onFacebookPageChange={setFacebookPageId}
             />
           </StepGroup>
@@ -1384,8 +1449,10 @@ function AutomationBuilderV1({
                 onLimitedChange={setLimitPosts}
                 mediaIds={mediaIds}
                 provider={channel}
+                accountId={postsOf}
+                notice={postsNotice.trigger}
                 error={fieldError("posts")}
-                onMediaIdsChange={setMediaIds}
+                onMediaIdsChange={(value) => pickPosts("trigger", value)}
                 onMediaIndexChange={onMediaIndexChange}
               />
             )}
@@ -1452,10 +1519,11 @@ function AutomationBuilderV1({
               <div className="builder-field">
                 <p className="builder-subfields-title">Only these posts</p>
                 <MediaPicker
+                  accountId={postsOf}
                   selectedIds={parseCommaSeparated(conditionValue)}
-                  onChange={(ids) => setConditionValue(commaSeparated(ids))}
+                  onChange={(ids) => pickPosts("condition", commaSeparated(ids))}
                 />
-                <FieldError message={fieldError("condition")} />
+                {fieldError("condition") ? <FieldError message={fieldError("condition")} /> : <PostsNotice text={postsNotice.condition} />}
               </div>
             )}
           </WizardStep>
@@ -1980,6 +2048,9 @@ function AutomationBuilderV2({
     [...new Set([...initialDefinition.trigger.mediaIds, ...initialMediaIds])],
   );
   const [mediaSnapshots, setMediaSnapshots] = useState<MediaSnapshot[]>(initialDefinition.trigger.mediaSnapshots);
+  // Posts picked while another account was chosen, and the word about them being gone.
+  const [otherAccounts, setOtherAccounts] = useState<Record<string, { mediaIds: string[]; mediaSnapshots: MediaSnapshot[] }>>({});
+  const [postsNotice, setPostsNotice] = useState("");
   const [match, setMatch] = useState<"keyword" | "any">(initialDefinition.trigger.match);
   const [keywords, setKeywords] = useState(commaSeparated(initialDefinition.trigger.keywords));
   // On unless switched off, also for campaigns saved before the option existed.
@@ -2019,16 +2090,32 @@ function AutomationBuilderV2({
     onEscape: () => setMobilePreviewOpen(false),
     initialFocusRef: previewCloseRef,
   });
-  const { connections, failed: connectionsFailed, retry: retryConnections } = useInstagramConnections();
+  const { connections, loaded: connectionsLoaded, failed: connectionsFailed, retry: retryConnections } = useInstagramConnections();
   const selectedInstagramAccountId = instagramAccountId || defaultInstagramAccountId(connections);
-  const connection = connections.find((item) => item.igUserId === selectedInstagramAccountId)
-    ?? connections[0]
-    ?? null;
+  const connection = connections.find((item) => item.igUserId === selectedInstagramAccountId) ?? null;
+  const accountGone = connectionsLoaded && Boolean(instagramAccountId) && !connection;
   const [mediaIndex, setMediaIndex] = useState<Record<string, { thumbnailUrl?: string; isReel?: boolean }>>({});
   const onMediaIndexChange = useCallback(
     (index: Record<string, { thumbnailUrl?: string; isReel?: boolean }>) => setMediaIndex(index),
     [],
   );
+
+  // Same rules for picked posts as in the classic builder.
+  function changeAccount(next: string) {
+    const there = otherAccounts[next] ?? { mediaIds: [], mediaSnapshots: [] };
+    setOtherAccounts({ ...otherAccounts, [selectedInstagramAccountId]: { mediaIds, mediaSnapshots } });
+    setPostsNotice(there.mediaIds.length > 0 ? "" : leftBehind(mediaIds, connection, connections.find((item) => item.igUserId === next)));
+    setMediaIds(there.mediaIds);
+    setMediaSnapshots(there.mediaSnapshots);
+    setInstagramAccountId(next);
+    errors.clear();
+  }
+
+  function takeOutPosts({ message, mediaIds: refused }: PostsRefusedError) {
+    setMediaIds((current) => current.filter((id) => !refused.includes(id)));
+    setMediaSnapshots((current) => current.filter(({ id }) => !refused.includes(id)));
+    openIssue(0, { field: "media", message });
+  }
 
   function updateReply(index: number, value: string) {
     setPublicReplies((current) => current.map((reply, replyIndex) => (replyIndex === index ? value : reply)));
@@ -2167,6 +2254,7 @@ function AutomationBuilderV2({
     errors.clear();
     setSavedIntent(null);
     if (intent === "off") return turnOff();
+    if (accountGone) return openIssue(0, chooseAccountFirst(connections));
     if (openFirstIssue(0, WIZARD_STEPS.length)) return;
     setPendingIntent(intent);
     try {
@@ -2200,7 +2288,8 @@ function AutomationBuilderV2({
       setSavedIntent(intent);
       if (saved.id) onSaved?.(saved as AutomationRecord, intent);
     } catch (caught) {
-      errors.fail(toReadableApiError(caught instanceof Error ? caught.message : caught, "Could not save this automation"));
+      if (caught instanceof PostsRefusedError) takeOutPosts(caught);
+      else errors.fail(toReadableApiError(caught instanceof Error ? caught.message : caught, "Could not save this automation"));
     } finally {
       setPendingIntent(null);
     }
@@ -2221,14 +2310,18 @@ function AutomationBuilderV2({
         ? "all of your posts"
         : keepsPost ? "the post it’s on now" : "the next post you publish";
 
+  function openIssue(step: number, issue: StepIssue) {
+    setHighestUnlockedStep((current) => Math.max(current, step));
+    setActiveStep(step);
+    setPreviewView(STEP_PREVIEW_VIEW[step]);
+    errors.showIssue(issue, true);
+  }
+
   function openFirstIssue(from: number, to: number): boolean {
     for (let i = from; i < to; i++) {
       const issue = validateStep(i);
       if (!issue) continue;
-      setHighestUnlockedStep((current) => Math.max(current, i));
-      setActiveStep(i);
-      setPreviewView(STEP_PREVIEW_VIEW[i]);
-      errors.showIssue(issue, true);
+      openIssue(i, issue);
       return true;
     }
     return false;
@@ -2327,6 +2420,9 @@ function AutomationBuilderV2({
           title="Which posts should it watch?"
           description="Linkar watches the comments on these posts."
         >
+          <InstagramAccountField accounts={connections} accountId={selectedInstagramAccountId} gone={accountGone} onChange={changeAccount} />
+          <FieldError message={fieldError("target")} />
+          {connectionsFailed && <AccountsFailed what="Instagram accounts" onRetry={retryConnections} />}
           <ChoiceCards
             legend="Posts to watch"
             name="campaign-source"
@@ -2344,31 +2440,20 @@ function AutomationBuilderV2({
           {source === "specific_media" && (
             <div className="builder-field">
               <MediaPicker
+                accountId={selectedInstagramAccountId || (connectionsLoaded || connectionsFailed ? "" : null)}
                 selectedIds={mediaIds}
                 initialSnapshots={mediaSnapshots}
                 onIndexChange={onMediaIndexChange}
                 onChange={(ids, snapshots) => {
                   setMediaIds(ids);
                   setMediaSnapshots(snapshots);
+                  setPostsNotice("");
+                  if (errors.errorField === "media") errors.clear();
                 }}
               />
-              <FieldError message={fieldError("media")} />
+              {fieldError("media") ? <FieldError message={fieldError("media")} /> : <PostsNotice text={postsNotice} />}
             </div>
           )}
-          {connections.length > 1 && (
-            <Field label="Instagram account">
-              <select
-                value={selectedInstagramAccountId}
-                onChange={(event) => setInstagramAccountId(event.target.value)}
-              >
-                <option value="" disabled>Select a connected account</option>
-                {connections.map((item) => (
-                  <option key={item.igUserId || item.username} value={item.igUserId}>@{item.username}</option>
-                ))}
-              </select>
-            </Field>
-          )}
-          {connectionsFailed && <AccountsFailed what="Instagram accounts" onRetry={retryConnections} />}
           <StepGroup title="Name it">
             <Field label="Automation name" hint="Only you see this. It helps you find it later." error={fieldError("name")}>
               <input

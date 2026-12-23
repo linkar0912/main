@@ -3,11 +3,14 @@ type NewAutomationTargetParams = {
   surface?: string;
   connection?: string;
   media?: string;
+  account?: string;
 };
 
 type NewAutomationTarget = {
   initialFacebookPageId?: string;
   initialMediaIds?: string[];
+  /** The Instagram account the post is on. */
+  initialInstagramAccountId?: string;
 };
 
 export function parseNewAutomationTarget(params: NewAutomationTargetParams): NewAutomationTarget {
@@ -23,6 +26,10 @@ export function parseNewAutomationTarget(params: NewAutomationTargetParams): New
 
   if (typeof params.media === "string" && params.media.trim().length > 0) {
     target.initialMediaIds = [params.media.trim()];
+  }
+
+  if (typeof params.account === "string" && params.account.trim().length > 0 && !target.initialFacebookPageId) {
+    target.initialInstagramAccountId = params.account.trim();
   }
 
   return target;

@@ -231,7 +231,7 @@ test("guided builder creates a follow-gated Reel campaign", async ({ owner }) =>
     thumbnailUrl: "https://cdn.example/reel.jpg",
     timestamp: "2026-08-21T00:00:00.000Z",
   } as const;
-  await page.route("**/api/meta/media", (route) =>
+  await page.route("**/api/meta/media**", (route) =>
     route.fulfill({ json: { data: [reelFixture], paging: {} } }),
   );
   await connectInstagram(owner);
