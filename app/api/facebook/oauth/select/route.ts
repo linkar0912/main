@@ -13,6 +13,7 @@ import { FacebookPageOwnershipError } from "@/src/lib/repository";
 import { getEntitlementService } from "@/src/lib/entitlements/service";
 import { entitlementErrorResponse } from "@/src/lib/entitlements/http";
 import { logger } from "@/src/lib/logger";
+import { readJson } from "@/src/lib/security/request-body";
 
 export const runtime = "nodejs";
 
@@ -26,7 +27,7 @@ export async function POST(request: Request) {
   const guard = await requireManager(request);
   if (!guard.ok) return guard.error;
   const { session } = guard;
-  const body = (await request.json().catch(() => null) ?? {}) as { pageId?: unknown };
+  const body = (await readJson(request).catch(() => null) ?? {}) as { pageId?: unknown };
   if (typeof body.pageId !== "string" || !body.pageId) {
     return NextResponse.json({ error: "Facebook Page is required" }, { status: 400 });
   }

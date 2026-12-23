@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { messageAttachment } from "../meta/webhooks";
 import type { AutomationRepository, OutboundDeliveryRecord } from "../repository";
 import { withoutBroadcastOptOutLine } from "./broadcast-opt-out";
-import { storableText } from "./incoming-event";
+import { storableText } from "../storable-text";
 
 /**
  * How long automations stay silent for someone after a teammate replies to

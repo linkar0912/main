@@ -3,6 +3,7 @@ import { z } from "zod";
 import { adminJson, adminRouteError, runAuditedAdminMutation } from "@/src/lib/admin/http";
 import { requireAdminWrite } from "@/src/lib/admin/request-guard";
 import { loadSafeWorkspaceExport, workspaceExportCsv } from "@/src/lib/admin/workspace-service";
+import { readJson } from "@/src/lib/security/request-body";
 
 const ExportCommand = z.object({ format: z.enum(["csv", "json"]) }).strict();
 
@@ -11,7 +12,7 @@ const ExportCommand = z.object({ format: z.enum(["csv", "json"]) }).strict();
 export async function POST(request: Request, context: RouteContext<"/api/admin/workspaces/[workspaceId]/export">) {
   try {
     const { workspaceId } = await context.params;
-    const input = ExportCommand.parse(await request.json());
+    const input = ExportCommand.parse(await readJson(request));
     const guard = await requireAdminWrite(request, { action: "workspace.export", targetType: "workspace", targetId: workspaceId, workspaceId });
     const data = await runAuditedAdminMutation(guard, () => loadSafeWorkspaceExport(workspaceId), {
       summarize: (result) => ({

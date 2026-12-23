@@ -5,6 +5,7 @@ import { adminJson, adminRouteError, runAuditedAdminMutation } from "@/src/lib/a
 import { AdminUserId, readAdminUserId } from "@/src/lib/admin/ids";
 import { requireAdminWrite } from "@/src/lib/admin/request-guard";
 import { changeAdminWorkspaceMember, removeAdminWorkspaceMember } from "@/src/lib/admin/workspace-service";
+import { readJson } from "@/src/lib/security/request-body";
 
 const MemberCommand = z.object({
   action: z.enum(["ADD", "CHANGE_ROLE", "TRANSFER_OWNERSHIP"]),
@@ -15,7 +16,7 @@ const MemberCommand = z.object({
 export async function POST(request: Request, context: RouteContext<"/api/admin/workspaces/[workspaceId]/members">) {
   try {
     const { workspaceId } = await context.params;
-    const input = MemberCommand.parse(await request.json());
+    const input = MemberCommand.parse(await readJson(request));
     const guard = await requireAdminWrite(request, { action: `workspace.member.${input.action.toLowerCase()}`, targetType: "workspace_member", targetId: input.userId, workspaceId });
     const member = await runAuditedAdminMutation(guard, () => changeAdminWorkspaceMember(workspaceId, input), { before: await membershipAuditSnapshot(workspaceId, input.userId) });
     return adminJson({ data: member });

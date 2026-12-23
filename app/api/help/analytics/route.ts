@@ -4,6 +4,7 @@ import { getValidatedSession } from "@/src/lib/auth/session";
 import { getServerEnv } from "@/src/lib/env";
 import { normalizeHelpQuery } from "@/src/lib/help-search";
 import { getRepository } from "@/src/lib/repository-provider";
+import { readJson } from "@/src/lib/security/request-body";
 
 export const runtime = "nodejs";
 
@@ -27,7 +28,7 @@ export async function POST(request: Request) {
   const session = await getValidatedSession(request);
   if (!session) return Response.json({ error: "unauthorized" }, { status: 401 });
 
-  const body = await request.json().catch(() => null);
+  const body = await readJson(request).catch(() => null);
   const parsed = payloadSchema.safeParse(body);
   if (!parsed.success) return Response.json({ error: "invalid help analytics payload" }, { status: 400 });
 

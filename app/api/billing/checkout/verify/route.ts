@@ -4,6 +4,7 @@ import { z } from "zod";
 import { requireBillingOwner } from "@/src/lib/billing/authorization";
 import { billingErrorResponse } from "@/src/lib/billing/http";
 import { getBillingService } from "@/src/lib/billing/service";
+import { readJson } from "@/src/lib/security/request-body";
 
 export const runtime = "nodejs";
 
@@ -16,7 +17,7 @@ const VerifySchema = z.object({
 export async function POST(request: Request): Promise<NextResponse> {
   const guard = await requireBillingOwner(request);
   if (!guard.ok) return guard.error;
-  const parsed = VerifySchema.safeParse(await request.json().catch(() => null));
+  const parsed = VerifySchema.safeParse(await readJson(request).catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: "invalid_request" }, { status: 422 });
   try {
     const data = await getBillingService().verifyCheckout(guard.session.workspaceId, {

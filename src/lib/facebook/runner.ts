@@ -30,7 +30,7 @@ import {
 } from "../automation/account-pause";
 import { currentPeriodStart, markUnknown, notifyMonthlyLimitReached } from "../automation/outbound-delivery";
 import { SendDeferredError } from "../automation/send-deferral";
-import { storableText } from "../automation/incoming-event";
+import { storableText } from "../storable-text";
 
 /**
  * Result shape parallel to the Instagram runner's RunnerResult so the

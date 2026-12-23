@@ -20,6 +20,7 @@ import { EntitlementError, getEntitlementService } from "@/src/lib/entitlements/
 import { entitlementErrorResponse } from "@/src/lib/entitlements/http";
 import { toReadableValidationError } from "@/src/lib/validation-error";
 import { logger } from "@/src/lib/logger";
+import { readJson } from "@/src/lib/security/request-body";
 
 export const runtime = "nodejs";
 
@@ -88,7 +89,7 @@ export async function POST(request: Request) {
 
   let input: z.infer<typeof broadcastSchema>;
   try {
-    input = broadcastSchema.parse(await request.json());
+    input = broadcastSchema.parse(await readJson(request));
   } catch (error) {
     return NextResponse.json({ error: toReadableValidationError(error, "Invalid broadcast") }, { status: 400 });
   }

@@ -16,6 +16,7 @@ import { AutomationStatusChangedError } from "@/src/lib/automation/status-change
 import { entitlementErrorResponse } from "@/src/lib/entitlements/http";
 import { getEntitlementService } from "@/src/lib/entitlements/service";
 import { isNextPostCampaign, nextPostPatch } from "@/src/lib/automation/next-post";
+import { readJson } from "@/src/lib/security/request-body";
 
 export const runtime = "nodejs";
 
@@ -36,7 +37,7 @@ export async function PATCH(request: Request, context: RouteContext) {
   const { id } = await context.params;
   let body: { provider?: unknown; name?: unknown; status?: unknown; expectedStatus?: unknown; definition?: unknown; priority?: unknown; instagramAccountId?: unknown; facebookPageId?: unknown; waitForNextPost?: unknown };
   try {
-    body = (await request.json()) as typeof body;
+    body = (await readJson(request)) as typeof body;
   } catch {
     return NextResponse.json({ error: "Request body must be valid JSON" }, { status: 400 });
   }

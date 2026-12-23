@@ -1,4 +1,5 @@
 import type { RecordInboundEventInput } from "../repository";
+import { storableText } from "../storable-text";
 import type { NormalizedEvent } from "./types";
 
 /** Events that are a person writing to the account; a comment makes nobody a contact. */
@@ -10,11 +11,6 @@ const FROM_A_CONTACT: NormalizedEvent["type"][] = [
   "referral.received",
   "story_mention.received",
 ];
-
-/** Postgres takes neither a zero character nor half an emoji in JSON, and a message must not be lost over one. */
-export function storableText(text: string): string {
-  return text.toWellFormed().replaceAll("\u0000", "");
-}
 
 /** What is kept of an event: the inbox shows it, and a replay from the console starts from it. */
 export function inboundEvent(event: NormalizedEvent, receivedAt: number): RecordInboundEventInput {

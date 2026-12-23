@@ -5,6 +5,7 @@ import { emailOwnerAboutKey } from "@/src/lib/admin/mcp/key-created-email";
 import { listAdminMcpKeys, MCP_KEY_TTL_DAYS, mintAdminMcpKey } from "@/src/lib/admin/mcp/keys";
 import { requireAdminSessionRead, requireAdminSessionWrite } from "@/src/lib/admin/request-guard";
 import { afterResponse } from "@/src/lib/after-response";
+import { readJson } from "@/src/lib/security/request-body";
 
 const CreateKey = z.object({
   label: z.string().trim().min(2).max(80),
@@ -23,7 +24,7 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    const input = CreateKey.parse(await request.json());
+    const input = CreateKey.parse(await readJson(request));
     const guard = await requireAdminSessionWrite(request, { action: "mcp_key.create", targetType: "mcp_key", targetId: input.label });
     // The key is returned to the owner once; the audit row keeps only its summary.
     const data = await runAuditedAdminMutation(guard, () => mintAdminMcpKey({ owner: guard.owner, ...input }), {

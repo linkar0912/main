@@ -10,6 +10,7 @@ import { contactAnswers, loadCaptureQuestions } from "@/src/lib/contact-answers"
 import { tellNewOwner } from "@/src/lib/contact-assignment";
 import { baseStillHolds, manualTags, MAX_MANUAL_CONTACT_TAGS, readContactBase, type ContactProfilePatch } from "@/src/lib/contact-changes";
 import { LEAD_STATUSES, type LeadStatus } from "@/src/lib/repository";
+import { readJson } from "@/src/lib/security/request-body";
 
 export const runtime = "nodejs";
 
@@ -104,7 +105,7 @@ export async function PATCH(
 
   let body: unknown;
   try {
-    body = await request.json();
+    body = await readJson(request);
   } catch {
     return NextResponse.json({ error: "invalid JSON body" }, { status: 400 });
   }

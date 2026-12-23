@@ -11,6 +11,7 @@ import { logger } from "@/src/lib/logger";
 import type { InvitationRecord, MemberRole } from "@/src/lib/repository";
 import { EntitlementError, getEntitlementService } from "@/src/lib/entitlements/service";
 import { entitlementErrorResponse } from "@/src/lib/entitlements/http";
+import { readJson } from "@/src/lib/security/request-body";
 
 export const runtime = "nodejs";
 
@@ -57,7 +58,7 @@ export async function POST(request: Request): Promise<NextResponse> {
     const guard = await requireManager(request);
     if (!guard.ok) return guard.error;
 
-    const body = await request.json().catch(() => null) as { email?: string; role?: string } | null;
+    const body = await readJson(request).catch(() => null) as { email?: string; role?: string } | null;
     const email = String(body?.email ?? "").trim().toLowerCase();
     const role = String(body?.role ?? "MEMBER");
     if (email.length > EMAIL_MAX || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {

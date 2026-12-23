@@ -6,6 +6,7 @@ import { sequencePatchSchema } from "@/src/lib/automation/sequence";
 import { toReadableValidationError } from "@/src/lib/validation-error";
 import { getEntitlementService } from "@/src/lib/entitlements/service";
 import { entitlementErrorResponse } from "@/src/lib/entitlements/http";
+import { readJson } from "@/src/lib/security/request-body";
 
 export const runtime = "nodejs";
 
@@ -16,7 +17,7 @@ export async function PATCH(request: Request, context: RouteContext) {
   if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const { id } = await context.params;
   try {
-    const patch = sequencePatchSchema.parse(await request.json());
+    const patch = sequencePatchSchema.parse(await readJson(request));
     if (patch.sourceAutomationId) {
       const source = await getRepository().getAutomation(session.workspaceId, patch.sourceAutomationId);
       if (!source) return NextResponse.json({ error: "Source automation not found" }, { status: 400 });

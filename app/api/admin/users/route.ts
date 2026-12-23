@@ -4,6 +4,7 @@ import { getAdminAccountsRepository } from "@/src/lib/admin/accounts-provider";
 import { adminJson, adminRouteError, runAuditedAdminMutation } from "@/src/lib/admin/http";
 import { requireAdminRead, requireAdminWrite } from "@/src/lib/admin/request-guard";
 import { createAdminUser } from "@/src/lib/admin/user-service";
+import { readJson } from "@/src/lib/security/request-body";
 
 const CreateUser = z.object({ email: z.string().email(), mode: z.enum(["INVITE", "CREATE"]), confirmed: z.boolean().optional() }).strict();
 
@@ -17,7 +18,7 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    const input = CreateUser.parse(await request.json());
+    const input = CreateUser.parse(await readJson(request));
     const guard = await requireAdminWrite(request, { action: `user.${input.mode.toLowerCase()}`, targetType: "user", targetId: input.email.toLowerCase() });
     const user = await runAuditedAdminMutation(
       guard,

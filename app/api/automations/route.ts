@@ -13,6 +13,7 @@ import { EntitlementError, getEntitlementService } from "@/src/lib/entitlements/
 import { entitlementErrorResponse } from "@/src/lib/entitlements/http";
 import { parseAutomationTarget } from "@/src/lib/automation/channel-target";
 import { deriveAutomationSurface, validateDefinitionForTarget } from "@/src/lib/automation/channels/registry";
+import { readJson } from "@/src/lib/security/request-body";
 
 export const runtime = "nodejs";
 
@@ -52,7 +53,7 @@ export async function POST(request: Request) {
   try {
     let body: { provider?: unknown; name?: unknown; status?: unknown; definition?: unknown; priority?: unknown; instagramAccountId?: unknown; facebookPageId?: unknown };
     try {
-      body = (await request.json() ?? {}) as typeof body;
+      body = (await readJson(request) ?? {}) as typeof body;
     } catch {
       return NextResponse.json({ error: "Request body must be valid JSON" }, { status: 400 });
     }

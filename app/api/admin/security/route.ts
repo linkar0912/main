@@ -23,6 +23,7 @@ import {
   loadAdminSecurityState,
   type AdminSecurityFactor,
 } from "@/src/lib/admin/security";
+import { readJson } from "@/src/lib/security/request-body";
 
 const FactorId = z.string().trim().min(1).max(200);
 const SecurityAction = z.discriminatedUnion("action", [
@@ -129,7 +130,7 @@ export async function POST(request: Request): Promise<NextResponse> {
   const refused = refuseMcpKey();
   if (refused) return refused;
   try {
-    const input = SecurityAction.parse(await request.json());
+    const input = SecurityAction.parse(await readJson(request));
 
     if (input.action === "email_proof") {
       const identity = await getPlatformOwnerIdentity();

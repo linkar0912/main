@@ -5,6 +5,7 @@ import { adminJson, adminRouteError, runAuditedAdminMutation } from "@/src/lib/a
 import { readAdminUserId } from "@/src/lib/admin/ids";
 import { requireAdminWrite } from "@/src/lib/admin/request-guard";
 import { changeAdminUserMembership } from "@/src/lib/admin/user-service";
+import { readJson } from "@/src/lib/security/request-body";
 
 const Command = z.object({ action: z.enum(["ADD", "CHANGE_ROLE", "REMOVE"]), workspaceId: z.string().min(1).max(128), role: z.enum(["OWNER", "ADMIN", "MEMBER"]).optional() }).strict();
 
@@ -12,7 +13,7 @@ export async function POST(request: Request, context: RouteContext<"/api/admin/u
   try {
     const userId = readAdminUserId((await context.params).userId);
     if (!userId) return adminJson({ error: "user_not_found" }, { status: 404 });
-    const input = Command.parse(await request.json());
+    const input = Command.parse(await readJson(request));
     const guard = await requireAdminWrite(request, { action: `user.membership.${input.action.toLowerCase()}`, targetType: "user", targetId: userId, workspaceId: input.workspaceId });
     return adminJson({ data: await runAuditedAdminMutation(
       guard,

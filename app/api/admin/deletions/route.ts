@@ -4,6 +4,7 @@ import { requireAdminRead, requireAdminWrite } from "@/src/lib/admin/request-gua
 import { getDeletionJobByIdempotencyKey, listDeletionJobs } from "@/src/lib/admin/deletion/repository";
 import { requestPermanentDeletion } from "@/src/lib/admin/deletion/service";
 import { deletedWorkspaceId, DeletionTargetSchema } from "@/src/lib/admin/deletion/target-schema";
+import { readJson } from "@/src/lib/security/request-body";
 
 const Input = z.object({
   target: DeletionTargetSchema,
@@ -18,7 +19,7 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    const input = Input.parse(await request.json());
+    const input = Input.parse(await readJson(request));
     const context = await requireAdminWrite(request, { action: "deletion.create", targetType: input.target.kind, targetId: input.target.id });
     const repeat = Boolean(await getDeletionJobByIdempotencyKey(context.idempotencyKey));
     const data = await runAuditedAdminMutation({ ...context, workspaceId: deletedWorkspaceId(input.target) }, () => requestPermanentDeletion({ ...input, context }), { allowReplay: true, summarize: (job) => ({ id: job.id, state: job.state, targetKind: job.targetKind, targetId: job.targetId }) });

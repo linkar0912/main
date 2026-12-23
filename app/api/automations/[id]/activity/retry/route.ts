@@ -4,6 +4,7 @@ import { getValidatedSession } from "@/src/lib/auth/session";
 import { getServerEnv } from "@/src/lib/env";
 import { MetaClient } from "@/src/lib/meta/client";
 import { getRepository } from "@/src/lib/repository-provider";
+import { readJson } from "@/src/lib/security/request-body";
 
 export const runtime = "nodejs";
 
@@ -19,7 +20,7 @@ export async function POST(request: Request, context: RouteContext) {
   if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   const { id: automationId } = await context.params;
-  const body = (await request.json().catch(() => null) ?? {}) as { participantId?: unknown };
+  const body = (await readJson(request).catch(() => null) ?? {}) as { participantId?: unknown };
   if (typeof body.participantId !== "string") {
     return NextResponse.json({ error: "participantId is required" }, { status: 400 });
   }

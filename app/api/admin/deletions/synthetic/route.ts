@@ -7,6 +7,7 @@ import {
 } from "@/src/lib/admin/deletion/synthetic-cleanup";
 import { adminJson, adminRouteError, runAuditedAdminMutation } from "@/src/lib/admin/http";
 import { requireAdminWrite } from "@/src/lib/admin/request-guard";
+import { readJson } from "@/src/lib/security/request-body";
 
 const Input = z.object({
   impactDigest: z.string().length(64),
@@ -16,7 +17,7 @@ const Input = z.object({
 
 export async function POST(request: Request) {
   try {
-    const input = Input.parse(await request.json());
+    const input = Input.parse(await readJson(request));
     const context = await requireAdminWrite(request, {
       action: "synthetic_cleanup.create",
       targetType: SYNTHETIC_CLEANUP_TARGET.type,

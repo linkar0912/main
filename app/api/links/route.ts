@@ -8,6 +8,7 @@ import { entitlementErrorResponse } from "@/src/lib/entitlements/http";
 import { rejectCrossSiteRequest } from "@/src/lib/security/same-origin";
 import { LoginRateLimitStore } from "@/src/lib/auth/rate-limit";
 import { getServerEnv } from "@/src/lib/env";
+import { readJson } from "@/src/lib/security/request-body";
 
 export const runtime = "nodejs";
 
@@ -64,7 +65,7 @@ export async function POST(request: Request) {
 
   let body: unknown;
   try {
-    body = await request.json();
+    body = await readJson(request);
   } catch {
     return NextResponse.json({ error: "invalid JSON body" }, { status: 400 });
   }

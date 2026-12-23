@@ -3,6 +3,7 @@ import { z } from "zod";
 import { getRepository } from "@/src/lib/repository-provider";
 import { getValidatedSession } from "@/src/lib/auth/session";
 import { requireManager } from "@/src/lib/auth/require-role";
+import { readJson } from "@/src/lib/security/request-body";
 
 export const runtime = "nodejs";
 
@@ -35,7 +36,7 @@ export async function PATCH(request: Request) {
   const { session } = guard;
 
   const repository = getRepository();
-  const raw = await request.json().catch(() => undefined);
+  const raw = await readJson(request).catch(() => undefined);
   if (raw === null) {
     await repository.setMessagingWindow(session.workspaceId, null);
     return NextResponse.json({ data: null });

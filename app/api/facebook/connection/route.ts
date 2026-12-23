@@ -8,6 +8,7 @@ import { getServerEnv } from "@/src/lib/env";
 import { unsealSecret } from "@/src/lib/security/secrets";
 import { unsubscribeFacebookPageFromWebhooks } from "@/src/lib/facebook/oauth";
 import { measureServerOperation } from "@/src/lib/server-timing";
+import { readJson } from "@/src/lib/security/request-body";
 
 export const runtime = "nodejs";
 
@@ -37,7 +38,7 @@ export async function DELETE(request: Request) {
   const guard = await requireManager(request);
   if (!guard.ok) return guard.error;
   const { session } = guard;
-  const body = (await request.json().catch(() => null) ?? {}) as { id?: unknown };
+  const body = (await readJson(request).catch(() => null) ?? {}) as { id?: unknown };
   if (typeof body.id !== "string" || !body.id) {
     return NextResponse.json({ error: "Page ID is required" }, { status: 400 });
   }

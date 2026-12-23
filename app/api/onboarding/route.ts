@@ -15,6 +15,7 @@ import {
 } from "@/src/lib/onboarding/answers";
 import { MemberAnswersSchema, OnboardingAnswersSchema, readStoredAnswers } from "@/src/lib/onboarding/answers-schema";
 import { ONBOARDING_ACTIONS, type OnboardingView } from "@/src/lib/onboarding/view";
+import { readJson } from "@/src/lib/security/request-body";
 
 export const runtime = "nodejs";
 
@@ -86,7 +87,7 @@ export async function PUT(request: Request) {
   if (!guard.ok) return guard.error;
   const { session, role } = guard;
 
-  const body = PutBody.safeParse(await request.json().catch(() => undefined));
+  const body = PutBody.safeParse(await readJson(request).catch(() => undefined));
   if (!body.success) return NextResponse.json({ error: "invalid_onboarding" }, { status: 400 });
   const { step, answers, action } = body.data;
   const repository = getRepository();

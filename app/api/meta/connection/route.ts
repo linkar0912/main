@@ -8,6 +8,7 @@ import { MetaClient } from "@/src/lib/meta/client";
 import { clearProfilePictureCache, loadProfilePictureUrl } from "@/src/lib/meta/profile-picture";
 import { unsealSecret } from "@/src/lib/security/secrets";
 import { measureServerOperation } from "@/src/lib/server-timing";
+import { readJson } from "@/src/lib/security/request-body";
 
 export const runtime = "nodejs";
 
@@ -45,7 +46,7 @@ export async function DELETE(request: Request) {
   const { session } = guard;
   const env = getServerEnv();
   if (!env.metaTokenEncryptionKey) return Response.json({ error: "Token encryption is not configured" }, { status: 503 });
-  const body = (await request.json().catch(() => null) ?? {}) as { id?: unknown };
+  const body = (await readJson(request).catch(() => null) ?? {}) as { id?: unknown };
   if (typeof body.id !== "string") return Response.json({ error: "Connection ID is required" }, { status: 400 });
   const connection = (await getRepository().listConnections(session.workspaceId)).find((item) => item.id === body.id);
   if (!connection) return Response.json({ error: "Connection not found" }, { status: 404 });

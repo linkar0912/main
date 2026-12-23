@@ -5,6 +5,7 @@ import { parseSequenceInput } from "@/src/lib/automation/sequence";
 import { toReadableValidationError } from "@/src/lib/validation-error";
 import { getEntitlementService } from "@/src/lib/entitlements/service";
 import { entitlementErrorResponse } from "@/src/lib/entitlements/http";
+import { readJson } from "@/src/lib/security/request-body";
 
 export const runtime = "nodejs";
 
@@ -36,7 +37,7 @@ export async function POST(request: Request) {
   const session = await getValidatedSession(request);
   if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   try {
-    const input = parseSequenceInput(await request.json());
+    const input = parseSequenceInput(await readJson(request));
     const repository = getRepository();
     const limit = await getEntitlementService().assertEntitled(session.workspaceId, "sequences", 0);
     if (input.sourceAutomationId) {

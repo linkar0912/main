@@ -5,6 +5,7 @@ import type { AppSession } from "@/src/lib/auth/session";
 import { logger } from "@/src/lib/logger";
 import type { MemberRecord } from "@/src/lib/repository";
 import { getRepository } from "@/src/lib/repository-provider";
+import { readJson } from "@/src/lib/security/request-body";
 
 export const runtime = "nodejs";
 
@@ -24,7 +25,7 @@ function isOwnSeat(member: MemberRecord, session: AppSession): boolean {
 export async function PATCH(request: Request, context: Context) {
   const guard = await requireManager(request);
   if (!guard.ok) return guard.error;
-  const parsed = patchSchema.safeParse(await request.json().catch(() => null));
+  const parsed = patchSchema.safeParse(await readJson(request).catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: "invalid_role" }, { status: 400 });
 
   const { memberId } = await context.params;

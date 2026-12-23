@@ -6,6 +6,7 @@ import { handoffNote, tellNewOwner } from "@/src/lib/contact-assignment";
 import { readContactBase } from "@/src/lib/contact-changes";
 import { getRepository } from "@/src/lib/repository-provider";
 import { logger } from "@/src/lib/logger";
+import { readJson } from "@/src/lib/security/request-body";
 
 export const runtime = "nodejs";
 
@@ -22,7 +23,7 @@ export async function POST(request: Request, context: RouteContext) {
 
   let body: unknown;
   try {
-    body = await request.json();
+    body = await readJson(request);
   } catch {
     return NextResponse.json({ error: "invalid JSON body" }, { status: 400 });
   }

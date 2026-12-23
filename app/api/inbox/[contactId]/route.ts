@@ -21,6 +21,7 @@ import type { MetaMessage } from "@/src/lib/meta/types";
 import { cachedInstagramUsername } from "@/src/lib/meta/username-resolver";
 import { getRepository } from "@/src/lib/repository-provider";
 import { unsealSecret } from "@/src/lib/security/secrets";
+import { readJson } from "@/src/lib/security/request-body";
 
 export const runtime = "nodejs";
 const getQuerySchema = z.object({ cursor: z.string().min(1).optional(), limit: z.coerce.number().int().min(1).max(100).default(50) }).strict();
@@ -135,7 +136,7 @@ export async function GET(request: Request, context: Context) {
 export async function PATCH(request: Request, context: Context) {
   const session = await getValidatedSession(request);
   if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  const parsed = patchSchema.safeParse(await request.json().catch(() => null));
+  const parsed = patchSchema.safeParse(await readJson(request).catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: "Invalid inbox operation" }, { status: 400 });
   const { contactId } = await context.params;
   const repository = getRepository();
@@ -194,7 +195,7 @@ export async function POST(request: Request, context: Context) {
   const session = await getValidatedSession(request);
   if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const { contactId } = await context.params;
-  const body = await request.json().catch(() => null);
+  const body = await readJson(request).catch(() => null);
   const text = typeof (body as { text?: unknown } | null)?.text === "string" ? (body as { text: string }).text.trim() : "";
   if (!text) return NextResponse.json({ error: "Message text is required" }, { status: 400 });
   const problem = tooLong(text);
