@@ -472,6 +472,21 @@ describe.skipIf(!url)("billing on Postgres", async () => {
       expect(razorpay.called("create")).toHaveLength(1);
     });
 
+    it("leaves nothing to pay for a workspace that is being closed, and waits for a payment on its way", async () => {
+      const open = await checkout();
+      await service().closeOpenCheckouts(workspaceId);
+      expect(razorpay.answer(open).status).toBe("cancelled");
+      expect(await repository.getOpenCheckouts(workspaceId)).toEqual([]);
+
+      const paid = await checkout();
+      await reportPayment(paid);
+      await expect(service().closeOpenCheckouts(workspaceId)).rejects.toMatchObject({ code: "payment_processing" });
+      expect(razorpay.answer(paid).status).toBe("created");
+      razorpay.pay(paid);
+      await service().closeOpenCheckouts(workspaceId);
+      expect(await row()).toMatchObject({ providerSubscriptionId: paid, status: "ACTIVE" });
+    });
+
     it("never creates two subscriptions for requests sent at the same moment", async () => {
       const results = await Promise.allSettled(Array.from({ length: 6 }, (_, index) => service().createCheckout(workspaceId, index % 2 ? "growth" : "creator", "MONTHLY")));
       const payable = [...razorpay.subscriptions.values()].filter((subscription) => subscription.status === "created");

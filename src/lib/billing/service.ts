@@ -318,17 +318,11 @@ export function createBillingService(dependencies: BillingServiceDependencies) {
   }
 
   /**
-   * Razorpay keeps a checkout payable, also in an old tab. Before anything is
-   * sold, every earlier one is paid, picked up again or closed; while that is
-   * not certain, nothing is sold. Returns the one to pick up again, if any.
+   * Razorpay keeps a checkout payable, also in an old tab. Every one that is
+   * still open is paid, picked up again or closed; while that is not certain,
+   * nothing goes on. Returns the one to pick up again for the wanted plan, if any.
    */
-  async function settleEarlierCheckouts(workspaceId: string, providerPlanId: string): Promise<OpenCheckout | null> {
-    const current = await liveSubscription(workspaceId);
-    // The webhook that says it ended may be late, so ask before refusing.
-    if (current) {
-      await askRazorpay(current.providerSubscriptionId);
-      if (await liveSubscription(workspaceId)) throw new BillingServiceError("subscription_exists");
-    }
+  async function settleOpenCheckouts(workspaceId: string, providerPlanId?: string): Promise<OpenCheckout | null> {
     let reusable: OpenCheckout | null = null;
     for (const checkout of await repository.getOpenCheckouts(workspaceId)) {
       const answer = await askRazorpay(checkout.providerSubscriptionId);
@@ -349,8 +343,27 @@ export function createBillingService(dependencies: BillingServiceDependencies) {
       if (!reusable && payable && subscription.planId === providerPlanId) reusable = checkout;
       else await closeUnpaidCheckout(checkout);
     }
+    return reusable;
+  }
+
+  /** Before anything is sold: no other subscription may be running, and no other checkout may still be paid. */
+  async function settleEarlierCheckouts(workspaceId: string, providerPlanId: string): Promise<OpenCheckout | null> {
+    const current = await liveSubscription(workspaceId);
+    // The webhook that says it ended may be late, so ask before refusing.
+    if (current) {
+      await askRazorpay(current.providerSubscriptionId);
+      if (await liveSubscription(workspaceId)) throw new BillingServiceError("subscription_exists");
+    }
+    const reusable = await settleOpenCheckouts(workspaceId, providerPlanId);
     if (await liveSubscription(workspaceId)) throw new BillingServiceError("subscription_exists");
     return reusable;
+  }
+
+  /** Before a workspace is closed: nothing can be paid for it any more, and what was paid a moment ago counts. */
+  async function closeOpenCheckouts(workspaceId: string): Promise<void> {
+    if (!(await repository.getOpenCheckouts(workspaceId)).length) return;
+    configuredCredentials();
+    await settleOpenCheckouts(workspaceId);
   }
 
   async function createCheckout(workspaceId: string, plan: BillingPlanKey, interval: BillingInterval, context?: BillingMutationContext) {
@@ -621,7 +634,7 @@ export function createBillingService(dependencies: BillingServiceDependencies) {
 
   return {
     getBillingView, refreshBilling, createCheckout, verifyCheckout, changePlan, undoPlanChange, cancelRenewal, startOver, getPaymentPage, settleUnconfirmed,
-    closeUnpaidCheckout,
+    closeUnpaidCheckout, closeOpenCheckouts,
   };
 }
 

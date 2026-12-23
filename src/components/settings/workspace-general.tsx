@@ -174,6 +174,7 @@ function LeaveWorkspace({ name, onLeft }: { name: string; onLeft: () => void }) 
 }
 
 const CLOSE_ERRORS: Record<string, string> = {
+  payment_processing: "Your last payment is still being confirmed, so the workspace is still open. Try again in a few minutes. With a bank mandate this can take a day or two.",
   renewal_unavailable: "We could not stop your plan from renewing just now, so the workspace is still open. Try again in a few minutes.",
   renewal_refused: "We could not stop your plan from renewing, so the workspace is still open. Cancel the plan under Billing, or write to support.",
   forbidden: "Only the owner can close this workspace. Reload to see who that is now.",

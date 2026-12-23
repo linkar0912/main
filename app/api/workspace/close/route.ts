@@ -5,7 +5,7 @@ import { logger } from "@/src/lib/logger";
 
 export const runtime = "nodejs";
 
-const STATUS: Record<CloseWorkspaceFailure, number> = { name_mismatch: 400, renewal_unavailable: 503, renewal_refused: 409, not_open: 409 };
+const STATUS: Record<CloseWorkspaceFailure, number> = { name_mismatch: 400, payment_processing: 409, renewal_unavailable: 503, renewal_refused: 409, not_open: 409 };
 
 // POST /api/workspace/close { name } - the owner closes the workspace they are
 // in, after typing its name. It also ends the plan, so it asks for the same

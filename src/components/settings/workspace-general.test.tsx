@@ -122,6 +122,7 @@ describe("Settings > General", () => {
     it.each([
       [503, "renewal_unavailable", "We could not stop your plan from renewing just now, so the workspace is still open. Try again in a few minutes."],
       [409, "renewal_refused", "We could not stop your plan from renewing, so the workspace is still open. Cancel the plan under Billing, or write to support."],
+      [409, "payment_processing", "Your last payment is still being confirmed, so the workspace is still open. Try again in a few minutes. With a bank mandate this can take a day or two."],
       [403, "forbidden", "Only the owner can close this workspace. Reload to see who that is now."],
       [503, "close_failed", "Could not close the workspace. Try again in a moment."],
       [502, undefined, "Could not close the workspace. Try again in a moment."],
