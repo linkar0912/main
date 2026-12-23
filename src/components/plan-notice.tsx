@@ -52,6 +52,13 @@ export function LockedAction({ refusal, className, iconSize = 14, children }: { 
   return <Link className={className} href={BILLING_HREF}><Lock size={iconSize} aria-hidden /> {children} ({plan} plan)</Link>;
 }
 
+/** Follows a sentence about the accounts once no plan has room for another, where LockedAction shows nothing: why, and what helps. */
+export function NoRoomForAccount({ refusal }: { refusal: Refusal | null }) {
+  if (!refusal || planNeeded(refusal)) return null;
+  const { makeRoom } = refusalHelp(refusal);
+  return <>. {refusalReason(refusal)}{makeRoom ? ` To connect another, ${makeRoom}.` : ""}</>;
+}
+
 /** Stands where a form would be that only owners and admins may use ("send broadcasts"). */
 export function RoleNotice({ action }: { action: string }) {
   return (
