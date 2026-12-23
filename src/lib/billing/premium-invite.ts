@@ -1,7 +1,7 @@
 import "server-only";
 
 import { createHash, randomBytes } from "node:crypto";
-import type { PrismaClient } from "@prisma/client";
+import type { Prisma, PrismaClient } from "@prisma/client";
 
 import { bestOfPlans } from "@/src/lib/entitlements/effective";
 import { readWorkspaceEntitlement, type WorkspaceEntitlementConfig } from "@/src/lib/entitlements/repository";
@@ -13,6 +13,7 @@ import { withPlanLimits } from "./plan-limits";
 import { serializable } from "./sync";
 
 const DAY_MS = 24 * 60 * 60 * 1_000;
+const NEWEST_CODES = 100;
 
 export function normalizePremiumInviteCode(code: string): string {
   return code.trim().toUpperCase().replace(/\s+/g, "");
@@ -87,6 +88,9 @@ export function createPremiumInviteService(client: PrismaClient = prisma, now: (
     if (!plan) {
       throw Object.assign(new Error("invite_plan_unavailable"), { status: 422, code: "invite_plan_unavailable" });
     }
+    if (input.expiresAt && input.expiresAt <= now()) {
+      throw Object.assign(new Error("invite_expiry_past"), { status: 422, code: "invite_expiry_past", publicMessage: "That day has already passed, so nobody could use the code. Pick a later one, or none." });
+    }
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const code = generateCode();
       try {
@@ -104,17 +108,28 @@ export function createPremiumInviteService(client: PrismaClient = prisma, now: (
     throw new Error("invite_code_generation_failed");
   }
 
+  /** The newest 100, and every older one that still works or still gives access. */
   async function list() {
-    const records = await client.premiumInviteCode.findMany({
+    const find = (where: Prisma.PremiumInviteCodeWhereInput, take?: number) => client.premiumInviteCode.findMany({
+      where,
+      take,
       orderBy: { createdAt: "desc" },
       select: {
         id: true, label: true, durationDays: true, expiresAt: true, revokedAt: true, createdAt: true,
         plan: { select: { key: true, name: true } },
         redemption: { select: { workspaceId: true, startsAt: true, expiresAt: true, createdAt: true } },
       },
-      take: 100,
     });
-    return records.map((record) => ({
+    const newest = await find({}, NEWEST_CODES);
+    const at = now();
+    const older = newest.length < NEWEST_CODES ? [] : await find({
+      id: { notIn: newest.map(({ id }) => id) },
+      OR: [
+        { redemption: { is: null }, revokedAt: null, OR: [{ expiresAt: null }, { expiresAt: { gt: at } }] },
+        { redemption: { is: { expiresAt: { gt: at } } } },
+      ],
+    });
+    return [...newest, ...older].map((record) => ({
       ...record,
       createdAt: record.createdAt.toISOString(),
       expiresAt: record.expiresAt?.toISOString() ?? null,
@@ -129,14 +144,20 @@ export function createPremiumInviteService(client: PrismaClient = prisma, now: (
   }
 
   async function revoke(id: string) {
-    try {
-      return await client.premiumInviteCode.update({ where: { id }, data: { revokedAt: now() } });
-    } catch (error) {
-      if ((error as { code?: string }).code === "P2025") {
-        throw Object.assign(new Error("invite_code_not_found"), { status: 404, code: "invite_code_not_found" });
+    // Serializable, as in redeem: a code used at this very moment is either used or revoked.
+    return serializable(client, async (transaction) => {
+      const invite = await transaction.premiumInviteCode.findUnique({ where: { id }, select: { redemption: { select: { expiresAt: true } } } });
+      if (!invite) throw Object.assign(new Error("invite_code_not_found"), { status: 404, code: "invite_code_not_found" });
+      if (invite.redemption) {
+        throw Object.assign(new Error("invite_code_used"), {
+          status: 409, code: "invite_code_used",
+          publicMessage: invite.redemption.expiresAt > now()
+            ? "This code was already used, so revoking it changes nothing. “End access” ends the plan it gave."
+            : "This code was already used, and the plan it gave has ended.",
+        });
       }
-      throw error;
-    }
+      return transaction.premiumInviteCode.update({ where: { id }, data: { revokedAt: now() }, select: { id: true, label: true, expiresAt: true, revokedAt: true } });
+    });
   }
 
   return { create, list, redeem, revoke };
