@@ -26,6 +26,7 @@ import {
   type PaletteKind,
   type PaletteSource,
 } from "./command-palette-items";
+import { navigateFromLayer, pageLoad, useBackToClose, useNarrowScreen } from "@/src/lib/client/back-to-close";
 import { timeLimit } from "@/src/lib/client/time-limit";
 import { mayOpen } from "./unsaved-changes";
 import { useFocusTrap } from "./use-focus-trap";
@@ -84,6 +85,7 @@ export function CommandPalette({ label, placeholder, pages, actions, sources, re
   // Released as soon as the exit starts, so focus is already back on the
   // opener (or inside the dialog an action opened) while the palette fades.
   useFocusTrap(panelRef, { active: presence === "open", onEscape: onClose, initialFocusRef: inputRef });
+  useBackToClose(useNarrowScreen() && presence === "open", onClose);
 
   const trimmed = query.trim();
 
@@ -157,10 +159,8 @@ export function CommandPalette({ label, placeholder, pages, actions, sources, re
     rememberRecent(recentKey, recentOwner, item);
     if (item.action) {
       onAction?.(item.action);
-    } else if (item.href && item.external) {
-      window.location.assign(item.href);
     } else if (item.href) {
-      router.push(item.href);
+      navigateFromLayer(item.external ? pageLoad : router, item.href);
     }
   }
 

@@ -24,6 +24,7 @@ import { requestErrorMessage } from "@/src/lib/api-error-message";
 import { PRODUCT_NAME } from "@/src/lib/branding";
 import { friendlyFirstName } from "@/src/lib/display-name";
 import { LinkarMark } from "@/src/components/linkar-mark";
+import { navigateFromLayer, useBackToClose, useNarrowScreen } from "@/src/lib/client/back-to-close";
 import { forgetPrivateMemory, keepPrivateMemoryFor } from "@/src/lib/client/private-memory";
 import { useSessionEnded, watchSession } from "@/src/lib/client/session";
 import { getWorkspaceBootstrap, peekWorkspaceBootstrap, refreshWorkspaceBootstrap, WORKSPACE_CHANGE_EVENT, type WorkspaceBootstrap } from "@/src/lib/client/workspace-data";
@@ -255,6 +256,15 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
     setDrawerOpen(false);
   };
 
+  // On a phone Back closes the open menu first. A page opened from the menu
+  // takes the place of the menu's history entry (back-to-close.ts).
+  useBackToClose(useNarrowScreen() && drawerOpen, closeDrawerAndRestoreFocus);
+  const openFromMenu = (href: string) => (event: { preventDefault: () => void }) => {
+    if (!drawerOpen) return;
+    event.preventDefault();
+    navigateFromLayer(router, href);
+  };
+
   useEffect(() => {
     if (drawerOpen || !restoreMenuFocus.current) return;
     restoreMenuFocus.current = false;
@@ -461,7 +471,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
         tabIndex={-1}
       >
         <div className="sidebar-head">
-          <Link className="sidebar-brand" href="/dashboard" onClick={closeDrawer}>
+          <Link className="sidebar-brand" href="/dashboard" onClick={closeDrawer} onNavigate={openFromMenu("/dashboard")}>
             <LinkarMark className="brand-mark" />
             <span className="brand-name">{PRODUCT_NAME}</span>
           </Link>
@@ -483,6 +493,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
                 href={href}
                 aria-current={isActive(pathname, href) ? "page" : undefined}
                 onClick={closeDrawer}
+                onNavigate={openFromMenu(href)}
               >
                 <Icon size={17} strokeWidth={1.9} />
                 {label}
@@ -492,7 +503,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
           ))}
         </nav>
 
-        <SidebarAccountsSection limits={role === "MEMBER" ? null : limits} onNavigate={closeDrawer} />
+        <SidebarAccountsSection limits={role === "MEMBER" ? null : limits} onNavigate={closeDrawer} openFromMenu={openFromMenu} />
 
         <span className="sidebar-spacer" />
 
@@ -502,8 +513,10 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
           {platformOwner ? (
             // A plain link, not next/link: /admin redirects to the admin
             // host, and a prefetch or client-side fetch of it is blocked by
-            // connect-src. The browser just navigates there.
-            <a className="sidebar-link" href="/admin" onClick={closeDrawer}>
+            // connect-src. The browser just navigates there. The menu stays
+            // open meanwhile: closing it goes back in the history, which
+            // would stop the load.
+            <a className="sidebar-link" href="/admin">
               <ShieldCheck size={17} strokeWidth={1.9} />
               Admin
             </a>
@@ -515,6 +528,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
               href={href}
               aria-current={isActive(pathname, href) ? "page" : undefined}
               onClick={closeDrawer}
+              onNavigate={openFromMenu(href)}
             >
               <Icon size={17} strokeWidth={1.9} />
               {label}

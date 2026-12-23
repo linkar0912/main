@@ -133,6 +133,19 @@ describe("Back closes what covers the page", () => {
     window.removeEventListener("popstate", drop);
   });
 
+  it("only closes the window for a link to the page it is open on", async () => {
+    const router = { push: vi.fn(), replace: vi.fn() };
+    const { rerender } = render(<Layer />);
+    await wait();
+    navigateFromLayer(router, "/inbox");
+    rerender(<Layer open={false} />);
+    await wait();
+    expect([at(), depth()]).toEqual(["/inbox", 0]);
+    expect(router.replace).not.toHaveBeenCalled();
+    await goBack();
+    expect(at()).toBe("/previous");
+  });
+
   it("steps over entries a navigation or Forward left behind", async () => {
     const { unmount } = render(<Layer />);
     await wait();

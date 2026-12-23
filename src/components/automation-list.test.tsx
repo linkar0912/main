@@ -122,15 +122,20 @@ describe("AutomationList rows", () => {
     expect((await screen.findByRole("alert")).textContent).toBe("Instagram must be connected before activation.");
   });
 
-  it("says when it is the plan that keeps an automation paused, and nobody's choice", () => {
+  it("says when it is the plan or Linkar's support that keeps an automation paused, and nobody's choice", () => {
     render(
       <AutomationList
-        automations={[v1Automation({ status: "PAUSED", pausedReason: "plan_limit" }), v1Automation({ id: "by_hand", name: "By hand", status: "PAUSED", pausedReason: "customer" })]}
+        automations={[
+          v1Automation({ status: "PAUSED", pausedReason: "plan_limit" }),
+          v1Automation({ id: "by_support", name: "By support", status: "PAUSED", pausedReason: "workspace_paused" }),
+          v1Automation({ id: "by_hand", name: "By hand", status: "PAUSED", pausedReason: "customer" }),
+        ]}
         loading={false}
         onStatusChange={async () => {}}
       />,
     );
     expect(screen.getAllByText("Over your plan’s limit. Comes back when there is room.")).toHaveLength(1);
+    expect(screen.getAllByText("Paused by Linkar support. Ask us if you didn’t expect this.")).toHaveLength(1);
   });
 
   it("gives a draft one Turn on action instead of a switch", async () => {
