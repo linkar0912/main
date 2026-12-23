@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const navigation = vi.hoisted(() => ({ push: vi.fn() }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: navigation.push }) }));
 
+const { ANSWER_LIMIT_MS } = await import("@/src/lib/client/time-limit");
+const { noAnswer } = await import("@/src/test/no-answer");
 const { CommandPalette, SEARCH_DEBOUNCE_MS } = await import("./command-palette");
 const { workspaceSources, searchContacts, automationItem } = await import("./command-palette-sources");
 const { filterItems } = await import("./command-palette-items");
@@ -87,11 +89,11 @@ describe("CommandPalette live sections", () => {
     vi.unstubAllGlobals();
   });
 
-  function renderPalette() {
+  function renderPalette(recentOwner = "maya@acme.test") {
     const sources = workspaceSources().sources;
     const onClose = vi.fn();
     render(
-      <CommandPalette label="Search Linkar" placeholder="Search" pages={[]} actions={[]} sources={sources} recentKey="test.palette" onClose={onClose} />,
+      <CommandPalette label="Search Linkar" placeholder="Search" pages={[]} actions={[]} sources={sources} recentKey="test.palette" recentOwner={recentOwner} onClose={onClose} />,
     );
     return { input: screen.getByRole("combobox"), onClose };
   }
@@ -123,6 +125,50 @@ describe("CommandPalette live sections", () => {
     fireEvent.keyDown(input, { key: "Enter" });
     expect(onClose).toHaveBeenCalled();
     expect(navigation.push).toHaveBeenCalledWith("/contacts?contact=c_meera");
+  });
+
+  it("gives up on a search that gets no answer, and asks again for the next one", async () => {
+    const { fetchMock } = workspaceApi();
+    const answer = fetchMock.getMockImplementation()!;
+    let hanging = true;
+    fetchMock.mockImplementation((input, init) => hanging ? noAnswer(init) : answer(input, init));
+    vi.stubGlobal("fetch", fetchMock);
+    const { input } = renderPalette();
+    fireEvent.change(input, { target: { value: "price" } });
+    await flush();
+    expect(screen.getByText("Searching automations…")).toBeTruthy();
+    await flush(ANSWER_LIMIT_MS);
+    expect(screen.queryByText(/Searching/)).toBeNull();
+    expect(screen.getByText("Could not search automations right now.")).toBeTruthy();
+    expect(screen.getByText("Could not search contacts right now.")).toBeTruthy();
+
+    // The connection is back, and the next letter finds it.
+    hanging = false;
+    fireEvent.change(input, { target: { value: "price l" } });
+    await flush();
+    await flush(0);
+    expect(screen.getByRole("option", { name: /Diwali price list/ })).toBeTruthy();
+  });
+
+  it("lists a found customer under Recent for the same person only", async () => {
+    const { fetchMock } = workspaceApi();
+    vi.stubGlobal("fetch", fetchMock);
+    const { input } = renderPalette();
+    fireEvent.change(input, { target: { value: "meera" } });
+    await flush();
+    await flush(0);
+    fireEvent.keyDown(input, { key: "Enter" });
+    cleanup();
+
+    renderPalette();
+    expect(screen.getByRole("option", { name: /@meera\.styles/ })).toBeTruthy();
+    cleanup();
+
+    // The next account on this computer.
+    renderPalette("ravi@else.test");
+    expect(screen.queryByText("Recent")).toBeNull();
+    expect(document.body.textContent).not.toContain("meera");
+    window.localStorage.clear();
   });
 
   it("finds an automation by one of its keywords", async () => {

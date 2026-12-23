@@ -11,6 +11,15 @@ export type AdminKeyPrincipal = {
   scope: AdminMcpKeyScope;
   expiresAt: string;
   owner: PlatformOwnerIdentity;
+  /** What the second step of a change came with (confirmation.ts). */
+  confirmation?: AdminKeyConfirmation;
+};
+
+export type AdminKeyConfirmation = {
+  /** Digest of the exact call, as the first step saw it. */
+  command: string;
+  phrase: string;
+  token: string;
 };
 
 // Only the MCP endpoint sets this, after verifying the key, around the admin

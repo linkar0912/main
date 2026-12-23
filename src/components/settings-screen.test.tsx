@@ -1,12 +1,16 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { noAnswer } from "@/src/test/no-answer";
 
+const push = vi.fn();
 vi.mock("next/navigation", () => ({
   usePathname: () => "/settings",
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => ({ push }),
   useSearchParams: () => new URLSearchParams(window.location.search),
 }));
+// Facebook Pages are offered here; facebook-offer.test.tsx has the workspaces where they are not.
+vi.mock("./facebook-offer", () => ({ useFacebookOffer: () => ({ offered: true, waiting: null }) }));
 
 const { SettingsScreen } = await import("./settings-screen");
 
@@ -132,6 +136,26 @@ describe("SettingsScreen webhook health panel", () => {
     expect(screen.getByText("Quick-reply taps")).toBeTruthy();
   });
 
+  it("says which account waits because the plan has room for fewer", async () => {
+    const row = (id: string, username: string, rest = {}) => ({ id, igUserId: `ig_${id}`, username, status: "CONNECTED", connectedAt: "2026-08-21T00:00:00.000Z", ...rest });
+    stubFetch({
+      "/api/meta/connection/health": { data: [] },
+      "/api/meta/connection": { data: [row("1", "creator"), row("2", "second.shop", { planLimited: true })] },
+      "/api/facebook/connection": { data: [] },
+      "/api/facebook/connection/health": { data: [] },
+      "/api/workspace/bootstrap": { data: { email: "owner@example.com", role: "OWNER", plan: "free", mode: "configured" } },
+    });
+
+    await act(async () => { render(<SettingsScreen />); });
+
+    const waiting = (await screen.findByText("@second.shop")).closest("li")!;
+    expect(within(waiting).getByText("Over your plan")).toBeTruthy();
+    expect(within(waiting).getByText(/this one doesn’t reply for now/)).toBeTruthy();
+    expect(within(waiting).getByRole("link", { name: "upgrade" }).getAttribute("href")).toBe("/settings?section=billing");
+    expect(within(screen.getByText("@creator").closest("li")!).getByText("Connected")).toBeTruthy();
+    expect(screen.getByText("1 of 2 accounts replying to comments and direct messages")).toBeTruthy();
+  });
+
   it("does not render the panel when no Instagram account is connected", async () => {
     stubFetch({
       "/api/meta/connection/health": { data: [] },
@@ -162,7 +186,7 @@ describe("SettingsScreen webhook health panel", () => {
 
     expect(screen.getByRole("region", { name: "Messaging hours" })).toBeTruthy();
     expect(screen.getByRole("complementary", { name: "Delivery safeguards" })).toBeTruthy();
-    expect(screen.getByText("Quiet hours disabled")).toBeTruthy();
+    expect(await screen.findByText("Quiet hours disabled")).toBeTruthy();
     expect(screen.getByLabelText("Start time")).toBeTruthy();
     expect(screen.getByLabelText("End time")).toBeTruthy();
     expect(screen.getByLabelText("Workspace timezone")).toBeTruthy();
@@ -405,6 +429,25 @@ describe("SettingsScreen webhook health panel", () => {
     expect(screen.getByText(/Reconnect the Page/)).toBeTruthy();
   });
 
+  it("says that a check did not get through instead of naming fields nobody looked at", async () => {
+    stubFetch({
+      "/api/meta/connection/health": { data: [] },
+      "/api/meta/connection": { data: [] },
+      "/api/facebook/connection": { data: [{ id: "fb_rec_1", pageId: "12345", pageName: "Acme Co", status: "CONNECTED", connectedAt: "2026-08-29T10:00:00.000Z" }] },
+      "/api/facebook/connection/health": { data: [{
+        id: "fb_rec_1", pageId: "12345", pageName: "Acme Co", status: "CONNECTED",
+        requiredFields: ["feed"], subscribedFields: [], missingFields: ["feed"], checkError: "The check did not get through",
+      }] },
+      "/api/workspace/bootstrap": { data: { email: "owner@example.com", role: "OWNER", plan: "free", mode: "configured" } },
+    });
+
+    await act(async () => { render(<SettingsScreen />); });
+
+    expect(await screen.findByText("Could not check right now")).toBeTruthy();
+    expect(screen.getByText("The check did not get through. Reconnect the Page to refresh the subscription.")).toBeTruthy();
+    expect(screen.queryByText("Some fields need a reconnect")).toBeNull();
+  });
+
   it("shows a retry-able error instead of blanking the section when the initial load fails, and recovers on retry", async () => {
     let shouldFail = true;
     vi.stubGlobal(
@@ -519,7 +562,9 @@ const creator = { id: "connection_1", igUserId: "ig_1", username: "creator", sta
 describe("SettingsScreen confirmations and team feedback", () => {
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
     window.history.replaceState({}, "", "/settings");
   });
 
@@ -534,7 +579,7 @@ describe("SettingsScreen confirmations and team feedback", () => {
       // One click only opens the confirmation; nothing is deleted yet.
       expect(fetchMock.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false);
       const confirm = screen.getByRole("group", { name: "Confirm disconnecting @creator" });
-      expect(confirm.textContent).toMatch(/automation on this account stops/i);
+      expect(confirm.textContent).toMatch(/automations stop replying to comments and messages\. They come back on when you connect the same account again/);
       expect(document.activeElement?.textContent).toBe("Cancel");
 
       fireEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
@@ -595,7 +640,7 @@ describe("SettingsScreen confirmations and team feedback", () => {
     fireEvent.change(await screen.findByLabelText("Email address"), { target: { value: "new@example.com" } });
     await act(async () => { fireEvent.submit(screen.getByLabelText("Email address").closest("form")!); });
 
-    expect(await screen.findByText(/Your plan includes 3 team seats/)).toBeTruthy();
+    expect(await screen.findByText(/Your plan allows 3 people, and you have 3, counting open invitations/)).toBeTruthy();
   });
 
   it("revokes an invitation only after confirming, with a pending state", async () => {
@@ -685,13 +730,141 @@ describe("SettingsScreen confirmations and team feedback", () => {
     expect(screen.queryByText("Saved")).toBeNull();
   });
 
-  it("marks quiet-hours changes as unsaved and defaults the timezone to the browser's", async () => {
-    stubSettingsFetch((url) => (url === "/api/workspace/messaging" ? { body: { data: null } } : undefined));
-    const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const openTeam = async () => {
+    await act(async () => { render(<SettingsScreen />); });
+    fireEvent.click(screen.getByRole("button", { name: /^Team/ }));
+  };
+
+  it("shows the invitation's link to share, and says when no email went out", async () => {
+    let invitations: unknown[] = [];
+    const fetchMock = stubSettingsFetch((url, init) => {
+      if (!url.startsWith("/api/team/invitations")) return undefined;
+      if (init?.method !== "POST") return { body: { ...team, invitations } };
+      invitations = [{ id: "inv_1", email: "new@example.com", role: "MEMBER", expiresAt: "2026-12-30T00:00:00.000Z" }];
+      return { status: 201, body: { id: "inv_1", email: "new@example.com", role: "MEMBER", emailDelivered: false, link: `https://app.linkar.in/signup?invite=${fetchMock.mock.calls.length}` } };
+    });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { ...window.navigator, clipboard: { writeText } });
+
+    await openTeam();
+    fireEvent.change(await screen.findByLabelText("Email address"), { target: { value: " new@example.com " } });
+    await act(async () => { fireEvent.submit(screen.getByLabelText("Email address").closest("form")!); });
+
+    const box = await screen.findByRole("group", { name: "Invitation link for new@example.com" });
+    expect(box.textContent).toContain("We did not email it, so send it to them yourself.");
+    expect(box.textContent).not.toContain("earlier link");
+    const first = (within(box).getByLabelText("Invitation link") as HTMLInputElement).value;
+    expect(first).toContain("/signup?invite=");
+    // Ready for Enter, and in view.
+    expect(document.activeElement).toBe(within(box).getByRole("button", { name: "Copy link" }));
+    await act(async () => { fireEvent.click(within(box).getByRole("button", { name: "Copy link" })); });
+    expect(writeText).toHaveBeenCalledWith(first);
+    expect(within(box).getByRole("button", { name: "Copied" })).toBeTruthy();
+    expect((screen.getByLabelText("Email address") as HTMLInputElement).value).toBe("");
+
+    // Someone who lost theirs gets a new one, in place of the old.
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "New link for new@example.com" })); });
+    const next = await screen.findByRole("group", { name: "Invitation link for new@example.com" });
+    expect(next.textContent).toContain("Their earlier link no longer works.");
+    expect((within(next).getByLabelText("Invitation link") as HTMLInputElement).value).not.toBe(first);
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "POST").map(([, init]) => init?.body)).toEqual([
+      JSON.stringify({ email: "new@example.com", role: "MEMBER" }),
+      JSON.stringify({ email: "new@example.com", role: "MEMBER" }),
+    ]);
+  });
+
+  it("lets the link be copied by hand when the browser blocks copying", async () => {
+    stubSettingsFetch((url, init) => (!url.startsWith("/api/team/invitations") ? undefined : init?.method === "POST"
+      ? { status: 201, body: { id: "inv_1", emailDelivered: true, link: "https://app.linkar.in/signup?invite=abc" } }
+      : { body: team }));
+    vi.stubGlobal("navigator", { ...window.navigator, clipboard: { writeText: vi.fn().mockRejectedValue(new Error("blocked")) } });
+    await openTeam();
+    fireEvent.change(await screen.findByLabelText("Email address"), { target: { value: "new@example.com" } });
+    await act(async () => { fireEvent.submit(screen.getByLabelText("Email address").closest("form")!); });
+    const box = await screen.findByRole("group", { name: "Invitation link for new@example.com" });
+    expect(box.textContent).toContain("We emailed it to them too.");
+    await act(async () => { fireEvent.click(within(box).getByRole("button", { name: "Copy link" })); });
+    expect(within(box).getByRole("status").textContent).toContain("Your browser did not let us copy it.");
+  });
+
+  it("removes a teammate after confirming, but offers it for nobody's own row or the owner's", async () => {
+    let members = team.members;
+    const fetchMock = stubSettingsFetch((url, init) => {
+      if (url.startsWith("/api/team/invitations")) return { body: { members, invitations: [] } };
+      if (url === "/api/team/members/member_member" && init?.method === "DELETE") {
+        members = members.filter((member) => member.id !== "member_member");
+        return { body: { ok: true } };
+      }
+      return undefined;
+    });
+    await openTeam();
+    expect(await screen.findByRole("button", { name: "Remove mo@example.com" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Remove owner@example.com" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove mo@example.com" }));
+    const confirm = screen.getByRole("group", { name: "Confirm removing mo@example.com" });
+    expect(confirm.textContent).toContain("They lose access right away");
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false);
+    await act(async () => { fireEvent.click(within(confirm).getByRole("button", { name: "Remove from workspace" })); });
+
+    expect(await screen.findByText("mo@example.com no longer has access.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Remove mo@example.com" })).toBeNull();
+  });
+
+  it("hands the workspace over only after confirming, and only to someone who has signed in", async () => {
+    let handedOver = false;
+    const fetchMock = stubSettingsFetch((url, init) => {
+      if (url.startsWith("/api/team/invitations")) {
+        return { body: { invitations: [], members: [
+          { id: "member_owner", email: "owner@example.com", role: handedOver ? "ADMIN" : "OWNER", joined: true },
+          { id: "member_admin", email: "ada@example.com", role: handedOver ? "OWNER" : "ADMIN", joined: true },
+          { id: "member_member", email: "mo@example.com", role: "MEMBER", joined: false },
+        ] } };
+      }
+      if (url === "/api/team/members/member_admin" && init?.method === "PATCH") {
+        handedOver = true;
+        return { body: { member: { id: "member_admin", email: "ada@example.com", role: "OWNER" } } };
+      }
+      return undefined;
+    });
+    await openTeam();
+    const select = await screen.findByRole("combobox", { name: "Role for ada@example.com" }) as HTMLSelectElement;
+    expect([...select.options].map((option) => option.value)).toEqual(["OWNER", "ADMIN", "MEMBER"]);
+    expect([...(screen.getByRole("combobox", { name: "Role for mo@example.com" }) as HTMLSelectElement).options].map((option) => option.value)).toEqual(["ADMIN", "MEMBER"]);
+    expect(screen.getByText("Has not signed in yet")).toBeTruthy();
+
+    fireEvent.change(select, { target: { value: "OWNER" } });
+    expect(select.value).toBe("ADMIN");
+    const confirm = screen.getByRole("group", { name: "Confirm making ada@example.com the owner" });
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === "PATCH")).toBe(false);
+    await act(async () => { fireEvent.click(within(confirm).getByRole("button", { name: "Make owner" })); });
+
+    expect(fetchMock).toHaveBeenCalledWith("/api/team/members/member_admin", expect.objectContaining({ method: "PATCH", body: JSON.stringify({ role: "OWNER" }) }));
+    expect(await screen.findByText("ada@example.com owns this workspace now. You are an admin.")).toBeTruthy();
+    // An admin can neither change the owner nor offer ownership.
+    expect(screen.queryByRole("combobox", { name: "Role for ada@example.com" })).toBeNull();
+  });
+
+  it("explains a refused removal", async () => {
+    stubSettingsFetch((url, init) => {
+      if (url.startsWith("/api/team/invitations")) return { body: team };
+      return init?.method === "DELETE" ? { status: 403, body: { error: "cannot_remove_owner" } } : undefined;
+    });
+    await openTeam();
+    fireEvent.click(await screen.findByRole("button", { name: "Remove ada@example.com" }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Remove from workspace" })); });
+    expect((await screen.findByText("The owner can’t be removed. They can hand the workspace over first.")).getAttribute("role")).toBe("alert");
+  });
+
+  it("marks quiet-hours changes as unsaved and offers the browser's timezone the first time", async () => {
+    stubSettingsFetch((url) => (url === "/api/workspace/messaging" ? { body: { data: null, timezone: null } } : undefined));
+    vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions").mockReturnValue({ timeZone: "Asia/Dubai" } as Intl.ResolvedDateTimeFormatOptions);
+    const zone = () => (screen.getByLabelText("Workspace timezone") as HTMLSelectElement).value;
 
     await act(async () => { render(<SettingsScreen />); });
-    fireEvent.click(screen.getByRole("button", { name: /Delivery/ }));
-    await vi.waitFor(() => expect((screen.getByLabelText("Workspace timezone") as HTMLSelectElement).value).toBe(browserZone));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /Delivery/ })); });
+    // The clock that counts today, whatever device is looking at it.
+    expect(zone()).toBe("Asia/Kolkata");
     expect(screen.getByLabelText("Workspace timezone").tagName).toBe("SELECT");
     expect(screen.getByText("Quiet hours disabled")).toBeTruthy();
     // No save bar while nothing has changed.
@@ -701,12 +874,14 @@ describe("SettingsScreen confirmations and team feedback", () => {
     // Not "enabled" until it is actually saved.
     expect(screen.queryByText("Quiet hours enabled")).toBeNull();
     expect(screen.getByText("Quiet hours on, not saved yet")).toBeTruthy();
+    expect(zone()).toBe("Asia/Dubai");
     const bar = screen.getByRole("region", { name: "Unsaved quiet hours" });
     expect(bar.textContent).toContain("Unsaved changes");
 
     // Discard puts back what the server holds.
     fireEvent.click(within(bar).getByRole("button", { name: "Discard" }));
     expect(screen.getByText("Quiet hours disabled")).toBeTruthy();
+    expect(zone()).toBe("Asia/Kolkata");
     expect((screen.getByRole("switch", { name: "Hold automated DMs during quiet hours" }) as HTMLInputElement).checked).toBe(false);
     expect(screen.queryByRole("region", { name: "Unsaved quiet hours" })).toBeNull();
 
@@ -715,6 +890,106 @@ describe("SettingsScreen confirmations and team feedback", () => {
     expect(await screen.findByText("Quiet hours enabled")).toBeTruthy();
     expect(screen.getByRole("region", { name: "Unsaved quiet hours" }).textContent).toContain("Saved.");
     expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
+  });
+
+  it("saves a timezone on its own and keeps it when quiet hours are switched off", async () => {
+    let saved: Record<string, unknown> = { data: { startHour: 22, endHour: 7, timezone: "Asia/Dubai" }, timezone: "Asia/Dubai" };
+    const sent: unknown[] = [];
+    stubSettingsFetch((url, init) => {
+      if (url !== "/api/workspace/messaging") return undefined;
+      if (init?.method === "PATCH") {
+        const body = JSON.parse(String(init.body)) as { startHour?: number; timezone: string };
+        sent.push(body);
+        saved = { data: body.startHour === undefined ? null : body, timezone: body.timezone };
+      }
+      return { body: saved };
+    });
+    const zone = () => screen.getByLabelText("Workspace timezone") as HTMLSelectElement;
+
+    await act(async () => { render(<SettingsScreen />); });
+    fireEvent.click(screen.getByRole("button", { name: /Delivery/ }));
+    await vi.waitFor(() => expect(zone().value).toBe("Asia/Dubai"));
+    fireEvent.click(screen.getByRole("switch", { name: "Hold automated DMs during quiet hours" }));
+    expect(zone().value).toBe("Asia/Dubai");
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save changes" })); });
+    expect(await screen.findByText("Quiet hours disabled")).toBeTruthy();
+
+    // Still there to change: the daily limit and the charts follow it too.
+    expect(zone().disabled).toBe(false);
+    fireEvent.change(zone(), { target: { value: "Europe/London" } });
+    expect(screen.getByText("Quiet hours disabled")).toBeTruthy();
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save changes" })); });
+    expect(sent).toEqual([{ timezone: "Asia/Dubai" }, { timezone: "Europe/London" }]);
+  });
+
+  it("says when incoming messages could not be checked, and is healthy only when every channel answered", async () => {
+    const page = { id: "fb_1", pageId: "12345", pageName: "Acme Co", status: "CONNECTED", connectedAt: "2026-08-29T10:00:00.000Z" };
+    const healthy = (id: string) => ({ body: { data: [{ id, status: "CONNECTED", requiredFields: ["comments"], subscribedFields: ["comments"], missingFields: [] }] } });
+    let pages: ReturnType<Handler> = { status: 502, body: { error: "Bad gateway" } };
+    let instagram: ReturnType<Handler> = { status: 502, body: { error: "Bad gateway" } };
+    stubSettingsFetch((url) => (url.startsWith("/api/facebook/connection/health") ? pages : url.startsWith("/api/meta/connection/health") ? instagram : undefined), { connections: [creator], pages: [page] });
+
+    await act(async () => { render(<SettingsScreen />); });
+    const status = await screen.findByRole("group", { name: "Incoming messages status" });
+    await vi.waitFor(() => expect(status.textContent).toContain("Incoming messages couldn’t be checked"));
+
+    instagram = healthy("connection_1");
+    await act(async () => { fireEvent.click(within(status).getByRole("button", { name: "Check again" })); });
+    expect(status.textContent).toContain("Incoming messages couldn’t be checked");
+
+    pages = healthy("fb_1");
+    await act(async () => { fireEvent.click(within(status).getByRole("button", { name: "Check again" })); });
+    expect(status.textContent).toBe("Incoming messages healthy");
+  });
+
+  it("does not keep checking incoming messages for ever when no answer comes", async () => {
+    vi.useFakeTimers();
+    stubSettingsFetch(() => undefined, { connections: [creator] });
+    const answered = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation((input, init) => String(input).includes("/connection/health") ? noAnswer(init) : answered(input, init));
+
+    await act(async () => { render(<SettingsScreen />); });
+    const status = screen.getByRole("group", { name: "Incoming messages status" });
+    expect(status.textContent).toContain("Checking incoming messages");
+    await act(() => vi.advanceTimersByTimeAsync(16_000));
+    expect(status.textContent).toContain("Incoming messages couldn’t be checked");
+    expect(within(status).getByRole("button", { name: "Check again" })).toBeTruthy();
+  });
+
+  it("never offers placeholder quiet hours when the stored ones did not load", async () => {
+    let answer: ReturnType<Handler> = { status: 503, body: { error: "Unavailable" } };
+    const fetchMock = stubSettingsFetch((url) => (url === "/api/workspace/messaging" ? answer : undefined));
+
+    await act(async () => { render(<SettingsScreen />); });
+    fireEvent.click(screen.getByRole("button", { name: /Delivery/ }));
+    const hours = screen.getByRole("region", { name: "Messaging hours" });
+    // Nothing to switch or save while it is still loading either.
+    expect(within(hours).getByLabelText("Loading quiet hours").getAttribute("aria-busy")).toBe("true");
+    expect(within(hours).queryByRole("switch")).toBeNull();
+
+    const alert = await within(hours).findByRole("alert");
+    expect(alert.textContent).toContain("Your quiet hours didn’t load. What was saved still applies.");
+    expect(within(hours).queryByRole("switch")).toBeNull();
+    expect(hours.textContent).not.toMatch(/disabled|UTC/);
+
+    answer = { body: { data: { startHour: 21, endHour: 7, timezone: "Asia/Kolkata" } } };
+    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect((await within(hours).findByRole("switch") as HTMLInputElement).checked).toBe(true);
+    expect((within(hours).getByLabelText("Start time") as HTMLSelectElement).value).toBe("21");
+    expect((within(hours).getByLabelText("Workspace timezone") as HTMLSelectElement).value).toBe("Asia/Kolkata");
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === "PATCH")).toBe(false);
+  });
+
+  it("shows a member the quiet hours without a way to change them", async () => {
+    stubSettingsFetch((url) => (url === "/api/workspace/messaging" ? { body: { data: { startHour: 21, endHour: 7, timezone: "Asia/Kolkata" } } }
+      : url.includes("/api/workspace/bootstrap") ? { body: { data: { email: "member@example.com", role: "MEMBER", plan: "free", mode: "configured" } } } : undefined));
+
+    await act(async () => { render(<SettingsScreen />); });
+    fireEvent.click(screen.getByRole("button", { name: /Delivery/ }));
+    const hours = screen.getByRole("region", { name: "Messaging hours" });
+    expect((await within(hours).findByRole("switch") as HTMLInputElement).disabled).toBe(true);
+    for (const label of ["Start time", "End time", "Workspace timezone"]) expect((within(hours).getByLabelText(label) as HTMLSelectElement).disabled).toBe(true);
+    expect(hours.textContent).toContain("Only workspace owners and admins can change it.");
   });
 
   it("describes demo mode in plain language", async () => {
@@ -764,7 +1039,7 @@ describe("SettingsScreen layout", () => {
     const nav = screen.getByRole("navigation", { name: "Settings sections" });
     expect(nav.querySelector(".prefs-nav-tile")).toBeTruthy();
     expect(within(nav).getAllByRole("button").map((button) => button.querySelector(".prefs-nav-name")?.textContent))
-      .toEqual(["Connections", "Delivery", "Team", "Billing", "Policies", "Security"]);
+      .toEqual(["Connections", "Delivery", "Team", "General", "Billing", "Policies", "Security"]);
     expect(within(nav).getAllByRole("button").filter((button) => button.getAttribute("aria-pressed") === "true")).toHaveLength(1);
     expect(within(nav).getByRole("button", { name: /Billing/ }).classList.contains("is-active")).toBe(true);
     // A team that fails to load only leaves the seat meter out of Billing.
@@ -802,6 +1077,7 @@ describe("SettingsScreen layout", () => {
 describe("SettingsScreen Facebook Page picker failures", () => {
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     window.history.replaceState({}, "", "/settings");
   });
@@ -826,6 +1102,18 @@ describe("SettingsScreen Facebook Page picker failures", () => {
     const picker = await screen.findByLabelText("Choose Facebook Page");
     await vi.waitFor(() => expect(picker.textContent).toContain("Acme Co"));
     expect(screen.queryByText(/Could not load your Facebook Pages/)).toBeNull();
+  });
+
+  it("says so when the Page list gets no answer, and does not load for ever", async () => {
+    vi.useFakeTimers();
+    window.history.replaceState({}, "", "/settings?facebook=select-page");
+    const base = stubSettingsFetch(() => undefined).getMockImplementation()!;
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => String(input).startsWith("/api/facebook/oauth/pages") ? noAnswer(init) : base(input, init)));
+    await act(async () => { render(<SettingsScreen />); });
+    await act(() => vi.advanceTimersByTimeAsync(16_000));
+
+    const alert = screen.getByText(/Could not reach Linkar to load your Facebook Pages\. Check your connection and try again\./);
+    expect(within(alert).getByRole("button", { name: "Retry" })).toBeTruthy();
   });
 
   it("does not report a connected Page as failed when the refresh after it fails", async () => {
@@ -905,6 +1193,32 @@ describe("SettingsScreen connect banners and Reconnect links", () => {
     await renderAt(`?facebook=${state}`);
     expect(banner()).toMatch(copy);
     expect(banner()).not.toContain("Facebook connection status updated.");
+  });
+
+  it("names the account that came back, and the one still waiting when another one did", async () => {
+    await renderAt("?meta=connected&name=shop.main&back=2");
+    expect(banner()).toMatch(/@shop\.main is connected\. 2 automations that stopped when it was disconnected are back on\./);
+    cleanup();
+
+    await renderAt("?meta=different-account&name=my.other&wanted=shop.main");
+    expect(banner()).toMatch(/signed you in as @my\.other, so nothing was changed\. To reconnect @shop\.main, press Reconnect again/);
+    expect(banner()).not.toContain("Connection status updated.");
+  });
+
+  it("carries on what came back with a Page to the banner", async () => {
+    await renderAt("?facebook=select-page", {}, (url, init) => {
+      if (url.startsWith("/api/facebook/oauth/pages")) return { body: { data: [{ id: "page_1", name: "Acme Co" }] } };
+      if (url.startsWith("/api/facebook/oauth/select") && init?.method === "POST") return { body: { connected: true, restored: 1, overLimit: 0 } };
+      return undefined;
+    });
+    const connect = await screen.findByRole("button", { name: "Connect selected Page" });
+    await vi.waitFor(() => expect((screen.getByLabelText("Choose Facebook Page") as HTMLSelectElement).value).toBe("page_1"));
+    await act(async () => { fireEvent.click(connect); });
+    await vi.waitFor(() => expect(push).toHaveBeenCalledWith("/settings?facebook=connected&back=1"));
+    cleanup();
+
+    await renderAt("?facebook=connected&back=1");
+    expect(banner()).toMatch(/ready to reply to comments\. The automation that stopped when it was disconnected is back on\./);
   });
 
   it("says a Page needs full control when none was found", async () => {

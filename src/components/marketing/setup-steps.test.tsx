@@ -5,6 +5,8 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SetupSteps } from "./setup-steps";
 
+vi.mock("@/src/lib/facebook/availability", () => import("@/src/test/facebook-waiting"));
+
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
@@ -24,12 +26,12 @@ describe("SetupSteps", () => {
     );
     expect(steps).toHaveLength(3);
     expect(Array.from(steps, (step) => within(step).getByRole("heading", { level: 3 }).textContent)).toEqual([
-      "Connect Instagram or Facebook",
+      "Connect your Instagram account",
       "Choose what starts the reply",
       "Review it and turn it on",
     ]);
     expect(Array.from(steps, (step) => within(step).getByText(/^0[1-3]$/).textContent)).toEqual(["01", "02", "03"]);
-    expect(within(steps[0]).getByText("Choose the professional Instagram account or Facebook Page that Linkar should reply from.")).toBeTruthy();
+    expect(within(steps[0]).getByText("Choose the professional Instagram account that Linkar should reply from.")).toBeTruthy();
     expect(within(steps[1]).getByText("Pick a comment, message, or Story mention, then choose the words Linkar should look for.")).toBeTruthy();
     expect(within(steps[2]).getByText("Read through the messages once, switch the reply on, and see what Linkar sends.")).toBeTruthy();
     expect(Array.from(steps, (step) => within(step).getByRole("figure").getAttribute("aria-label"))).toEqual([

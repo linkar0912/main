@@ -5,6 +5,7 @@ import { LegalEntityDetails } from "@/src/components/marketing/legal-entity-deta
 import { getServerEnv } from "@/src/lib/env";
 import { PRODUCT_NAME } from "@/src/lib/branding";
 import { grievanceOfficerContact, legalOperatorStatement } from "@/src/lib/legal-entity";
+import { publicPageMetadata } from "@/src/lib/public-page-metadata";
 import { contactStructuredData, jsonLdHtml } from "@/src/lib/seo-pages";
 
 export const dynamic = "force-dynamic";
@@ -12,11 +13,11 @@ export const dynamic = "force-dynamic";
 const HEADING = "Contact us";
 const DESCRIPTION = `Who operates ${PRODUCT_NAME}, how to reach support, and how to raise a complaint with our grievance officer.`;
 
-export const metadata: Metadata = {
-  title: `Contact · ${PRODUCT_NAME}`,
+export const metadata: Metadata = publicPageMetadata({
+  path: "/contact",
+  name: "Contact",
   description: DESCRIPTION,
-  alternates: { canonical: "/contact" },
-};
+});
 
 export default function ContactPage() {
   const { supportEmail } = getServerEnv();

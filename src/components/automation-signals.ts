@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { getFacebookPages, getInstagramConnections } from "@/src/lib/client/workspace-data";
-import { requestDeliveryProblems, type DeliveryProblem } from "./delivery-diagnostics";
+import { timeLimit } from "@/src/lib/client/time-limit";
+import { requestDeliveryProblems, type DeliveryProblems } from "./delivery-diagnostics";
 import type { AutomationConnections, AutomationRowStats } from "./automation-list";
 
 /**
@@ -28,27 +29,35 @@ export function useWorkspaceConnections(): AutomationConnections | null {
   return connections;
 }
 
-/** Recent delivery problems; an empty list when the request fails (nothing to flag). */
-export function useDeliveryProblems(enabled = true): DeliveryProblem[] | null {
-  const [problems, setProblems] = useState<DeliveryProblem[] | null>(null);
+/** Recent delivery problems, of one automation or of all. A request that failed is not an empty list: it says so. */
+export function useDeliveryProblems(enabled = true, automationId?: string): DeliveryProblems {
+  const [known, setKnown] = useState<Awaited<ReturnType<typeof requestDeliveryProblems>> | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (!enabled) return;
     const controller = new AbortController();
-    requestDeliveryProblems(100, controller.signal)
-      .then((data) => setProblems(data))
+    requestDeliveryProblems(timeLimit(controller.signal), automationId)
+      .then((data) => setKnown(data))
       .catch(() => {
-        if (!controller.signal.aborted) setProblems([]);
+        if (!controller.signal.aborted) setFailed(true);
       });
     return () => controller.abort();
-  }, [enabled]);
-  return problems;
+  }, [enabled, automationId, attempt]);
+  const retry = useCallback(() => {
+    setFailed(false);
+    setAttempt((value) => value + 1);
+  }, []);
+  return { problems: known?.problems ?? null, failedLastWeek: known?.failedLastWeek ?? null, failed, retry };
 }
 
 type InsightsOutcomes = { automations?: Array<{ automationId: string; sent: number; failed: number }> };
 
 // One request per range answers every row; switching back to a range already
-// seen paints from here instead of blanking the stats line.
-const statsByRange = new Map<number, Map<string, AutomationRowStats>>();
+// seen paints from here instead of blanking the stats line. After a minute
+// they are asked for again, with the old ones on screen meanwhile.
+const STATS_FRESH_FOR_MS = 60_000;
+const statsByRange = new Map<number, { stats: Map<string, AutomationRowStats>; fetchedAt: number }>();
 
 /** Test isolation helper. */
 export function clearAutomationStatsCache(): void {
@@ -62,17 +71,19 @@ export function clearAutomationStatsCache(): void {
 export function useAutomationStats(days: number, enabled = true): { days: number; stats: Map<string, AutomationRowStats> } | null {
   const [loaded, setLoaded] = useState<{ days: number; stats: Map<string, AutomationRowStats> } | null>(() => {
     const cached = statsByRange.get(days);
-    return cached ? { days, stats: cached } : null;
+    return cached ? { days, stats: cached.stats } : null;
   });
   useEffect(() => {
-    if (!enabled || statsByRange.has(days)) return;
+    if (!enabled) return;
+    const known = statsByRange.get(days);
+    if (known && Date.now() - known.fetchedAt < STATS_FRESH_FOR_MS) return;
     const controller = new AbortController();
-    fetch(`/api/insights?days=${days}`, { signal: controller.signal })
+    fetch(`/api/insights?days=${days}`, { signal: timeLimit(controller.signal) })
       .then(async (response) => {
         if (!response.ok) throw new Error("Insights unavailable");
         const payload = (await response.json()) as InsightsOutcomes;
         const stats = new Map((payload.automations ?? []).map((row) => [row.automationId, { sent: row.sent, failed: row.failed }]));
-        statsByRange.set(days, stats);
+        statsByRange.set(days, { stats, fetchedAt: Date.now() });
         setLoaded({ days, stats });
       })
       .catch(() => undefined);
@@ -81,6 +92,6 @@ export function useAutomationStats(days: number, enabled = true): { days: number
   // A range seen before paints straight from the cache; otherwise the previous
   // range's numbers (labelled with their own range) stay until the new ones land.
   const cached = statsByRange.get(days);
-  if (cached && loaded?.days !== days) return { days, stats: cached };
+  if (cached && loaded?.days !== days) return { days, stats: cached.stats };
   return loaded;
 }

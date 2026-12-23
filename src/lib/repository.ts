@@ -1,4 +1,12 @@
+import type { WorkspaceMembershipStore } from "./auth/membership";
+import type { PauseReason } from "./automation/pause-reason";
+import type { BroadcastClosedReason, BroadcastRecipient, BroadcastStartStore } from "./broadcast-store";
+import type { ReplyExportStore } from "./reply-export";
+import type { ParticipantFunnelSummary } from "./automation/activity-summary";
+import type { ReplyCounts, ReplyOutcome } from "./reply-counts";
 import type { FlowDefinition, MediaSnapshot } from "./automation/types";
+import type { AnswerSource, CaptureQuestion, ContactAnswer } from "./contact-answers";
+import type { ContactProfileBase, ContactProfilePatch } from "./contact-changes";
 
 export type AutomationStatus = "DRAFT" | "ACTIVE" | "PAUSED";
 export type AutomationProvider = "INSTAGRAM" | "FACEBOOK";
@@ -51,6 +59,9 @@ export type AutomationRecord = {
   boundMediaId?: string;
   /** Higher priority automations are evaluated first. Default 0. */
   priority: number;
+  /** Set while the automation is paused; see ./automation/pause-reason. */
+  pausedAt?: string;
+  pausedReason?: PauseReason;
   createdAt: string;
   updatedAt: string;
 };
@@ -101,6 +112,10 @@ export type AutomationParticipantRecord = {
   automationId: string;
   instagramAccountId: string;
   igScopedUserId?: string;
+  /** The commenter's Instagram name, as it came with the comment. */
+  username?: string;
+  /** Set while this row holds the person's one turn in a campaign that replies once per person. */
+  oncePerPersonKey?: string;
   sourceCommentId: string;
   sourceMediaId: string;
   sourceMediaSnapshot: MediaSnapshot;
@@ -126,6 +141,8 @@ export type AutomationParticipantRecord = {
   deliveryClickedAt?: string;
   /** A/B opening-message variant label recorded by campaign deliveries ("A", "B", ...). */
   variantLabel?: string;
+  /** The same for the link message. */
+  deliveryVariantLabel?: string;
   /** When a teammate took over the conversation; the runner skips while set. */
   pausedAt?: string;
   /** Free-form reason captured by the teammate who paused the participant. */
@@ -140,12 +157,19 @@ export type InstagramConnectionRecord = {
   id: string;
   workspaceId: string;
   igUserId: string;
+  /** Meta's other id for the account, which its deauthorize and data deletion callbacks may use. */
+  appScopedUserId?: string;
   username: string;
   accessTokenEncrypted: string;
   tokenExpiresAt?: string;
   status: ConnectionStatus;
   connectedAt: string;
+  /** Since when it is one account more than the plan allows: connected, but it answers nobody. */
+  planLimitedAt?: string;
 };
+
+/** An Instagram account (igUserId) or Facebook Page behind an id from one of Meta's callbacks. */
+export type MetaAccountMatch = { accountId: string; connected: boolean };
 
 export class InstagramAccountOwnershipError extends Error {
   readonly code = "INSTAGRAM_ACCOUNT_ALREADY_CONNECTED";
@@ -166,6 +190,8 @@ export type FacebookPageConnectionRecord = {
   tokenExpiresAt?: string;
   status: ConnectionStatus;
   connectedAt: string;
+  /** As on an Instagram account. */
+  planLimitedAt?: string;
 };
 
 export type ClaimFacebookReplyRecipientInput = {
@@ -294,6 +320,10 @@ export type CreateBroadcastInput = {
   segment: BroadcastSegment;
   total: number;
   status?: BroadcastStatus;
+  /** When it is due; the people are chosen then (see broadcast-store.ts). */
+  startsAt?: string;
+  /** False when none of the month's broadcasts was taken for it (nobody to send to). */
+  countsTowardMonth?: boolean;
 };
 
 export type UpdateAutomationInput = Partial<Pick<AutomationRecord, "name" | "status" | "definition" | "activatedAt" | "priority">> & {
@@ -305,6 +335,17 @@ export type UpdateAutomationInput = Partial<Pick<AutomationRecord, "name" | "sta
    * instagramAccountId; setting both on the same request is rejected by the
    * route. */
   facebookPageId?: string | null;
+  /** Why this change pauses it. Only read together with status "PAUSED"; "customer" when left out. */
+  pausedReason?: PauseReason;
+};
+
+/** A lasting "do not message" record for one person on one Instagram account. */
+export type MessagingOptOutRecord = {
+  workspaceId: string;
+  instagramAccountId: string;
+  igScopedUserId: string;
+  source: "stop" | "contact_deleted";
+  optedOutAt: string;
 };
 
 export type CreateParticipantInput = Pick<
@@ -314,10 +355,13 @@ export type CreateParticipantInput = Pick<
 
 export type ParticipantPatch = Partial<Pick<
   AutomationParticipantRecord,
-  "igScopedUserId" | "matchedKeyword" | "state" | "publicReplyStatus" | "publicReplyProviderId" | "publicReplySentAt" | "publicReplyError" | "openingStatus" | "openingProviderId" | "openingSentAt" | "openingError" | "followStatus" | "followCheckedAt" | "followCheckError" | "finalDeliveryStatus" | "finalProviderId" | "finalDeliveredAt" | "finalDeliveryError" | "deliveryClickedAt" | "messagingWindowExpiresAt" | "recheckCount" | "variantLabel"
->>;
+  "igScopedUserId" | "matchedKeyword" | "state" | "publicReplyStatus" | "publicReplyProviderId" | "publicReplySentAt" | "publicReplyError" | "openingStatus" | "openingProviderId" | "openingSentAt" | "openingError" | "followStatus" | "followCheckedAt" | "followCheckError" | "finalDeliveryStatus" | "finalProviderId" | "finalDeliveredAt" | "finalDeliveryError" | "deliveryClickedAt" | "messagingWindowExpiresAt" | "recheckCount" | "variantLabel" | "deliveryVariantLabel"
+>> & {
+  /** Takes the person's one turn, unless another row holds it: then nothing changes. Null gives it back. */
+  oncePerPersonKey?: string | null;
+};
 
-export type DailyCount = { day: string; count: number };
+/** Comments matched on one post, and how many people got the link and opened it. */
 export type MediaPerformance = { mediaId: string; matched: number; delivered: number; clicked: number };
 
 /**
@@ -326,6 +370,9 @@ export type MediaPerformance = { mediaId: string; matched: number; delivered: nu
  * the store for emails captured by DM email-capture flows.
  */
 export type ContactState = "NONE" | "AWAITING_EMAIL" | "AWAITING_FIELD" | "CAPTURED";
+
+/** States of a contact whose email address counts as captured: the form's other questions may still be open. */
+export const CAPTURED_STATES: ContactState[] = ["CAPTURED", "AWAITING_FIELD"];
 
 /** Mini-CRM pipeline stage for a contact. */
 export type LeadStatus = "NEW" | "ENGAGED" | "QUALIFIED" | "CUSTOMER";
@@ -357,6 +404,8 @@ export type AutomationContactRecord = {
   attempts: number;
   /** Answers collected by conversational field questions, keyed by field id. */
   fields?: Record<string, string>;
+  /** The same answers with the question each one answers; older ones are only in `fields`. */
+  fieldAnswers?: ContactAnswer[];
   /** Remaining questions while state is AWAITING_FIELD. */
   awaitingFields?: { id: string; question: string; kind?: "text" | "email" | "phone" | "number"; exitKeywords?: string[] }[];
   /** Set when the person opted out (STOP/unsubscribe); every automated send is skipped. */
@@ -365,6 +414,9 @@ export type AutomationContactRecord = {
   automationsPausedUntil?: string;
   /** Why automations are paused ("manual_reply" or a handoff reason). */
   automationsPausedReason?: string;
+  /** When that pause began, and the teammate (user id) who set it, when known. */
+  automationsPausedAt?: string;
+  automationsPausedBy?: string;
   /** Manual + automatic labels ("email_captured", "opted_out", "clicked", ...). */
   tags: string[];
   /** Engagement score; the repository bumps it on notable interactions. */
@@ -394,7 +446,7 @@ export type AutomationContactRecord = {
 };
 
 /** One email-capture automation's funnel, in people. */
-export type EmailCaptureFunnelCounts = { messaged: number; asked: number; captured: number };
+export type EmailCaptureFunnelCounts = { asked: number; captured: number };
 
 export type InboxContactSort = "newest" | "oldest" | "unread";
 export type InboxContactQuery = {
@@ -408,6 +460,10 @@ export type InboxContactQuery = {
   favorite?: boolean;
   label?: string;
   reminder?: "due" | "scheduled";
+  /** Only chats with this connected Instagram account. */
+  accountId?: string;
+  /** Only this person, also when they have not written yet. */
+  contactId?: string;
   sort: InboxContactSort;
   now: string;
 };
@@ -418,7 +474,9 @@ export type InboxContactRow = {
   unread: boolean;
   /**
    * Who spoke last: the person (INBOUND) or the workspace, by hand or by an
-   * automation (OUTBOUND). Undefined when no history is left to tell.
+   * automation (OUTBOUND). Sends that answer nothing (answersTheChat) do not
+   * count while they are all that went out since the person wrote. Undefined
+   * when no history is left to tell.
    */
   lastMessageDirection?: "INBOUND" | "OUTBOUND";
 };
@@ -443,11 +501,27 @@ export function contactMatchesSearch(
   return [contact.instagramUsername ?? "", contact.email ?? "", ...contact.tags].some((value) => value.toLowerCase().includes(needle));
 }
 
+/** What an inbox search looks for: `name` in the person's own details ("@aanya" as shown), `text` in their latest message. */
+export function inboxSearchTerms(query: string | undefined): { name: string; text: string } | null {
+  const text = query?.trim() ?? "";
+  const name = text.replace(/^@+/, "").trim();
+  return name ? { name, text } : null;
+}
+
 /** `text` as an ILIKE pattern: %, _ and \ match themselves (ESCAPE '\'). */
 export function containsPattern(text: string): string {
   return `%${text.trim().replace(/[\\%_]/g, (char) => `\\${char}`)}%`;
 }
 export type InboxRecordPage<T> = { records: T[]; nextCursor?: string };
+
+/** A chat somebody gave to a teammate who has not opened it yet. */
+export type AssignmentNoticeRecord = {
+  contactId: string;
+  username?: string;
+  byUserId?: string;
+  reason?: string;
+  createdAt: string;
+};
 export type InboxStatePatch =
   | { action: "mark_read"; readAt: string }
   | { action: "set_status"; status: InboxStatus }
@@ -475,6 +549,8 @@ export type TrackedLinkRecord = {
   createdByUserId?: string;
   /** Set by the owner console to take a link offline; public lookups skip it. */
   disabledAt?: string;
+  /** Set when the workspace deleted the link: offline, but its clicks and its name stay. */
+  deletedAt?: string;
   createdAt: string;
   updatedAt: string;
 };
@@ -568,6 +644,40 @@ export type RecordWebhookEventInput = {
   payload: Record<string, unknown>;
 };
 
+/** Something an Instagram account received: a message with the person who wrote it, or a comment. */
+export type RecordInboundEventInput = RecordWebhookEventInput & {
+  /** Decides the workspace. */
+  instagramAccountId: string;
+  /** Who wrote it, and when. Left out for a comment, which makes nobody a contact. */
+  contact?: { igScopedUserId: string; seenAt: string };
+};
+
+export type RecordInboundEventResult = {
+  workspaceId: string;
+  contact?: TouchContactResult;
+  /** They took the message back before it was handled: its text is gone and nothing should answer it. */
+  unsent: boolean;
+};
+
+/** A message the account sent that did not go through the delivery queue. */
+export type RecordSentMessageInput = EnsureOutboundDeliveryInput & {
+  instagramAccountId: string;
+  recipientId: string;
+  providerMessageId?: string;
+  sentAt: string;
+};
+
+/** A message somebody took back in Instagram ("Unsend"). */
+export type UnsentMessage = {
+  messageId: string;
+  accountId: string;
+  /** The person in the conversation, whoever of the two took it back. */
+  personId: string;
+  /** True for a message of the account's own. */
+  byAccount: boolean;
+  timestamp: number;
+};
+
 export type SequenceStep = {
   id: string;
   /** Hours to wait after the previous step (0 = immediately on enrollment). */
@@ -585,9 +695,18 @@ export type AutomationSequenceRecord = {
   steps: SequenceStep[];
   /** When set, contacts captured by this automation enroll automatically. */
   sourceAutomationId?: string;
+  /** Set while it is paused; see ./automation/pause-reason. */
+  pausedAt?: string;
+  pausedReason?: PauseReason;
   createdAt: string;
   updatedAt: string;
 };
+
+/** With a limit (null: unlimited), counting and creating are one step, and one too many is an EntitlementError. */
+export type PlanRoom = { limit?: number | null };
+
+/** With a limit on live ones, switching one on beyond it, or on an account over the plan's limit, is an EntitlementError. */
+export type ActivePlanRoom = { activeLimit?: number | null };
 
 export type AutomationSequencePatch = Partial<Pick<AutomationSequenceRecord, "name" | "status" | "steps">> & {
   sourceAutomationId?: string | null;
@@ -607,7 +726,8 @@ export type SequenceEnrollmentRecord = {
   updatedAt: string;
 };
 
-export type SequenceEnrollmentCount = { sequenceId: string; count: number };
+/** People per sequence: `count` is everyone still in it or finished, `stopped` whoever left before the end. */
+export type SequenceEnrollmentCount = { sequenceId: string; count: number; finished: number; stopped: number };
 
 /** One scheduler-ready send: enrollment plus everything needed to deliver it. */
 export type DueSequenceSend = {
@@ -706,6 +826,14 @@ export type BroadcastRecord = {
   createdAt: string;
   completedAt?: string;
   cancelledAt?: string;
+  /** When it is due. Missing on broadcasts saved before people were chosen at the start. */
+  startsAt?: string;
+  /** Every message has been handed to the queue. */
+  queuedAt?: string;
+  /** Holds none of the month's broadcasts: given back, or never taken. */
+  usageReleasedAt?: string;
+  /** Why Linkar closed it when nobody cancelled it. */
+  closedReason?: BroadcastClosedReason;
 };
 
 export type RecordExecutionInput = Omit<ExecutionRecord, "id" | "createdAt" | "dispatchStatus"> & {
@@ -721,15 +849,19 @@ export type ClaimExecutionInput = Pick<ExecutionRecord, "workspaceId" | "automat
  */
 export const EXECUTION_CLAIM_LEASE_MS = 5 * 60 * 1_000;
 
+/** Until when (epoch ms) the holder of a claim may still be at it. */
+export function executionClaimEndsAt(record: Pick<ExecutionRecord, "dispatchLeaseExpiresAt" | "createdAt">): number {
+  return record.dispatchLeaseExpiresAt
+    ? Date.parse(record.dispatchLeaseExpiresAt)
+    : Date.parse(record.createdAt) + EXECUTION_CLAIM_LEASE_MS;
+}
+
 /** A claimExecution claim whose holder never completed or released it within its lease. */
 export function isAbandonedExecutionClaim(
   record: Pick<ExecutionRecord, "status" | "dispatchStatus" | "dispatchLeaseExpiresAt" | "createdAt">,
   nowMs = Date.now(),
 ): boolean {
-  if (record.status !== "PROCESSING" || record.dispatchStatus !== "CLAIMED") return false;
-  return record.dispatchLeaseExpiresAt
-    ? Date.parse(record.dispatchLeaseExpiresAt) <= nowMs
-    : Date.parse(record.createdAt) <= nowMs - EXECUTION_CLAIM_LEASE_MS;
+  return record.status === "PROCESSING" && record.dispatchStatus === "CLAIMED" && executionClaimEndsAt(record) <= nowMs;
 }
 /**
  * A PROCESSING execution whose claim lease ended at or before `cutoffMs`
@@ -765,6 +897,23 @@ export type DataDeletionRequestRecord = {
   status: "PENDING" | "COMPLETED";
   requestedAt: string;
   completedAt?: string;
+  /** Missing on requests from before they were recorded first and worked on afterwards. */
+  provider?: AutomationProvider;
+  /** Who asked, and the accounts or Pages found for them. Both are erased on completion. */
+  metaUserId?: string;
+  accountIds: string[];
+  /** How many accounts or Pages were found. Missing = not looked up yet. */
+  matchedAccounts?: number;
+  attempts: number;
+  lastAttemptAt?: string;
+  lastErrorCode?: string;
+};
+
+export type OpenDataDeletionInput = {
+  provider: AutomationProvider;
+  metaUserId: string;
+  confirmationCode: string;
+  signedRequestHash: string;
 };
 
 export type MemberRole = "OWNER" | "ADMIN" | "MEMBER";
@@ -792,11 +941,13 @@ export type ApplicationAccessState = {
   userStatus: PlatformUserStatus;
   workspaceStatus: WorkspaceStatus;
   sessionInvalidBefore: string | null;
+  /** Compared with when the session began, not with its latest token. */
+  signInInvalidBefore?: string | null;
 };
 
 /**
- * Everything session validation needs in one round trip: the caller's first
- * membership (with the workspace lifecycle status joined in) plus their
+ * Everything session validation needs in one round trip: the membership the
+ * caller has open (with the workspace lifecycle status joined in) plus their
  * platform control flags. Replaces the serial
  * listWorkspaceMembershipsByUserId -> getApplicationAccessState pair that
  * put two to three sequential database queries on every authenticated
@@ -810,6 +961,7 @@ export type SessionAccessSnapshot = ApplicationAccessState & {
 export type PlatformUserControlState = {
   status: PlatformUserStatus;
   sessionInvalidBefore: string | null;
+  signInInvalidBefore?: string | null;
 };
 
 export type InvitationRecord = {
@@ -827,19 +979,16 @@ export type InvitationRecord = {
 
 export type CreateInvitationInput = Omit<InvitationRecord, "id" | "acceptedAt" | "revokedAt" | "createdAt">;
 
-export type ParticipantFunnelCounts = {
-  commented: number;
-  openingSent: number;
-  optedIn: number;
-  followed: number;
-  linkSent: number;
-};
-
-export interface AutomationRepository {
+export interface AutomationRepository extends WorkspaceMembershipStore, BroadcastStartStore, ReplyExportStore {
   ensureWorkspace(workspaceId: string, ownerEmail: string, ownerUserId?: string): Promise<void>;
   listMembers(workspaceId: string): Promise<MemberRecord[]>;
   listWorkspaceMembershipsByUserId(userId: string): Promise<MemberRecord[]>;
-  getSessionAccessSnapshot(userId: string): Promise<SessionAccessSnapshot | null>;
+  /**
+   * `preferredWorkspaceId` is used when the user is a member there and it is
+   * open. Otherwise their first open workspace, and only when none is open
+   * the first one of all, so the caller can say why.
+   */
+  getSessionAccessSnapshot(userId: string, preferredWorkspaceId?: string | null): Promise<SessionAccessSnapshot | null>;
   findWorkspaceIdByMemberUserId(userId: string): Promise<string | null>;
   bindMemberUserId(workspaceId: string, email: string, userId: string): Promise<boolean>;
   setWorkspaceLifecycle(workspaceId: string, change: WorkspaceLifecycleChange): Promise<boolean>;
@@ -847,19 +996,30 @@ export interface AutomationRepository {
   getApplicationAccessState(userId: string, workspaceId: string): Promise<ApplicationAccessState | null>;
   getPlatformUserControlState(userId: string): Promise<PlatformUserControlState>;
   /**
-   * Rejects every access token issued before `at` for this user (password
-   * reset, "sign out everywhere"). Supabase's signOut only revokes refresh
-   * tokens; already-issued JWTs stay valid until expiry without this.
+   * Rejects every session this user started before `at` (password reset, "sign
+   * out everywhere"), and every access token issued before it. Supabase's
+   * signOut only revokes refresh tokens; already-issued JWTs stay valid until
+   * expiry without this.
    */
   revokeUserSessions(userId: string, at: string): Promise<void>;
   getMemberRole(workspaceId: string, email: string): Promise<MemberRole | null>;
   addMember(workspaceId: string, email: string, role: MemberRole, userId?: string): Promise<{ created: boolean }>;
   updateMemberRole(workspaceId: string, email: string, role: MemberRole): Promise<boolean>;
   removeMember(workspaceId: string, email: string): Promise<boolean>;
-  createInvitation(input: CreateInvitationInput): Promise<InvitationRecord>;
+  /**
+   * Replaces the invitation this address already has in the workspace. With a
+   * `memberLimit` it throws SeatLimitError when members and open invitations
+   * leave no seat.
+   */
+  createInvitation(input: CreateInvitationInput, memberLimit?: number | null): Promise<InvitationRecord>;
+  /** Open ones only, newest first. */
   listInvitations(workspaceId: string): Promise<InvitationRecord[]>;
   findInvitationByTokenHash(tokenHash: string): Promise<InvitationRecord | null>;
-  acceptInvitation(id: string, now: string, userId?: string): Promise<InvitationRecord | null>;
+  /**
+   * Null when it cannot be used any more, or its workspace is not open. With a
+   * `memberLimit` it throws SeatLimitError, and stays open, when the team is full.
+   */
+  acceptInvitation(id: string, now: string, userId?: string, memberLimit?: number | null): Promise<InvitationRecord | null>;
   revokeInvitation(workspaceId: string, id: string): Promise<boolean>;
   countParticipantsByState(workspaceId: string, automationId?: string): Promise<Record<string, number>>;
   /** Returns the number of participants for one sender on a single automation (for once-per-user). */
@@ -880,34 +1040,32 @@ export interface AutomationRepository {
     recipientId: string,
     excludeEventId: string,
   ): Promise<number>;
+  /** When such an automation last replied to this person. Campaigns: see listCommenterParticipants. */
+  lastClassicReplyAt(
+    workspaceId: string,
+    automationId: string,
+    /** Null for a Facebook Page: its replies carry no Instagram account. */
+    instagramAccountId: string | null,
+    recipientId: string,
+  ): Promise<string | null>;
   countExecutionsSentSince(automationId: string, sinceIso: string): Promise<number>;
   countParticipantsCreatedSince(workspaceId: string, sinceIso: string): Promise<number>;
-  // Analytics helpers (UTC day buckets over the trailing window).
-  countParticipantsPerDay(workspaceId: string, days: number, automationId?: string): Promise<DailyCount[]>;
   /**
-   * Per-automation execution outcome tallies since the given instant
-   * (funnels). `automationId` narrows the count to that one automation.
+   * Replies sent and people reached (see reply-counts.ts), for days that begin
+   * at `dayStarts` (oldest first, an even number) and for each half of them.
    */
-  countExecutionsByStatusPerAutomation(
-    workspaceId: string,
-    sinceIso: string,
-    automationId?: string,
-  ): Promise<{ automationId: string; sent: number; failed: number; skipped: number }[]>;
-  countExecutionsSentPerDay(workspaceId: string, days: number, automationId?: string): Promise<DailyCount[]>;
-  /**
-   * Distinct people who received a sent reply, per day (a person counts once
-   * per day). Classic automations have no participants, so this is their
-   * "people reached".
-   */
-  countRecipientsPerDay(workspaceId: string, days: number, automationId?: string): Promise<DailyCount[]>;
+  countReplies(workspaceId: string, dayStarts: string[], automationId?: string): Promise<ReplyCounts>;
+  /** What became of the replies each automation had to send since then. */
+  countReplyOutcomes(workspaceId: string, sinceIso: string, automationId?: string): Promise<ReplyOutcome[]>;
   /** Per-post numbers; `sinceIso` keeps only people who commented from then on. */
   countParticipantsByMedia(workspaceId: string, automationId?: string, sinceIso?: string): Promise<MediaPerformance[]>;
   /**
    * Cumulative funnel for one automation, or the whole workspace when
-   * automationId is omitted. `sinceIso` keeps only people who commented from
-   * then on (an automation's analytics window); omitted = all time.
+   * automationId is omitted, over the people who commented from `sinceIso` on
+   * and before `untilIso`. Without them it covers everyone still on record,
+   * which the retention clean-up keeps to about 90 days.
    */
-  countParticipantFunnel(workspaceId: string, automationId?: string, sinceIso?: string): Promise<ParticipantFunnelCounts>;
+  countParticipantFunnel(workspaceId: string, automationId?: string, sinceIso?: string, untilIso?: string): Promise<ParticipantFunnelSummary>;
   // Click tracking for delivered links.
   getParticipantById(id: string): Promise<AutomationParticipantRecord | null>;
   markDeliveryClicked(id: string, atIso: string): Promise<boolean>;
@@ -937,9 +1095,14 @@ export interface AutomationRepository {
   listPausedParticipantsByWorkspace(workspaceId: string, limit: number): Promise<AutomationParticipantRecord[]>;
   /** Hot-path handoff check for one exact Instagram sender. */
   hasPausedParticipant(workspaceId: string, instagramAccountId: string, igScopedUserId: string): Promise<boolean>;
+  /** The newest handed-off participant of one sender: who paused it, when and why. */
+  findPausedParticipant(workspaceId: string, instagramAccountId: string, igScopedUserId: string): Promise<AutomationParticipantRecord | null>;
+  /** The same check, together with whether they opted out: that holds also when their contact is gone. */
+  getPersonHolds(workspaceId: string, instagramAccountId: string, igScopedUserId: string): Promise<{ paused: boolean; optedOut: boolean }>;
   /**
    * Silences every automation for one person until `untilIso`. Never shortens
    * an existing pause. Returns false when there is no contact row to pause.
+   * `by` is the teammate who set it and when (default: nobody known, now).
    */
   pauseContactAutomations(
     workspaceId: string,
@@ -947,6 +1110,7 @@ export interface AutomationRepository {
     igScopedUserId: string,
     untilIso: string,
     reason: string,
+    by?: { userId?: string; atIso?: string },
   ): Promise<boolean>;
   /** Clears the contact-level pause; returns whether a pause was cleared. */
   resumeContactAutomations(workspaceId: string, contactId: string): Promise<boolean>;
@@ -968,37 +1132,57 @@ export interface AutomationRepository {
   /** Active Instagram automations that are unpinned or pinned to this account. */
   listActiveAutomationsForInstagramAccount(workspaceId: string, instagramAccountId: string): Promise<AutomationRecord[]>;
   getAutomation(workspaceId: string, id: string): Promise<AutomationRecord | null>;
-  createAutomation(workspaceId: string, input: CreateAutomationInput): Promise<AutomationRecord>;
+  createAutomation(workspaceId: string, input: CreateAutomationInput, options?: PlanRoom): Promise<AutomationRecord>;
   updateAutomation(
     workspaceId: string,
     id: string,
     patch: UpdateAutomationInput,
-    options?: { snapshotBy?: string },
+    /** `expectedStatus` is what the editor shows; see ./automation/status-changed. */
+    options?: { snapshotBy?: string; expectedStatus?: AutomationStatus } & ActivePlanRoom,
   ): Promise<AutomationRecord | null>;
   listConnections(workspaceId: string): Promise<InstagramConnectionRecord[]>;
   listConnectionsExpiringBefore(before: string): Promise<InstagramConnectionRecord[]>;
-  updateConnectionToken(id: string, accessTokenEncrypted: string, tokenExpiresAt?: string): Promise<void>;
-  updateConnectionStatus(id: string, status: ConnectionStatus): Promise<void>;
+  /**
+   * Both: with `holding`, the sealed token that was read before Meta was asked,
+   * only while the account still has it. False when it was connected again or
+   * disconnected since.
+   */
+  updateConnectionToken(id: string, accessTokenEncrypted: string, tokenExpiresAt?: string, holding?: string): Promise<boolean>;
+  updateConnectionStatus(id: string, status: ConnectionStatus, holding?: string): Promise<boolean>;
   findWorkspaceByInstagramAccount(igUserId: string): Promise<{
     workspaceId: string;
     connection: InstagramConnectionRecord;
   } | null>;
   deleteConnectionByInstagramAccount(igUserId: string): Promise<void>;
   deleteConnection(workspaceId: string, id: string): Promise<boolean>;
-  beginInstagramDataDeletion(igUserId: string, confirmationCode: string, signedRequestHash: string): Promise<DataDeletionRequestRecord>;
+  /** Connected accounts whose app-scoped id is not known yet. */
+  listConnectionsWithoutAppScopedId(): Promise<InstagramConnectionRecord[]>;
+  updateConnectionAppScopedId(id: string, appScopedUserId: string): Promise<void>;
+  /** What an id from one of Meta's callbacks stands for, still connected or not. */
+  findMetaAccounts(provider: AutomationProvider, metaId: string): Promise<MetaAccountMatch[]>;
+  /**
+   * Deletes everything stored for one Instagram account, in every workspace, or
+   * for one Page, in the workspaces where `metaUserId` had connected it. Call it
+   * once the account is disconnected. Safe to repeat.
+   */
+  deleteMetaAccountData(provider: AutomationProvider, accountId: string, metaUserId: string): Promise<void>;
   // Facebook Page connections (parallel to the IG block above; never the
   // two are bridged - an automation pins to either one or the other).
   listFacebookPages(workspaceId: string): Promise<FacebookPageConnectionRecord[]>;
+  /** Also yes after the last one is disconnected. */
+  hasHadFacebookPage(workspaceId: string): Promise<boolean>;
   findWorkspaceByFacebookPage(pageId: string): Promise<{
     workspaceId: string;
     page: FacebookPageConnectionRecord;
   } | null>;
-  upsertFacebookPage(input: Omit<FacebookPageConnectionRecord, "id" | "connectedAt">): Promise<FacebookPageConnectionRecord>;
+  upsertFacebookPage(input: Omit<FacebookPageConnectionRecord, "id" | "connectedAt" | "planLimitedAt">, options?: PlanRoom): Promise<FacebookPageConnectionRecord>;
   updateFacebookPageToken(id: string, accessTokenEncrypted: string, tokenExpiresAt?: string): Promise<void>;
-  updateFacebookPageStatus(id: string, status: ConnectionStatus): Promise<void>;
+  /** With `holding` as in updateConnectionStatus. */
+  updateFacebookPageStatus(id: string, status: ConnectionStatus, holding?: string): Promise<boolean>;
   deleteFacebookPageByPageId(pageId: string): Promise<void>;
   deleteFacebookPagesByUserId(facebookUserId: string): Promise<void>;
   deleteFacebookPage(workspaceId: string, id: string): Promise<boolean>;
+  /** The comment that has the claim may always go on with it, also once its reply is out. */
   claimFacebookReplyRecipient(input: ClaimFacebookReplyRecipientInput): Promise<boolean>;
   completeFacebookReplyRecipient(
     automationId: string,
@@ -1008,15 +1192,23 @@ export interface AutomationRepository {
     repliedAt: string,
   ): Promise<void>;
   releaseFacebookReplyRecipient(automationId: string, pageId: string, senderId: string, eventId: string): Promise<void>;
-  /** Page ids connected by an app-scoped Facebook user (for queued-job cleanup before deletion). */
-  listFacebookPageIdsByUserId(facebookUserId: string): Promise<string[]>;
-  beginFacebookDataDeletion(facebookUserId: string, confirmationCode: string, signedRequestHash: string): Promise<DataDeletionRequestRecord>;
   /** List the active automations pinned to a given Facebook Page. */
   listAutomationsForFacebookPage(workspaceId: string, pageId: string): Promise<AutomationRecord[]>;
+  /** Writes a deletion request down. The same signed request again returns the first one. */
+  openDataDeletion(input: OpenDataDeletionInput): Promise<DataDeletionRequestRecord>;
+  /**
+   * Takes an open request to work on it, or null when it is done or someone
+   * else is at it. An attempt that began before `staleBefore` counts as dead.
+   */
+  claimDataDeletion(confirmationCode: string, at: string, staleBefore: string): Promise<DataDeletionRequestRecord | null>;
+  /** Keeps what was found for a request, or why its last attempt failed. */
+  updateDataDeletion(confirmationCode: string, patch: { accountIds?: string[]; lastErrorCode?: string }): Promise<void>;
+  /** Open requests, oldest first. */
+  listOpenDataDeletions(limit: number): Promise<DataDeletionRequestRecord[]>;
   completeDataDeletion(confirmationCode: string): Promise<DataDeletionRequestRecord>;
   findDataDeletionByRequestHash(signedRequestHash: string): Promise<DataDeletionRequestRecord | null>;
   getDataDeletionRequest(confirmationCode: string): Promise<DataDeletionRequestRecord | null>;
-  upsertConnection(input: Omit<InstagramConnectionRecord, "id" | "connectedAt">): Promise<InstagramConnectionRecord>;
+  upsertConnection(input: Omit<InstagramConnectionRecord, "id" | "connectedAt" | "planLimitedAt">, options?: PlanRoom): Promise<InstagramConnectionRecord>;
   recordExecution(input: RecordExecutionInput): Promise<RecordExecutionResult>;
   /** Inserts execution outcomes in one duplicate-safe batch. */
   recordExecutions(inputs: RecordExecutionInput[]): Promise<number>;
@@ -1042,9 +1234,11 @@ export interface AutomationRepository {
   /** Fails one stale claim, only if it is still PROCESSING and still stale at `cutoffIso`. */
   failStaleExecutionClaim(id: string, cutoffIso: string, reason: string): Promise<boolean>;
   releaseExecutionClaim(workspaceId: string, dedupeKey: string): Promise<void>;
+  /** Removes up to `limit` rows from before `beforeIso` that say an event was not for an automation; they are no longer written. */
+  deleteUnmatchedExecutions(beforeIso: string, limit: number): Promise<number>;
   releaseOwnedExecutionClaim(workspaceId: string, dedupeKey: string, dispatchOwner: string): Promise<boolean>;
   hasExecution(workspaceId: string, dedupeKey: string): Promise<boolean>;
-  /** Lists the most recent FAILED outbound deliveries (newest first) for the dashboard. */
+  /** Lists the most recent FAILED outbound deliveries (newest first) for the dashboard, without those left out on purpose. */
   listRecentOutboundFailures(workspaceId: string, limit: number): Promise<OutboundDeliveryRecord[]>;
   /** Conversation deliveries for one exact Instagram identity, newest first. */
   listOutboundDeliveriesForRecipient(
@@ -1061,8 +1255,16 @@ export interface AutomationRepository {
    */
   ensureOutboundDeliveries(inputs: EnsureOutboundDeliveryInput[]): Promise<OutboundDeliveryRecord[]>;
   getOutboundDelivery(deliveryKey: string): Promise<OutboundDeliveryRecord | null>;
+  /** Replaces the message of a delivery that has not gone out and may still. */
+  setUnsentDeliveryPayload(deliveryKey: string, payload: Record<string, unknown>): Promise<void>;
   /** Atomically creates/claims the delivery and reserves its monthly usage slot. */
   prepareOutboundDelivery(input: PrepareOutboundDeliveryInput): Promise<PrepareOutboundDeliveryResult>;
+  /**
+   * Lets a reply typed by hand be sent again under the same key, after Meta
+   * definitely refused it. False for every other outcome: what may have
+   * arrived is never sent twice.
+   */
+  reopenRefusedReply(deliveryKey: string, atIso: string): Promise<boolean>;
   /** Releases an idempotent monthly reservation after a known provider rejection. */
   releaseOutboundDeliveryReservation(deliveryKey: string): Promise<boolean>;
   claimOutboundDelivery(
@@ -1075,6 +1277,8 @@ export interface AutomationRepository {
     owner: string,
     providerMessageId: string | undefined,
     sentAt: string,
+    /** Who got it, when only Instagram's answer says so: a message that answers a comment. */
+    recipientId?: string,
   ): Promise<boolean>;
   failOutboundDelivery(
     deliveryKey: string,
@@ -1087,6 +1291,13 @@ export interface AutomationRepository {
       | "SUPPRESSED"
       | "WINDOW_CLOSED",
   ): Promise<boolean>;
+  /**
+   * Forgets a step that certainly never reached the person - its ledger row
+   * and its execution - so that it can be tried again under the same keys.
+   * False, with nothing changed, when it was delivered, may have been (unless
+   * `evenIfUnsure`), or is on its way.
+   */
+  clearUndeliveredStep(workspaceId: string, deliveryKey: string, executionKey: string, evenIfUnsure?: boolean): Promise<boolean>;
   markOutboundDeliveryUnknown(
     deliveryKey: string,
     owner: string | undefined,
@@ -1096,10 +1307,14 @@ export interface AutomationRepository {
     nowIso: string,
     limit: number,
   ): Promise<OutboundDeliveryRecord[]>;
+  /** Messages that failed or whose outcome is not known, newest first, without those left out on purpose. */
   listOutboundDeliveryProblems(
     workspaceId: string,
     limit: number,
+    automationId?: string,
   ): Promise<OutboundDeliveryRecord[]>;
+  /** How many of them each automation has had since then, without those still being tried again. */
+  countDeliveryProblemsByAutomation(workspaceId: string, sinceIso: string): Promise<Record<string, number>>;
   claimAutomationSendSlots(
     automationId: string,
     utcDate: string,
@@ -1111,16 +1326,42 @@ export interface AutomationRepository {
     utcDate: string,
     amount: number,
   ): Promise<void>;
+  /**
+   * `created: false` returns the row that is there already: the one of this
+   * comment, or with `oncePerPersonKey` the one holding the person's turn.
+   */
   createParticipant(input: CreateParticipantInput): Promise<{ created: boolean; record: AutomationParticipantRecord }>;
   getParticipant(workspaceId: string, instagramAccountId: string, id: string): Promise<AutomationParticipantRecord | null>;
   findParticipantBySource(workspaceId: string, instagramAccountId: string, sourceCommentId: string): Promise<AutomationParticipantRecord | null>;
   findPendingParticipant(igAccountId: string, igScopedUserId: string): Promise<AutomationParticipantRecord | null>;
+  /** The record that holds this `oncePerPersonKey`. */
+  findTurnHolder(turn: string): Promise<AutomationParticipantRecord | null>;
+  /**
+   * What campaigns know when a comment comes in: the row of the comment
+   * itself, and those of the person whose first message went out, newest
+   * first. At most 100.
+   */
+  listCommenterParticipants(
+    workspaceId: string,
+    instagramAccountId: string,
+    sourceCommentId: string,
+    igScopedUserId: string | undefined,
+  ): Promise<AutomationParticipantRecord[]>;
+  /** Null when the row is in another state by now, or somebody else holds the turn it asks for. */
   transitionParticipant(id: string, expectedStates: ParticipantState[], patch: ParticipantPatch): Promise<AutomationParticipantRecord | null>;
   bindNextMedia(workspaceId: string, automationId: string, mediaId: string, publishedAt: string): Promise<boolean>;
   listParticipants(workspaceId: string, automationId: string, limit: number): Promise<AutomationParticipantRecord[]>;
   listRecentParticipants(workspaceId: string, limit: number, automationId?: string): Promise<AutomationParticipantRecord[]>;
-  /** A/B opening-variant performance for one campaign ("A" = base text). */
-  countParticipantsByVariant(workspaceId: string, automationId: string): Promise<VariantPerformance[]>;
+  /**
+   * How the versions of one campaign message do ("A" = base text), among the
+   * people who got that message. People whose link message went out before its
+   * version was stored are left out of "delivery".
+   */
+  countParticipantsByVariant(
+    workspaceId: string,
+    automationId: string,
+    message: "opening" | "delivery",
+  ): Promise<VariantPerformance[]>;
   expireParticipantsByInstagramAccount(igAccountId: string, reason: string): Promise<number>;
   deleteParticipantsByWorkspaceIds(workspaceIds: string[]): Promise<number>;
   expireStaleParticipants(now: string, reason: string): Promise<number>;
@@ -1137,7 +1378,8 @@ export interface AutomationRepository {
     snapshotBy?: string,
   ): Promise<AutomationVersionRecord | null>;
   /** Lists version snapshots, newest first. */
-  listAutomationVersions(workspaceId: string, automationId: string, limit: number): Promise<AutomationVersionRecord[]>;
+  /** Newest first; `beforeVersion` continues a list after that version number. */
+  listAutomationVersions(workspaceId: string, automationId: string, limit: number, beforeVersion?: number): Promise<AutomationVersionRecord[]>;
   /** Returns one specific version, or null if not found. */
   getAutomationVersion(workspaceId: string, automationId: string, versionId: string): Promise<AutomationVersionRecord | null>;
   /**
@@ -1149,6 +1391,7 @@ export interface AutomationRepository {
     automationId: string,
     versionId: string,
     restoredBy?: string,
+    options?: ActivePlanRoom,
   ): Promise<AutomationRecord | null>;
   // Contact registry (first-contact detection + DM email capture).
   /**
@@ -1197,11 +1440,25 @@ export interface AutomationRepository {
     atIso: string,
     automationId?: string,
   ): Promise<AutomationContactRecord>;
-  /** Records one invalid reply; returns the updated attempts count. */
-  bumpContactEmailAttempt(workspaceId: string, instagramAccountId: string, igScopedUserId: string): Promise<number>;
+  /** Records one invalid reply; returns the updated attempts count. `atIso` is when the question was asked again. */
+  bumpContactEmailAttempt(workspaceId: string, instagramAccountId: string, igScopedUserId: string, atIso?: string): Promise<number>;
   clearContactAwaitingEmail(workspaceId: string, instagramAccountId: string, igScopedUserId: string): Promise<void>;
-  /** Marks the person as opted out; idempotent. All automated sends skip them afterwards. */
-  suppressContact(workspaceId: string, instagramAccountId: string, igScopedUserId: string, atIso: string): Promise<AutomationContactRecord>;
+  /** Remembers an opt-out even if the contact is deleted later. Keeps the first date. */
+  recordMessagingOptOut(record: MessagingOptOutRecord): Promise<void>;
+  /** Forgets an opt-out, when the person asks to hear from the account again. */
+  clearMessagingOptOut(workspaceId: string, instagramAccountId: string, igScopedUserId: string): Promise<boolean>;
+  findMessagingOptOut(workspaceId: string, instagramAccountId: string, igScopedUserId: string): Promise<MessagingOptOutRecord | null>;
+  /**
+   * Marks the person as opted out, since their latest STOP. All automated sends
+   * skip them afterwards. Null when they are no contact; it counts all the same.
+   */
+  suppressContact(workspaceId: string, instagramAccountId: string, igScopedUserId: string, atIso: string): Promise<AutomationContactRecord | null>;
+  /**
+   * Undoes an opt-out made before `atIso`, on the contact and in the lasting
+   * list. Only for a person who asked for messages again themselves. False
+   * when there was none to undo.
+   */
+  liftOptOut(workspaceId: string, instagramAccountId: string, igScopedUserId: string, atIso: string): Promise<boolean>;
   /** Starts the conversational field queue after the email is stored. */
   beginContactFieldCollection(
     workspaceId: string,
@@ -1213,6 +1470,7 @@ export interface AutomationRepository {
   ): Promise<AutomationContactRecord>;
   /**
    * Stores one answer and advances the queue; completes collection on the last field.
+   * `atIso` is also when the next question was asked.
    * Compare-and-set: applies only while `fieldId` is still the outstanding question
    * and returns null otherwise, so two concurrent replies cannot both consume it.
    */
@@ -1225,6 +1483,28 @@ export interface AutomationRepository {
     remainingAfter: { id: string; question: string }[],
     atIso: string,
   ): Promise<AutomationContactRecord | null>;
+  /**
+   * Whether this person got the closing message of an automation's lead form
+   * before `beforeIso`, or one of the deliveries in `leadKeys` exists since
+   * before then.
+   */
+  hasFinishedLeadForm(input: {
+    workspaceId: string;
+    automationId: string;
+    instagramAccountId: string;
+    igScopedUserId: string;
+    leadKeys: string[];
+    beforeIso: string;
+  }): Promise<boolean>;
+  /**
+   * The questions the workspace's automations ask, then those they (and
+   * `automationIds`, which may be deleted by now) asked in saved versions,
+   * newest first.
+   */
+  listCaptureQuestions(workspaceId: string, automationIds: string[]): Promise<CaptureQuestion[]>;
+  /** Every distinct question answered in the workspace, shaped like a contact with that one answer. */
+  listAnswerShapes(workspaceId: string): Promise<AnswerSource[]>;
+  /** People whose email address is known, also while a form's other questions are still open. */
   countCapturedContacts(workspaceId: string): Promise<number>;
   /**
    * One email-capture automation since `sinceIso`, in people: who it messaged
@@ -1255,14 +1535,18 @@ export interface AutomationRepository {
   /** Interaction timeline for one contact (participants + milestones), newest first. */
   getContactTimeline(workspaceId: string, contactId: string, limit: number): Promise<ContactTimelineEntry[]>;
   /**
-   * Partial update of the mini-CRM fields on a contact. Any field left undefined is
-   * untouched; passing `null` clears it. Unknown contact IDs return null. Status
-   * changes auto-bump the engagement score using {@link LEAD_STATUS_SCORE_DELTA}.
+   * Partial update of the mini-CRM fields on a contact, in one statement. Any
+   * field left undefined is untouched; passing `null` clears it. Unknown contact
+   * IDs return null. Status changes auto-bump the engagement score using
+   * {@link LEAD_STATUS_SCORE_DELTA}. With `base` (what the changed fields held
+   * when the person began editing) nothing is written, and null returned, when
+   * somebody else changed one of those fields meanwhile.
    */
   updateContactProfile(
     workspaceId: string,
     contactId: string,
-    patch: { leadStatus?: LeadStatus; assigneeUserId?: string | null; notes?: string | null; sourceAutomationId?: string | null },
+    patch: ContactProfilePatch,
+    base?: ContactProfileBase,
   ): Promise<AutomationContactRecord | null>;
   /**
    * Workspace-wide count of contacts grouped by lead status (for the dashboard).
@@ -1287,11 +1571,17 @@ export interface AutomationRepository {
   ): Promise<AutomationContactRecord[]>;
   listInboxContacts(workspaceId: string, query: InboxContactQuery): Promise<InboxContactPage>;
   updateInboxState(workspaceId: string, contactId: string, patch: InboxStatePatch): Promise<AutomationContactRecord | null>;
+  /** Remembers that a chat was given to a teammate, until they open it. A second time renews the notice. */
+  recordAssignmentNotice(input: { workspaceId: string; contactId: string; userId: string; byUserId?: string; reason?: string; atIso: string }): Promise<void>;
+  /** Chats given to this teammate that they have not opened and still own, newest first. */
+  listAssignmentNotices(workspaceId: string, userId: string, limit: number): Promise<AssignmentNoticeRecord[]>;
+  markAssignmentNoticeSeen(workspaceId: string, contactId: string, userId: string, atIso: string): Promise<void>;
   deleteContactsByWorkspaceIds(workspaceIds: string[]): Promise<number>;
   // Tracked short links.
+  /** A name this workspace deleted earlier is taken up again, with its clicks; any other taken name is refused. */
   createTrackedLink(
     workspaceId: string,
-    input: Omit<TrackedLinkRecord, "id" | "workspaceId" | "createdAt" | "updatedAt"> & { id?: string },
+    input: Omit<TrackedLinkRecord, "id" | "workspaceId" | "createdAt" | "updatedAt" | "deletedAt"> & { id?: string },
   ): Promise<TrackedLinkRecord>;
   getTrackedLinkBySlug(workspaceId: string, slug: string): Promise<TrackedLinkRecord | null>;
   /**
@@ -1300,7 +1590,10 @@ export interface AutomationRepository {
    * the owner console, and its workspace is ACTIVE).
    */
   getTrackedLinkBySlugPublic(slug: string): Promise<TrackedLinkRecord | null>;
-  listTrackedLinks(workspaceId: string, limit: number): Promise<TrackedLinkRecord[]>;
+  /** Newest first: the links in use, or with `deleted` the deleted ones. */
+  listTrackedLinks(workspaceId: string, limit: number, options?: { offset?: number; deleted?: boolean }): Promise<TrackedLinkRecord[]>;
+  countTrackedLinks(workspaceId: string): Promise<{ inUse: number; deleted: number }>;
+  /** Takes the link offline for good; the row, its clicks and its name stay. */
   deleteTrackedLink(workspaceId: string, id: string): Promise<boolean>;
   /** Records a single click. Returns the inserted row. */
   recordTrackedLinkClick(
@@ -1312,24 +1605,32 @@ export interface AutomationRepository {
   createSequence(
     workspaceId: string,
     input: { name: string; status: SequenceStatus; steps: SequenceStep[]; sourceAutomationId?: string },
+    options?: PlanRoom,
   ): Promise<AutomationSequenceRecord>;
   getSequence(workspaceId: string, id: string): Promise<AutomationSequenceRecord | null>;
   updateSequence(
     workspaceId: string,
     id: string,
     patch: AutomationSequencePatch,
+    options?: ActivePlanRoom,
   ): Promise<AutomationSequenceRecord | null>;
   deleteSequence(workspaceId: string, id: string): Promise<boolean>;
   listSequences(workspaceId: string): Promise<AutomationSequenceRecord[]>;
   listActiveSequencesForSource(workspaceId: string, sourceAutomationId: string): Promise<AutomationSequenceRecord[]>;
   countEnrollmentsBySequence(workspaceId: string): Promise<SequenceEnrollmentCount[]>;
-  /** Idempotent per (sequenceId, contactId); schedules step 0 at now + firstDelayHours. */
+  /**
+   * Idempotent per (sequenceId, contactId); schedules step 0 at now + firstDelayHours.
+   * Someone whose enrollment was cancelled starts again under a new enrollment id,
+   * because the id is part of every step's delivery key. With `onlyAgain`
+   * nobody else joins.
+   */
   enrollContactInSequence(
     workspaceId: string,
     sequenceId: string,
     contactId: string,
     firstDelayHours: number,
     nowIso: string,
+    options?: { onlyAgain?: boolean },
   ): Promise<{ created: boolean }>;
   listDueSequenceSends(nowIso: string, limit: number): Promise<DueSequenceSend[]>;
   /** Advances one step; nextIndex beyond the last step completes the enrollment. */
@@ -1366,9 +1667,10 @@ export interface AutomationRepository {
   ): Promise<{ total: number; sent: number; failed: number; skipped: number; pending: number }>;
   /**
    * User cancel: PENDING/RUNNING -> CANCELLED (+cancelledAt) and every
-   * not-yet-sent recipient delivery -> CANCELLED, atomically.
+   * not-yet-sent recipient delivery -> CANCELLED, atomically. `closedReason`
+   * is given when Linkar closes it itself.
    */
-  cancelBroadcast(workspaceId: string, id: string): Promise<
+  cancelBroadcast(workspaceId: string, id: string, closedReason?: BroadcastClosedReason): Promise<
     | { status: "cancelled"; broadcast: BroadcastRecord }
     | { status: "not_cancellable"; broadcast: BroadcastRecord }
     | { status: "not_found" }
@@ -1385,7 +1687,10 @@ export interface AutomationRepository {
   getWorkspaceUsage(workspaceId: string, periodStart: string): Promise<{ deliveriesReserved: number; broadcastsCreated: number }>;
   // Workspace messaging quiet hours (null when disabled).
   getMessagingWindow(workspaceId: string): Promise<MessagingWindow | null>;
-  setMessagingWindow(workspaceId: string, window: MessagingWindow | null): Promise<void>;
+  /** Null switches quiet hours off. The workspace keeps its time zone, or gets `timezone`. */
+  setMessagingWindow(workspaceId: string, window: MessagingWindow | null, timezone?: string): Promise<void>;
+  /** The time zone the workspace chose, null until it does; workspaceTimeZone() says which one counts then. */
+  getSavedTimeZone(workspaceId: string): Promise<string | null>;
   // First-time onboarding (null = this workspace / person has never started it).
   getWorkspaceOnboarding(workspaceId: string): Promise<WorkspaceOnboardingRecord | null>;
   /** Creates the row on first save (existingWorkspace false), otherwise applies the patch. */
@@ -1406,17 +1711,45 @@ export interface AutomationRepository {
   /**
    * Recipients for a broadcast segment: not suppressed, and only people whose
    * last inbound message is inside Meta's 24-hour window (anyone else would be
-   * skipped as WINDOW_CLOSED). Most recently active first, capped at `limit`;
-   * `totalEligible` is the uncapped count so callers can report truncation.
+   * skipped as WINDOW_CLOSED), and nobody whose chat a teammate has taken
+   * over. The `limit` most recently active are chosen, and listed with the
+   * one whose 24 hours end soonest first, so nobody runs out of time behind
+   * people who can wait. `totalEligible` is the uncapped count so callers can
+   * report truncation.
    */
   listBroadcastRecipients(
     workspaceId: string,
     segment: BroadcastSegment,
     limit: number,
-  ): Promise<{ recipients: { igScopedUserId: string; instagramAccountId: string }[]; totalEligible: number }>;
+  ): Promise<{ recipients: BroadcastRecipient[]; totalEligible: number }>;
   // Webhook activity inbox (persisted summaries of every inbound event).
   /** Idempotent per (workspaceId, providerEventId); never throws on duplicates. */
   recordWebhookEvent(workspaceId: string, input: RecordWebhookEventInput): Promise<void>;
+  /**
+   * Stores what an account received in the workspace it belongs to, also while
+   * its connection has expired. A message and its sender are one write: both
+   * are there afterwards, or neither is. Storing the same event again keeps the
+   * first. Null when no active workspace has the account.
+   */
+  recordInboundEvent(input: RecordInboundEventInput): Promise<RecordInboundEventResult | null>;
+  /**
+   * The active workspace that keeps an account's conversations, also while its
+   * connection has expired. With `evenSwitchedOff` also one that isn't active.
+   */
+  findConversationWorkspace(instagramAccountId: string, evenSwitchedOff?: boolean): Promise<string | null>;
+  /**
+   * Adds a message that is already sent to the conversation, or confirms one
+   * Instagram had not answered for. Uses none of the plan's messages. A reply
+   * typed by the team also marks what the person wrote before it as read.
+   * False when it was there already.
+   */
+  recordSentMessage(input: RecordSentMessageInput): Promise<boolean>;
+  /** Replaces the text of a message that was taken back, whether it is stored or still on its way. */
+  forgetMessage(message: UnsentMessage): Promise<void>;
+  /** Writes down when Linkar finished handling a stored event. */
+  markWebhookEventProcessed(workspaceId: string, providerEventId: string, atIso: string): Promise<void>;
+  /** One stored event, or null when it was never stored or is gone by now. */
+  findWebhookEvent(workspaceId: string, providerEventId: string): Promise<WebhookEventRecord | null>;
   listRecentWebhookEvents(workspaceId: string, limit: number, eventType?: string): Promise<WebhookEventRecord[]>;
   listInboundEventsForRecipient(
     workspaceId: string,

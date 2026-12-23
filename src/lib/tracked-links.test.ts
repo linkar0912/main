@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import { describeDeletedLinks } from "@/src/test/tracked-link-contract";
 import { createMemoryRepository } from "./memory-repository";
 
 describe("tracked link repository", () => {
@@ -67,15 +69,8 @@ describe("tracked link repository", () => {
     expect(publicLookup?.id).toBe(link.id);
   });
 
-  it("deletes a link and clears its clicks", async () => {
+  describe("deleting", () => {
     const repository = createMemoryRepository();
-    await repository.ensureWorkspace("workspace_l", "owner@team.com");
-    const link = await repository.createTrackedLink("workspace_l", { slug: "throw", destination: "https://example.com/t" });
-    await repository.recordTrackedLinkClick(link.id, { workspaceId: "workspace_l", ipHash: "x" });
-    const removed = await repository.deleteTrackedLink("workspace_l", link.id);
-    expect(removed).toBe(true);
-    expect(await repository.getTrackedLinkBySlug("workspace_l", "throw")).toBeNull();
-    const stats = await repository.getTrackedLinkStats("workspace_l", link.id);
-    expect(stats).toBeNull();
+    describeDeletedLinks({ repository: () => repository, newWorkspace: async () => `workspace_${randomUUID()}` });
   });
 });

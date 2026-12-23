@@ -6,6 +6,7 @@ import { MarketingHeader } from "@/src/components/marketing/marketing-header";
 import { getServerEnv } from "@/src/lib/env";
 import { MarketingFooter } from "@/src/components/marketing/marketing-footer";
 import { SubmitButton } from "@/src/components/auth/submit-button";
+import { messageFor, queryText, type QueryValue } from "@/src/lib/auth/page-params";
 
 // force-dynamic is required, not vestigial: the marketing chrome needs
 // publicSiteUrl, which is read from the environment at request time so the deployment's
@@ -20,16 +21,22 @@ export const metadata: Metadata = {
     robots: { index: false, follow: false },
 };
 
+const ERRORS: Record<string, string> = {
+    locked: "Too many requests. Wait fifteen minutes before asking for another link.",
+    unavailable: "We could not reach the sign-in service just now, so nothing was sent. Try again in a minute.",
+};
+
 export default async function ForgotPasswordPage({
     searchParams,
 }: {
-    searchParams: Promise<{ sent?: string }>;
+    searchParams: Promise<{ sent?: QueryValue; error?: QueryValue }>;
 }) {
     // Served from the app host, so the marketing chrome needs the marketing
     // origin; a relative link would resolve against the app host and bounce
     // straight back to /login.
-    const { publicSiteUrl } = getServerEnv();
+    const { publicSiteUrl, supportEmail } = getServerEnv();
     const params = await searchParams;
+    const error = messageFor(ERRORS, queryText(params.error));
     return (
         <div data-header-tone="light">
             <MarketingHeader siteOrigin={publicSiteUrl} />
@@ -39,10 +46,18 @@ export default async function ForgotPasswordPage({
                     <p className="auth-page-lede">
                         Enter the email you signed up with and we will send you a link to choose a new password.
                     </p>
+                    {error ? <p className="form-error" role="alert">{error}</p> : null}
                     {params.sent ? (
-                        <p role="status">
-                            If an account exists for that email, a reset link is on its way. The link expires in one hour.
-                        </p>
+                        <>
+                            <p role="status">
+                                If an account exists for that email, a reset link is on its way. The link expires in one hour.
+                            </p>
+                            <p className="auth-page-hint">
+                                Nothing after a few minutes? Look in your spam folder,{" "}
+                                <Link href="/forgot-password" prefetch={false}>try again</Link>, or write to{" "}
+                                <a href={`mailto:${supportEmail}`}>{supportEmail}</a>.
+                            </p>
+                        </>
                     ) : (
                         <form method="post" action="/api/auth/forgot-password" className="login-form">
                             <label className="field" htmlFor="email"><span>Email</span>

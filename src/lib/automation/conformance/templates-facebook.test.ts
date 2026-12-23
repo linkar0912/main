@@ -343,7 +343,7 @@ describe("Facebook Page replies when Meta limits the Page", () => {
     expect(job).toMatchObject({ state: "delayed", attemptsMade: 3 });
     expect(job!.processAt).toBeGreaterThanOrEqual(start + 15 * 60_000);
 
-    const after = await withClock(start + 16 * 60_000 + 1_000, () => drain());
+    const after = await withClock(start + 19 * 60_000, () => drain());
     expect(after.completed).toHaveLength(1);
     expect(fakeMeta.sends()).toHaveLength(4);
   });

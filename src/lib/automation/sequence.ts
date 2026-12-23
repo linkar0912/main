@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { tooLong } from "../meta/message-limits";
 
 /**
  * Validation for timed drip campaigns (sequences). Steps are ordered messages, each
@@ -18,7 +19,10 @@ const stepSchema = z.object({
   delayHours: z.number().int().min(0).max(MAX_STEP_DELAY_HOURS, {
     message: `delayHours must be ${MAX_STEP_DELAY_HOURS} or less - Meta's 24-hour messaging window makes longer gaps undeliverable`,
   }),
-  text: z.string().trim().min(1).max(1_000),
+  text: z.string().trim().min(1).superRefine((text, context) => {
+    const message = tooLong(text);
+    if (message) context.addIssue({ code: "custom", message });
+  }),
 });
 
 function assertUniqueStepIds(steps: { id: string }[], context: z.RefinementCtx): void {

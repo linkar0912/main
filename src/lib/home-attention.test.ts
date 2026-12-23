@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { activeAccountPause, deriveAttentionItems, type AttentionInput } from "./home-attention";
+import { activeAccountPause, deriveAttentionItems, FAILURES_LISTED, type AttentionInput } from "./home-attention";
 import { formatDateParts } from "./format-date";
 import { accountPausedReason, accountSendHeldReason } from "./meta/errors";
 
@@ -29,8 +29,48 @@ describe("deriveAttentionItems", () => {
       automations: [{ id: "a1", name: "Price list", status: "PAUSED" }, { id: "a2", name: "Welcome", status: "ACTIVE" }],
     }));
     expect(items[0]).toMatchObject({ tone: "danger", chip: "Expired", action: { kind: "link", href: "/settings" } });
-    expect(items[0].text).toBe("@studio.kavya needs reconnecting. Nothing replies on it until you do.");
+    expect(items[0].text).toBe("@studio.kavya needs reconnecting. Nothing replies on it until you do, and messages from that time are not answered later. Check the Inbox and the Instagram app.");
     expect(items.map((item) => item.key)).toEqual(["connection:instagram:studio.kavya", "paused"]);
+  });
+
+  it("says that a payment failed and until when the plan stays, before anything stops", () => {
+    expect(deriveAttentionItems(input({ paymentFailedUntil: "2026-10-14T06:00:00.000Z" }))).toEqual([{
+      key: "payment-failed",
+      tone: "danger",
+      chip: "Payment failed",
+      text: "Your last payment did not go through. Paid features stay on until 14 Oct 2026.",
+      action: { kind: "link", label: "Fix payment", href: "/settings?section=billing" },
+    }]);
+    expect(deriveAttentionItems(input({ paymentFailedUntil: "2026-10-10T06:00:00.000Z" }))[0].text).toBe("Your last payment did not go through. Paid features have ended.");
+    expect(deriveAttentionItems(input({ paymentFailedUntil: "2026-10-04T06:00:00.000Z" }))).toEqual([]);
+  });
+
+  it("says what waits after a move to a smaller plan, and that it comes back", () => {
+    const connections: AttentionInput["connections"] = [
+      { kind: "instagram", name: "studio.kavya", status: "CONNECTED" },
+      { kind: "instagram", name: "second.shop", status: "CONNECTED", planLimited: true },
+    ];
+    const paused = (id: string, pausedReason: string) => ({ id, name: `Reply ${id}`, status: "PAUSED", pausedReason });
+    const live = { id: "a0", name: "Price list", status: "ACTIVE" };
+
+    expect(deriveAttentionItems(input({ connections, automations: [live, paused("a1", "plan_limit"), paused("a2", "plan_limit")] }))).toEqual([{
+      key: "over-plan",
+      tone: "warning",
+      chip: "Over your plan",
+      text: "@second.shop and 2 automations are over your plan's limit, so they aren't replying. They come back with a bigger plan.",
+      action: { kind: "link", label: "See plan", href: "/settings?section=billing" },
+    }]);
+    // What somebody switched off by hand is told apart.
+    const both = deriveAttentionItems(input({ automations: [paused("a1", "plan_limit"), paused("a2", "customer")] }));
+    expect(both.map((item) => item.text)).toEqual([
+      "Reply a1 is over your plan's limit, so it isn't replying. It comes back with a bigger plan. Or make room and switch it on yourself.",
+      "Reply a2 is paused, so it isn't replying.",
+    ]);
+    expect(deriveAttentionItems(input({ connections })).map((item) => item.text)).toEqual([
+      "@second.shop is over your plan's limit, so it isn't replying. It comes back with a bigger plan, or when you disconnect another account.",
+    ]);
+    // An account that needs reconnecting is asked for once, not twice.
+    expect(deriveAttentionItems(input({ connections: [{ ...connections[1], status: "EXPIRED" }] })).map((item) => item.chip)).toEqual(["Expired"]);
   });
 
   it("only claims nothing is connected once connections are known", () => {
@@ -57,6 +97,9 @@ describe("deriveAttentionItems", () => {
       text: "Monthly limit reached - replies are paused until 1 November or you upgrade.",
       action: { kind: "link", label: "Upgrade", href: "/settings?section=billing" },
     });
+    // The biggest plan has nothing above it.
+    const [biggest] = deriveAttentionItems(input({ usage: { deliveriesThisMonth: 50_000, monthlyDeliveryLimit: 50_000 } }));
+    expect(biggest).toMatchObject({ text: "Monthly limit reached - replies are paused until 1 November.", action: { label: "See usage" } });
   });
 
   it("flags the limit as soon as a send this month was blocked by it, and doesn't count those as failures", () => {
@@ -90,6 +133,12 @@ describe("deriveAttentionItems", () => {
       action: { kind: "failures", label: "Review" },
     })]);
     expect(deriveAttentionItems(input({ failures: [{ updatedAt: new Date(NOW - 9 * DAY).toISOString() }] }))).toEqual([]);
+    // The answer ends at the newest 50. That is all of them only when it reaches back further than 7 days.
+    const newest = (days: number) => Array.from({ length: FAILURES_LISTED }, (_, index) => ({ updatedAt: new Date(NOW - days * index * DAY / 50).toISOString() }));
+    expect(deriveAttentionItems(input({ failures: newest(3) }))[0].text).toBe("50 or more messages couldn't be sent in the last 7 days.");
+    expect(deriveAttentionItems(input({ failures: newest(14) }))[0].text).toBe("26 messages couldn't be sent in the last 7 days.");
+    // Nor one that is about to be tried again.
+    expect(deriveAttentionItems(input({ failures: [{ updatedAt: new Date(NOW).toISOString(), retrying: true }] }))).toEqual([]);
   });
 
   it("names a single paused automation and links straight to it", () => {
@@ -115,7 +164,7 @@ describe("deriveAttentionItems", () => {
     it("says plainly that replies are paused, and until when", () => {
       const blockedAt = NOW - 2 * HOUR;
       const items = deriveAttentionItems(input({
-        failures: [{ updatedAt: new Date(blockedAt).toISOString(), lastError: accountPausedReason(24 * HOUR), resultCode: "PROVIDER_REJECTED" }],
+        failures: [{ updatedAt: new Date(blockedAt).toISOString(), lastError: accountPausedReason(24 * HOUR), resultCode: "PROVIDER_REJECTED", retrying: true }],
       }));
       expect(items).toEqual([{
         key: "account-paused",

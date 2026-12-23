@@ -22,7 +22,7 @@ export const sceneSummaries = {
   qualify: [
     'Question “More replies or better leads?”',
     'Tapped reply “Better leads”',
-    'Linkar remembers “Better leads”',
+    'Linkar sends the reply for “Better leads”',
   ],
   followup: [
     'Timeline “Now: guide sent”',
@@ -31,8 +31,8 @@ export const sceneSummaries = {
   ],
   handoff: [
     'Message “Project details received”',
-    'Automatic replies pause',
-    'Conversation moves to the team inbox',
+    'Someone on your team takes over',
+    'Automatic replies to them pause',
   ],
 } as const satisfies Record<StoryChapter["scene"], readonly [string, string, string]>;
 
@@ -321,7 +321,7 @@ function QualifyScene() {
           <span>Better leads</span>
         </div>
         <p className={styles.bubbleOut}>Better leads</p>
-        <AutomationNote detail="Answer remembered" active>Better leads</AutomationNote>
+        <AutomationNote detail="Matching reply sent" active>Better leads</AutomationNote>
       </div>
       <MessageComposer label="Message…" />
     </div>
@@ -343,7 +343,7 @@ function FollowupScene() {
         <LinkCard />
         <p className={styles.bubbleIn}>More replies or better leads?</p>
         <p className={styles.bubbleOut}>Better leads</p>
-        <AutomationNote detail="Answer remembered">Better leads</AutomationNote>
+        <AutomationNote detail="Matching reply sent">Better leads</AutomationNote>
         <AutomationNote detail="Ready to send" active>Waiting 18 hours</AutomationNote>
         <p className={styles.bubblePending}>
           How is the guide fitting the way you qualify new leads?
@@ -367,7 +367,7 @@ function HandoffScene() {
       <div className={styles.screen} data-screen="thread">
         <ThreadIntro />
         <p className={styles.bubbleOut}>Better leads</p>
-        <AutomationNote detail="Answer remembered">Better leads</AutomationNote>
+        <AutomationNote detail="Matching reply sent">Better leads</AutomationNote>
         <p className={styles.dayMark}>Yesterday<i>·</i>9:41</p>
         <p className={styles.bubbleOut}>How is the guide fitting the way you qualify new leads?</p>
         <TypingBubble />
@@ -379,7 +379,7 @@ function HandoffScene() {
         <div className={styles.queue}>
           <span className={styles.queueFlag}>Ready for your team</span>
           <strong>Conversation history included</strong>
-          <span className={styles.queueMeta}>Goal: better leads<i>·</i>Guide sent<i>·</i>4 messages</span>
+          <span className={styles.queueMeta}>Guide sent<i>·</i>4 messages</span>
         </div>
       </div>
       <MessageComposer label="Reply as yourbrand" cta />

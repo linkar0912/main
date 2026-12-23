@@ -1,19 +1,24 @@
-import { evaluateFlow } from "./engine";
-import type { EvaluationContext, ExecutionAction, NormalizedEvent } from "./types";
+import { evaluateFlow, NO_MATCH_REASON } from "./engine";
+import type { EmailCaptureField, EvaluationContext, ExecutionAction, FlowEmailCapture, NormalizedEvent } from "./types";
+import type { EventStoredListener } from "./event-job";
 import { unsealSecret } from "../security/secrets";
 import type {
   AutomationContactRecord,
   AutomationParticipantRecord,
   AutomationRecord,
   AutomationRepository,
+  ExecutionRecord,
   InstagramConnectionRecord,
   OutboundDeliveryRecord,
   RecordExecutionInput,
   WorkspaceStatus,
 } from "../repository";
+import { inTurnOrder, isDefaultReplyFlow, isWelcomeFlow, replyId } from "./turn-order";
+import { cutText } from "./cut-text";
+import { waitForClaim } from "./held-claim";
 import { MetaApiError } from "../meta/client";
 import type { MetaConnection, MetaMessage } from "../meta/types";
-import { notifyWorkspaceManagers } from "../notifications";
+import { notifyManagersTogether } from "../notifications";
 import type { OutboundEmail } from "../mailer";
 import { logger } from "../logger";
 import { enqueueLeadDelivery, enqueueFlowFollowUps, type FlowFollowUpJob, type LeadDeliveryJob } from "../queue";
@@ -24,11 +29,14 @@ import {
   type SendLimitReservation,
 } from "./send-limits";
 import { checkSendRateLimit } from "./send-rate-limiter";
+import { isOptIn, liftOwnOptOut, processOptIn } from "./opt-in";
 import { findSendDeferral, SendDeferredError } from "./send-deferral";
 import {
+  isForCampaign,
   processCampaignEvent,
   processExistingCampaignParticipant,
   processPendingCampaignInteraction,
+  tappedParticipantId,
   type CampaignRunnerClient,
   type CampaignRunnerOptions,
   type CampaignRunnerResult,
@@ -41,6 +49,11 @@ import {
 } from "./outbound-delivery";
 import { processLeadDelivery } from "./lead-delivery";
 import { contactAutomationsPaused } from "./manual-reply";
+import { extractNumber, extractPhoneNumber } from "./form-answers";
+import { leadFormKeys } from "./lead-form-keys";
+import { isOnlyAKeyword, mentionsAnyPhrase } from "./match";
+import { inboundEvent } from "./incoming-event";
+import { recordNotice } from "./sent-notice";
 import { underlyingRepository, type DeliveryTimingObserver } from "./delivery-timing";
 
 export type AutomationRunnerClient = CampaignRunnerClient;
@@ -49,6 +62,7 @@ export type RunnerOptions = CampaignRunnerOptions & {
   campaignsEnabled?: boolean;
   /** When the webhook reached Linkar (epoch ms); recorded on the activity row. */
   receivedAt?: number;
+  onEventStored?: EventStoredListener;
 };
 
 export type RunnerResult = {
@@ -178,10 +192,22 @@ const PRIVATE_REPLY_WINDOW_MS = 7 * 24 * 60 * 60 * 1_000;
 // Stored as the execution reason, which owners read in Activity.
 const PRIVATE_REPLY_EXPIRED_ERROR = "Instagram only allows a private reply within 7 days of the comment";
 
+/** They wrote STOP after the first message of this answer. */
+class StoppedMeanwhileError extends Error {}
+
 class DailySendLimitError extends Error {
   constructor() {
     super(DAILY_LIMIT_ERROR);
     this.name = "DailySendLimitError";
+  }
+}
+
+/** Nothing has gone out yet, so a database that is away for a moment is a reason to try again, not to give up. */
+async function beforeSending<T>(work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    throw new MetaApiError(error instanceof Error ? error.message : String(error), 503);
   }
 }
 
@@ -206,20 +232,23 @@ async function executeActionDelivery(
   client: AutomationRunnerClient,
   connection: MetaConnection,
 ): Promise<DeliveryExecutionResult> {
-  const existing = request.existingDelivery
+  const existing = await beforeSending(async () => request.existingDelivery
     ? unwrap(await request.existingDelivery)
-    : await repository.getOutboundDelivery(request.deliveryKey);
+    : repository.getOutboundDelivery(request.deliveryKey));
   const needsProviderAttempt = !existing
     || existing.state === "PENDING"
     || (existing.state === "FAILED" && existing.retryable);
   let reservation: SendLimitReservation | undefined;
   if (needsProviderAttempt) {
-    reservation = await reserveDailySendSlots({
+    reservation = await beforeSending(() => reserveDailySendSlots({
       repository,
       automationId: request.automationId,
       workspaceId: request.workspaceId,
       limit: request.dailySendLimit,
-    }, 1);
+      lastReplyAt: async () => request.recipientId
+        ? repository.lastClassicReplyAt(request.workspaceId, request.automationId, request.instagramAccountId, request.recipientId)
+        : null,
+    }, 1));
     if (!reservation.allowed) {
       return { status: "FAILED", retryable: false, error: DAILY_LIMIT_ERROR };
     }
@@ -317,24 +346,6 @@ function requireSentDelivery(
   throw new Error(result.error);
 }
 
-/** A DM flow with no keyword: the account's default reply / fallback. */
-function isDefaultReplyFlow(automation: AutomationRecord): boolean {
-  const definition = automation.definition;
-  return definition.version === 1
-    && definition.trigger.type === "message"
-    && definition.trigger.match === "any"
-    && definition.conditions.length === 0;
-}
-
-/** Inbound events that represent a person reaching out on the DM side of the account. */
-const CONTACT_TOUCH_EVENT_TYPES: NormalizedEvent["type"][] = [
-  "message.received",
-  "quick_reply.received",
-  "postback.received",
-  "optin.received",
-  "referral.received",
-  "story_mention.received",
-];
 
 /**
  * Invalid email replies tolerated before the collector stops asking: one prompt plus
@@ -349,17 +360,6 @@ export function extractEmailAddress(text: string): string | undefined {
   return match.toLowerCase();
 }
 
-/**
- * Pragmatic phone shape for conversational forms: keeps a leading + and digits,
- * tolerating spaces/dashes. 7-15 digits covers local Indian numbers through E.164.
- */
-export function extractPhoneNumber(text: string): string | undefined {
-  const trimmed = text.trim();
-  const digits = trimmed.replace(/[^\d]/g, "");
-  if (digits.length < 7 || digits.length > 15) return undefined;
-  return trimmed.startsWith("+") ? `+${digits}` : digits;
-}
-
 /** Validates one typed capture-field answer; returns the stored form or undefined when invalid. */
 export function validateFieldAnswer(
   answer: string,
@@ -371,7 +371,7 @@ export function validateFieldAnswer(
     case "phone":
       return extractPhoneNumber(answer);
     case "number":
-      return /^\d{1,15}(\.\d{1,4})?$/.test(answer.trim()) ? answer.trim() : undefined;
+      return extractNumber(answer);
     default:
       // Plain-text questions accept anything - even a blank reply is stored
       // rather than bounced, so an accidental Enter never traps the person.
@@ -383,7 +383,7 @@ export function validateFieldAnswer(
  * Opt-out recognition. The WHOLE message must be an opt-out request: "Stop!",
  * " STOP. ", "please stop", "band karo" and "मैसेज मत भेजो" all count, while
  * "where is the bus stop" or "dukaan kab band hoti hai" stay normal messages.
- * Suppression is permanent (only an owner can lift it), so every phrase below
+ * Suppression lasts until the person writes START, so every phrase below
  * is a clear request to stop messaging; vague replies such as "no", "cancel",
  * "not interested" or "stop it" are deliberately left out.
  *
@@ -624,7 +624,7 @@ export function isOptOutCommand(text: string): boolean {
   );
 }
 
-const OPT_OUT_CONFIRMATION = "Got it - you won't receive any more automated messages from us. 🙏";
+const OPT_OUT_CONFIRMATION = "Got it - you won't receive any more automated messages from us. Reply START if you change your mind. 🙏";
 
 /**
  * Builds the fulfillment email for a freshly captured lead. The link (if any) is
@@ -642,7 +642,7 @@ function buildLeadDeliveryEmail(
     "",
     `-\nYou're receiving this because you messaged our Instagram and requested it. To stop automated messages, reply STOP to our DM.`,
   );
-  return { to, subject: delivery.subject, body: lines.join("\n") };
+  return { to, ...(delivery.replyTo ? { replyTo: delivery.replyTo } : {}), subject: delivery.subject, body: lines.join("\n") };
 }
 
 /**
@@ -656,6 +656,7 @@ async function enrollNewLeadInSequences(
   accountId: string,
   sourceAutomationId: string,
   senderId: string,
+  options?: { onlyAgain?: boolean },
 ): Promise<void> {
   try {
     const contact = await repository.getContact(mapping.workspaceId, accountId, senderId);
@@ -668,6 +669,7 @@ async function enrollNewLeadInSequences(
         contact.id,
         sequence.steps[0]?.delayHours ?? 0,
         new Date().toISOString(),
+        options,
       );
       if (result.created) {
         logger.info("Contact enrolled in sequence", {
@@ -694,14 +696,17 @@ async function queueOrDeliverLead(
   leadEmail: string,
   capturedAt: string,
   options: {
-    delivery?: { subject: string; message: string; linkUrl?: string; linkLabel?: string };
+    delivery?: { subject: string; message: string; linkUrl?: string; linkLabel?: string; replyTo?: string };
     notifyUrl?: string;
     fields?: Record<string, string>;
+    /** "captured" goes out once per person and automation; any other stage is an update with later answers. */
+    stage?: string;
   },
 ): Promise<void> {
+  const stage = options.stage ?? "captured";
   const jobs: LeadDeliveryJob[] = [];
   if (options.delivery) {
-    const deliveryKey = deliveryKeys.lead(contactId, automationId, "email", "captured");
+    const deliveryKey = deliveryKeys.lead(contactId, automationId, "email", stage);
     await repository.ensureOutboundDelivery({
       deliveryKey,
       workspaceId: mapping.workspaceId,
@@ -713,7 +718,7 @@ async function queueOrDeliverLead(
     jobs.push({ deliveryKey, workspaceId: mapping.workspaceId, kind: "LEAD_EMAIL" });
   }
   if (options.notifyUrl) {
-    const deliveryKey = deliveryKeys.lead(contactId, automationId, "webhook", "captured");
+    const deliveryKey = deliveryKeys.lead(contactId, automationId, "webhook", stage);
     await repository.ensureOutboundDelivery({
       deliveryKey,
       workspaceId: mapping.workspaceId,
@@ -723,6 +728,7 @@ async function queueOrDeliverLead(
       payload: {
         url: options.notifyUrl,
         body: {
+          event: stage === "captured" ? "lead.captured" : "lead.updated",
           email: leadEmail,
           automationId,
           automationName,
@@ -747,6 +753,247 @@ async function queueOrDeliverLead(
   }
 }
 
+/** A STOP-style message; the same word in a comment is not a request to stop messages. */
+function isOptOut(event: NormalizedEvent): boolean {
+  return (event.type === "message.received" || event.type === "quick_reply.received") && isOptOutCommand(event.text);
+}
+
+async function suppressSender(workspaceId: string, event: NormalizedEvent, repository: AutomationRepository): Promise<void> {
+  await repository.suppressContact(workspaceId, event.accountId, event.recipientId!, new Date(event.timestamp).toISOString());
+}
+
+/**
+ * A STOP or a START that comes in while nobody is answered counts all the same,
+ * so that it holds once the account or its workspace is back.
+ */
+async function keepTheirWord(knownWorkspaceId: string | undefined, event: NormalizedEvent, repository: AutomationRepository): Promise<void> {
+  const stop = isOptOut(event);
+  if (!event.recipientId || !(stop || isOptIn(event))) return;
+  const workspaceId = knownWorkspaceId ?? await repository.findConversationWorkspace(event.accountId, true);
+  if (!workspaceId) return;
+  if (stop) await suppressSender(workspaceId, event, repository);
+  else await liftOwnOptOut(workspaceId, event, repository);
+}
+
+type Lead = {
+  contactId: string;
+  accountId: string;
+  senderId: string;
+  email?: string;
+  atIso: string;
+  /** Answers that are already in, for a form begun before the lead went out with the address. */
+  answers?: Record<string, string>;
+  /** The address was on file already; this automation did not ask for it. */
+  known?: boolean;
+};
+
+/**
+ * Passes a lead on: the promised email, the owner's webhook, the sequences and
+ * one note to the team. Runs as soon as the address is known. Every part
+ * happens once per person and automation, so a retried event may repeat it.
+ */
+async function handOverLead(
+  repository: AutomationRepository,
+  mapping: WorkspaceMapping,
+  automation: AutomationRecord,
+  capture: FlowEmailCapture,
+  lead: Lead,
+): Promise<void> {
+  if (lead.email) {
+    await queueOrDeliverLead(repository, mapping, automation.id, automation.name, lead.contactId, lead.email, lead.atIso, {
+      delivery: capture.delivery,
+      notifyUrl: capture.notifyUrl,
+      fields: lead.answers,
+    });
+  }
+  await enrollNewLeadInSequences(repository, mapping, lead.accountId, automation.id, lead.senderId);
+  if (lead.answers) {
+    tellTeamTheAnswers(mapping, automation, lead.contactId, lead.email, lead.answers);
+    return;
+  }
+  void notifyManagersTogether(
+    mapping.workspaceId,
+    `lead:email:${lead.contactId}:${automation.id}`,
+    lead.known ? "New lead captured" : "New email captured",
+    lead.known
+      ? `${lead.email} asked for “${automation.name}”. You already had their email.`
+      : `${lead.email} shared their email with your “${automation.name}” automation.`,
+  ).catch(() => undefined);
+}
+
+function tellTeamTheAnswers(
+  mapping: WorkspaceMapping,
+  automation: AutomationRecord,
+  contactId: string,
+  email: string | undefined,
+  answers: Record<string, string>,
+): void {
+  const given = Object.values(answers).join(", ");
+  void notifyManagersTogether(
+    mapping.workspaceId,
+    `lead:answers:${contactId}:${automation.id}`,
+    "New lead captured",
+    `${email ?? "Someone"} completed “${automation.name}”${given ? ` (${given})` : ""}.`,
+  ).catch(() => undefined);
+}
+
+/**
+ * Ends a lead form, whatever ended it: the last answer, a stop word, too many
+ * wrong answers, a day without one, or another form. The owner gets the
+ * answers. The lead itself went out when the address came in; a form begun
+ * before that was so passes it on here, once, with its answers.
+ */
+async function closeLeadForm(
+  repository: AutomationRepository,
+  mapping: WorkspaceMapping,
+  automation: AutomationRecord,
+  capture: FlowEmailCapture,
+  contact: AutomationContactRecord,
+  /** Questions without an answer. */
+  open: { id: string }[],
+  atIso: string,
+): Promise<void> {
+  const answers = Object.fromEntries((capture.fields ?? []).flatMap(({ id }) => {
+    const answer = open.some((field) => field.id === id) ? undefined : contact.fields?.[id];
+    return answer ? [[id, answer]] : [];
+  }));
+  const passedOn = (await Promise.all(
+    leadFormKeys(automation.id, contact.id, contact.igScopedUserId).map((key) => repository.getOutboundDelivery(key)),
+  )).filter((delivery) => delivery !== null);
+  if (passedOn.length === 0) {
+    await handOverLead(repository, mapping, automation, capture, {
+      contactId: contact.id,
+      accountId: contact.instagramAccountId,
+      senderId: contact.igScopedUserId,
+      email: contact.email,
+      atIso,
+      answers,
+    });
+    return;
+  }
+  if (!contact.email || Object.keys(answers).length === 0) return;
+  if (!capture.notifyUrl) {
+    // Without a webhook nothing else tells the owner that answers came in.
+    tellTeamTheAnswers(mapping, automation, contact.id, contact.email, answers);
+    return;
+  }
+  const captured = passedOn.map((delivery) => (delivery.payload as { body?: { capturedAt?: unknown } }).body?.capturedAt)
+    .find((at): at is string => typeof at === "string");
+  await queueOrDeliverLead(repository, mapping, automation.id, automation.name, contact.id, contact.email, captured ?? atIso, {
+    notifyUrl: capture.notifyUrl,
+    fields: answers,
+    // One update per run of the form: a retry, or two answers at once, find the same row.
+    stage: `answers:${Date.parse(contact.awaitingSince ?? atIso)}`,
+  });
+}
+
+/** How long an open question takes any message for its answer. Later ones are mostly about something else. */
+const OPEN_QUESTION_MS = 24 * 60 * 60 * 1_000;
+
+/** Answers to "By the window?", also when another automation waits for the same word. */
+const YES_OR_NO = ["yes", "yeah", "yep", "no", "nope", "ok", "okay", "sure", "haan", "han", "nahi", "nahin", "हाँ", "जी", "नहीं"];
+
+/**
+ * Whether a message can hardly be anything but the answer to the open question.
+ * An address or a phone number is one whenever it comes. A number is one when
+ * it stands alone, for in a sentence it can be about anything.
+ */
+function isPlainAnswer({ state, awaitingFields }: AutomationContactRecord, text: string, late: boolean): boolean {
+  if (state === "AWAITING_EMAIL") return extractEmailAddress(text) !== undefined;
+  const kind = awaitingFields?.[0]?.kind ?? "text";
+  if (kind === "text") return !late && isOnlyAKeyword(text, YES_OR_NO);
+  return validateFieldAnswer(text, kind) !== undefined && !(kind === "number" && /\p{L}{2}/u.test(text));
+}
+
+/** The form an open question belongs to, while its automation still runs. */
+function runningForm(
+  contact: AutomationContactRecord | null,
+  automations: AutomationRecord[],
+): { automation: AutomationRecord; capture: FlowEmailCapture } | null {
+  const automation = automations.find((item) => item.id === contact?.awaitingAutomationId);
+  if (!automation || automation.status !== "ACTIVE" || automation.definition.version !== 1) return null;
+  const capture = automation.definition.emailCapture;
+  return capture ? { automation, capture } : null;
+}
+
+/**
+ * Whether this very message made Linkar ask the question that is open now: a
+ * retried job then finds its own question, not an answer to it.
+ */
+async function askedOpenQuestion(
+  repository: AutomationRepository,
+  event: NormalizedEvent,
+  contact: AutomationContactRecord,
+  { automation, capture }: { automation: AutomationRecord; capture: FlowEmailCapture },
+): Promise<"trigger" | "reply" | null> {
+  // An answer is written after the question went out, so nearly every reply skips the look-up.
+  if (!contact.awaitingSince || event.timestamp > Date.parse(contact.awaitingSince)) return null;
+  const question = contact.state === "AWAITING_FIELD" ? contact.awaitingFields?.[0]?.id : undefined;
+  const stages = question
+    ? [
+      `question:${question}`,
+      `field-retry:${question}:${contact.attempts}`,
+      ...(capture.fields ?? []).map((field) => `field:${field.id}:question:${question}`),
+    ]
+    : [`retry:${contact.attempts}`];
+  const read = (keys: string[]) => Promise.all(keys.map((key) => repository.getOutboundDelivery(key)));
+  const [openings, replies] = await Promise.all([
+    read([...new Set([event.id, replyId(automation, event, contact.id)])].map((id) => deliveryKeys.classicAction(automation.id, id, 0))),
+    read(stages.map((stage) => deliveryKeys.emailCapture(automation.id, event.id, stage))),
+  ]);
+  return openings.some(Boolean) ? "trigger" : replies.some(Boolean) ? "reply" : null;
+}
+
+/**
+ * Remembers the question that was just sent, so the next message counts as its
+ * answer. `questions` is null for the email question itself.
+ */
+async function openFormQuestion(
+  repository: AutomationRepository,
+  mapping: WorkspaceMapping,
+  automation: AutomationRecord,
+  contact: AutomationContactRecord | null,
+  event: NormalizedEvent,
+  questions: EmailCaptureField[] | null,
+): Promise<void> {
+  const senderId = event.recipientId!;
+  const atIso = new Date().toISOString();
+  // A retried job finds the question it asked, perhaps with some of the answers.
+  if (contact?.awaitingAutomationId === automation.id && Date.parse(contact.awaitingSince ?? "") >= event.timestamp) return;
+  if (!questions) {
+    await repository.setContactAwaitingEmail(mapping.workspaceId, event.accountId, senderId, automation.id, atIso);
+  } else if (questions.length > 0) {
+    // The whole queue, including the question just sent: processFieldAnswer
+    // treats queue[0] as the outstanding question.
+    await repository.beginContactFieldCollection(mapping.workspaceId, event.accountId, senderId, questions, automation.id, atIso);
+  } else if (contact?.state === "AWAITING_EMAIL") {
+    // Another form was still waiting for the address, which is known now.
+    await repository.clearContactAwaitingEmail(mapping.workspaceId, event.accountId, senderId);
+  }
+}
+
+/** Whether somebody finished this form before this message; its keyword then gets the opening message alone. */
+async function finishedFormBefore(
+  repository: AutomationRepository,
+  automation: AutomationRecord,
+  capture: FlowEmailCapture,
+  contact: AutomationContactRecord,
+  event: NormalizedEvent,
+): Promise<boolean> {
+  const before = new Date(event.timestamp).toISOString();
+  const asksMore = Boolean(capture.fields?.length);
+  if (!asksMore && contact.emailCapturedBy === automation.id && (contact.emailCapturedAt ?? before) < before) return true;
+  return repository.hasFinishedLeadForm({
+    workspaceId: contact.workspaceId,
+    automationId: automation.id,
+    instagramAccountId: contact.instagramAccountId,
+    igScopedUserId: contact.igScopedUserId,
+    // A form with more questions ends with its closing message, not with the address.
+    leadKeys: asksMore ? [] : leadFormKeys(automation.id, contact.id, contact.igScopedUserId),
+    beforeIso: before,
+  });
+}
+
 /**
  * Honors opt-outs before anything else runs: a STOP-style reply permanently
  * suppresses the sender (no automated send of any kind afterwards), clears any
@@ -756,28 +1003,32 @@ async function queueOrDeliverLead(
 async function processOptOut(
   event: NormalizedEvent,
   mapping: WorkspaceMapping,
-  contact: AutomationContactRecord | null,
+  optedOut: boolean,
   repository: AutomationRepository,
   options: RunnerOptions,
 ): Promise<RunnerResult | null> {
-  if (!event.recipientId) return null;
-  const dmSideText = event.type === "message.received" || event.type === "quick_reply.received";
-  const wantsOut = dmSideText && isOptOutCommand(event.text);
-  if (!wantsOut) return null;
+  if (!event.recipientId || !isOptOut(event)) return null;
 
-  if (contact?.suppressedAt) return { matched: 0, sent: 0, skipped: 0, failed: 0 }; // already opted out - stay silent
-
-  // First-ever interaction may be the opt-out itself; make sure a row exists.
-  await repository.touchContact(mapping.workspaceId, event.accountId, event.recipientId, new Date(event.timestamp).toISOString());
-  await repository.suppressContact(mapping.workspaceId, event.accountId, event.recipientId, new Date(event.timestamp).toISOString());
+  // Said again, it only moves the time on, so that a START from before no longer counts.
+  await suppressSender(mapping.workspaceId, event, repository);
+  if (optedOut) return { matched: 0, sent: 0, skipped: 0, failed: 0 }; // already opted out - stay silent
 
   if (options.client && options.tokenEncryptionKey) {
     try {
       const connection = metaConnection(mapping.connection, options.tokenEncryptionKey);
-      await sendAction(options.client, connection, {
+      const providerMessageId = await sendAction(options.client, connection, {
         type: "send_text",
         recipientId: event.recipientId,
         text: OPT_OUT_CONFIRMATION,
+      });
+      await recordNotice(repository, {
+        deliveryKey: `opt-out:${mapping.workspaceId}:${event.id}`,
+        workspaceId: mapping.workspaceId,
+        instagramAccountId: event.accountId,
+        recipientId: event.recipientId,
+        kind: "CLASSIC_ACTION",
+        payload: { type: "text", text: OPT_OUT_CONFIRMATION },
+        providerMessageId,
       });
     } catch (error) {
       // Suppression itself already persisted - never undo an opt-out over a failed send.
@@ -792,10 +1043,97 @@ async function processOptOut(
 }
 
 /**
+ * Whether a form is asking this person for their email address at this moment,
+ * or has done so since `contact` was read. The question is on their phone before
+ * Linkar has written down that it waits for the answer, so a quick address is no
+ * ordinary message. Only a message with an address from somebody without one
+ * costs the look-up.
+ */
+async function isBeingAskedForEmail(
+  repository: AutomationRepository,
+  workspaceId: string,
+  event: NormalizedEvent,
+  contact: AutomationContactRecord | null,
+  automations: AutomationRecord[],
+): Promise<boolean> {
+  if (contact?.email || !extractEmailAddress(event.text)) return false;
+  const forms = automations.filter(({ definition }) => definition.version === 1 && definition.trigger.type !== "comment" && definition.emailCapture);
+  if (forms.length === 0) return false;
+  const latest = await repository.listOutboundDeliveriesForRecipient(workspaceId, event.accountId, event.recipientId!, 5);
+  let wasAnswered = false;
+  for (const { id } of forms) {
+    const reply = latest.find(({ kind, automationId }) => kind === "CLASSIC_ACTION" && automationId === id);
+    const turn = reply && /:event:(.+):action:\d+$/.exec(reply.deliveryKey)?.[1];
+    const run = turn ? await repository.getExecution(workspaceId, `${id}:${turn}`) : null;
+    if (!run || run.externalEventId === event.id) continue;
+    if (run.status === "PROCESSING") return true;
+    wasAnswered = true;
+  }
+  return wasAnswered && Boolean((await repository.getContact(workspaceId, event.accountId, event.recipientId!))?.awaitingAutomationId);
+}
+
+/**
+ * Whether an earlier message has answered the question that is open in `contact`.
+ * What Linkar says to an answer (the next question, or that all is saved) is on
+ * their phone before Linkar has written down that the form moved on, so what
+ * they write then is no second answer to the question before.
+ */
+async function isAnsweredAlready(
+  repository: AutomationRepository,
+  event: NormalizedEvent,
+  contact: AutomationContactRecord,
+  automationId: string,
+): Promise<boolean> {
+  const question = contact.state === "AWAITING_FIELD" ? contact.awaitingFields?.[0]?.id : undefined;
+  const movesOn = question ? [`field:${question}:`] : ["question:", "confirmation"];
+  const latest = await repository.listOutboundDeliveriesForRecipient(contact.workspaceId, event.accountId, event.recipientId!, 5);
+  for (const delivery of latest) {
+    const [, answer, stage] = (delivery.automationId === automationId && /:event:(.+):capture:(.+)$/.exec(delivery.deliveryKey)) || [];
+    if (!stage || answer === event.id || !movesOn.some((start) => stage.startsWith(start))) continue;
+    const run = await repository.getExecution(contact.workspaceId, answerKey(automationId, answer, contact));
+    if (run?.status === "PROCESSING") return true;
+    // Either it was written down since `contact` was read, or it is from an earlier round of this form.
+    const now = await repository.getContact(contact.workspaceId, event.accountId, event.recipientId!);
+    return now?.awaitingAutomationId !== automationId || now.state !== contact.state || now.awaitingFields?.[0]?.id !== question;
+  }
+  return false;
+}
+
+/** The run in which a message is taken as the answer to the question that is open in `contact`. */
+function answerKey(automationId: string, eventId: string, contact: AutomationContactRecord): string {
+  return `${automationId}:${eventId}:${contact.state === "AWAITING_FIELD" ? "field-answer" : "email-reply"}`;
+}
+
+/** Puts a message back that came before Linkar had written down what it is about: a second or so, or minutes when the worker stopped in between. */
+function notWrittenDownYet(event: NormalizedEvent): SendDeferredError {
+  const waitMs = Math.min(Math.max(1_500, (Date.now() - event.timestamp) / 2), 30_000);
+  return new SendDeferredError("The question this answers is still being written down", waitMs, undefined, waitMs);
+}
+
+/** Takes a message as the answer to the open question. False when that was done before. */
+async function claimAnswer(
+  repository: AutomationRepository,
+  event: NormalizedEvent,
+  contact: AutomationContactRecord,
+  automationId: string,
+): Promise<boolean> {
+  const dedupeKey = answerKey(automationId, event.id, contact);
+  const [claimed, answered] = await Promise.all([
+    repository.claimExecution({ workspaceId: contact.workspaceId, automationId, externalEventId: event.id, dedupeKey }),
+    isAnsweredAlready(repository, event, contact, automationId).catch(() => false),
+  ]);
+  if (!claimed || !answered) return claimed;
+  await repository.releaseExecutionClaim(contact.workspaceId, dedupeKey);
+  throw notWrittenDownYet(event);
+}
+
+/**
  * Intercepts DMs from people who are mid email capture: validates their reply, stores
  * the address, and confirms (or asks again within a small retry budget). Returns a
  * result when the event was fully handled by the capture flow - the normal automation
- * loop must not also fire on the same message.
+ * loop must not also fire on the same message. After a day a question no longer takes every
+ * message for its answer, only one that clearly is. "closed" means that such a question, or
+ * one whose automation is off, is gone, and the message gets its normal answer.
  */
 async function processEmailCaptureReply(
   event: NormalizedEvent,
@@ -804,57 +1142,75 @@ async function processEmailCaptureReply(
   automations: AutomationRecord[],
   repository: AutomationRepository,
   options: RunnerOptions,
-): Promise<RunnerResult | null> {
+  /** Whether the message is exactly the keyword of an automation other than this one. */
+  isKeywordOfAnother: (automationId: string) => boolean,
+): Promise<RunnerResult | "closed" | null> {
   if (!options.client || !options.tokenEncryptionKey) return null;
   if (event.type !== "message.received" && event.type !== "quick_reply.received") return null;
   if (!event.recipientId) return null;
   const senderId = event.recipientId;
 
-  if (!contact) return null;
-  if (contact.state === "AWAITING_FIELD" && contact.awaitingAutomationId) {
-    const automation = automations.find((item) => item.id === contact.awaitingAutomationId);
-    return processFieldAnswer(event, mapping, contact, automation, repository, options);
+  if (!contact?.awaitingAutomationId) {
+    if (!await isBeingAskedForEmail(repository, mapping.workspaceId, event, contact, automations)) return null;
+    throw notWrittenDownYet(event);
   }
-  if (contact.state !== "AWAITING_EMAIL" || !contact.awaitingAutomationId) return null;
+  if (contact.state !== "AWAITING_FIELD" && contact.state !== "AWAITING_EMAIL") return null;
 
-  const automation = automations.find((item) => item.id === contact.awaitingAutomationId);
-  if (
-    !automation
-    || automation.status !== "ACTIVE"
-    || automation.definition.version !== 1
-    || !automation.definition.emailCapture
-  ) {
+  const form = runningForm(contact, automations);
+  if (!form) {
     // The flow was deleted, paused, or its collector removed mid-conversation -
     // stop asking instead of leaving the person stuck in a prompt loop.
     await repository.clearContactAwaitingEmail(mapping.workspaceId, event.accountId, senderId);
-    return null;
+    return "closed";
+  }
+  const late = Boolean(contact.awaitingSince) && event.timestamp - Date.parse(contact.awaitingSince!) > OPEN_QUESTION_MS;
+  if (late && !isPlainAnswer(contact, event.text, late)) {
+    // The address is the lead: that question stays, silently, for when it comes after all.
+    if (contact.state === "AWAITING_EMAIL") return null;
+    await closeLeadForm(repository, mapping, form.automation, form.capture, contact, contact.awaitingFields ?? [], new Date().toISOString());
+    await repository.clearContactAwaitingEmail(mapping.workspaceId, event.accountId, senderId);
+    return "closed";
+  }
+  const askedHere = await askedOpenQuestion(repository, event, contact, form);
+  if (askedHere) return askedHere === "trigger" ? null : { matched: 1, sent: 1, skipped: 0, failed: 0 };
+  if (isKeywordOfAnother(form.automation.id) && !isPlainAnswer(contact, event.text, late)) return null;
+  if (contact.state === "AWAITING_FIELD") {
+    return processFieldAnswer(event, mapping, contact, form.automation, form.capture, repository, options);
   }
 
-  const emailCapture = automation.definition.emailCapture;
-  const dedupeKey = `${automation.id}:${event.id}:email-reply`;
-  const claimed = await repository.claimExecution({
-    workspaceId: mapping.workspaceId,
-    automationId: automation.id,
-    externalEventId: event.id,
-    dedupeKey,
-  });
-  if (!claimed) return null;
+  const { automation, capture: emailCapture } = form;
+  const dedupeKey = answerKey(automation.id, event.id, contact);
+  if (!await claimAnswer(repository, event, contact, automation.id)) return answerTakenBefore(repository, mapping.workspaceId, dedupeKey);
 
   let followUpDelivered = false;
+  let handover: Promise<Settled<void>> | undefined;
   try {
     const candidate = extractEmailAddress(event.text);
     const connection = metaConnection(mapping.connection, options.tokenEncryptionKey);
     const vars = buildTemplateVars(event);
 
     if (candidate) {
+      const capturedAt = new Date(event.timestamp).toISOString();
+      // Nothing is sent yet: an address that could not be stored is tried again.
+      followUpDelivered = true;
       await repository.captureContactEmail(
         mapping.workspaceId,
         event.accountId,
         senderId,
         candidate,
-        new Date(event.timestamp).toISOString(),
+        capturedAt,
         automation.id,
       );
+      followUpDelivered = false;
+      // Runs next to the message below, and has to be done before the open
+      // question moves on: a retry then finds the person where they were.
+      handover = settle(handOverLead(repository, mapping, automation, emailCapture, {
+        contactId: contact.id,
+        accountId: event.accountId,
+        senderId,
+        email: candidate,
+        atIso: capturedAt,
+      }));
       const fieldQueue = emailCapture.fields ?? [];
       if (fieldQueue.length > 0) {
         const delivery = await executeActionDelivery(repository, {
@@ -870,11 +1226,11 @@ async function processEmailCaptureReply(
           kind: "EMAIL_CAPTURE",
           action: { type: "send_text", recipientId: senderId, text: renderTemplate(fieldQueue[0].question, vars) },
           claimLeaseMs: options.dispatchLeaseMs ?? DEFAULT_DELIVERY_CLAIM_LEASE_MS,
-          dailySendLimit: automation.definition.dailySendLimit,
           timingObserver: options.timingObserver,
         }, options.client, connection);
         const providerMessageId = requireSentDelivery(delivery, options.finalAttempt);
         followUpDelivered = true;
+        unwrap(await handover);
         // Advance only after the question is durably SENT. A retry reuses the ledger
         // row and then performs this state transition without calling Meta again.
         await repository.beginContactFieldCollection(
@@ -883,7 +1239,7 @@ async function processEmailCaptureReply(
           senderId,
           fieldQueue,
           automation.id,
-          new Date(event.timestamp).toISOString(),
+          new Date().toISOString(),
         );
         await repository.completeExecution(mapping.workspaceId, dedupeKey, {
           status: "SENT",
@@ -901,34 +1257,17 @@ async function processEmailCaptureReply(
           kind: "EMAIL_CAPTURE",
           action: { type: "send_text", recipientId: senderId, text: renderTemplate(emailCapture.confirmationText, vars) },
         claimLeaseMs: options.dispatchLeaseMs ?? DEFAULT_DELIVERY_CLAIM_LEASE_MS,
-        dailySendLimit: automation.definition.dailySendLimit,
         timingObserver: options.timingObserver,
       }, options.client, connection);
       const providerMessageId = requireSentDelivery(delivery, options.finalAttempt);
       followUpDelivered = true;
+      unwrap(await handover);
       await repository.clearContactAwaitingEmail(mapping.workspaceId, event.accountId, senderId);
-      await queueOrDeliverLead(
-        repository,
-        mapping,
-        automation.id,
-        automation.name,
-        contact.id,
-        candidate,
-        new Date(event.timestamp).toISOString(),
-        { delivery: emailCapture.delivery, notifyUrl: emailCapture.notifyUrl },
-      );
-      await enrollNewLeadInSequences(repository, mapping, event.accountId, automation.id, senderId);
       await repository.completeExecution(mapping.workspaceId, dedupeKey, {
         status: "SENT",
         reason: "email_captured",
         providerMessageId,
       });
-      void notifyWorkspaceManagers(
-        mapping.workspaceId,
-        `lead:email:${contact.id}`,
-        "New email captured",
-        `${candidate} shared their email with your “${automation.name}” automation.`,
-      ).catch(() => undefined);
       return { matched: 1, sent: 1, skipped: 0, failed: 0 };
     }
 
@@ -955,7 +1294,6 @@ async function processEmailCaptureReply(
         text: renderTemplate(emailCapture.retryText ?? emailCapture.promptText, vars),
       },
       claimLeaseMs: options.dispatchLeaseMs ?? DEFAULT_DELIVERY_CLAIM_LEASE_MS,
-      dailySendLimit: automation.definition.dailySendLimit,
       timingObserver: options.timingObserver,
     }, options.client, connection);
     const providerMessageId = requireSentDelivery(delivery, options.finalAttempt);
@@ -964,6 +1302,7 @@ async function processEmailCaptureReply(
       mapping.workspaceId,
       event.accountId,
       senderId,
+      new Date().toISOString(),
     );
     await repository.completeExecution(mapping.workspaceId, dedupeKey, {
       status: "SENT",
@@ -972,13 +1311,8 @@ async function processEmailCaptureReply(
     });
     return { matched: 1, sent: 1, skipped: 0, failed: 0 };
   } catch (error) {
-    if (error instanceof DailySendLimitError) {
-      await repository.completeExecution(mapping.workspaceId, dedupeKey, {
-        status: "SKIPPED",
-        reason: DAILY_LIMIT_ERROR,
-      });
-      return { matched: 1, sent: 0, skipped: 1, failed: 0 };
-    }
+    // Work started next to the message ends with the job.
+    await handover;
     if (followUpDelivered || findSendDeferral(error)) {
       // A deferral parks the whole event until it may send; it never fails it.
       await repository.releaseExecutionClaim(mapping.workspaceId, dedupeKey);
@@ -996,39 +1330,30 @@ async function processEmailCaptureReply(
   }
 }
 
+/** This message was taken as an answer to a form before, so no other automation answers it either. */
+async function answerTakenBefore(repository: AutomationRepository, workspaceId: string, dedupeKey: string): Promise<RunnerResult> {
+  const taken = await repository.getExecution(workspaceId, dedupeKey);
+  if (taken?.status === "PROCESSING") throw waitForClaim(taken);
+  return { matched: 0, sent: 0, skipped: 0, failed: 0 };
+}
+
 /**
  * Handles one conversational-field answer: stores it, asks the next question, and -
- * after the final answer - fires confirmation DM, fulfillment email, lead webhook,
- * sequence enrollment, and the owner notification. The lead is complete only here.
+ * after the final answer - sends the confirmation DM and passes the answers on. The
+ * lead itself went out as soon as its address was known (handOverLead).
  */
 async function processFieldAnswer(
   event: NormalizedEvent,
   mapping: WorkspaceMapping,
   contact: AutomationContactRecord,
-  automation: AutomationRecord | undefined,
+  automation: AutomationRecord,
+  emailCapture: FlowEmailCapture,
   repository: AutomationRepository,
   options: RunnerOptions,
 ): Promise<RunnerResult> {
   const senderId = event.recipientId!;
-  if (
-    !automation
-    || automation.status !== "ACTIVE"
-    || automation.definition.version !== 1
-    || !automation.definition.emailCapture
-  ) {
-    await repository.clearContactAwaitingEmail(mapping.workspaceId, event.accountId, senderId);
-    return { matched: 0, sent: 0, skipped: 0, failed: 0 };
-  }
-
-  const emailCapture = automation.definition.emailCapture;
-  const dedupeKey = `${automation.id}:${event.id}:field-answer`;
-  const claimed = await repository.claimExecution({
-    workspaceId: mapping.workspaceId,
-    automationId: automation.id,
-    externalEventId: event.id,
-    dedupeKey,
-  });
-  if (!claimed) return { matched: 0, sent: 0, skipped: 0, failed: 0 };
+  const dedupeKey = answerKey(automation.id, event.id, contact);
+  if (!await claimAnswer(repository, event, contact, automation.id)) return answerTakenBefore(repository, mapping.workspaceId, dedupeKey);
 
   let followUpDelivered = false;
   try {
@@ -1041,7 +1366,7 @@ async function processFieldAnswer(
       return { matched: 0, sent: 0, skipped: 1, failed: 0 };
     }
 
-    const answer = event.text.trim().slice(0, 200);
+    const answer = cutText(event.text.trim(), 200);
     const atIso = new Date().toISOString();
     const vars = buildTemplateVars(event);
 
@@ -1057,17 +1382,18 @@ async function processFieldAnswer(
     // question queue early - checked before validation so an exit phrase that
     // fails the field's validator (e.g. "no thanks" on an email field) still
     // ends the queue instead of re-asking. The lead keeps what was collected.
-    const exitHit = (current.exitKeywords ?? []).some(
-      (keyword) => answer.toLowerCase().includes(keyword.toLowerCase()),
-    );
+    const exitKeywords = current.exitKeywords ?? [];
+    const exitHit = mentionsAnyPhrase(answer, exitKeywords);
 
     // Typed answers are validated before anything is stored or asked next; an
     // invalid reply re-asks the same question within the shared retry budget.
-    const checked = validateFieldAnswer(answer, current.kind);
-    const validated = exitHit ? checked ?? "" : checked;
+    // A photo or voice note without words is no answer to any question.
+    const checked = !answer && event.attachmentType ? undefined : validateFieldAnswer(answer, current.kind);
+    const validated = exitHit ? (isOnlyAKeyword(answer, exitKeywords) ? "" : checked ?? "") : checked;
     if (validated === undefined) {
       const nextAttempt = contact.attempts + 1;
       if (nextAttempt > MAX_EMAIL_CAPTURE_RETRIES) {
+        await closeLeadForm(repository, mapping, automation, emailCapture, contact, queue, atIso);
         await repository.clearContactAwaitingEmail(mapping.workspaceId, event.accountId, senderId);
         await repository.completeExecution(mapping.workspaceId, dedupeKey, {
           status: "SKIPPED",
@@ -1085,7 +1411,6 @@ async function processFieldAnswer(
         kind: "EMAIL_CAPTURE",
         action: { type: "send_text", recipientId: senderId, text: renderTemplate(current.question, vars) },
         claimLeaseMs: options.dispatchLeaseMs ?? DEFAULT_DELIVERY_CLAIM_LEASE_MS,
-        dailySendLimit: automation.definition.dailySendLimit,
         timingObserver: options.timingObserver,
       }, options.client, connection);
       const providerMessageId = requireSentDelivery(delivery, options.finalAttempt);
@@ -1094,6 +1419,7 @@ async function processFieldAnswer(
         mapping.workspaceId,
         event.accountId,
         senderId,
+        new Date().toISOString(),
       );
       await repository.completeExecution(mapping.workspaceId, dedupeKey, {
         status: "SENT",
@@ -1123,11 +1449,15 @@ async function processFieldAnswer(
       kind: "EMAIL_CAPTURE",
       action: { type: "send_text", recipientId: senderId, text: outgoing },
       claimLeaseMs: options.dispatchLeaseMs ?? DEFAULT_DELIVERY_CLAIM_LEASE_MS,
-      dailySendLimit: automation.definition.dailySendLimit,
       timingObserver: options.timingObserver,
     }, options.client, connection);
     const providerMessageId = requireSentDelivery(delivery, options.finalAttempt);
     followUpDelivered = true;
+    if (remainingAfter.length === 0) {
+      // Before the form counts as finished: a retry still finds it open.
+      const answered = { ...contact, fields: { ...contact.fields, [current.id]: validated } };
+      await closeLeadForm(repository, mapping, automation, emailCapture, answered, exitHit ? rest : [], atIso);
+    }
 
     // Persist the answer transition only after the next prompt/confirmation is
     // durably SENT. If this write fails, the same event reuses SENT and retries it.
@@ -1151,48 +1481,15 @@ async function processFieldAnswer(
       return { matched: 1, sent: 1, skipped: 0, failed: 0 };
     }
 
-    let completionReason = `field_answered:${current.id}`;
-    if (updated.state === "CAPTURED") {
-      completionReason = updated.email ? "lead_complete" : "lead_complete:no-email";
-      if (updated.email) {
-        await queueOrDeliverLead(
-          repository,
-          mapping,
-          automation.id,
-          automation.name,
-          contact.id,
-          updated.email,
-          atIso,
-          {
-            delivery: emailCapture.delivery,
-            notifyUrl: emailCapture.notifyUrl,
-            fields: updated.fields ?? {},
-          },
-        );
-      }
-      await enrollNewLeadInSequences(repository, mapping, event.accountId, automation.id, senderId);
-      void notifyWorkspaceManagers(
-        mapping.workspaceId,
-        `lead:email:${contact.id}`,
-        "New lead captured",
-        `${updated.email ?? senderId} completed “${automation.name}”${updated.fields ? ` (${Object.values(updated.fields).join(", ")})` : ""}.`,
-      ).catch(() => undefined);
-    }
-
     await repository.completeExecution(mapping.workspaceId, dedupeKey, {
       status: "SENT",
-      reason: completionReason,
+      reason: updated.state !== "CAPTURED"
+        ? `field_answered:${current.id}`
+        : updated.email ? "lead_complete" : "lead_complete:no-email",
       providerMessageId,
     });
     return { matched: 1, sent: 1, skipped: 0, failed: 0 };
   } catch (error) {
-    if (error instanceof DailySendLimitError) {
-      await repository.completeExecution(mapping.workspaceId, dedupeKey, {
-        status: "SKIPPED",
-        reason: DAILY_LIMIT_ERROR,
-      });
-      return { matched: 1, sent: 0, skipped: 1, failed: 0 };
-    }
     if (followUpDelivered || findSendDeferral(error)) {
       // A deferral parks the whole event until it may send; it never fails it.
       await repository.releaseExecutionClaim(mapping.workspaceId, dedupeKey);
@@ -1244,8 +1541,14 @@ type EventGatekeeping = {
   automations: AutomationRecord[];
   contact: AutomationContactRecord | null;
   isPaused: boolean;
+  /** They said STOP; holds also when their contact was deleted since. */
+  optedOut: boolean;
   /** Campaign participant already created for this comment (comment events with campaigns on). */
   sourceParticipant?: AutomationParticipantRecord | null;
+  /** The commenter's other participants whose first message went out (same events). */
+  reachedBefore?: AutomationParticipantRecord[];
+  /** The campaign participant that the button of a tap names. */
+  tapped?: AutomationParticipantRecord | null;
 };
 
 /**
@@ -1257,28 +1560,44 @@ async function readEventGatekeeping(
   repository: AutomationRepository,
   workspaceId: string,
   event: NormalizedEvent,
-  readSourceParticipant: boolean,
+  campaignsEnabled: boolean,
 ): Promise<EventGatekeeping> {
-  const [workspaceStatus, automations, contact, isPaused, sourceParticipant] = await Promise.all([
+  const tappedId = campaignsEnabled ? tappedParticipantId(event) : undefined;
+  const [workspaceStatus, automations, contact, holds, participants, tapped] = await Promise.all([
     repository.getWorkspaceStatus(workspaceId),
     repository.listActiveAutomationsForInstagramAccount(workspaceId, event.accountId),
     event.recipientId
       ? repository.getContact(workspaceId, event.accountId, event.recipientId)
       : Promise.resolve(null),
     event.recipientId
-      ? repository.hasPausedParticipant(workspaceId, event.accountId, event.recipientId)
-      : Promise.resolve(false),
-    readSourceParticipant && event.commentId
-      ? repository.findParticipantBySource(workspaceId, event.accountId, event.commentId)
+      ? repository.getPersonHolds(workspaceId, event.accountId, event.recipientId)
+      : Promise.resolve(null),
+    campaignsEnabled && event.type === "comment.created" && event.commentId
+      ? repository.listCommenterParticipants(workspaceId, event.accountId, event.commentId, event.recipientId)
       : Promise.resolve(undefined),
+    tappedId ? repository.getParticipant(workspaceId, event.accountId, tappedId) : Promise.resolve(undefined),
   ]);
   return {
     workspaceStatus,
     automations,
     contact,
-    isPaused,
-    ...(readSourceParticipant ? { sourceParticipant } : {}),
+    isPaused: holds?.paused === true,
+    optedOut: Boolean(contact?.suppressedAt) || holds?.optedOut === true,
+    ...(participants
+      ? {
+          sourceParticipant: participants.find(({ sourceCommentId }) => sourceCommentId === event.commentId) ?? null,
+          reachedBefore: participants.filter(({ openingStatus }) => openingStatus === "SENT"),
+        }
+      : {}),
+    tapped,
   };
+}
+
+const COMMENT_ANSWERED_REASON = "another automation already replied to this comment (Meta allows one private reply per comment)";
+
+/** Whether a message is with the person, or may be: sent, on its way, or sent without a clear answer from Meta. */
+function mayHaveReachedThem(delivery: OutboundDeliveryRecord | null): boolean {
+  return delivery !== null && ["SENT", "CLAIMED", "UNKNOWN"].includes(delivery.state);
 }
 
 type Settled<T> = { ok: true; value: T } | { ok: false; error: unknown };
@@ -1292,27 +1611,20 @@ function unwrap<T>(settled: Settled<T>): T {
   return settled.value;
 }
 
-/** Writes the runner started early and only needs settled before the job ends. */
-type DeferredWrites = { contactTouch?: Promise<Settled<unknown>> };
+/** Work the runner started early and only needs settled before the job ends. */
+type DeferredWrites = { alongside: Promise<Settled<unknown>>[] };
 
 export async function processNormalizedEvent(
   event: NormalizedEvent,
   repository: AutomationRepository,
   options: RunnerOptions = {},
 ): Promise<RunnerResult | CampaignRunnerResult> {
-  const deferred: DeferredWrites = {};
-  let result: RunnerResult | CampaignRunnerResult;
+  const deferred: DeferredWrites = { alongside: [] };
   try {
-    result = await processEvent(event, repository, options, deferred);
-  } catch (error) {
-    await deferred.contactTouch;
-    throw error;
+    return await processEvent(event, repository, options, deferred);
+  } finally {
+    await Promise.all(deferred.alongside);
   }
-  // A contact touch that ran alongside the send still has to land: a failure
-  // fails the job, and the retry is idempotent (claims and the ledger stop a
-  // second send) while the touch runs again.
-  if (deferred.contactTouch) unwrap(await deferred.contactTouch);
-  return result;
 }
 
 async function processEvent(
@@ -1326,102 +1638,65 @@ async function processEvent(
   // alongside the lookup using the last workspace seen for this account; they
   // are only used when the fresh lookup confirms it (otherwise discarded and
   // read again), so nothing below ever acts on stale data.
-  const readSourceParticipant = options.campaignsEnabled === true
-    && event.type === "comment.created"
-    && Boolean(event.commentId);
+  const campaignsEnabled = options.campaignsEnabled === true;
   const workspaceHints = workspaceHintsFor(repository);
   const hint = workspaceHints.get(event.accountId);
   if (hint) void prefetchDeliveryEntitlements(hint);
-  const [mapping, speculative] = await Promise.all([
+  // The event is stored in the same round, so that costs the person no wait and
+  // nothing is ever answered that is not in the inbox: a failed write fails the
+  // job before anything went out, and the retry starts from the beginning.
+  const [incoming, mapping, speculative] = await Promise.all([
+    repository.recordInboundEvent(inboundEvent(event, options.receivedAt ?? Date.now()))
+      .catch((error: unknown) => { throw retryableAutomationError(error); }),
     repository.findWorkspaceByInstagramAccount(event.accountId),
-    hint ? settle(readEventGatekeeping(repository, hint, event, readSourceParticipant)) : undefined,
+    hint ? settle(readEventGatekeeping(repository, hint, event, campaignsEnabled)) : undefined,
   ]);
-  if (!mapping) {
+  if (incoming) options.onEventStored?.(incoming.workspaceId, Promise.resolve());
+  if (!mapping || !incoming) {
     workspaceHints.delete(event.accountId);
+    // An account that has to be connected again keeps its messages, but nobody
+    // is answered, now or once it is back. A workspace that is switched off
+    // does not even keep them.
+    await keepTheirWord(incoming?.workspaceId ?? mapping?.workspaceId, event, repository);
     return { matched: 0, sent: 0, skipped: 0, failed: 0 };
   }
   rememberWorkspaceHint(workspaceHints, event.accountId, mapping.workspaceId);
   if (hint !== mapping.workspaceId) void prefetchDeliveryEntitlements(mapping.workspaceId);
-  const { workspaceStatus, automations, contact, isPaused, sourceParticipant } = speculative && hint === mapping.workspaceId
+  const gatekeeping = speculative && hint === mapping.workspaceId
     ? unwrap(speculative)
-    : await readEventGatekeeping(repository, mapping.workspaceId, event, readSourceParticipant);
+    : await readEventGatekeeping(repository, mapping.workspaceId, event, campaignsEnabled);
+  const { workspaceStatus, automations, isPaused, optedOut, sourceParticipant, reachedBefore, tapped } = gatekeeping;
+  let { contact } = gatekeeping;
   if (workspaceStatus !== "ACTIVE") {
+    await keepTheirWord(mapping.workspaceId, event, repository);
     return { matched: 0, sent: 0, skipped: 0, failed: 0 };
   }
 
-  // Persist a compact summary for the workspace activity inbox. Idempotent per
-  // event id, and never allowed to break event processing.
-  void repository.recordWebhookEvent(mapping.workspaceId, {
-      providerEventId: event.id,
-      eventType: event.type,
-      receivedAt: new Date(options.receivedAt ?? Date.now()).toISOString(),
-      payload: {
-        accountId: event.accountId,
-        ...(event.storyId ? { storyId: event.storyId } : {}),
-        ...(event.interactionPayload ? { interactionPayload: event.interactionPayload } : {}),
-        ...(event.recipientId ? { recipientId: event.recipientId } : {}),
-        ...(event.senderUsername ? { senderUsername: event.senderUsername } : {}),
-        ...(event.mediaId ? { mediaId: event.mediaId } : {}),
-        ...(event.commentId ? { commentId: event.commentId } : {}),
-        ...(event.attachmentType ? { attachmentType: event.attachmentType } : {}),
-        ...(event.attachmentUrl ? { attachmentUrl: event.attachmentUrl } : {}),
-        text: event.text ?? "",
-        replayVersion: 1,
-        timestamp: event.timestamp,
-      },
-    }).catch((error) => {
-    logger.warn("Failed to persist webhook activity", {
-      eventId: event.id,
-      error: error instanceof Error ? error.message : String(error),
-    });
-  });
+  // Taken back before it got here: there is nothing left to answer.
+  if (incoming.unsent) return { matched: 0, sent: 0, skipped: 0, failed: 0 };
 
   // Opt-outs win over everything: a STOP-style reply permanently suppresses the
   // sender and is answered once. Suppressed senders are invisible to every engine
   // (classic, campaign, capture, comments) from here on.
   if (event.recipientId) {
-    const optOut = await processOptOut(event, mapping, contact, repository, options);
+    const optOut = await processOptOut(event, mapping, optedOut, repository, options);
     if (optOut) return optOut;
+    const optIn = await processOptIn(event, mapping, optedOut, repository, options);
+    if (optIn) return optIn;
   }
 
-  // Every legitimate inbound sender belongs in the workspace contact registry.
-  // Besides powering first-contact triggers and email capture, this is the source
-  // of truth for Contacts and for opening a conversation from Inbox. Touched before
-  // any early return (suppressed/paused/capture) so the registry sees every event.
-  let evaluationContext: EvaluationContext = {};
-  const needsContactTracking = automations.some(
-    (automation) =>
-      automation.definition.version === 1
-      && (automation.definition.trigger.type === "first_contact"
-        || Boolean(automation.definition.emailCapture)
-        || Boolean(automation.definition.followUps?.length)),
-  );
-  if (event.recipientId && CONTACT_TOUCH_EVENT_TYPES.includes(event.type)) {
-    // `contact` was read in the parallel round above, so the touch is a single
-    // write instead of a read-then-write in front of every send.
-    const touching = repository.touchContact(
-      mapping.workspaceId,
-      event.accountId,
-      event.recipientId,
-      new Date(event.timestamp).toISOString(),
-      contact,
-    );
-    if (!needsContactTracking) {
-      // Nothing below reads the touch's result, so it runs alongside the
-      // reply instead of in front of it; processNormalizedEvent waits for it
-      // before the job finishes.
-      deferred.contactTouch = settle(touching);
-    } else {
-      const touch = await touching;
-      // A contact's createdAt is the timestamp of the earliest event seen from
-      // them, so this event is their first contact exactly when nothing earlier
-      // exists. Unlike `touch.created`, that still holds when the job is retried
-      // after the first attempt already created the row.
-      evaluationContext = {
-        isNewContact: touch.created || Date.parse(touch.record.createdAt) >= event.timestamp,
-      };
+  // A contact's createdAt is the timestamp of the earliest event seen from them,
+  // so this event is their first contact exactly when nothing earlier exists.
+  // Unlike `created`, that still holds when the job is retried.
+  let evaluationContext: EvaluationContext = incoming.contact
+    ? {
+      isNewContact: incoming.contact.created || Date.parse(incoming.contact.record.createdAt) >= event.timestamp,
+      contactId: incoming.contact.record.id,
     }
-  }
+    : {};
+  // More accounts than the plan allows: this one still collects messages and
+  // stop words, but nothing answers until the plan has room for it.
+  if (mapping.connection.planLimitedAt) return { matched: 0, sent: 0, skipped: 0, failed: 0 };
   // A reply to a Story belongs to a matching story-reply flow when one exists;
   // generic DM flows then stay quiet so the person gets a single answer.
   if (event.storyId) {
@@ -1434,7 +1709,7 @@ async function processEvent(
   }
 
   if (event.recipientId) {
-    if (contact?.suppressedAt) return { matched: 0, sent: 0, skipped: 0, failed: 0 };
+    if (optedOut) return { matched: 0, sent: 0, skipped: 0, failed: 0 };
     // Human handoff: if any active participant for this sender is paused, the
     // runner stays silent. The teammate can resume from the contact modal.
     if (isPaused) return { matched: 0, sent: 0, skipped: 1, failed: 0 };
@@ -1445,6 +1720,7 @@ async function processEvent(
 
   // Email-capture conversations take precedence over everything else: a DM carrying
   // someone's email address must never also fire a keyword autoresponder or campaign.
+  // A message that is exactly another automation's keyword is a request, not an answer.
   if (options.client && options.tokenEncryptionKey) {
     const captured = await processEmailCaptureReply(
       event,
@@ -1453,12 +1729,24 @@ async function processEvent(
       automations,
       repository,
       options,
+      (ownId) => automations.some((automation) =>
+        automation.id !== ownId
+        && automation.definition.version === 1
+        && (automation.definition.trigger.type === "message" || automation.definition.trigger.type === "story_reply")
+        && automation.definition.trigger.match === "keyword"
+        && automation.definition.trigger.mode !== "regex"
+        && isOnlyAKeyword(event.text, automation.definition.trigger.keywords)
+        && evaluateFlow(automation.definition, event, { ...evaluationContext, automationId: automation.id }).status === "matched"),
     );
-    if (captured) return captured;
+    if (captured === "closed") {
+      contact = contact && { ...contact, state: contact.email ? "CAPTURED" : "NONE", awaitingAutomationId: undefined, awaitingFields: undefined };
+    } else if (captured) {
+      return captured;
+    }
   }
 
   if (options.campaignsEnabled === true) {
-    const campaignOptions = { ...options, activeAutomations: automations };
+    const campaignOptions = { ...options, activeAutomations: automations, reachedBefore, tapped };
     const interaction = await processPendingCampaignInteraction(
       event,
       mapping,
@@ -1490,69 +1778,94 @@ async function processEvent(
       }
     }
 
-    // The comment's participant lookup just ran above, so each campaign below
-    // can skip repeating it - that was one serial round trip per campaign.
-    const perCampaignOptions = event.type === "comment.created" && event.commentId
-      ? { ...campaignOptions, sourceParticipantChecked: true }
-      : campaignOptions;
-    for (const campaign of automations) {
-      if (campaign.definition.version !== 2) continue;
-      const campaignResult = await processCampaignEvent(
-        event,
-        campaign,
-        mapping,
-        repository,
-        perCampaignOptions,
-      );
-      if (campaignResult.handled) return campaignResult;
-    }
   }
 
   const result: RunnerResult = { matched: 0, sent: 0, skipped: 0, failed: 0 };
   const skippedExecutions: RecordExecutionInput[] = [];
+  // A reply to this event that another worker began and has not finished.
+  let held: ExecutionRecord | undefined;
 
   try {
-    // Meta permits exactly one private reply per comment ("Only one message can
-    // be sent to the commenter"), so a comment event has a single winning
-    // automation - the Facebook runner already works this way via
-    // winnerSelected. Without this, two flows whose keywords both match one
-    // comment each sent their own private reply to the same person.
+    // One comment or message gets one answer, whichever kind of automation
+    // gives it: the first in turn order that has something to say. For a
+    // comment Meta permits nothing else ("Only one message can be sent to the
+    // commenter"); the Facebook runner works the same way.
     let commentWinnerSelected = false;
-    // A "reply to any message" flow is the default reply: it answers only
-    // messages no other automation matched, so it is evaluated last.
-    let answeredByAnotherFlow = false;
-    const ordered = [
-      ...automations.filter((automation) => !isDefaultReplyFlow(automation)),
-      ...automations.filter(isDefaultReplyFlow),
-    ];
+    let messageAnswered = false;
+    // A welcome greets the person, it does not answer the message: it goes out
+    // next to the answer, once, whichever of them comes first.
+    let welcomed = false;
+    // They were welcomed for another message: this one gets its answer alone.
+    let welcomedBefore = false;
+    const ordered = inTurnOrder(automations);
+    const matching = (automation: AutomationRecord) => automation.definition.version === 1
+      && evaluateFlow(automation.definition, event, { ...evaluationContext, automationId: automation.id }).status === "matched";
+    const campaignOptions: CampaignRunnerOptions = {
+      ...options,
+      activeAutomations: automations,
+      reachedBefore,
+      // The comment's participant lookup just ran above, so no campaign needs
+      // to repeat it - that was one serial round trip per campaign.
+      sourceParticipantChecked: true,
+      // A comment that comes in twice stays with the automation that answered
+      // it, also when a campaign ahead of it could not read the post back then.
+      answeredElsewhere: async () => {
+        const replies = await Promise.all(ordered.filter(matching).map((automation) =>
+          repository.getOutboundDelivery(deliveryKeys.classicAction(automation.id, event.id, 0))));
+        return replies.some(mayHaveReachedThem);
+      },
+      runAlongside: (work) => { deferred.alongside.push(settle(work)); },
+    };
 
     for (const automation of ordered) {
-      if (automation.definition.version !== 1) continue;
+      if (automation.definition.version === 2) {
+        if (options.campaignsEnabled !== true || event.type !== "comment.created") continue;
+        if (commentWinnerSelected) {
+          if (isForCampaign(automation, event)) {
+            skippedExecutions.push({
+              workspaceId: mapping.workspaceId,
+              automationId: automation.id,
+              externalEventId: event.id,
+              dedupeKey: `${automation.id}:${event.id}`,
+              status: "SKIPPED",
+              reason: COMMENT_ANSWERED_REASON,
+            });
+          }
+          continue;
+        }
+        const campaignResult = await processCampaignEvent(event, automation, mapping, repository, campaignOptions);
+        if (campaignResult.handled) return campaignResult;
+        result.skipped += campaignResult.skipped;
+        result.failed += campaignResult.failed;
+        continue;
+      }
 
-      const dedupeKey = `${automation.id}:${event.id}`;
+      const skippedKey = `${automation.id}:${event.id}`;
+      const isWelcome = isWelcomeFlow(automation);
       // The id lets the once-per-automation warning for a regex keyword that no
       // longer compiles name the automation, as the Facebook runner's does.
       const evaluation = evaluateFlow(automation.definition, event, { ...evaluationContext, automationId: automation.id });
-      if (evaluation.status === "matched" && isDefaultReplyFlow(automation) && answeredByAnotherFlow) {
+      if (evaluation.status === "skipped" && evaluation.reason === NO_MATCH_REASON) continue;
+      const someoneElseAnswered = isWelcome
+        ? welcomed || welcomedBefore
+        : messageAnswered || (welcomed && isDefaultReplyFlow(automation));
+      if (evaluation.status === "matched" && someoneElseAnswered) {
         skippedExecutions.push({
           workspaceId: mapping.workspaceId,
           automationId: automation.id,
           externalEventId: event.id,
-          dedupeKey,
+          dedupeKey: skippedKey,
           status: "SKIPPED",
           reason: "another automation answered this message",
         });
         continue;
       }
-      // Matched counts even when the claim is lost below (a retry of an event
-      // that flow already answered), so the default reply never doubles up.
-      if (evaluation.status === "matched" && !isDefaultReplyFlow(automation)) answeredByAnotherFlow = true;
       if (evaluation.status === "skipped") {
         skippedExecutions.push({
           workspaceId: mapping.workspaceId,
           automationId: automation.id,
           externalEventId: event.id,
-          dedupeKey,
+          dedupeKey: skippedKey,
           status: "SKIPPED",
           reason: evaluation.reason,
         });
@@ -1564,19 +1877,25 @@ async function processEvent(
           workspaceId: mapping.workspaceId,
           automationId: automation.id,
           externalEventId: event.id,
-          dedupeKey,
+          dedupeKey: skippedKey,
           status: "SKIPPED",
-          reason: "another automation already replied to this comment (Meta allows one private reply per comment)",
+          reason: COMMENT_ANSWERED_REASON,
         });
         continue;
       }
 
+      // The version before this one filed a welcome under the message as well; a
+      // retry goes on with what that one began.
+      const turn = isWelcome && !(contact && await repository.getOutboundDelivery(deliveryKeys.classicAction(automation.id, event.id, 0)))
+        ? replyId(automation, event, evaluationContext.contactId)
+        : event.id;
+      const dedupeKey = `${automation.id}:${turn}`;
       // The first action's ledger row is read alongside the claim instead of
       // after it. A ledger row only ever moves forward, so reading it early can
       // at worst reserve a daily slot that executeOutboundDelivery - which
       // stays authoritative - hands back.
       const firstDelivery = options.client && options.tokenEncryptionKey
-        ? settle(repository.getOutboundDelivery(deliveryKeys.classicAction(automation.id, event.id, 0)))
+        ? settle(repository.getOutboundDelivery(deliveryKeys.classicAction(automation.id, turn, 0)))
         : undefined;
       const claimed = await repository.claimExecution({
         workspaceId: mapping.workspaceId,
@@ -1588,14 +1907,28 @@ async function processEvent(
         // Lost the claim: if that execution already replied (SENT) or is
         // replying right now (PROCESSING under a live lease), it owns the
         // comment's one private reply - lower-priority flows must stay quiet.
-        // A SKIPPED/FAILED execution never replied, so the slot stays open.
-        if (event.type === "comment.created" && !commentWinnerSelected) {
-          const existing = await repository.getExecution(mapping.workspaceId, dedupeKey);
-          if (existing?.status === "SENT" || existing?.status === "PROCESSING") commentWinnerSelected = true;
+        // A SKIPPED/FAILED execution never replied, so the slot stays open,
+        // unless its message may have arrived all the same.
+        const [existing, first] = await Promise.all([
+          repository.getExecution(mapping.workspaceId, dedupeKey),
+          firstDelivery,
+        ]);
+        if (existing?.status === "PROCESSING" && existing.externalEventId === event.id) held = existing;
+        if (
+          existing?.status === "SENT"
+          || existing?.status === "PROCESSING"
+          || (first?.ok && mayHaveReachedThem(first.value))
+        ) {
+          if (event.type === "comment.created") commentWinnerSelected = true;
+          else if (!isWelcome) messageAnswered = true;
+          else if (existing?.externalEventId === event.id) welcomed = true;
+          else welcomedBefore = true;
         }
         continue;
       }
-      // Claimed, so this automation owns the comment.
+      // Claimed, so this automation owns the comment. A message is answered
+      // once something went out (below): an automation at its daily limit, or
+      // whose message Meta refuses, leaves it to the next one.
       if (event.type === "comment.created") commentWinnerSelected = true;
 
       result.matched += 1;
@@ -1646,51 +1979,60 @@ async function processEvent(
         continue;
       }
 
-      // Email-collection follow-up: append the prompt (or, when the triggering message
-    // already contains an address, the confirmation) after this flow's own actions.
-    // Comment flows are excluded - they may only send a single private reply.
-    const templateVars = buildTemplateVars(event, evaluation.matchedKeyword);
-    let actionsToSend: ExecutionAction[] = evaluation.actions.map((action) => personalizeAction(action, templateVars));
-    let captureOutcome: "prompt" | "instant" | null = null;
+      const templateVars = buildTemplateVars(event, evaluation.matchedKeyword);
+    const actionsToSend: ExecutionAction[] = evaluation.actions.map((action) => personalizeAction(action, templateVars));
     const senderId = event.recipientId;
-    if (
-      automation.definition.emailCapture
-      && automation.definition.trigger.type !== "comment"
-      && senderId
-    ) {
-      if (!contact?.email) {
-        const embeddedEmail = extractEmailAddress(event.text);
-        if (embeddedEmail) {
-          captureOutcome = "instant";
-          // With conversational fields the follow-up is question 1, not the confirmation.
-          const followUpText =
-            automation.definition.emailCapture.fields?.[0]?.question
-            ?? automation.definition.emailCapture.confirmationText;
-          actionsToSend = [
-            ...actionsToSend,
-            { type: "send_text", recipientId: senderId, text: renderTemplate(followUpText, templateVars) },
-          ];
-        } else {
-          captureOutcome = "prompt";
-          actionsToSend = [
-            ...actionsToSend,
-            {
-              type: "send_text",
-              recipientId: senderId,
-              text: renderTemplate(automation.definition.emailCapture.promptText, templateVars),
-            },
-          ];
-        }
-      }
-    }
+    // One message starts one lead form. When the answer to the message asks
+    // for the email, the welcome next to it only says hello.
+    const answerAsks = isWelcome && ordered.some((other) =>
+      other.definition.version === 1
+      && other.definition.emailCapture
+      && !isWelcomeFlow(other)
+      && !isDefaultReplyFlow(other)
+      && matching(other));
+    // Email-collection follow-up, after this flow's own actions: the prompt, or
+    // with an address in the message or on file the first of the other questions,
+    // or the confirmation when there are none. Comment flows are excluded - they
+    // may only send a single private reply.
+    const capture = automation.definition.trigger.type !== "comment" && senderId && !answerAsks
+      ? automation.definition.emailCapture
+      : undefined;
+    const typedEmail = capture ? extractEmailAddress(event.text) : undefined;
+    const leadEmail = capture ? typedEmail ?? contact?.email : undefined;
+    // Read while the opening message goes out.
+    const finishedBefore = capture && contact?.email
+      ? settle(finishedFormBefore(repository, automation, capture, contact, event))
+      : undefined;
+    let handover: Promise<Settled<void>> | undefined;
+    const passLeadOn = async (form: FlowEmailCapture, email: string) => {
+      const atIso = new Date().toISOString();
+      const person = contact && email === contact.email
+        ? contact
+        : await repository.captureContactEmail(mapping.workspaceId, event.accountId, senderId!, email, atIso, automation.id);
+      handover = settle(handOverLead(repository, mapping, automation, form, {
+        contactId: person.id,
+        accountId: event.accountId,
+        senderId: senderId!,
+        email,
+        atIso,
+        known: !typedEmail,
+      }));
+    };
 
     let allActionsDelivered = false;
+    let providerMessageId: string | undefined;
     try {
+      const { client } = options;
       const connection = metaConnection(mapping.connection, options.tokenEncryptionKey);
-      let providerMessageId: string | undefined;
-      for (const [index, action] of actionsToSend.entries()) {
+      const send = async (index: number, action: ExecutionAction) => {
+        const deliveryKey = deliveryKeys.classicAction(automation.id, turn, index);
+        let existingDelivery = index === 0 ? firstDelivery : undefined;
+        if (index > 0 && senderId) {
+          existingDelivery = settle(repository.getOutboundDelivery(deliveryKey));
+          if ((await repository.getPersonHolds(mapping.workspaceId, event.accountId, senderId)).optedOut) throw new StoppedMeanwhileError();
+        }
         const delivery = await executeActionDelivery(repository, {
-          deliveryKey: deliveryKeys.classicAction(automation.id, event.id, index),
+          deliveryKey,
           workspaceId: mapping.workspaceId,
           automationId: automation.id,
           instagramAccountId: event.accountId,
@@ -1698,81 +2040,48 @@ async function processEvent(
           kind: "CLASSIC_ACTION",
           action,
           claimLeaseMs: options.dispatchLeaseMs ?? DEFAULT_DELIVERY_CLAIM_LEASE_MS,
-          dailySendLimit: automation.definition.dailySendLimit,
           timingObserver: options.timingObserver,
           sourceEventTimestamp: event.timestamp,
-          ...(index === 0 && firstDelivery ? { existingDelivery: firstDelivery } : {}),
-        }, options.client, connection);
-        providerMessageId = requireSentDelivery(delivery, options.finalAttempt) ?? providerMessageId;
-      }
-      allActionsDelivered = true;
-      if (captureOutcome && senderId) {
-        const atIso = new Date().toISOString();
-        if (captureOutcome === "instant") {
-          // Re-derive the address: extractEmailAddress returns undefined when
-          // the text did not contain a match, and the ! assertion would
-          // otherwise persist undefined as the lead's email.
-          const capturedEmail = extractEmailAddress(event.text);
-          if (!capturedEmail) {
-            // Defensive: captureOutcome === "instant" is only set when an
-            // email is found, but a parallel definition edit (or a race with
-            // an external text-mutating transform) could erase it. Fall back
-            // to the prompt path so the lead is at least surfaced for follow-up
-            // instead of stored as undefined.
-            captureOutcome = "prompt";
-          } else {
-            await repository.captureContactEmail(
-              mapping.workspaceId,
-              event.accountId,
-              senderId,
-              capturedEmail,
-              atIso,
-              automation.id,
-            );
-            const fieldQueue = automation.definition.emailCapture?.fields ?? [];
-            if (fieldQueue.length > 0) {
-              // Conversational form in progress - confirmation + fulfillment + enrollment
-              // fire after the last answer (processFieldAnswer).
-              //
-              // The whole queue is stored, including the question just asked above as
-              // `followUpText`, because processFieldAnswer treats queue[0] as the
-              // outstanding question. Dropping it here filed the reply under the *next*
-              // field's id and skipped that field - and with a single field it left an
-              // empty queue that abandoned the lead as `field_queue_empty`.
-              await repository.beginContactFieldCollection(
-                mapping.workspaceId,
-                event.accountId,
-                senderId,
-                fieldQueue,
-                automation.id,
-                atIso,
-              );
-            } else {
-              await queueOrDeliverLead(
-                repository,
-                mapping,
-                automation.id,
-                automation.name,
-                `${automation.id}:${senderId}`,
-                capturedEmail,
-                atIso,
-                {
-                  delivery: automation.definition.emailCapture?.delivery,
-                  notifyUrl: automation.definition.emailCapture?.notifyUrl,
-                },
-              );
-              await enrollNewLeadInSequences(repository, mapping, event.accountId, automation.id, senderId);
-              void notifyWorkspaceManagers(
-                mapping.workspaceId,
-                `lead:email:${senderId}`,
-                "New email captured",
-                `An email was captured via your “${automation.name}” automation.`,
-              ).catch(() => undefined);
-            }
-          }
-        } else {
-          await repository.setContactAwaitingEmail(mapping.workspaceId, event.accountId, senderId, automation.id, atIso);
+          // The limit counts people, at their first message: the rest of this
+          // reply, and a form somebody started, always go through.
+          ...(index === 0 ? { dailySendLimit: automation.definition.dailySendLimit } : {}),
+          ...(existingDelivery ? { existingDelivery } : {}),
+        }, client, connection);
+        if (delivery.status === "SENT" || delivery.status === "UNKNOWN" || delivery.status === "BUSY") {
+          if (isWelcome) welcomed = true;
+          else messageAnswered = true;
         }
+        providerMessageId = requireSentDelivery(delivery, options.finalAttempt) ?? providerMessageId;
+      };
+      const begun = await firstDelivery;
+      const answeredAt = Math.max(event.timestamp, begun?.ok && begun.value?.sentAt ? Date.parse(begun.value.sentAt) : Date.now());
+      for (const [index, action] of actionsToSend.entries()) await send(index, action);
+      // From here a failure is Linkar's own, and the event is tried again.
+      allActionsDelivered = true;
+      if (capture && senderId && !(finishedBefore && unwrap(await finishedBefore))) {
+        const questions = capture.fields ?? [];
+        const replaced = contact?.state === "AWAITING_FIELD" && contact.awaitingAutomationId !== automation.id
+          && (!leadEmail || typedEmail || questions.length > 0)
+          ? runningForm(contact, automations)
+          : null;
+        if (contact && replaced) {
+          // One form at a time: this one takes over, and the other's owner gets the answers so far.
+          await closeLeadForm(repository, mapping, replaced.automation, replaced.capture, contact, contact.awaitingFields ?? [], new Date().toISOString());
+        }
+        // The lead goes out next to the message below, not after its answer.
+        if (leadEmail) await passLeadOn(capture, leadEmail);
+        allActionsDelivered = false;
+        await send(actionsToSend.length, {
+          type: "send_text",
+          recipientId: senderId,
+          text: renderTemplate(leadEmail ? questions[0]?.question ?? capture.confirmationText : capture.promptText, templateVars),
+        });
+        allActionsDelivered = true;
+        if (handover) unwrap(await handover);
+        await openFormQuestion(repository, mapping, automation, contact, event, leadEmail ? questions : null);
+      } else if (capture && senderId) {
+        // They finished this form before. A sequence that ended early for them, by the 24 hours or a STOP, starts again.
+        await enrollNewLeadInSequences(repository, mapping, event.accountId, automation.id, senderId, { onlyAgain: true });
       }
       // Scheduled nudges: rendered now (tokens baked in), delivered later by the
       // worker, which re-checks opt-outs and the 24-hour window. Enqueued before
@@ -1781,12 +2090,15 @@ async function processEvent(
       const followUps = automation.definition.version === 1 ? automation.definition.followUps ?? [] : [];
       if (followUps.length > 0 && senderId && automation.definition.trigger.type !== "comment") {
         const followUpJobs: FlowFollowUpJob[] = followUps.map((followUp, index) => ({
-          deliveryKey: deliveryKeys.followUp(automation.id, event.id, index),
+          deliveryKey: deliveryKeys.followUp(automation.id, turn, index),
           workspaceId: mapping.workspaceId,
           automationId: automation.id,
           instagramAccountId: event.accountId,
           recipientId: senderId,
           delayMinutes: followUp.delayMinutes,
+          reminders: followUps,
+          variables: templateVars,
+          answeredAt,
           message:
             followUp.buttonLabel && followUp.url
               ? {
@@ -1805,6 +2117,17 @@ async function processEvent(
       });
       result.sent += 1;
     } catch (error) {
+      // Work started next to the messages ends with the job.
+      await handover;
+      if (error instanceof StoppedMeanwhileError) {
+        await repository.completeExecution(mapping.workspaceId, dedupeKey, {
+          status: "SENT",
+          providerMessageId,
+          reason: "They asked for no more messages before the whole answer had gone out",
+        });
+        result.sent += 1;
+        continue;
+      }
       if (error instanceof DailySendLimitError) {
         await repository.completeExecution(mapping.workspaceId, dedupeKey, {
           status: "SKIPPED",
@@ -1822,6 +2145,11 @@ async function processEvent(
         await repository.releaseExecutionClaim(mapping.workspaceId, dedupeKey);
         throw retryableAutomationError(error);
       }
+      // Meta would not take the messages, but the address in this one still counts.
+      if (capture && typedEmail && !handover) {
+        await passLeadOn(capture, typedEmail);
+        await handover;
+      }
       await repository.completeExecution(mapping.workspaceId, dedupeKey, {
         status: "FAILED",
         reason: error instanceof Error ? error.message : "Meta delivery failed",
@@ -1829,8 +2157,10 @@ async function processEvent(
       result.failed += 1;
     }
     }
+    if (held) throw waitForClaim(held);
   } finally {
-    if (skippedExecutions.length > 0) {
+    // Who else was left out is known once that reply is.
+    if (skippedExecutions.length > 0 && !held) {
       try {
         result.skipped += await repository.recordExecutions(skippedExecutions);
       } catch (error) {

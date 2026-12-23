@@ -6,9 +6,10 @@ import { requireBillingOwner } from "@/src/lib/billing/authorization";
 import { getPremiumInviteService } from "@/src/lib/billing/premium-invite";
 import { getEntitlementService } from "@/src/lib/entitlements/service";
 import { getServerEnv } from "@/src/lib/env";
+import { readJson } from "@/src/lib/security/request-body";
 
 const Input = z.object({ code: z.string().trim().min(6).max(80) }).strict();
-const conflicts = new Set(["invite_code_used", "premium_access_already_active"]);
+const conflicts = new Set(["invite_code_used", "premium_access_already_active", "invite_code_not_needed"]);
 const invalid = new Set(["invite_code_invalid", "invite_code_expired", "invite_code_revoked"]);
 
 // Ten redemption attempts per workspace per hour: plenty for typos, and it
@@ -19,7 +20,7 @@ let redeemLimiter: LoginRateLimitStore | undefined;
 export async function POST(request: Request) {
   const guard = await requireBillingOwner(request);
   if (!guard.ok) return guard.error;
-  const body: unknown = await request.json().catch(() => undefined);
+  const body: unknown = await readJson(request).catch(() => undefined);
   if (body === undefined) return NextResponse.json({ error: "invalid_request" }, { status: 400 });
   const parsed = Input.safeParse(body);
   if (!parsed.success) return NextResponse.json({ error: "invite_code_invalid" }, { status: 422 });

@@ -21,11 +21,15 @@ import {
   X,
 } from "lucide-react";
 import { FacebookGlyph } from "./facebook-glyph";
+import { useFacebookOffer } from "./facebook-offer";
 import { useFocusTrap } from "./use-focus-trap";
 import { InstagramGlyph } from "./instagram-glyph";
+import { navigateFromLayer, useBackToClose, useNarrowScreen } from "@/src/lib/client/back-to-close";
+import { timeLimit } from "@/src/lib/client/time-limit";
+import { mayOpen } from "./unsaved-changes";
 import { basicAutomationTemplates, getCompatibleTemplates, triggerLabel, type PremadeTemplate, type TemplateTriggerType } from "@/src/lib/automation/templates";
 import type { Goal } from "@/src/lib/onboarding/answers";
-import { rankTemplates } from "@/src/lib/onboarding/recommendations";
+import { CAMPAIGN_START, FOLLOW_GATE_ID, rankTemplates } from "@/src/lib/onboarding/recommendations";
 
 /** How many goal-matched templates lead the list as "Recommended for you". */
 const RECOMMENDED_COUNT = 3;
@@ -119,7 +123,7 @@ function Tile({ item, provider, onSelect }: { item: PickerItem; provider: Provid
 
 /**
  * The single entry point for starting a new automation - templates, the
- * follow-gated campaign quick-start, and a blank builder, all in one place.
+ * comment campaign quick-start, and a blank builder, all in one place.
  * Replaces the old separate /automations/templates page and /automations/new
  * type chooser: nothing to browse to, just pick and go.
  */
@@ -132,6 +136,7 @@ export function TemplatePickerModal({ onClose, goals = [] }: {
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<TemplateTriggerType | null>(null);
   const [provider, setProvider] = useState<Provider>("INSTAGRAM");
+  const { offered: facebookOffered } = useFacebookOffer();
   const [facebookPages, setFacebookPages] = useState<{ pageId: string; pageName: string; status: string }[]>([]);
   const [facebookPagesState, setFacebookPagesState] = useState<"loading" | "ready" | "error">("loading");
   const [facebookPagesAttempt, setFacebookPagesAttempt] = useState(0);
@@ -144,11 +149,12 @@ export function TemplatePickerModal({ onClose, goals = [] }: {
   const resultsRef = useRef<HTMLDivElement>(null);
 
   useFocusTrap(panelRef, { onEscape: onClose, initialFocusRef: searchRef });
+  useBackToClose(useNarrowScreen() && presence === "open", onClose);
 
   useEffect(() => {
     if (provider !== "FACEBOOK") return;
     let active = true;
-    fetch("/api/facebook/connection")
+    fetch("/api/facebook/connection", { signal: timeLimit() })
       .then(async (response) => {
         const payload = (await response.json().catch(() => ({}))) as { data?: { pageId: string; pageName: string; status: string }[] };
         if (!active) return;
@@ -177,7 +183,7 @@ export function TemplatePickerModal({ onClose, goals = [] }: {
 
   function go(href: string) {
     onClose();
-    router.push(href);
+    if (mayOpen(href)) navigateFromLayer(router, href);
   }
 
   function chooseProvider(next: Provider) {
@@ -193,13 +199,13 @@ export function TemplatePickerModal({ onClose, goals = [] }: {
   const items: PickerItem[] = useMemo(() => {
     if (provider === "FACEBOOK" && !facebookPageId) return [];
     const campaign: PickerItem = {
-      id: "campaign-follow-gate",
-      title: "Send a link after someone follows you",
-      description: "Ask people to follow you before Linkar sends the link they requested.",
+      id: FOLLOW_GATE_ID,
+      title: CAMPAIGN_START.title,
+      description: CAMPAIGN_START.description,
       howItWorks: [
         "Someone comments using a word you choose.",
         "Linkar replies and asks permission to send a message.",
-        "After they follow you, Linkar sends your link.",
+        "When they tap the button, Linkar sends your link.",
       ],
       category: "comment",
       popular: true,
@@ -279,7 +285,18 @@ export function TemplatePickerModal({ onClose, goals = [] }: {
           <>
             <p className="template-picker-empty-title">No Page connected yet</p>
             <p>Connect a Facebook Page to reply to comments on its posts.</p>
-            <Link className="button button-secondary button-small" href="/settings" onClick={onClose}>Connect one in Settings</Link>
+            <Link
+              className="button button-secondary button-small"
+              href="/settings"
+              onClick={(event) => {
+                // A new tab leaves the picker as it is.
+                if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                event.preventDefault();
+                go("/settings");
+              }}
+            >
+              Connect one in Settings
+            </Link>
           </>
         );
       }
@@ -351,7 +368,7 @@ export function TemplatePickerModal({ onClose, goals = [] }: {
             />
           </label>
 
-          <div ref={slidingThumbRef} className="segmented template-channel-switch" role="group" aria-label="Automation channel">
+          {facebookOffered && <div ref={slidingThumbRef} className="segmented template-channel-switch" role="group" aria-label="Automation channel">
             <button
               type="button"
               className={`segmented-option template-channel-option ${provider === "INSTAGRAM" ? "is-active" : ""}`}
@@ -372,7 +389,7 @@ export function TemplatePickerModal({ onClose, goals = [] }: {
               <span className="template-channel-brand-mark"><FacebookGlyph size={16} brand /></span>
               <span>Facebook</span>
             </button>
-          </div>
+          </div>}
 
           {showPageSelect && (
             <span className="template-channel-select-shell">

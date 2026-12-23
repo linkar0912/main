@@ -1,14 +1,21 @@
 import type { AutomationRepository } from "../repository";
+import { localDay, workspaceTimeZone } from "../workspace-day";
 
 export type SendLimitContext = {
   automationId: string;
   repository: AutomationRepository;
   limit?: number;
   now?: Date;
-  /** Owning workspace; its configured timezone decides when "today" starts. */
+  /** Owning workspace; its time zone decides when "today" starts. */
   workspaceId?: string;
   /** Explicit IANA timezone (skips the workspace lookup). */
   timezone?: string;
+  /**
+   * When the automation last replied to this person. The limit counts people:
+   * someone who had a reply today has their place already. Asked only when
+   * there is a limit.
+   */
+  lastReplyAt?: () => Promise<string | null | undefined>;
 };
 
 export type SendLimitReservation =
@@ -20,33 +27,17 @@ function utcDate(now: Date): string {
 }
 
 /**
- * The calendar date of `now` in `timezone` (YYYY-MM-DD). A daily limit that
- * resets at UTC midnight resets mid-afternoon or mid-morning for most
- * workspaces; bucketing by the workspace's own date makes "per day" mean the
- * owner's day. Falls back to UTC when no (valid) timezone is configured.
+ * The calendar date of `now` in `timezone` (YYYY-MM-DD), so "per day" means
+ * the owner's day: a limit reached in the evening is over at their midnight.
  */
-export function bucketDate(now: Date, timezone?: string): string {
-  if (!timezone) return utcDate(now);
-  try {
-    const parts = new Intl.DateTimeFormat("en-CA", {
-      timeZone: timezone,
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-    }).formatToParts(now);
-    const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((entry) => entry.type === type)?.value;
-    const date = `${part("year")}-${part("month")}-${part("day")}`;
-    return /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : utcDate(now);
-  } catch {
-    return utcDate(now);
-  }
+export function bucketDate(now: Date, timezone?: string | null): string {
+  return localDay(now, workspaceTimeZone(timezone));
 }
 
-async function resolveTimezone(context: SendLimitContext): Promise<string | undefined> {
+async function resolveTimezone(context: SendLimitContext): Promise<string | null> {
   if (context.timezone) return context.timezone;
-  if (!context.workspaceId) return undefined;
-  const window = await context.repository.getMessagingWindow(context.workspaceId).catch(() => null);
-  return window?.timezone;
+  if (!context.workspaceId) return null;
+  return context.repository.getSavedTimeZone(context.workspaceId).catch(() => null);
 }
 
 export async function reserveDailySendSlots(
@@ -57,7 +48,11 @@ export async function reserveDailySendSlots(
   if (!context.limit || context.limit <= 0) {
     return { allowed: true, utcDate: utcDate(now), amount: 0 };
   }
-  const date = bucketDate(now, await resolveTimezone(context));
+  const [timezone, lastReplyAt] = await Promise.all([resolveTimezone(context), context.lastReplyAt?.()]);
+  const date = bucketDate(now, timezone);
+  if (lastReplyAt && bucketDate(new Date(lastReplyAt), timezone) === date) {
+    return { allowed: true, utcDate: date, amount: 0 };
+  }
   const allowed = await context.repository.claimAutomationSendSlots(
     context.automationId,
     date,

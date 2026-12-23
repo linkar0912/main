@@ -2,13 +2,18 @@ import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 import { createServerClient } from "@supabase/ssr";
 import { isAuthApiError, isAuthRetryableFetchError } from "@supabase/supabase-js";
-import { assertApplicationAccess, safeNextPath } from "@/src/lib/auth/session";
+import { personFromClaims, resolveApplicationAccess, type ApplicationAccess } from "@/src/lib/auth/application-access";
+import { clientAddress } from "@/src/lib/auth/client-address";
+import { safeNextPath } from "@/src/lib/auth/session";
+import { WORKSPACE_CHOICE_COOKIE, readWorkspaceChoice, workspaceChoiceCookieOptions } from "@/src/lib/auth/workspace-choice";
 import { getServerEnv } from "@/src/lib/env";
 import { logger } from "@/src/lib/logger";
 import { SessionCheckDeadlineError, createSessionCheck } from "@/src/lib/supabase/session-check";
-import { ADMIN_HOST, isAdminRoutePath, isProtectedAppPath, resolveHostRedirect, resolveRequestHostname } from "@/src/lib/site-routing";
+import { visitorCredentials } from "@/src/lib/supabase/visitor-credentials";
+import { ADMIN_HOST, WORKSPACES_PATH, isAdminRoutePath, isProtectedAppPath, isWorkspacesPath, resolveHostRedirect, resolveRequestHostname } from "@/src/lib/site-routing";
 import { supabaseAuthCookieOptions } from "@/src/lib/auth/cookie-domain";
 import { leftoverSessionCookieDeletions, sessionCookieSelector, supabaseSessionStorageKey } from "@/src/lib/auth/session-cookie-cleanup";
+import { httpsAddress } from "@/src/lib/security/https-redirect";
 import { isCrossSiteRequest } from "@/src/lib/security/same-origin";
 import { rememberPlanIntent } from "@/src/lib/billing/plan-intent-cookie";
 
@@ -30,7 +35,24 @@ function isProviderCallbackPath(pathname: string): boolean {
   return PROVIDER_CALLBACK_PATHS.some((path) => pathname === path || pathname.startsWith(`${path}/`));
 }
 
+/**
+ * No link or page of ours makes such an address, only probes and mangled copies
+ * do: a NUL character, which Postgres refuses, or a path whose %-codes do not
+ * decode, which Next answers with a 500.
+ */
+function isMalformedAddress(url: { pathname: string; search: string }): boolean {
+  if (`${url.pathname}${url.search}`.includes("%00")) return true;
+  try {
+    decodeURIComponent(url.pathname);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 const SESSION_CHECK_RETRY_AFTER_SECONDS = "5";
+/** After a 429, which refills over a minute (visitor-limits.ts, token-refresh.ts). */
+const RATE_LIMIT_RETRY_AFTER_SECONDS = "60";
 
 function errorDetails(error: unknown): Record<string, unknown> {
   const code = typeof error === "object" && error !== null && "code" in error && typeof error.code === "string" ? error.code : undefined;
@@ -50,7 +72,7 @@ function isDocumentRequest(request: NextRequest): boolean {
   return request.headers.get("sec-fetch-mode") === "navigate" || (request.headers.get("accept") ?? "").includes("text/html");
 }
 
-const SESSION_CHECK_UNAVAILABLE_PAGE = `<!doctype html>
+const sessionCheckUnavailablePage = (again: string) => `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -69,7 +91,7 @@ a{display:inline-block;padding:10px 18px;border-radius:8px;background:CanvasText
 <body>
 <main>
 <h1>We could not check your sign-in</h1>
-<p>This is a brief problem on our side, and you have not been signed out. Please try again in a few seconds.</p>
+<p>This is a brief problem on our side, and you have not been signed out. Please try again in ${again}.</p>
 <a href="">Try again</a>
 </main>
 </body>
@@ -88,11 +110,12 @@ function sessionCheckUnavailable(request: NextRequest, checked: NextResponse, st
     path: request.nextUrl.pathname,
     ...errorDetails(error),
   });
-  const headers = { "Retry-After": SESSION_CHECK_RETRY_AFTER_SECONDS, "Cache-Control": "no-store" };
+  const rateLimited = isAuthApiError(error) && error.status === 429;
+  const headers = { "Retry-After": rateLimited ? RATE_LIMIT_RETRY_AFTER_SECONDS : SESSION_CHECK_RETRY_AFTER_SECONDS, "Cache-Control": "no-store" };
   const unavailable = request.nextUrl.pathname.startsWith("/api/")
     ? NextResponse.json({ error: "session_check_unavailable", retryable: true }, { status: 503, headers })
     : isDocumentRequest(request)
-      ? new NextResponse(SESSION_CHECK_UNAVAILABLE_PAGE, { status: 503, headers: { ...headers, "Content-Type": "text/html; charset=utf-8" } })
+      ? new NextResponse(sessionCheckUnavailablePage(rateLimited ? "a minute" : "a few seconds"), { status: 503, headers: { ...headers, "Content-Type": "text/html; charset=utf-8" } })
       // RSC fetches: on a non-OK answer a client-side navigation falls back
       // to a full page load, which gets the page above, and a prefetch is
       // simply dropped.
@@ -109,6 +132,13 @@ function sessionCheckUnavailable(request: NextRequest, checked: NextResponse, st
 // authorization (see Next.js's Proxy guidance against using it as one).
 export async function proxy(request: NextRequest) {
   const pathname = request.nextUrl.pathname;
+  if (isMalformedAddress(request.nextUrl)) {
+    return pathname.startsWith("/api/")
+      ? NextResponse.json({ error: "malformed_address" }, { status: 400 })
+      : new NextResponse("This address is not valid.", { status: 400 });
+  }
+  // Short links are here for the check above only; they work on every host.
+  if (pathname.startsWith("/r/")) return NextResponse.next();
   // Design previews (app/dev-preview) render screens with sample data for
   // local review only. Their pages call notFound() outside development, but a
   // statically prerendered not-found shell is still served with HTTP 200, so
@@ -122,6 +152,13 @@ export async function proxy(request: NextRequest) {
   // "same-site"; this closes that gap for all routes in one place.
   if (pathname.startsWith("/api/") && !SAFE_METHODS.has(request.method) && !isProviderCallbackPath(pathname) && isCrossSiteRequest(request)) {
     return NextResponse.json({ error: "cross_site_request" }, { status: 403 });
+  }
+  // Someone who opened an http:// link moves to https before they can type a
+  // password. "private" keeps the redirect out of any cache that visitors on
+  // https share.
+  if (!isProviderCallbackPath(pathname)) {
+    const secure = httpsAddress(request, getServerEnv);
+    if (secure) return NextResponse.redirect(secure, { status: 308, headers: { "Cache-Control": "private" } });
   }
   if (pathname.startsWith("/api/") && !isAdminRoutePath(pathname)) return NextResponse.next();
 
@@ -175,10 +212,12 @@ export async function proxy(request: NextRequest) {
   const isAdminRoute = isAdminRoutePath(request.nextUrl.pathname);
   // Caps the check at 10 s and gives up after two 5xx answers in a row to a
   // token refresh, instead of waiting out auth-js's retries (session-check.ts).
-  const sessionCheck = createSessionCheck();
-  const supabase = createServerClient(env.supabaseUrl, env.supabasePublishableKey, {
+  const visitor = clientAddress(request, env.trustedProxyHops);
+  const { key, headers } = visitorCredentials(env, visitor);
+  const sessionCheck = createSessionCheck({ visitor });
+  const supabase = createServerClient(env.supabaseUrl, key, {
     cookieOptions: supabaseAuthCookieOptions(env),
-    global: { fetch: sessionCheck.fetch },
+    global: { fetch: sessionCheck.fetch, headers },
     cookies: {
       getAll: () => selectSession(request.cookies.getAll()).cookies,
       setAll: (cookiesToSet) => {
@@ -234,21 +273,37 @@ export async function proxy(request: NextRequest) {
     // Admin authorization is intentionally separate from workspace access:
     // the platform owner may have no workspace membership at all. Let the
     // owner-console DAL perform the authoritative allowlist/MFA checks.
-    if (isAdminRoute) return respond(response);
+    // The workspaces page is for people who cannot open the app.
+    if (isAdminRoute || isWorkspacesPath(request.nextUrl.pathname)) return respond(response);
 
-    let access: Awaited<ReturnType<typeof assertApplicationAccess>>;
+    const workspaceChoice = readWorkspaceChoice(request.cookies.getAll());
+    let access: ApplicationAccess;
     try {
-      access = await assertApplicationAccess(
-        String(data.claims.sub),
-        String(data.claims.email),
-        typeof data.claims.iat === "number" ? data.claims.iat : null,
-      );
+      access = await resolveApplicationAccess(personFromClaims(data.claims), { workspaceChoice });
     } catch (accessError) {
       // A database error (a pool timeout, an outage) is "could not check".
-      // A null result is a definite "no access" and still goes to /login.
+      // A denial is a definite answer.
       return respond(sessionCheckUnavailable(request, response, "access", accessError));
     }
-    if (access) return respond(response);
+    if (!access.denied) {
+      // The page being loaded shows this workspace, so its requests name it too:
+      // once the person loses it they stop, instead of going on in another one
+      // (checkValidatedSession in session.ts).
+      if (workspaceChoice !== access.workspaceId && isDocumentRequest(request)) {
+        response.cookies.set(WORKSPACE_CHOICE_COOKIE, access.workspaceId, workspaceChoiceCookieOptions(env.appUrl));
+      }
+      return respond(response);
+    }
+    // Signing in again cannot help someone whose session is fine, so the
+    // workspaces page tells them why the app is closed to them. They stay
+    // signed in, so a refreshed session goes along.
+    if (access.denied !== "session-ended") {
+      const workspaces = new URL(WORKSPACES_PATH, env.appUrl);
+      workspaces.search = login.search;
+      const explained = NextResponse.redirect(workspaces);
+      for (const cookie of response.cookies.getAll()) explained.cookies.set(cookie);
+      return respond(explained);
+    }
   }
 
   return respond(NextResponse.redirect(login));
@@ -289,8 +344,10 @@ export const config = {
     "/profile/:path*",
     "/help/:path*",
     "/onboarding/:path*",
+    "/workspaces/:path*",
     "/admin/:path*",
     "/api/:path*",
+    "/r/:path*",
     "/dev-preview/:path*",
   ],
 };

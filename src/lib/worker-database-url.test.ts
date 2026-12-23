@@ -15,6 +15,9 @@ describe("workerDatabaseUrl", () => {
     expect(url.searchParams.get("pgbouncer")).toBeNull();
     expect(url.searchParams.get("connection_limit")).toBe(String(WORKER_DATABASE_CONNECTIONS));
     expect(url.searchParams.get("pool_timeout")).toBe("10");
+    // Enough for 15 jobs at once, the bulk worker and the sweeps, within the
+    // 15 connections of Supabase's session pool, next to migrations and a backup.
+    expect(WORKER_DATABASE_CONNECTIONS).toBe(10);
   });
 
   it("drops a pgbouncer flag and honours an explicit cap or worker URL", () => {

@@ -109,11 +109,25 @@ export class Queue {
     return queueStore.jobs.get(jobKey(this.name, id));
   }
 
+  /** 1 also when there is no such job; 0 only for one a worker is running. */
+  async remove(id: string): Promise<number> {
+    queueStore.jobs.delete(jobKey(this.name, id));
+    return 1;
+  }
+
   async getJobs(states: string[] = [], start = 0, end = -1): Promise<FakeJob[]> {
     const wanted = new Set(states.map((state) => (state === "prioritized" ? "waiting" : state)));
     const jobs = [...queueStore.jobs.values()].filter((job) =>
       job.queueName === this.name && (wanted.size === 0 || wanted.has(job.state)));
     return end < 0 ? jobs.slice(start) : jobs.slice(start, end + 1);
+  }
+
+  /** Takes out jobs that ended longer than `grace` ms ago; 0 = no limit, as in BullMQ. */
+  async clean(grace: number, limit: number, state: FakeJobState = "completed"): Promise<string[]> {
+    const old = (await this.getJobs([state])).filter((job) => (job.finishedOn ?? job.timestamp) <= Date.now() - grace);
+    const cleaned = limit > 0 ? old.slice(0, limit) : old;
+    await Promise.all(cleaned.map((job) => job.remove()));
+    return cleaned.map((job) => job.id);
   }
 
   async getJobCounts(...states: string[]): Promise<Record<string, number>> {
@@ -387,6 +401,7 @@ export class FakeMeta {
       return Response.json({ error: { type: "OAuthException", ...failure.error } }, { status: failure.status });
     }
 
+    if (url.hostname === "api.resend.com") return Response.json({ id: `email_${this.calls.length}` });
     if (kind === "external") return Response.json({ ok: true });
     if (kind === "public_reply" || kind === "facebook_comment_reply") {
       this.messageCounter += 1;

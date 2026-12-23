@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import type { SeoPage } from "@/src/content/seo";
 import { BILLING_PLANS } from "@/src/lib/billing/catalog";
 import { ButtonRoll } from "../../../button-roll";
+import { facebookPagesWaiting } from "../../../facebook-availability";
 import { formatRupees } from "../../../pricing-format";
 import {
   Icon, MockAvatar, MockBubble, MockCard, MockComment, MockNextContent, MockPanel, MockPublicComment, MockReplyContent, MockStatus,
@@ -85,6 +86,11 @@ export function HeroTitle({ text, kicker, className, kickerClassName }: { text: 
         : keepHyphens(text)}
     </h1>
   );
+}
+
+/** A Facebook Page guide says, before its button, that Pages still wait for Meta's approval. */
+export function HeroWaiting({ page }: { page: SeoPage }) {
+  return page.topic === "facebook" && facebookPagesWaiting ? <p className={styles.waiting}>{facebookPagesWaiting}</p> : null;
 }
 
 export function HeroActions({ secondaryHref, secondaryLabel, className }: { secondaryHref: string; secondaryLabel: string; className?: string }) {

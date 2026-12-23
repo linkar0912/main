@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BILLING_PLANS, FREE_BILLING_PLAN } from "@/src/lib/billing/catalog";
 import { PricingPage } from "./pricing-page";
 
+vi.mock("@/src/lib/facebook/availability", () => import("@/src/test/facebook-waiting"));
+
 const pricingCss = () => readFileSync(path.join(process.cwd(), "src/components/marketing/pricing-page.module.css"), "utf8");
 const KICKER = "Instagram automation pricing in India";
 
@@ -240,7 +242,8 @@ describe("PricingPage plan finder", () => {
     fireEvent.click(within(finder).getByRole("button", { name: /Instagram comments/ }));
     fireEvent.click(within(finder).getByRole("button", { name: /Next step/ }));
 
-    fireEvent.click(within(finder).getByRole("button", { name: /Two or three/ }));
+    expect(within(finder).getByRole("heading", { name: "How many Instagram accounts do you run?" })).toBeTruthy();
+    fireEvent.click(within(finder).getByRole("button", { name: /^Two/ }));
     fireEvent.click(within(finder).getByRole("button", { name: /Next step/ }));
 
     fireEvent.click(within(finder).getByRole("button", { name: /5,000 to 25,000/ }));
@@ -254,19 +257,6 @@ describe("PricingPage plan finder", () => {
 
     fireEvent.click(within(finder).getByRole("button", { name: "Start over" }));
     expect(within(finder).getByRole("heading", { name: "Where do your conversations start?" })).toBeTruthy();
-  });
-
-  it("offers only channels Linkar supports and shows Facebook as a public comment reply", () => {
-    render(<PricingPage />);
-    const finder = screen.getByRole("region", { name: "Find your plan" });
-
-    expect(within(finder).queryByRole("button", { name: /Messenger/ })).toBeNull();
-    expect(finder.textContent).not.toMatch(/Messenger/);
-
-    fireEvent.click(within(finder).getByRole("button", { name: /Facebook Page comments/ }));
-    expect(finder.textContent).toContain("Commented on your Page post");
-    // Facebook support is public comment replies only: no inbox hand-off.
-    expect(finder.textContent).not.toMatch(/inbox/i);
   });
 
   it("keeps a shortcut to the finder, out of the tab order until it is shown", () => {
@@ -306,21 +296,37 @@ describe("PricingPage billing sections", () => {
     expect(within(section).getByText(/Automations stop sending and report the limit/)).toBeTruthy();
   });
 
-  it("shows an invoice and states how payment and cancellation work", () => {
+  it("shows an order and states how payment and cancellation work", () => {
     render(<PricingPage />);
-    const section = screen.getByRole("region", { name: "No surprises on the invoice" });
+    const section = screen.getByRole("region", { name: "The price you see is the price you pay" });
 
     const factTerms = [...section.querySelectorAll("dt")]
       .filter((node) => !node.closest("[aria-hidden='true']"))
       .map((node) => node.textContent);
 
-    expect(factTerms).toEqual(["Secure checkout", "Pay how you already pay", "Cancel anytime"]);
+    expect(factTerms).toEqual(["Secure checkout", "Pay in rupees", "Cancel anytime"]);
+    // No invoice is sent, and recurring UPI and netbanking are not confirmed yet.
+    expect(section.textContent).not.toMatch(/invoice|\bUPI\b|netbanking/i);
     expect([...section.querySelectorAll("li img")].map((node) => node.getAttribute("alt")))
       .toEqual(["Razorpay", "Visa", "Mastercard"]);
     expect(within(section).getByText(/end of the period you paid for/)).toBeTruthy();
-    // GST is shown as a line on the invoice rather than asserted in a tile.
+    // GST is shown as a line of the order rather than asserted in a tile.
     expect(within(section).getByText("Applicable GST")).toBeTruthy();
     expect(within(section).getByText("Included")).toBeTruthy();
+  });
+
+  it("answers when a changed plan starts and what a cancelled one keeps", () => {
+    render(<PricingPage />);
+    const faq = screen.getByRole("region", { name: "Before you pay for anything" });
+    const answer = (question: string) => {
+      const trigger = within(faq).getByRole("button", { name: question });
+      if (trigger.getAttribute("aria-expanded") !== "true") fireEvent.click(trigger);
+      return document.getElementById(trigger.getAttribute("aria-controls") ?? "")?.textContent;
+    };
+    const change = answer("Can I change plans in the middle of a cycle?");
+    expect(change).toMatch(/A larger plan starts right away, and you pay the difference/);
+    expect(change).toMatch(/A smaller plan starts when the period you already paid for ends/);
+    expect(answer("What happens if I cancel?")).toMatch(/nothing is deleted/);
   });
 
   it("answers whether Instagram automation is free first, from the billing catalog", () => {
@@ -336,8 +342,9 @@ describe("PricingPage billing sections", () => {
     const cheapest = Math.min(...Object.values(BILLING_PLANS).map((plan) => plan.monthlyPaise)) / 100;
     expect(answer).toContain(`${FREE_BILLING_PLAN.monthlyDeliveryLimit.toLocaleString("en-IN")} deliveries (messages Linkar sends) a month`);
     expect(answer).toContain(`${FREE_BILLING_PLAN.automationLimit} automations`);
-    expect(answer).toContain(`${FREE_BILLING_PLAN.instagramConnectionLimit} Instagram account `);
-    expect(answer).toContain(`${FREE_BILLING_PLAN.facebookConnectionLimit} Facebook Page.`);
+    expect(answer).toContain(`${FREE_BILLING_PLAN.instagramConnectionLimit} Instagram account.`);
+    // Not part of the offer until Meta approves Facebook Pages.
+    expect(answer).not.toContain("Facebook");
     expect(answer).toContain("₹0");
     expect(answer).toContain("no card");
     expect(answer).toContain(`₹${cheapest} a month, including applicable GST`);
@@ -440,7 +447,7 @@ describe("PricingPage first paint", () => {
     }
     const comparison = screen.getByRole("region", { name: "Every plan, side by side" });
     expect(within(comparison).getByText("₹9,990/yr").hasAttribute("data-swap")).toBe(true);
-    const invoice = screen.getByRole("region", { name: "No surprises on the invoice" });
-    expect(invoice.querySelector("p strong[data-swap]")?.textContent).toBe("₹4,990");
+    const order = screen.getByRole("region", { name: "The price you see is the price you pay" });
+    expect(order.querySelector("p strong[data-swap]")?.textContent).toBe("₹4,990");
   });
 });

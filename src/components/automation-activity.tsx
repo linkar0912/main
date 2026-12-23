@@ -16,11 +16,14 @@ import {
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { CampaignPerformanceSkeleton } from "./skeleton";
 import { SectionCard } from "./page-header";
+import { useCanManage, usePlanRefusal } from "./plan-notice";
 import { StatusBadge, type StatusTone } from "./ui/status-badge";
 import { AutomationFunnel } from "./automation-funnel";
 import { PerformanceFigure } from "./performance-figures";
+import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
 import { funnelSteps } from "@/src/lib/automation-analytics";
 import type { ParticipantState } from "@/src/lib/repository";
+import { timeLimit } from "@/src/lib/client/time-limit";
 import { formatDateTime, formatRelativeTime } from "@/src/lib/format-date";
 import {
   FOLLOWED_STATES,
@@ -113,6 +116,7 @@ const FACEBOOK_REASONS: Record<string, string> = {
   facebook_delivery_failed: "The reply couldn't be posted.",
   delivery_failed: "The reply couldn't be posted.",
   daily_send_limit: "Today's reply limit was reached.",
+  monthly_limit: "Your plan's messages for this month are used up.",
   // Same words as publicReplySkipMessage in src/lib/automation/send-rate-limiter.ts.
   public_reply_hourly_limit: "Hourly limit for public replies reached. No more are posted this hour, to keep the account safe.",
   public_reply_tapered: "Busy hour. Fewer comments get a public reply as volume rises, to keep the account safe.",
@@ -158,7 +162,7 @@ function journeyStepStates(participant: ParticipantActivitySummary): JourneyStep
   const done = [
     true,
     participant.openingStatus === "SENT",
-    OPTED_IN_OR_LATER_STATES.has(participant.state),
+    participant.optedIn ?? OPTED_IN_OR_LATER_STATES.has(participant.state),
     participant.followStatus === true || FOLLOWED_STATES.has(participant.state),
     participant.finalDeliveryStatus === "SENT",
   ];
@@ -195,6 +199,7 @@ function statusTone(status?: string): Tone {
 }
 
 function followSummary(participant: ParticipantActivitySummary): string {
+  if (participant.followCheckFailed) return "Instagram didn't say whether they follow you";
   if (participant.followStatus === true) return `Following · checked ${formatTimestamp(participant.followCheckedAt)}`;
   if (participant.followStatus === false) return `Not following yet · checked ${formatTimestamp(participant.followCheckedAt)}`;
   return "Not checked yet";
@@ -233,9 +238,9 @@ function Diagnostic({ label, tone, detail }: { label: string; tone: Tone; detail
 }
 
 /**
- * The campaign's all-time funnel, drawn with the same funnel as the Overview
- * tab: counts, bars against the first step, each step's share of the one
- * before, and the biggest drop in one sentence.
+ * The campaign's funnel over everyone on record, drawn with the same funnel as
+ * the Overview tab: counts, bars against the first step, each step's share of
+ * the one before, and the biggest drop in one sentence.
  */
 function FunnelChart({ summary }: { summary: ParticipantFunnelSummary }) {
   const steps = funnelSteps(FUNNEL_STAGES.map((stage) => ({ key: stage.key, label: stage.label, count: summary[stage.key] })));
@@ -243,7 +248,7 @@ function FunnelChart({ summary }: { summary: ParticipantFunnelSummary }) {
     <SectionCard
       className="campaign-funnel"
       title="From comment to link"
-      description="Everyone who commented, all time, and how far they got."
+      description="People who commented in the last 90 days, and how far they got."
       aria-label="Campaign funnel"
     >
       <AutomationFunnel steps={steps} label="Steps from comment to link" />
@@ -251,10 +256,9 @@ function FunnelChart({ summary }: { summary: ParticipantFunnelSummary }) {
   );
 }
 
-/** The campaign's key numbers in the Home / Overview figure style, all time. */
-function CampaignKpis({ summary, clicks, attention, loaded }: {
+/** The campaign's key numbers in the Home / Overview figure style, for everyone on record. */
+function CampaignKpis({ summary, attention, loaded }: {
   summary: ParticipantFunnelSummary;
-  clicks: { delivered: number; clicked: number; rate: number };
   attention: number;
   loaded: number;
 }) {
@@ -262,18 +266,20 @@ function CampaignKpis({ summary, clicks, attention, loaded }: {
   return (
     <section className="surface campaign-summary" aria-labelledby="campaign-summary-title">
       <div className="campaign-summary-head">
-        <h2 id="campaign-summary-title">All time</h2>
-        <p>Since this campaign started. The Overview tab has the last 7, 14 or 30 days.</p>
+        <h2 id="campaign-summary-title">Last 90 days</h2>
+        <p>People are counted once, however often they commented. Linkar keeps a person’s record for 90 days after their last step. The Overview tab has the last 7, 14 or 30 days.</p>
       </div>
       <div className="perf-figures auto-figures" role="list" aria-label="Campaign summary">
         <PerformanceFigure value={summary.commented} label="Commented" tone="plain" note="People who matched the trigger" />
         <PerformanceFigure value={summary.linkSent} label="Links delivered" tone="plain" note={`${deliveredRate}% of commenters`} />
         <PerformanceFigure
-          value={clicks.delivered > 0 ? clicks.rate : null}
+          value={summary.linkSent > 0 ? Math.round((summary.clicked / summary.linkSent) * 100) : null}
           suffix="%"
           label="Link clicks"
           tone="plain"
-          note={clicks.delivered > 0 ? `${clicks.clicked} of ${clicks.delivered} recent deliveries` : "No recent deliveries yet"}
+          note={summary.linkSent > 0
+            ? `${summary.clicked.toLocaleString("en-IN")} of ${summary.linkSent.toLocaleString("en-IN")} people opened their link`
+            : "Nobody has got the link yet"}
         />
         <PerformanceFigure value={attention} label="Needs attention" tone="plain" note={`In the latest ${loaded.toLocaleString("en-IN")}`} />
       </div>
@@ -330,14 +336,19 @@ function ParticipantIdentity({ participant }: { participant: ParticipantActivity
   );
 }
 
+/** What became of "Retry delivery", shown in the person's own row. */
+type RetryOutcome = { participantId: string; message: string; failed: boolean };
+
 function ActivityRow({
   participant,
   onRetry,
   retrying,
+  retryOutcome,
 }: {
   participant: ParticipantActivitySummary;
   onRetry?: () => void;
   retrying?: boolean;
+  retryOutcome?: RetryOutcome;
 }) {
   const media = participant.sourceMediaSnapshot;
   const publicReplyDetail = `${statusBadgeLabel(participant.publicReplyStatus)}${participant.publicReplyError ? ` - ${participant.publicReplyError}` : ""}`;
@@ -376,6 +387,9 @@ function ActivityRow({
           </a>
         </div>
       </div>
+      {retryOutcome && (
+        <p className={`row-outcome ${retryOutcome.failed ? "form-error" : "form-success"}`} role="status">{retryOutcome.message}</p>
+      )}
       {/* The summary docks into the row's action column (CSS); the panel
           opens full width underneath. */}
       <details className="row-detail">
@@ -388,7 +402,7 @@ function ActivityRow({
           <Diagnostic label="Opening DM" tone={statusTone(participant.openingStatus)} detail={openingDetail} />
           <Diagnostic
             label="Follow check"
-            tone={participant.followStatus === true ? "ok" : "wait"}
+            tone={participant.followCheckFailed ? "bad" : participant.followStatus === true ? "ok" : "wait"}
             detail={followSummary(participant)}
           />
           <Diagnostic label="Final delivery" tone={statusTone(participant.finalDeliveryStatus)} detail={deliveryDetail} />
@@ -476,12 +490,16 @@ export function AutomationActivity({ automationId, aside }: { automationId: stri
   const [refreshing, setRefreshing] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
   const [retryingId, setRetryingId] = useState("");
+  const [retryOutcome, setRetryOutcome] = useState<RetryOutcome | null>(null);
   const [feedFilter, setFeedFilter] = useState<FeedFilter>("all");
   const [query, setQuery] = useState("");
   const [visibleCount, setVisibleCount] = useState(25);
+  const exportRefusal = usePlanRefusal("exports");
+  const mayExport = useCanManage() && !exportRefusal;
 
   async function retryParticipant(participantId: string) {
     setRetryingId(participantId);
+    setRetryOutcome(null);
     setError("");
     try {
       const response = await fetch(`/api/automations/${automationId}/activity/retry`, {
@@ -490,10 +508,12 @@ export function AutomationActivity({ automationId, aside }: { automationId: stri
         body: JSON.stringify({ participantId }),
       });
       const payload = (await response.json().catch(() => ({}))) as { error?: string };
-      if (!response.ok) throw new Error(payload.error ?? "Could not retry the delivery");
+      if (!response.ok) throw new Error(toReadableApiError(payload, "Could not retry the delivery"));
       setReloadKey((key) => key + 1);
+      const { data } = payload as { data?: { outcome: string; message: string } };
+      if (data) setRetryOutcome({ participantId, message: data.message, failed: data.outcome === "failed" || data.outcome === "refused" });
     } catch (caught: unknown) {
-      setError(caught instanceof Error ? caught.message : "Could not retry the delivery");
+      setError(requestErrorMessage(caught, "Could not retry the delivery"));
     } finally {
       setRetryingId("");
     }
@@ -502,7 +522,7 @@ export function AutomationActivity({ automationId, aside }: { automationId: stri
   useEffect(() => {
     let active = true;
     const controller = new AbortController();
-    fetch(`/api/automations/${automationId}/activity`, { signal: controller.signal })
+    fetch(`/api/automations/${automationId}/activity`, { signal: timeLimit(controller.signal) })
       .then(async (response) => {
         const payload = (await response.json().catch(() => ({}))) as {
           data?: ParticipantActivitySummary[] | FacebookPageActivitySummary[];
@@ -511,7 +531,7 @@ export function AutomationActivity({ automationId, aside }: { automationId: stri
           needsProfileEnrichment?: boolean;
           error?: string;
         };
-        if (!response.ok || !payload.data) throw new Error(payload.error ?? "Could not load activity");
+        if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload.error, "Could not load activity"));
         if (active) {
           if (payload.channel?.provider === "FACEBOOK") {
             setFacebookActivity(payload.data as FacebookPageActivitySummary[]);
@@ -520,12 +540,12 @@ export function AutomationActivity({ automationId, aside }: { automationId: stri
           } else {
             setParticipants(payload.data as ParticipantActivitySummary[]);
             setFacebookActivity(null);
-            setSummary(payload.summary as ParticipantFunnelSummary ?? null);
+            setSummary(payload.summary ? { ...payload.summary, comments: payload.summary.comments ?? 0, clicked: payload.summary.clicked ?? 0 } : null);
           }
           setError("");
         }
         if (active && payload.needsProfileEnrichment) {
-          void fetch(`/api/automations/${automationId}/activity?enrich=1`, { signal: controller.signal })
+          void fetch(`/api/automations/${automationId}/activity?enrich=1`, { signal: timeLimit(controller.signal) })
             .then(async (response) => response.ok ? response.json() as Promise<{ data?: ParticipantActivitySummary[] }> : null)
             .then((enriched) => {
               if (!active || !enriched?.data) return;
@@ -539,7 +559,7 @@ export function AutomationActivity({ automationId, aside }: { automationId: stri
         }
       })
       .catch((caught: unknown) => {
-        if (active) setError(caught instanceof Error ? caught.message : "Could not load activity");
+        if (active) setError(requestErrorMessage(caught, "Could not load activity"));
       })
       .finally(() => {
         if (active) setRefreshing(false);
@@ -563,13 +583,6 @@ export function AutomationActivity({ automationId, aside }: { automationId: stri
       delivered: list.filter((p) => matchesFeedFilter(p, "delivered")).length,
       attention: list.filter((p) => matchesFeedFilter(p, "attention")).length,
     } satisfies Record<FeedFilter, number>;
-  }, [participants]);
-
-  const clickStats = useMemo(() => {
-    const delivered = (participants ?? []).filter((p) => p.finalDeliveryStatus === "SENT");
-    const clicked = delivered.filter((p) => p.deliveryClickedAt);
-    const rate = delivered.length > 0 ? Math.round((clicked.length / delivered.length) * 100) : 0;
-    return { delivered: delivered.length, clicked: clicked.length, rate };
   }, [participants]);
 
   // Everyone in a campaign usually commented on the same one or two Reels, so
@@ -601,7 +614,7 @@ export function AutomationActivity({ automationId, aside }: { automationId: stri
     return (
       <div className="empty-state" role="alert">
         <h3>Activity didn’t load</h3>
-        <p>{error}. Check your connection and try again.</p>
+        <p>{error}</p>
         <button className="button button-secondary button-small" type="button" onClick={() => { setError(""); setReloadKey((key) => key + 1); }}>
           <RefreshCw size={15} aria-hidden /> Try again
         </button>
@@ -627,11 +640,11 @@ export function AutomationActivity({ automationId, aside }: { automationId: stri
 
   const isNarrowed = feedFilter !== "all" || query.trim().length > 0;
 
-  const truncated = summary && summary.commented > participants.length;
+  const truncated = summary && summary.comments > participants.length;
 
   return (
     <div className="activity-list campaign-performance-view">
-      {summary && <CampaignKpis summary={summary} clicks={clickStats} attention={filterCounts.attention} loaded={participants.length} />}
+      {summary && <CampaignKpis summary={summary} attention={filterCounts.attention} loaded={participants.length} />}
 
       {summary || aside ? (
         <div className={`campaign-overview${aside ? " has-aside" : ""}`}>
@@ -645,7 +658,7 @@ export function AutomationActivity({ automationId, aside }: { automationId: stri
         className="campaign-participants"
         title="Participants"
         description={truncated
-          ? `Latest ${participants.length.toLocaleString()} of ${summary.commented.toLocaleString()}. Export CSV for the full history.`
+          ? `Latest ${participants.length.toLocaleString()} of ${summary.comments.toLocaleString()} comments.${mayExport ? " Export CSV for the full history." : ""}`
           : "Everyone who matched this campaign, newest first."}
         action={(
           <button
@@ -719,6 +732,7 @@ export function AutomationActivity({ automationId, aside }: { automationId: stri
                       participant={participant}
                       onRetry={() => void retryParticipant(participant.id)}
                       retrying={retryingId === participant.id}
+                      retryOutcome={retryOutcome?.participantId === participant.id ? retryOutcome : undefined}
                     />
                   ))}
                 </div>

@@ -24,10 +24,13 @@ describe("recommendTemplates", () => {
     expect(recommendTemplates({ goals: ["book"], accountType: "coach", niches: ["education"] })[0].id).toBe("course-faq-booking");
   });
 
-  it("recommends the follow-gated link to someone growing followers", () => {
+  it("recommends a comment campaign to someone growing followers, without promising a follow check", () => {
     const picks = recommendTemplates({ goals: ["grow"], accountType: "creator" });
     expect(picks[0].id).toBe(FOLLOW_GATE_ID);
     expect(picks[0].href).toBe("/automations/new?type=campaign");
+    expect(picks[0].title).toBe("Write your own comment campaign");
+    // The follow check is off in a new campaign, so nothing here may say it happens by itself.
+    expect(`${picks[0].title} ${picks[0].why}`).not.toMatch(/after (someone|they) follow|before they get/i);
   });
 
   it("explains each pick in one line naming the goal it serves", () => {

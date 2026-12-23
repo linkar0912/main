@@ -3,14 +3,19 @@
 import { Presence } from "@/src/components/ui/use-presence";
 import { slidingThumbRef } from "@/src/components/ui/use-sliding-thumb";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { AlertCircle, Download, Search, UsersRound } from "lucide-react";
+import { usePathname, useSearchParams } from "next/navigation";
+import { AlertCircle, Search, UsersRound } from "lucide-react";
 import { ContactDetailModal, type ContactUpdate } from "./contact-detail-modal";
+import { ExportCsvButton } from "./export-csv-button";
 import { ContextHelpLink } from "./context-help-link";
 import { ContactsContentSkeleton } from "./skeleton";
 import { SocialAvatar } from "./social-avatar";
 import { PageHeader } from "./page-header";
-import { useTeamMembers } from "@/src/lib/client/team-members";
+import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
+import { timeLimit } from "@/src/lib/client/time-limit";
+import { replaceAddress } from "@/src/lib/client/back-to-close";
+import { onForget } from "@/src/lib/client/private-memory";
+import { useTeam } from "@/src/lib/client/team-members";
 import { LocalRelativeTime } from "./workspace-primitives";
 
 type LeadStatus = "NEW" | "ENGAGED" | "QUALIFIED" | "CUSTOMER";
@@ -85,6 +90,7 @@ type ContactsSnapshot = {
 // re-showing the skeleton on every navigation.
 const CONTACTS_FRESH_FOR_MS = 120_000;
 const contactsCache: { snapshot?: ContactsSnapshot } = {};
+onForget(() => { contactsCache.snapshot = undefined; });
 const RECONCILE_FRESH_FOR_MS = 15 * 60_000;
 /** sessionStorage key for the last backfill attempt, so a reload does not repeat it. */
 export const CONTACTS_RECONCILED_AT_KEY = "linkar.contacts.reconciledAt";
@@ -144,10 +150,11 @@ async function fetchContactsList(
   if (page.cursor) url += `&cursor=${encodeURIComponent(page.cursor)}`;
   else if (page.offset) url += `&offset=${page.offset}`;
   if (enrich) url += "&enrich=1";
-  const response = await fetch(url, { signal });
+  // Looking names up at Instagram takes its time, and the list is there meanwhile.
+  const response = await fetch(url, { signal: enrich ? signal : timeLimit(signal) });
   const payload = await response.json().catch(() => ({})) as { data?: ContactsListPayload; error?: string };
   if (!response.ok || !Array.isArray(payload.data?.contacts)) {
-    throw new Error(payload.error ?? "Could not load contacts");
+    throw new Error(toReadableApiError(payload.error, "Could not load contacts"));
   }
   return {
     contacts: payload.data.contacts,
@@ -223,7 +230,6 @@ export function ContactsScreen() {
   const [loaded, setLoaded] = useState(() => readContactsCache() !== undefined);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState("");
-  const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
   // /contacts?q=text starts searched; /contacts?contact=<id> (a contact
@@ -243,7 +249,8 @@ export function ContactsScreen() {
   }
   // Bumped by "Try again" after a failed first load to rerun the loader.
   const [loadAttempt, setLoadAttempt] = useState(0);
-  const members = useTeamMembers();
+  const team = useTeam();
+  const members = useMemo(() => new Map(team.members.map((member) => [member.userId, member.email])), [team.members]);
 
   // Server search: the box (and ?q=) searches every contact in the
   // workspace, not only the rows loaded here. Typing filters the loaded rows
@@ -276,7 +283,7 @@ export function ContactsScreen() {
       },
       (caught: unknown) => {
         if (controller.signal.aborted) return;
-        setSearch({ query: debouncedQuery, status, rows: [], counts: EMPTY_COUNTS, error: caught instanceof Error ? caught.message : "Could not search contacts" });
+        setSearch({ query: debouncedQuery, status, rows: [], counts: EMPTY_COUNTS, error: requestErrorMessage(caught, "Could not search contacts") });
       },
     );
     return () => controller.abort();
@@ -351,7 +358,7 @@ export function ContactsScreen() {
         if (!cancelled) {
           // Keep cached rows on screen if we have them; only surface the error
           // when there is nothing to show.
-          if (!cached) setError(caught instanceof Error ? caught.message : "Could not load contacts");
+          if (!cached) setError(requestErrorMessage(caught, "Could not load contacts"));
           setLoaded(true);
         }
         // The server is struggling; a backfill now would only add load.
@@ -424,7 +431,7 @@ export function ContactsScreen() {
         : latest);
       setError("");
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not load more contacts");
+      setError(requestErrorMessage(caught, "Could not load more contacts"));
     } finally {
       setSearchingMore(false);
     }
@@ -456,7 +463,7 @@ export function ContactsScreen() {
           .catch(() => undefined);
       }
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not load more contacts");
+      setError(requestErrorMessage(caught, "Could not load more contacts"));
     } finally {
       setLoadingMore(false);
     }
@@ -494,16 +501,16 @@ export function ContactsScreen() {
   const firstLoadFailed = Boolean(error) && contacts.length === 0;
   const filtering = Boolean(trimmedQuery) || status !== "";
 
-  // Closing the drawer also drops ?contact= so a reload does not reopen it.
-  function setOpenContact(next: string | null) {
-    setOpenContactId(next);
-    if (next || !searchParams.has("contact")) return;
+  // Once followed, the link leaves the address: the same person can be picked
+  // again, and Back closes their window instead of finding the link again.
+  useEffect(() => {
+    if (!urlContact) return;
     const params = new URLSearchParams(searchParams.toString());
     params.delete("contact");
     const rest = params.toString();
-    router.replace(rest ? `${pathname}?${rest}` : pathname, { scroll: false });
-  }
-  const toggleContact = (id: string) => setOpenContact(openContactId === id ? null : id);
+    replaceAddress(rest ? `${pathname}?${rest}` : pathname);
+  }, [pathname, searchParams, urlContact]);
+  const toggleContact = (id: string) => setOpenContactId(openContactId === id ? null : id);
 
   function applyContactUpdate(id: string, update: ContactUpdate) {
     setSearch((current) => current && { ...current, rows: current.rows.map((contact) => (contact.id === id ? { ...contact, ...update } : contact)) });
@@ -525,7 +532,7 @@ export function ContactsScreen() {
           title="Contacts"
           description="Everyone who has talked to your automations, with their stage, owner and notes."
           help={<ContextHelpLink topic="leads" />}
-          actions={<a className="button button-secondary" href="/api/contacts/export" download><Download size={16} aria-hidden /> Export CSV</a>}
+          actions={<ExportCsvButton href="/api/contacts/export" />}
         />
 
         {/* Stages are the page's views: underline tabs above the list. */}
@@ -609,7 +616,7 @@ export function ContactsScreen() {
                     <span className={`status-pill is-${contact.leadStatus.toLowerCase()}`}>{STATUS_LABELS[contact.leadStatus]}</span>
                     <span className="contact-score" title="Engagement score: rises with clicks, captured details and stage changes">{contact.score} pts{contact.suppressedAt ? ", opted out" : ""}</span>
                   </span>
-                  <span className="contact-owner" title={contact.assigneeUserId ? members.get(contact.assigneeUserId) : undefined}>{contact.assigneeUserId ? members.get(contact.assigneeUserId) ?? "Former member" : "Unassigned"}</span>
+                  <span className="contact-owner" title={contact.assigneeUserId ? members.get(contact.assigneeUserId) : undefined}>{contact.assigneeUserId ? members.get(contact.assigneeUserId) ?? (team.loaded ? "Former member" : "…") : "Unassigned"}</span>
                   <LocalRelativeTime className="contact-last-seen" value={contact.lastSeenAt} />
                   <button
                     className="button button-ghost button-small"
@@ -641,7 +648,7 @@ export function ContactsScreen() {
             key={openContactId}
             contactId={openContactId}
             initial={contacts.find((contact) => contact.id === openContactId) ?? search?.rows.find((contact) => contact.id === openContactId)}
-            onClose={() => setOpenContact(null)}
+            onClose={() => setOpenContactId(null)}
             onUpdated={(update) => applyContactUpdate(openContactId, update)}
           />
         ) : null}</Presence>

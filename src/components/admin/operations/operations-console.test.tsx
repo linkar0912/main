@@ -40,3 +40,13 @@ it("drops the status filter when switching to a kind with different states", asy
   await userEvent.click(screen.getByRole("button", { name: "Tracked links" }));
   expect(push).toHaveBeenLastCalledWith("/admin/operations?kind=tracked_link&workspaceId=w1");
 });
+it("shows a date in the details as a date, not as it is stored", async () => {
+  const detail = { ...item, kind: "broadcast" as const, title: "Sale", status: "CANCELLED", attributes: { segment: "all_contacts", startsAt: "2026-11-02T04:30:00.000Z", closedBecause: "Sending was off when it was due" }, allowedActions: [] };
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => ({ data: detail }) }));
+  render(<OperationsConsole kind="broadcast" page={{ items: [{ ...item, kind: "broadcast" as const, title: "Sale" }], nextCursor: null }} filters={{ kind: "broadcast" }} />);
+  await userEvent.click(screen.getByRole("button", { name: "Open Sale" }));
+  const startsAt = (await screen.findByText("Starts at")).nextElementSibling!;
+  expect(startsAt.querySelector("time")?.dateTime).toBe("2026-11-02T04:30:00.000Z");
+  expect(startsAt.textContent).not.toContain("T04:30");
+  expect(screen.getByText("Closed because").nextElementSibling?.textContent).toBe("Sending was off when it was due");
+});

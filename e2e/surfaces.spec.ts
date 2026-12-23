@@ -1,4 +1,6 @@
+import { offerFacebookPages } from "./facebook-pages";
 import { expect, test, type Owner } from "./fixtures";
+import { showPaidPlan } from "./plan";
 
 // Authenticated surfaces exercising the newer campaign tooling: the builder's
 // phone preview, the template picker, activity feed filtering, and avatars.
@@ -24,7 +26,7 @@ async function createCampaign(owner: Owner, name: string): Promise<string> {
 }
 
 test("builder wraps the preview in a phone shell with status bar and a live-preview note", async ({ page }) => {
-  await page.route("**/api/meta/media", (route) =>
+  await page.route("**/api/meta/media**", (route) =>
     route.fulfill({ json: { data: [], paging: {} } }),
   );
   await page.route("**/api/meta/connection", (route) => route.fulfill({ json: { data: [] } }));
@@ -45,6 +47,7 @@ test("builder wraps the preview in a phone shell with status bar and a live-prev
 });
 
 test("template picker tiles show example flows and search narrows them", async ({ page }) => {
+  await offerFacebookPages(page);
   await page.route("**/api/facebook/connection", (route) => route.fulfill({
     json: { data: [
       { id: "page_record_1", pageId: "page_1", pageName: "Linkar Demo Page", status: "CONNECTED" },
@@ -59,11 +62,11 @@ test("template picker tiles show example flows and search narrows them", async (
   const channel = dialog.getByRole("group", { name: "Automation channel" });
   await expect(channel.getByRole("button", { name: "Instagram" })).toHaveAttribute("aria-pressed", "true");
   await expect(channel.locator('[data-brand-logo="instagram"]')).toBeVisible();
-  const followTile = dialog.getByRole("button", { name: /^Send a link after someone follows you/ });
-  await expect(followTile).toBeVisible();
+  const campaignTile = dialog.getByRole("button", { name: /^Write your own comment campaign/ });
+  await expect(campaignTile).toBeVisible();
   // Each tile spells out how the flow works, step by step, with no icon.
-  await expect(followTile.getByRole("listitem")).toHaveCount(3);
-  await expect(followTile.getByRole("listitem").first()).toHaveText(/Someone comments using a word you choose/);
+  await expect(campaignTile.getByRole("listitem")).toHaveCount(3);
+  await expect(campaignTile.getByRole("listitem").first()).toHaveText(/Someone comments using a word you choose/);
   await expect(dialog.locator(".template-picker-tile-icon")).toHaveCount(0);
 
   if (process.env.VISUAL_REVIEW) await dialog.screenshot({ path: "/tmp/linkar-template-channel-instagram.png" });
@@ -101,10 +104,11 @@ test("template picker tiles show example flows and search narrows them", async (
 test("campaign activity filters by status chips and offers retries", async ({ owner }) => {
   const { page } = owner;
   const automationId = await createCampaign(owner, "Launch campaign");
+  await showPaidPlan(page);
   const retries: unknown[] = [];
   await page.route(`**/api/automations/${automationId}/activity/retry`, (route) => {
     retries.push(route.request().postDataJSON());
-    return route.fulfill({ json: { data: { retried: true } } });
+    return route.fulfill({ json: { data: { outcome: "sent", message: "Sent. They have the first message now." } } });
   });
   await page.route(`**/api/automations/${automationId}/activity`, (route) =>
     route.fulfill({
@@ -145,7 +149,7 @@ test("campaign activity filters by status chips and offers retries", async ({ ow
             deliveryClickedAt: "2026-08-23T09:00:00.000Z",
           },
         ],
-        summary: { commented: 5, openingSent: 2, optedIn: 2, followed: 1, linkSent: 1 },
+        summary: { comments: 5, commented: 5, openingSent: 2, optedIn: 2, followed: 1, linkSent: 1, clicked: 1 },
       },
     }),
   );
@@ -158,10 +162,10 @@ test("campaign activity filters by status chips and offers retries", async ({ ow
   await expect(page.getByRole("heading", { level: 1, name: "Launch campaign" })).toBeVisible();
 
   // Truncation notice reflects summary totals beyond the returned page.
-  await expect(page.getByText("Latest 2 of 5. Export CSV for the full history.")).toBeVisible();
+  await expect(page.getByText("Latest 2 of 5 comments. Export CSV for the full history.")).toBeVisible();
   const clicks = page.getByRole("list", { name: "Campaign summary" }).getByRole("listitem").filter({ hasText: "Link clicks" });
   await expect(clicks).toContainText("100%");
-  await expect(clicks).toContainText("1 of 1 recent deliveries");
+  await expect(clicks).toContainText("1 of 1 people opened their link");
 
   // Both people commented on the same Reel, so they share one group.
   const rows = page.getByRole("region", { name: "Launch reel" }).getByRole("article");
@@ -171,6 +175,7 @@ test("campaign activity filters by status chips and offers retries", async ({ ow
   await expect(deliveredRow.getByRole("button", { name: /retry delivery/i })).toHaveCount(0);
   await failedRow.getByRole("button", { name: /retry delivery/i }).click();
   await expect.poll(() => retries).toContainEqual({ participantId: "participant_failed" });
+  await expect(failedRow.getByRole("status")).toHaveText("Sent. They have the first message now.");
 
   // Status chip narrows the feed.
   await page.getByRole("group", { name: "Filter by status" }).getByRole("button", { name: /needs attention/i }).click();

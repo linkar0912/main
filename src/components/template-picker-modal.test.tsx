@@ -5,6 +5,8 @@ import { basicAutomationTemplates } from "@/src/lib/automation/templates";
 
 const push = vi.fn();
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
+// Facebook Pages are offered here; facebook-offer.test.tsx has the workspaces where they are not.
+vi.mock("./facebook-offer", () => ({ useFacebookOffer: () => ({ offered: true, waiting: null }) }));
 
 const { TemplatePickerModal } = await import("./template-picker-modal");
 
@@ -78,7 +80,9 @@ describe("TemplatePickerModal", () => {
     render(<TemplatePickerModal onClose={() => {}} />);
 
     fireEvent.click(screen.getByRole("button", { name: "Facebook" }));
-    fireEvent.change(await screen.findByLabelText("Facebook Page"), { target: { value: "page_1" } });
+    // The list is on screen before the Pages in it are.
+    await screen.findByRole("option", { name: "Linkar Demo" });
+    fireEvent.change(screen.getByLabelText("Facebook Page"), { target: { value: "page_1" } });
     fireEvent.click(screen.getByText("Start from scratch"));
 
     expect(push).toHaveBeenCalledWith("/automations/new?type=classic&provider=facebook&surface=comment&connection=page_1");
@@ -87,7 +91,7 @@ describe("TemplatePickerModal", () => {
   it("lists the campaign quick-start and every premade recipe", () => {
     render(<TemplatePickerModal onClose={() => {}} />);
 
-    expect(screen.getByText("Send a link after someone follows you")).toBeTruthy();
+    expect(screen.getByText("Write your own comment campaign")).toBeTruthy();
     expect(screen.getByText(/Welcome someone’s first message/)).toBeTruthy();
     expect(screen.getByText(/Answer common questions/)).toBeTruthy();
     expect(screen.getByText(/Thank people who mention you in a Story/)).toBeTruthy();
@@ -107,7 +111,7 @@ describe("TemplatePickerModal", () => {
 
     expect(screen.getByText(/Thank people who mention you in a Story/)).toBeTruthy();
     expect(screen.queryByText(/Collect email addresses in messages/)).toBeNull();
-    expect(screen.queryByText("Send a link after someone follows you")).toBeNull();
+    expect(screen.queryByText("Write your own comment campaign")).toBeNull();
   });
 
   it("navigates to the builder with the template id when a recipe is chosen", () => {
@@ -131,7 +135,11 @@ describe("TemplatePickerModal", () => {
   it("navigates to the campaign builder from the quick-start card", () => {
     render(<TemplatePickerModal onClose={() => {}} />);
 
-    fireEvent.click(screen.getByText("Send a link after someone follows you"));
+    const card = screen.getByText("Write your own comment campaign").closest("button")!;
+    // A new campaign starts without the follow check, so the card does not promise one.
+    expect(within(card).getByText("When they tap the button, Linkar sends your link.")).toBeTruthy();
+    expect(card.textContent).toContain("You can also ask people to follow you first.");
+    fireEvent.click(card);
 
     expect(push).toHaveBeenCalledWith("/automations/new?type=campaign");
   });
@@ -144,19 +152,19 @@ describe("TemplatePickerModal", () => {
 
     expect(screen.getByText(/Thank people who mention you in a Story/)).toBeTruthy();
     expect(screen.queryByText(/Collect email addresses in messages/)).toBeNull();
-    expect(screen.queryByText("Send a link after someone follows you")).toBeNull();
+    expect(screen.queryByText("Write your own comment campaign")).toBeNull();
 
     fireEvent.click(categories.getByText("All templates"));
     expect(screen.getByText(/Collect email addresses in messages/)).toBeTruthy();
   });
 
-  it("groups the follow-gated campaign under Comments, since that's its real trigger", () => {
+  it("groups the comment campaign under Comments, since that's its real trigger", () => {
     render(<TemplatePickerModal onClose={() => {}} />);
     const categories = within(screen.getByLabelText("Template categories"));
 
     fireEvent.click(categories.getByText("Comments"));
 
-    expect(screen.getByText("Send a link after someone follows you")).toBeTruthy();
+    expect(screen.getByText("Write your own comment campaign")).toBeTruthy();
     expect(screen.queryByText(/Collect email addresses in messages/)).toBeNull();
   });
 
@@ -204,7 +212,7 @@ describe("TemplatePickerModal", () => {
       expect(card.querySelectorAll(".template-picker-steps li").length).toBeLessThanOrEqual(3);
     }
     const first = within(cards[0]);
-    expect(first.getByText("Send a link after someone follows you")).toBeTruthy();
+    expect(first.getByText("Write your own comment campaign")).toBeTruthy();
     expect(first.getByText("Quick automation")).toBeTruthy();
     expect(first.getByText("Popular")).toBeTruthy();
     expect(cards[0].querySelector(".template-picker-step-number")?.textContent).toBe("1");
@@ -219,7 +227,7 @@ describe("TemplatePickerModal", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
     expect(search.value).toBe("");
-    expect(screen.getByText("Send a link after someone follows you")).toBeTruthy();
+    expect(screen.getByText("Write your own comment campaign")).toBeTruthy();
     expect(document.activeElement).toBe(search);
   });
 

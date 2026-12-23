@@ -31,9 +31,10 @@ type StubOptions = {
   instagram?: unknown[];
   facebook?: unknown[];
   failures?: unknown[];
-  usage?: { deliveriesThisMonth: number; monthlyDeliveryLimit: number | null };
+  usage?: { deliveriesThisMonth: number; monthlyDeliveryLimit: number | null; paymentFailedUntil?: string };
   captured?: number;
   email?: string;
+  role?: string;
   onboarding?: Record<string, unknown>;
   plan?: Record<string, unknown>;
 };
@@ -47,6 +48,7 @@ function stubDashboardFetch({
   usage = { deliveriesThisMonth: 10, monthlyDeliveryLimit: 1_000 },
   captured = 12,
   email = "owner@example.com",
+  role = "OWNER",
   onboarding = undefined,
   plan = undefined,
 }: StubOptions = {}) {
@@ -55,7 +57,7 @@ function stubDashboardFetch({
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
     const ok = (body: unknown) => ({ ok: true, json: async () => body }) as Response;
-    if (url.includes("/api/workspace/bootstrap")) return ok({ data: { email, role: "OWNER", plan: "free", onboarding } });
+    if (url.includes("/api/workspace/bootstrap")) return ok({ data: { email, role, plan: "free", onboarding } });
     if (url.includes("/api/onboarding/plan")) return ok({ data: plan });
     if (url.includes("/api/onboarding")) return ok({ data: {} });
     if (url.includes("/api/meta/connection")) return ok({ data: instagram });
@@ -69,7 +71,7 @@ function stubDashboardFetch({
         const points = Array.from({ length: days }, (_, index) => ({ day: `2026-07-${String(index + 1).padStart(2, "0")}`, count: 1 }));
         return ok({ timeseries: { days, sentPerDay: points, participantsPerDay: points }, previous: { sent: 5, reached: 5 }, capturedEmails: captured, optedOut: 0 });
       }
-      return ok({ timeseries: { days: 14, sentPerDay, participantsPerDay }, previous: { sent: previousSent, reached: previousSent }, capturedEmails: captured, optedOut: 0 });
+      return ok({ timeseries: { days: 14, timeZone: "Asia/Kolkata", sentPerDay, participantsPerDay }, reached: sent.some(Boolean) ? 60 : 0, previous: { sent: previousSent, reached: previousSent }, capturedEmails: captured, optedOut: 0 });
     }
     throw new Error(`Unexpected fetch to ${url}`);
   }));
@@ -221,10 +223,10 @@ describe("DashboardScreen", () => {
 
   it("drops trailing digits from the email handle and prefers a display name", () => {
     vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
-    const view = render(<DashboardScreen initialEmail="tejastelkar9@gmail.com" />);
+    const view = render(<DashboardScreen initialEmail="tejastelkar9@example.com" />);
     expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Hello, Tejastelkar");
 
-    view.rerender(<DashboardScreen initialEmail="tejastelkar9@gmail.com" initialDisplayName="Tejas Telkar" />);
+    view.rerender(<DashboardScreen initialEmail="tejastelkar9@example.com" initialDisplayName="Tejas Telkar" />);
     expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Hello, Tejas");
   });
 
@@ -358,6 +360,9 @@ describe("DashboardScreen", () => {
     // 1 + 2 + ... + 14 = 105 replies against 50 in the 14 days before.
     await waitFor(() => expect(figures[0].querySelector(".perf-figure-value")?.textContent).toBe("105"));
     expect(figures[0].textContent).toContain("Up 110% on the previous 14 days");
+    // The days add up to 91, but it was the same 60 people coming back.
+    await waitFor(() => expect(figures[1].querySelector(".perf-figure-value")?.textContent).toBe("60"));
+    expect(screen.getByText("Replies are the messages your automations sent. People are counted once, however many replies they got. Days start at midnight, India Standard Time.")).toBeTruthy();
   });
 
   describe("range switch", () => {
@@ -470,6 +475,27 @@ describe("DashboardScreen", () => {
     expect(screen.queryByRole("img", { name: /daily replies sent and people reached/i })).toBeNull();
   });
 
+  it.each([
+    ["the failed messages", "/api/insights/failures"],
+    ["this month's use", "/api/insights?include=usage"],
+  ])("does not say that nothing needs you when %s did not load", async (_what, address) => {
+    automationState.automations = [automation()];
+    stubDashboardFetch();
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    let asked = false;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (!String(input).startsWith(address)) return answer(input, init);
+      asked = true;
+      return new Response(null, { status: 503 });
+    });
+    render(<DashboardScreen />);
+
+    expect(await screen.findByText(/^Replying on/)).toBeTruthy();
+    await waitFor(() => expect(asked).toBe(true));
+    await screen.findByRole("img", { name: /daily replies sent and people reached/i });
+    expect(screen.queryByText("Nothing needs you right now.")).toBeNull();
+  });
+
   it("lists what needs attention below the numbers and expands failures in place", async () => {
     automationState.automations = [automation(), automation({ id: "automation_paused", name: "Kurta restock", status: "PAUSED" })];
     stubDashboardFetch({
@@ -494,6 +520,22 @@ describe("DashboardScreen", () => {
     expect(review.getAttribute("aria-expanded")).toBe("true");
     expect(within(needs).getByRole("list", { name: "Recent failed deliveries" })).toBeTruthy();
     expect(screen.queryByText("Nothing needs you right now.")).toBeNull();
+  });
+
+  it("tells the owner, who can fix it, about a failed payment, and nobody else", async () => {
+    automationState.automations = [automation(), automation({ id: "automation_paused", name: "Kurta restock", status: "PAUSED" })];
+    const usage = { deliveriesThisMonth: 10, monthlyDeliveryLimit: 5_000, paymentFailedUntil: new Date(Date.now() + 86_400_000).toISOString() };
+    stubDashboardFetch({ usage });
+    const { unmount } = render(<AppShell><DashboardScreen /></AppShell>);
+    const link = await screen.findByRole("link", { name: "Fix payment" });
+    expect(link.getAttribute("href")).toBe("/settings?section=billing");
+    unmount();
+
+    stubDashboardFetch({ usage, role: "ADMIN" });
+    render(<AppShell><DashboardScreen /></AppShell>);
+    await screen.findByText("Kurta restock is paused, so it isn't replying.");
+    await screen.findByRole("img", { name: /daily replies sent and people reached/i });
+    expect(screen.queryByText("Payment failed")).toBeNull();
   });
 
   it("keeps tracked links one click away", async () => {

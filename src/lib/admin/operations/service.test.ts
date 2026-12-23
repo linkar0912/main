@@ -1,10 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
-const mocks = vi.hoisted(() => ({ workspace: vi.fn(), broadcast: vi.fn(), broadcastUpdate: vi.fn(), delivery: vi.fn(), deliveries: vi.fn(), deliveryUpdate: vi.fn(), webhook: vi.fn(), webhookUpdate: vi.fn(), broadcastQueue: vi.fn(), leadQueue: vi.fn(), webhookQueue: vi.fn(), automation: vi.fn(), automationFindFirst: vi.fn(), automationUpdate: vi.fn(), versionAggregate: vi.fn(), versionCreate: vi.fn(), versionFind: vi.fn(), deliveryReserve: vi.fn(), transaction: vi.fn() }));
+const mocks = vi.hoisted(() => ({ workspace: vi.fn(), broadcast: vi.fn(), broadcastUpdate: vi.fn(), delivery: vi.fn(), deliveries: vi.fn(), deliveryUpdate: vi.fn(), webhook: vi.fn(), webhookUpdate: vi.fn(), broadcastQueue: vi.fn(), leadQueue: vi.fn(), webhookQueue: vi.fn(), automation: vi.fn(), automationFindFirst: vi.fn(), automationUpdate: vi.fn(), versionAggregate: vi.fn(), versionCreate: vi.fn(), versionFind: vi.fn(), deliveryReserve: vi.fn(), transaction: vi.fn(), plan: vi.fn() }));
 const client = { automation: { findUnique: mocks.automation, findFirst: mocks.automationFindFirst, updateMany: mocks.automationUpdate }, automationVersion: { aggregate: mocks.versionAggregate, create: mocks.versionCreate, findUnique: mocks.versionFind }, workspace: { findUnique: mocks.workspace }, broadcast: { findUnique: mocks.broadcast, updateMany: mocks.broadcastUpdate }, outboundDelivery: { findUnique: mocks.delivery, findMany: mocks.deliveries, updateMany: mocks.deliveryUpdate, updateManyAndReturn: mocks.deliveryReserve }, webhookEvent: { findUnique: mocks.webhook, updateMany: mocks.webhookUpdate } };
 vi.mock("@/src/lib/env", () => ({ getServerEnv: () => ({ platformOwnerUserIds: [] }) }));
 vi.mock("@/src/lib/prisma", () => ({ prisma: { ...client, $transaction: mocks.transaction } }));
 vi.mock("@/src/lib/queue", () => ({ enqueueBroadcastSends: mocks.broadcastQueue, enqueueLeadDelivery: mocks.leadQueue, enqueueWebhookEvents: mocks.webhookQueue, enqueueFacebookEvents: vi.fn() }));
+vi.mock("@/src/lib/repository-provider", () => ({ getRepository: () => ({ listConnections: async () => [{ igUserId: "ig", status: "CONNECTED" }] }) }));
+// What the plan allows is tested on Postgres (automation.postgres.test.ts).
+vi.mock("@/src/lib/entitlements/service", () => ({ getEntitlementService: () => ({ assertEntitled: async () => null }) }));
+vi.mock("@/src/lib/entitlements/plan-room", () => ({ lockPlanCounts: async () => undefined, assertAutomationMayRun: async () => undefined }));
+// What a replay may repeat is tested on Postgres (event-replay.postgres.test.ts).
+vi.mock("./event-replay", async (importOriginal) => ({ ...await importOriginal<typeof import("./event-replay")>(), planEventReplay: mocks.plan }));
 const { executeAdminOperation } = await import("./service");
 const delivery = { id: "d1", version: 4, workspaceId: "w1", deliveryKey: "delivery-1", kind: "LEAD_EMAIL", state: "FAILED", retryable: true, providerMessageId: null };
 // Stands in for one UPDATE ... RETURNING: every matching row, one version up.
@@ -74,17 +80,20 @@ it("reserves 50 failed broadcast sends in one statement inside an explicitly bou
   expect(mocks.broadcastQueue.mock.calls[0][0]).toHaveLength(50);
   expect(mocks.broadcastQueue.mock.calls[0][0][0]).toEqual({ deliveryKey: "key-0", broadcastId: "b1", workspaceId: "w1", igAccountId: "ig", igScopedUserId: "person-0" });
 });
-it("rejects truncated historical webhook summaries before changing their replay count", async () => {
+it("refuses a replay that would do nothing, before changing the event's replay count", async () => {
   mocks.webhook.mockResolvedValue({ id: "h1", version: 1, workspaceId: "w1", adminReprocessCount: 0, payload: { accountId: "ig", text: "summary" } });
-  await expect(executeAdminOperation("webhook", "h1", { action: "reprocess", version: 1, input: {} }, "owner")).rejects.toMatchObject({ code: "webhook_payload_incomplete" });
+  mocks.plan.mockResolvedValue({ plan: { refused: { code: "already_answered", message: "“Guide” answered this event already, so nothing is sent again." } }, steps: [] });
+  await expect(executeAdminOperation("webhook", "h1", { action: "reprocess", version: 1, input: {} }, "owner")).rejects.toMatchObject({ status: 409, code: "already_answered", publicMessage: expect.stringContaining("“Guide”") });
   expect(mocks.webhookUpdate).not.toHaveBeenCalled();
   expect(mocks.webhookQueue).not.toHaveBeenCalled();
 });
 it("preserves an interaction payload and original inbound timestamp on replay", async () => {
   mocks.webhook.mockResolvedValue({ id: "h1", version: 1, workspaceId: "w1", providerEventId: "original", eventType: "postback.received", adminReprocessCount: 0, payload: { accountId: "ig", recipientId: "person", text: "", replayVersion: 1, timestamp: 1234, interactionPayload: "flow:next", storyId: "story" } });
+  const rows = { runIds: ["run-1"], deliveryIds: ["send-1"], participants: [] };
+  mocks.plan.mockResolvedValue({ plan: { repeat: [], leave: [], rows }, steps: [] });
   await executeAdminOperation("webhook", "h1", { action: "reprocess", version: 1, input: {} }, "owner");
   expect(mocks.webhookUpdate).toHaveBeenCalledBefore(mocks.webhookQueue);
-  expect(mocks.webhookQueue).toHaveBeenCalledWith([expect.objectContaining({ id: "original", timestamp: 1234, interactionPayload: "flow:next", storyId: "story" })], "webhook-h1-1");
+  expect(mocks.webhookQueue).toHaveBeenCalledWith([expect.objectContaining({ id: "original", timestamp: 1234, interactionPayload: "flow:next", storyId: "story", linkarReplay: rows })], "webhook-h1-1");
 });
 it("numbers admin edit snapshots after the highest existing snapshot, not the automation's lock counter", async () => {
   const automation = { id: "a1", workspaceId: "w1", version: 3, provider: "INSTAGRAM", name: "Old", status: "PAUSED", priority: 0, activatedAt: null, boundMediaId: null, instagramAccountId: "ig", facebookPageId: null, archivedAt: null, definition: { version: 1, trigger: { type: "comment", match: "keyword", keywords: ["hi"], mediaIds: [] }, conditions: [], actions: [{ type: "private_reply", text: "hello" }] } };
@@ -98,12 +107,12 @@ it("numbers admin edit snapshots after the highest existing snapshot, not the au
 });
 
 const shortLinkAutomation = { id: "a2", workspaceId: "w1", version: 5, provider: "INSTAGRAM", name: "Shop", status: "PAUSED", priority: 0, activatedAt: null, boundMediaId: null, instagramAccountId: "ig", facebookPageId: null, archivedAt: null, definition: { version: 1, trigger: { type: "message", match: "keyword", keywords: ["shop"] }, conditions: [], actions: [{ type: "send_button", text: "Here you go", buttonLabel: "Shop now", url: "https://bit.ly/shop" }] } };
-it("refuses to switch on a paused automation holding a short link with a plain 422, not a 500", async () => {
+it("refuses to switch on a paused automation holding a short link with the reason the customer gets, not a 500", async () => {
   mocks.automation.mockResolvedValue(shortLinkAutomation);
   mocks.automationUpdate.mockResolvedValue({ count: 1 });
   const failure = await executeAdminOperation("automation", "a2", { action: "activate", version: 5, input: {} }, "owner").catch((error: unknown) => error);
-  expect(failure).toMatchObject({ status: 422, code: "invalid_definition" });
-  expect((failure as { publicMessage?: string }).publicMessage).toMatch(/^actions 1 url: Short links from bit\.ly are not allowed\. Paste the full link instead/);
+  expect(failure).toMatchObject({ status: 409, code: "activation_blocked" });
+  expect((failure as { publicMessage?: string }).publicMessage).toMatch(/^This automation's setup is incomplete \(actions 1 url: Short links from bit\.ly are not allowed\. Paste the full link instead/);
   expect(mocks.automationUpdate).not.toHaveBeenCalled();
 });
 it("still renames a paused automation holding a short link, and refuses a new definition with one", async () => {
@@ -135,13 +144,13 @@ describe("restoring a saved version from the owner console", () => {
   });
 
   const refused: Array<[string, unknown, RegExp]> = [
-    ["a regex keyword with a lookbehind", { version: 1, trigger: { type: "comment", match: "keyword", mode: "regex", keywords: ["(?<!not )interested"], mediaIds: [] }, conditions: [], actions: [{ type: "private_reply", text: "hello" }] }, /^trigger keywords 1: This pattern uses a lookaround/],
-    ["a bit.ly button link", shortLinkAutomation.definition, /^actions 1 url: Short links from bit\.ly are not allowed/],
+    ["a regex keyword with a lookbehind", { version: 1, trigger: { type: "comment", match: "keyword", mode: "regex", keywords: ["(?<!not )interested"], mediaIds: [] }, conditions: [], actions: [{ type: "private_reply", text: "hello" }] }, /^This version can't be restored\. .*trigger keywords 1: This pattern uses a lookaround/],
+    ["a bit.ly button link", shortLinkAutomation.definition, /^This version can't be restored\. .*actions 1 url: Short links from bit\.ly are not allowed/],
   ];
-  it.each(refused)("refuses an ACTIVE snapshot holding %s with a 422 and writes nothing", async (_label, definition, message) => {
+  it.each(refused)("refuses an ACTIVE snapshot holding %s with the reason and writes nothing", async (_label, definition, message) => {
     mocks.versionFind.mockResolvedValue(snapshot(definition));
     const failure = await restore().catch((error: unknown) => error);
-    expect(failure).toMatchObject({ status: 422, code: "invalid_definition" });
+    expect(failure).toMatchObject({ status: 409, code: "restore_blocked" });
     expect((failure as { publicMessage?: string }).publicMessage).toMatch(message);
     expect(mocks.transaction).not.toHaveBeenCalled();
     expect(mocks.versionCreate).not.toHaveBeenCalled();

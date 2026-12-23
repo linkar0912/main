@@ -29,6 +29,8 @@ type ConnectionState = "CONNECTED" | "DISCONNECTED" | "EXPIRED";
 export type AttentionAutomation = {
   id: string;
   status: string;
+  /** Why it is paused (src/lib/automation/pause-reason.ts). */
+  pausedReason?: string;
   provider?: string;
   instagramAccountId?: string | null;
   facebookPageId?: string | null;
@@ -38,9 +40,8 @@ export type AutomationAttentionInput = {
   /** null while unknown: never claim "not connected" before the answer arrives. */
   instagram: Array<{ igUserId: string; username: string; status: ConnectionState }> | null;
   facebook: Array<{ pageId: string; pageName: string; status: ConnectionState }> | null;
-  /** Recent delivery problems (GET /api/automations/deliveries); null while unknown. */
-  failures: Array<{ automationId?: string; updatedAt: string }> | null;
-  now?: number;
+  /** How many messages each automation could not send in the last 7 days (GET /api/automations/deliveries); null while unknown. */
+  failures: Record<string, number> | null;
 };
 
 function count(value: number): string {
@@ -125,25 +126,28 @@ function connectionAttention(automation: AttentionAutomation, input: AutomationA
   };
 }
 
-/** Messages this automation couldn't send inside Home's 7-day failure window. */
-export function recentFailureCount(automationId: string, failures: AutomationAttentionInput["failures"], now = Date.now()): number {
-  return (failures ?? []).filter((failure) => {
-    if (failure.automationId !== automationId) return false;
-    const time = Date.parse(failure.updatedAt);
-    return Number.isFinite(time) && now - time <= RECENT_FAILURE_WINDOW_MS;
-  }).length;
+/** Whether a delivery problem falls inside the 7 days those counts cover. */
+export function isRecentFailure(failure: { updatedAt: string }, now = Date.now()): boolean {
+  const time = Date.parse(failure.updatedAt);
+  return Number.isFinite(time) && now - time <= RECENT_FAILURE_WINDOW_MS;
 }
 
 /**
  * The most pressing problem with a live automation, or null when it is fine.
  * Drafts and paused automations aren't replying by choice, so nothing about
- * them is urgent; they keep their own groups.
+ * them is urgent; they keep their own groups. The exception is one that only
+ * its disconnected account keeps off: that is a problem to fix, not a choice.
  */
 export function automationAttention(automation: AttentionAutomation, input: AutomationAttentionInput): AutomationAttention | null {
+  if (automation.status === "PAUSED" && automation.pausedReason === "channel_disconnected") {
+    const missing = connectionAttention(automation, input);
+    const place = isFacebookAutomation(automation) ? "Page" : "account";
+    return missing && { ...missing, text: `${missing.text} It comes back on when you connect the same ${place} again.` };
+  }
   if (automation.status !== "ACTIVE") return null;
   const connection = connectionAttention(automation, input);
   if (connection) return connection;
-  const failed = recentFailureCount(automation.id, input.failures, input.now);
+  const failed = input.failures?.[automation.id] ?? 0;
   if (failed > 0) {
     return {
       reason: "failures",
@@ -156,5 +160,13 @@ export function automationAttention(automation: AttentionAutomation, input: Auto
       actionLabel: "Fix",
     };
   }
+  return null;
+}
+
+/** Why it is paused when nobody here paused it, for the list and its own page. A missing account is automationAttention's to say. */
+export function pauseNote({ status, pausedReason }: Pick<AttentionAutomation, "status" | "pausedReason">): string | null {
+  if (status !== "PAUSED") return null;
+  if (pausedReason === "plan_limit") return "Over your plan’s limit. It comes back with a bigger plan, or switch it on yourself once there is room.";
+  if (pausedReason === "workspace_paused") return "Paused by Linkar support. Ask us if you didn’t expect this.";
   return null;
 }

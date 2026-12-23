@@ -84,6 +84,7 @@ const commentTrigger = z.object({
   keywords: keywordList,
   mediaIds: mediaIdList(z.string().trim()),
   mode: keywordMode,
+  phrase: z.boolean().optional(),
   // Each negative keyword is bounded to 80 chars; total list capped at 20 entries.
   negativeKeywords: z.array(z.string().trim().max(80)).max(20).optional(),
   // Reply override per media id; key capped to 120, value to 500 chars.
@@ -125,6 +126,7 @@ const emailCaptureSchema = z.object({
       message: z.string().trim().min(1).max(1_000),
       linkUrl: link.optional(),
       linkLabel: z.string().trim().min(1).max(80).optional(),
+      replyTo: z.string().trim().max(254).email("Enter a full email address for the answers").optional(),
     })
     .superRefine((delivery, context) => {
       if (delivery.linkLabel && !delivery.linkUrl) {
@@ -372,6 +374,7 @@ const flowV2Schema = z
       mediaSnapshots: mediaIdList(mediaSnapshot),
       match: z.enum(["keyword", "any"]),
       keywords: keywordList,
+      replyOncePerUser: z.boolean().optional(),
     }),
     publicReplies: z.array(campaignText).max(5),
     openingMessage: z.object({
@@ -391,7 +394,7 @@ const flowV2Schema = z
       url: deliveryUrl,
       buttonLabel: z.string().trim().min(1).max(80).optional(),
     }),
-    // Optional per-automation daily cap on Meta sends; enforced by the runner.
+    // The most people it starts with in a day; enforced by the runner.
     dailySendLimit: z.number().int().min(1).max(1_000).optional(),
     schedule: scheduleSchema.optional(),
   })
@@ -524,6 +527,7 @@ function normalizeV1(parsed: z.output<typeof flowV1Schema>): FlowDefinitionV1 {
           keywords: normalizeTriggerKeywords(parsed.trigger.keywords, parsed.trigger.mode),
           mediaIds: parsed.trigger.mediaIds.map((mediaId) => mediaId.trim()).filter(Boolean),
           ...(parsed.trigger.mode ? { mode: parsed.trigger.mode } : {}),
+          ...(parsed.trigger.mode === "contains" && parsed.trigger.phrase ? { phrase: true } : {}),
           ...(parsed.trigger.negativeKeywords && parsed.trigger.negativeKeywords.length > 0
             ? { negativeKeywords: normalizeKeywords(parsed.trigger.negativeKeywords) }
             : {}),
@@ -603,6 +607,7 @@ function normalizeV1(parsed: z.output<typeof flowV1Schema>): FlowDefinitionV1 {
                     ...(parsed.emailCapture.delivery.linkLabel?.trim()
                       ? { linkLabel: parsed.emailCapture.delivery.linkLabel.trim() }
                       : {}),
+                    ...(parsed.emailCapture.delivery.replyTo ? { replyTo: parsed.emailCapture.delivery.replyTo } : {}),
                   },
                 }
               : {}),
@@ -643,6 +648,8 @@ function normalizeV2(parsed: z.output<typeof flowV2Schema>): FlowDefinitionV2 {
       })),
       match: parsed.trigger.match,
       keywords: normalizeKeywords(parsed.trigger.keywords),
+      // Campaigns reply once per person unless their owner says otherwise.
+      ...(parsed.trigger.replyOncePerUser === false ? { replyOncePerUser: false } : {}),
     },
     publicReplies: parsed.publicReplies.map((reply) => reply.trim()),
     openingMessage: {

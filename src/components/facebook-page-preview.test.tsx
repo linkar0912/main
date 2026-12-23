@@ -24,5 +24,7 @@ describe("FacebookPagePreview", () => {
     expect(screen.getByText("guide")).toBeTruthy();
     expect(screen.getByText("Thanks! Here is the guide.")).toBeTruthy();
     expect(screen.getByText(/as people see it on your facebook page/i)).toBeTruthy();
+    // It repeats what is being typed: a live region would read it out on every key.
+    expect(container.querySelector("[role=status], [aria-live]")).toBeNull();
   });
 });

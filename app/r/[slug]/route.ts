@@ -3,10 +3,12 @@ import { NextResponse } from "next/server";
 import { getRepository } from "@/src/lib/repository-provider";
 import { logger } from "@/src/lib/logger";
 import { afterResponse } from "@/src/lib/after-response";
+import { isPersonOpeningLink } from "@/src/lib/link-visitor";
 import { getServerEnv } from "@/src/lib/env";
 import { clientAddress } from "@/src/lib/auth/client-address";
 import { LoginRateLimitStore } from "@/src/lib/auth/rate-limit";
 import { isSafeOutboundUrl, postJsonToSafeOutboundTarget } from "@/src/lib/security/outbound-url";
+import { refuseTooManyLinks } from "@/src/lib/security/request-limits";
 
 export const runtime = "nodejs";
 
@@ -80,7 +82,11 @@ let warnedNoTrustedProxy = false;
 // 302s the visitor to the destination with UTM params appended. Disabled links
 // and links of a non-ACTIVE workspace resolve as not found.
 export async function GET(request: Request, context: RouteContext) {
-  const { slug } = await context.params;
+  const env = getServerEnv();
+  const refused = await refuseTooManyLinks(request, env);
+  if (refused) return refused;
+  // Names are stored in lower case, but people type them as they see them.
+  const slug = (await context.params).slug.toLowerCase();
   const repository = getRepository();
   const link = await repository.getTrackedLinkBySlugPublic(slug);
   if (!link) return new NextResponse("Link not found", { status: 404 });
@@ -90,7 +96,6 @@ export async function GET(request: Request, context: RouteContext) {
   // Same trusted-proxy rules as the login limiter: the first X-Forwarded-For
   // entry is client-controlled, so it would let a visitor pick their own
   // "unique" identity and inflate unique-click counts.
-  const env = getServerEnv();
   if (env.trustedProxyHops === 0 && process.env.NODE_ENV === "production" && !warnedNoTrustedProxy) {
     warnedNoTrustedProxy = true;
     logger.warn("TRUSTED_PROXY_HOPS is 0, so tracked-link clicks cannot tell visitors apart; set it to 1 behind the Cloudflare Tunnel");
@@ -110,6 +115,8 @@ export async function GET(request: Request, context: RouteContext) {
     });
     return new NextResponse("This link is unavailable", { status: 404 });
   }
+  // A link preview or a crawler gets the same page, but is not a click.
+  if (!isPersonOpeningLink(request)) return NextResponse.redirect(finalDestination, 302);
   // Only a link that actually forwards counts as a click. Recording (and the
   // conversion callback) runs after the redirect is sent and is best-effort:
   // a failure must never block or delay the visitor.

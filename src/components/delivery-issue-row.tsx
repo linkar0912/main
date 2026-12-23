@@ -24,6 +24,12 @@ export function attemptsLabel(count: number): string {
   return count > 1 ? `Tried ${count} times` : "Tried once";
 }
 
+/** What happens next with a message that did not go out. */
+export function deliveryStateLabel({ state, retrying }: { state: "FAILED" | "UNKNOWN"; retrying?: boolean }): string {
+  if (state === "UNKNOWN") return "Needs review";
+  return retrying ? "Retry pending" : "Not sent";
+}
+
 /**
  * One delivery failure, rendered the same way everywhere it appears.
  *

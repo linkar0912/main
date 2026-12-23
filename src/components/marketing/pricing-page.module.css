@@ -175,6 +175,16 @@
   margin-block-start: 54px;
 }
 
+/* Under the plan cards, which all count Facebook Pages. */
+.facebookNote {
+  margin: 28px 0 0;
+  font-size: .9375rem;
+  font-weight: 600;
+  line-height: 1.5;
+  text-align: center;
+  text-wrap: balance;
+}
+
 .plan {
   position: relative;
   display: flex;
@@ -968,6 +978,12 @@
   font-size: .95rem;
   font-weight: 600;
   line-height: 1.5;
+}
+
+.finderMore {
+  color: var(--marketing-text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 .finderOptions {
@@ -2028,6 +2044,12 @@
     grid-auto-columns: auto;
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 8px;
+  }
+
+  /* The question about Facebook Pages makes five: too many for one row. */
+  .finderTrack:has(li:nth-child(5)) {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    row-gap: 14px;
   }
 
   /* Four labels share a phone-width row: sentence case sans so "Channels"

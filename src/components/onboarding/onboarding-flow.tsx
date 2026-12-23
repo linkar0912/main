@@ -21,12 +21,15 @@ import {
   UserPlus,
   Workflow,
 } from "lucide-react";
+import { requestErrorMessage } from "@/src/lib/api-error-message";
 import { PRODUCT_NAME } from "@/src/lib/branding";
 import { backoffDelay } from "@/src/lib/client/workspace-data";
+import { canUseFacebookPages } from "@/src/lib/facebook/availability";
 import { deferOnboarding, rememberOnboardingNotRequired } from "@/src/lib/onboarding/redirect";
 import { LinkarMark } from "../linkar-mark";
 import { InstagramGlyph } from "../instagram-glyph";
 import { FacebookGlyph } from "../facebook-glyph";
+import { facebookPagesWaiting } from "../marketing/facebook-availability";
 import { prefersReducedMotion } from "../ui/use-presence";
 import {
   ACCOUNT_TYPES,
@@ -84,7 +87,8 @@ const CONNECT_MESSAGES: Record<string, string> = {
 };
 
 function connectMessage(status: string | undefined, channel: "Instagram" | "Facebook"): string | null {
-  if (!status || status === "connected" || status === "select-page") return null;
+  // The Facebook row itself says that Pages wait for Meta.
+  if (!status || status === "connected" || status === "select-page" || status === "waiting-for-meta") return null;
   return CONNECT_MESSAGES[status] ?? `${channel} couldn’t be connected. Try again, or do it later from Settings.`;
 }
 
@@ -135,6 +139,11 @@ export type SaveQueue = {
   enqueue(body: OnboardingSave, options?: { retry?: boolean }): Promise<boolean>;
   /** "Try again": resend now instead of waiting out the backoff. */
   retryNow(): void;
+  /**
+   * Resolves once nothing is being saved or waiting to be sent again: true
+   * when every answer is stored, false when some could not be saved.
+   */
+  settled(): Promise<boolean>;
   open(): void;
   close(): void;
 };
@@ -250,6 +259,14 @@ export function createSaveQueue({ save, onSaved, onFailing, onSignedOut, retryDe
       if (outstanding > 0) return;
       if (lastFailed || Object.keys(unsaved).length > 0) void enqueue(lastFailed ?? {}, { retry: true });
     },
+    async settled() {
+      // A save queued while this waits is waited for as well.
+      for (let last: Promise<unknown> | null = null; last !== tail;) {
+        last = tail;
+        await last;
+      }
+      return Object.keys(unsaved).length === 0;
+    },
     open() {
       closed = false;
     },
@@ -335,10 +352,11 @@ export function OnboardingFlow({ view, client, connectReturn, initialStep, initi
   const [leaving, setLeaving] = useState<{ step: number; direction: Direction } | null>(null);
   // The first step paints still; every step after it arrives with motion.
   const [moved, setMoved] = useState(false);
+  const facebookOffered = canUseFacebookPages({ hasPage: view.facebookPages || view.connections.facebook.length > 0 });
   const [answers, setAnswers] = useState<OnboardingAnswers>(() => ({
     ...view.answers,
     name: view.answers.name ?? view.member.name ?? prefillName(view.suggestedName),
-    channels: view.answers.channels ?? ["instagram"],
+    channels: (facebookOffered && view.answers.channels) || ["instagram"],
   }));
   const [member, setMember] = useState<MemberAnswers>(() => ({ ...view.member, name: view.member.name ?? prefillName(view.suggestedName) }));
   const [connections, setConnections] = useState(view.connections);
@@ -401,16 +419,18 @@ export function OnboardingFlow({ view, client, connectReturn, initialStep, initi
         setFacebookChoices(choices);
         setFacebookChoice(choices[0]?.id ?? "");
       })
-      .catch((error: unknown) => { if (active) setFacebookError(error instanceof Error ? error.message : "Could not load your Facebook Pages"); });
+      .catch((error: unknown) => { if (active) setFacebookError(requestErrorMessage(error, "Could not load your Facebook Pages")); });
     return () => { active = false; };
   }, [client, connectReturn?.facebook]);
 
-  // The plan is computed on the server once the answers it needs are saved.
+  // The plan is computed on the server from the saved answers, so the last
+  // ones are waited for: asking sooner gets a plan for the answers before them.
   useEffect(() => {
     if (!owner || step !== 8 || loadedRequest.current === planRequest) return;
     loadedRequest.current = planRequest;
     let active = true;
-    client.loadPlan()
+    saves.settled()
+      .then((saved) => (saved && active ? client.loadPlan() : null))
       .then((loaded) => { if (active) setPlanResult({ request: planRequest, plan: loaded }); })
       .catch(() => { if (active) setPlanResult({ request: planRequest, plan: null }); });
     return () => {
@@ -418,11 +438,17 @@ export function OnboardingFlow({ view, client, connectReturn, initialStep, initi
       // An abandoned request may be asked for again.
       if (loadedRequest.current === planRequest) loadedRequest.current = -1;
     };
-  }, [client, owner, planRequest, step]);
+  }, [client, owner, planRequest, saves, step]);
 
   const currentPlan = planResult?.request === planRequest ? planResult : null;
   const planState: "loading" | "ready" | "error" = !currentPlan ? "loading" : currentPlan.plan ? "ready" : "error";
   const plan = currentPlan?.plan ?? null;
+
+  /** "Try again", in either place: the answers go first, then the plan made from them. */
+  function tryAgain() {
+    saves.retryNow();
+    if (step === 8 && planState === "error") setPlanRequest((request) => request + 1);
+  }
 
   // Focus follows the question so screen readers announce each step.
   useEffect(() => {
@@ -542,7 +568,7 @@ export function OnboardingFlow({ view, client, connectReturn, initialStep, initi
       void persist({ step: 8 }, { retry: true });
       setPlanRequest((request) => request + 1);
     } catch (error) {
-      setFacebookError(error instanceof Error ? error.message : "Could not connect that Page");
+      setFacebookError(requestErrorMessage(error, "Could not connect that Page"));
       // Taken by another workspace or no room on the plan (409), or the
       // choice expired (410): picking again here cannot work, so the Connect
       // link comes back instead of a picker that would fail the same way.
@@ -690,20 +716,24 @@ export function OnboardingFlow({ view, client, connectReturn, initialStep, initi
                 />
               ))}
             </div>
-            <p className={styles.groupLabel} id={`${headingId}-channels`}>Where do they follow you?</p>
-            <div className={styles.options} role="group" aria-labelledby={`${headingId}-channels`}>
-              {CHANNELS.map((channel) => (
-                <OptionRow
-                  key={channel}
-                  multiple
-                  compact
-                  label={CHANNEL_LABELS[channel]}
-                  glyph={channel === "instagram" ? <InstagramGlyph size={18} brand /> : <FacebookGlyph size={18} brand />}
-                  selected={answers.channels?.includes(channel) ?? false}
-                  onSelect={() => setAnswers((currentAnswers) => ({ ...currentAnswers, channels: toggle(currentAnswers.channels, channel) }))}
-                />
-              ))}
-            </div>
+            {facebookOffered ? (
+              <>
+                <p className={styles.groupLabel} id={`${headingId}-channels`}>Where do they follow you?</p>
+                <div className={styles.options} role="group" aria-labelledby={`${headingId}-channels`}>
+                  {CHANNELS.map((channel) => (
+                    <OptionRow
+                      key={channel}
+                      multiple
+                      compact
+                      label={CHANNEL_LABELS[channel]}
+                      glyph={channel === "instagram" ? <InstagramGlyph size={18} brand /> : <FacebookGlyph size={18} brand />}
+                      selected={answers.channels?.includes(channel) ?? false}
+                      onSelect={() => setAnswers((currentAnswers) => ({ ...currentAnswers, channels: toggle(currentAnswers.channels, channel) }))}
+                    />
+                  ))}
+                </div>
+              </>
+            ) : null}
           </>
         );
       case 5:
@@ -756,7 +786,7 @@ export function OnboardingFlow({ view, client, connectReturn, initialStep, initi
           return (
             <div className={styles.notice} role="alert">
               <span>Your setup couldn’t be built just now.</span>
-              <button type="button" className={styles.textButton} onClick={() => setPlanRequest((request) => request + 1)}>Try again</button>
+              <button type="button" className={styles.textButton} onClick={tryAgain}>Try again</button>
             </div>
           );
         }
@@ -807,9 +837,9 @@ export function OnboardingFlow({ view, client, connectReturn, initialStep, initi
             <span className={styles.connectIcon} aria-hidden="true"><FacebookGlyph size={20} brand /></span>
             <span className={styles.connectCopy}>
               <strong>Facebook Page</strong>
-              <span>Replies to comments on your Page.</span>
+              <span>{facebookOffered ? "Replies to comments on your Page." : facebookPagesWaiting}</span>
             </span>
-            {facebookName ? connectedState(facebookName) : view.canConnect && !facebookChoices ? (
+            {facebookName ? connectedState(facebookName) : view.canConnect && facebookOffered && !facebookChoices ? (
               <a className={`button button-secondary ${styles.connectAction}`} href={client.connectHref.facebook} onClick={() => void persist({ step: 7 })}>Connect</a>
             ) : null}
             {facebookChoices ? (
@@ -916,7 +946,7 @@ export function OnboardingFlow({ view, client, connectReturn, initialStep, initi
                 ) : (
                   <>
                     Your answers didn’t save.
-                    <button type="button" className={styles.textButton} onClick={() => saves.retryNow()}>Try again</button>
+                    <button type="button" className={styles.textButton} onClick={tryAgain}>Try again</button>
                   </>
                 )}
               </p>

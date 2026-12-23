@@ -5,6 +5,7 @@ import { workspaceAuditSnapshot } from "@/src/lib/admin/audit-snapshots";
 import { adminJson, adminRouteError, runAuditedAdminMutation } from "@/src/lib/admin/http";
 import { requireAdminRead, requireAdminWrite } from "@/src/lib/admin/request-guard";
 import { updateAdminWorkspace } from "@/src/lib/admin/workspace-service";
+import { readJson } from "@/src/lib/security/request-body";
 
 const UpdateWorkspace = z.object({
   name: z.string().trim().min(1).max(120).optional(),
@@ -26,7 +27,7 @@ export async function GET(request: Request, context: RouteContext<"/api/admin/wo
 export async function PATCH(request: Request, context: RouteContext<"/api/admin/workspaces/[workspaceId]">) {
   try {
     const { workspaceId } = await context.params;
-    const input = UpdateWorkspace.parse(await request.json());
+    const input = UpdateWorkspace.parse(await readJson(request));
     const guard = await requireAdminWrite(request, { action: "workspace.update", targetType: "workspace", targetId: workspaceId, workspaceId });
     const before = await workspaceAuditSnapshot(workspaceId);
     const workspace = await runAuditedAdminMutation(guard, () => updateAdminWorkspace(workspaceId, input), {

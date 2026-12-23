@@ -28,7 +28,7 @@ describe("SurfaceRunway", () => {
       "Choose a word such as GUIDE or PRICE and privately send the answer they asked for.",
       "Recognise questions about prices, hours, or delivery and answer them straight away.",
       "Send a warm thank-you when someone mentions your account in an Instagram Story.",
-      "Ask permission, check that the person follows you, and then send the promised link.",
+      "Check that the person follows you before the link goes out. Meta’s rules limit this, so read the guide first.",
     ]);
     expect(within(section).getAllByRole("figure")).toHaveLength(4);
     expect(Array.from(section.querySelectorAll("figure")).every((preview) => preview.hasAttribute("data-reveal"))).toBe(true);

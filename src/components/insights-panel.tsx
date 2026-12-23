@@ -1,9 +1,11 @@
 "use client";
 
-import { Download } from "lucide-react";
 import { useEffect, useState } from "react";
+import { ExportCsvButton } from "./export-csv-button";
 import { SectionCard } from "./page-header";
 import { InlineContentSkeleton } from "./skeleton";
+import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
+import { timeLimit } from "@/src/lib/client/time-limit";
 
 type InsightsPayload = {
   /** Workspace-wide: messages sent this month against the plan's allowance (null = unlimited). */
@@ -17,14 +19,14 @@ export function InsightsPanel({ automationId, showExport = true }: { automationI
 
   useEffect(() => {
     let active = true;
-    fetch(`/api/insights${query}${query ? "&" : "?"}include=usage`)
+    fetch(`/api/insights${query}${query ? "&" : "?"}include=usage`, { signal: timeLimit() })
       .then(async (response) => {
         const payload = (await response.json().catch(() => ({}))) as InsightsPayload & { error?: string };
-        if (!response.ok) throw new Error(payload.error ?? "Could not load insights");
+        if (!response.ok) throw new Error(toReadableApiError(payload.error, "Could not load insights"));
         if (active) setInsights(payload);
       })
       .catch((caught: unknown) => {
-        if (active) setError(caught instanceof Error ? caught.message : "Could not load insights");
+        if (active) setError(requestErrorMessage(caught, "Could not load insights"));
       });
     return () => {
       active = false;
@@ -69,9 +71,7 @@ export function InsightsPanel({ automationId, showExport = true }: { automationI
 
       {showExport && (
         <SectionCard className="side-panel" title="Export" description="Every matched comment, delivery and click for this campaign." aria-label="Campaign export">
-          <a className="button button-secondary button-small" href={`/api/insights/export${query}`} download>
-            <Download size={14} /> Export CSV
-          </a>
+          <ExportCsvButton className="button button-secondary button-small" href={`/api/insights/export${query}`} iconSize={14} />
         </SectionCard>
       )}
 
@@ -87,17 +87,17 @@ type VariantRow = {
   clicked: number;
 };
 
-/** A/B opening-variant performance; hidden until at least two variants exist. */
+/** How the versions of a campaign's messages do; hidden while a message has only one. */
 function AbTestReport({ automationId }: { automationId: string }) {
-  const [variants, setVariants] = useState<VariantRow[] | null>(null);
+  const [tests, setTests] = useState<{ opening: VariantRow[]; delivery: VariantRow[] } | null>(null);
 
   useEffect(() => {
     let active = true;
-    fetch(`/api/insights/ab-tests?automationId=${encodeURIComponent(automationId)}`)
+    fetch(`/api/insights/ab-tests?automationId=${encodeURIComponent(automationId)}`, { signal: timeLimit() })
       .then(async (response) => {
-        const payload = (await response.json().catch(() => ({}))) as { data?: VariantRow[] };
+        const payload = (await response.json().catch(() => ({}))) as { data?: VariantRow[]; delivery?: VariantRow[] };
         if (!response.ok) throw new Error("Could not load A/B results");
-        if (active && payload.data && payload.data.length > 1) setVariants(payload.data);
+        if (active) setTests({ opening: payload.data ?? [], delivery: payload.delivery ?? [] });
       })
       .catch(() => undefined);
     return () => {
@@ -105,25 +105,51 @@ function AbTestReport({ automationId }: { automationId: string }) {
     };
   }, [automationId]);
 
-  if (!variants) return null;
-  const best = [...variants].sort((a, b) =>
-    (b.delivered / Math.max(b.participants, 1)) - (a.delivered / Math.max(a.participants, 1)),
-  )[0];
-
+  if (!tests) return null;
   return (
-    <SectionCard className="side-panel" title="A/B test" description="Opening message variants." aria-label="A/B test results">
+    <>
+      <VariantReport
+        name="A/B test"
+        description="Opening message variants."
+        variants={tests.opening}
+        rate={({ delivered, participants }) => delivered / Math.max(participants, 1)}
+        summary={({ participants, delivered, clicked }) =>
+          `${participants} reached · ${delivered} delivered${percent(delivered, participants)}${clicked > 0 ? ` · ${clicked} clicks` : ""}`}
+      />
+      <VariantReport
+        name="A/B test: link message"
+        description="Link message variants, by how many people tapped the link."
+        variants={tests.delivery}
+        rate={({ clicked, delivered }) => clicked / Math.max(delivered, 1)}
+        summary={({ delivered, clicked }) => `${delivered} got it · ${clicked} clicks${percent(clicked, delivered)}`}
+      />
+    </>
+  );
+}
+
+function percent(part: number, whole: number): string {
+  return whole > 0 ? ` (${Math.round((part / whole) * 100)}%)` : "";
+}
+
+function VariantReport({ name, description, variants, rate, summary }: {
+  name: string;
+  description: string;
+  variants: VariantRow[];
+  rate: (row: VariantRow) => number;
+  summary: (row: VariantRow) => string;
+}) {
+  if (variants.length < 2) return null;
+  const best = [...variants].sort((a, b) => rate(b) - rate(a))[0];
+  return (
+    <SectionCard className="side-panel" title={name} description={description} aria-label={`${name} results`}>
       <ul className="variant-list">
         {variants.map((variant) => (
           <li key={variant.variant}>
             <span className="variant-name">
               <strong>Variant {variant.variant}</strong>
-              {variant.variant === best.variant ? <span className="variant-best">Best so far</span> : null}
+              {variant.variant === best.variant && rate(best) > 0 ? <span className="variant-best">Best so far</span> : null}
             </span>
-            <span className="muted">
-              {variant.participants} reached · {variant.delivered} delivered
-              {variant.participants > 0 ? ` (${Math.round((variant.delivered / variant.participants) * 100)}%)` : ""}
-              {variant.clicked > 0 ? ` · ${variant.clicked} clicks` : ""}
-            </span>
+            <span className="muted">{summary(variant)}</span>
           </li>
         ))}
       </ul>

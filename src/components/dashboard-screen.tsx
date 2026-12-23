@@ -6,6 +6,7 @@ import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react"
 import type { CSSProperties, ReactNode } from "react";
 import { Check, ChevronDown, Link2, Plus, RefreshCw, Zap } from "lucide-react";
 import { FacebookGlyph } from "./facebook-glyph";
+import { useFacebookOffer } from "./facebook-offer";
 import { InstagramGlyph } from "./instagram-glyph";
 import { FOCUS_REFRESH_MIN_AGE_MS, useAccountIdentity } from "./app-shell";
 import { useAutomations } from "./automation-list";
@@ -18,7 +19,7 @@ import { Collapse } from "./ui/collapse";
 import { PageHeader, SectionCard } from "./page-header";
 import { Skeleton } from "./skeleton";
 import { WindowTrendChart } from "./trend-chart";
-import { PerformanceFigure, PeriodChangeNote } from "./performance-figures";
+import { FiguresNote, PerformanceFigure, PeriodChangeNote } from "./performance-figures";
 import { RangeSwitch } from "./range-switch";
 import { useRangePreference } from "./ui/use-range-preference";
 import type { AutomationRecord } from "@/src/lib/repository";
@@ -35,7 +36,7 @@ const TemplatePickerModal = dynamic(() => import("./template-picker-modal").then
 
 type InsightsPayload = InsightsOverview;
 
-type PlanUsage = { deliveriesThisMonth: number; monthlyDeliveryLimit: number | null };
+type PlanUsage = { deliveriesThisMonth: number; monthlyDeliveryLimit: number | null; paymentFailedUntil?: string };
 
 export type DashboardScreenProps = {
   /** Server-rendered into the page payload by app/(app)/dashboard/page.tsx. */
@@ -278,7 +279,7 @@ function PerformancePanel({ status, insights, shownDays, range, onRangeChange, s
   const sentPerDay = insights?.timeseries?.sentPerDay ?? [];
   const reachedPerDay = insights?.timeseries?.participantsPerDay ?? [];
   const sent = sumPoints(sentPerDay);
-  const reached = sumPoints(reachedPerDay);
+  const reached = insights?.reached ?? sumPoints(reachedPerDay);
   const captured = insights?.capturedEmails ?? 0;
   const optedOut = insights?.optedOut ?? 0;
   const ready = status === "ready";
@@ -329,7 +330,10 @@ function PerformancePanel({ status, insights, shownDays, range, onRangeChange, s
               <Link className="button button-secondary button-small" href="/automations">Check your automations</Link>
             </div>
           ) : (
-            <WindowTrendChart days={shownDays} sentPerDay={sentPerDay} reachedPerDay={reachedPerDay} />
+            <>
+              <WindowTrendChart days={shownDays} sentPerDay={sentPerDay} reachedPerDay={reachedPerDay} />
+              <FiguresNote timeZone={insights?.timeseries?.timeZone} />
+            </>
           )}
         </>
       )}
@@ -411,6 +415,7 @@ function GuidedStart({ connections, connectionsFailed, onRetryConnections, goals
   goals: Goal[];
   onBrowseTemplates: () => void;
 }) {
+  const { offered: facebookOffered } = useFacebookOffer(connections?.some((connection) => connection.kind === "facebook"));
   // With saved onboarding goals the recipes are picked for this person
   // (same ranking as the onboarding plan); otherwise the three defaults.
   const recipes = goals.length > 0
@@ -431,7 +436,7 @@ function GuidedStart({ connections, connectionsFailed, onRetryConnections, goals
         <li className="start-step" data-state={connectState}>
           <span className="start-node" aria-hidden>{connectState === "done" ? <Check size={16} strokeWidth={2.6} /> : 1}</span>
           <div className="start-body">
-            <h3>Connect Instagram or a Facebook Page</h3>
+            <h3>{facebookOffered ? "Connect Instagram or a Facebook Page" : "Connect your Instagram account"}</h3>
             {connectState === "done" ? (
               <p>Connected to {joinNames(names)}.</p>
             ) : connectState === "checking" && connectionsFailed ? (
@@ -576,8 +581,8 @@ export function DashboardScreen({ initialAutomations, initialInsights, initialHa
     Promise.all([getInstagramConnections(), getFacebookPages()]).then(([instagram, pages]) => {
       if (!isActive()) return;
       setConnections([
-        ...instagram.map((connection) => ({ kind: "instagram" as const, name: connection.username ?? "", status: connection.status ?? "CONNECTED" })),
-        ...pages.map((page) => ({ kind: "facebook" as const, name: page.pageName ?? "", status: page.status ?? "CONNECTED" })),
+        ...instagram.map((connection) => ({ kind: "instagram" as const, name: connection.username ?? "", status: connection.status ?? "CONNECTED", planLimited: connection.planLimited })),
+        ...pages.map((page) => ({ kind: "facebook" as const, name: page.pageName ?? "", status: page.status ?? "CONNECTED", planLimited: page.planLimited })),
       ]);
       setConnectionsFailed(false);
     }, () => {
@@ -620,13 +625,13 @@ export function DashboardScreen({ initialAutomations, initialInsights, initialHa
   }, [loadConnections]);
 
   // Failures and plan use only feed "Needs you"; a failure to load either
-  // simply means no row, never a false alarm.
+  // simply means no row, never a false alarm, nor "Nothing needs you".
   useEffect(() => {
     if (!showsActivity) return;
     let active = true;
     fetchRecentFailures()
       .then((data) => { if (active) setFailures(data); })
-      .catch(() => { if (active) setFailures([]); });
+      .catch(() => undefined);
     fetchPlanUsage()
       .then((data) => { if (active) setUsage(data); })
       .catch(() => undefined);
@@ -639,8 +644,10 @@ export function DashboardScreen({ initialAutomations, initialInsights, initialHa
     loadInsights(range);
   }
 
-  const attention = deriveAttentionItems({ connections, automations, automationsKnown, failures, usage });
-  const everythingKnown = connections !== null && automationsKnown && failures !== null;
+  const attention = deriveAttentionItems({
+    connections, automations, automationsKnown, failures, usage, paymentFailedUntil: role === "OWNER" ? usage?.paymentFailedUntil : null,
+  });
+  const everythingKnown = connections !== null && automationsKnown && failures !== null && usage !== null;
   const allClear = everythingKnown && attention.length === 0 && !isNewWorkspace;
   const showInvite = Boolean(onboarding?.invite) && role === "OWNER" && !inviteHidden;
   // "Your plan" stands in for the generic guided start until the first

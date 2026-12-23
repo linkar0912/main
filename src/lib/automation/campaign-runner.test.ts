@@ -31,7 +31,7 @@ import {
   resetAccountPauseStateForTests,
   type SendPauseTarget,
 } from "./account-pause";
-import { findSendDeferral } from "./send-deferral";
+import { findSendDeferral, SendDeferredError } from "./send-deferral";
 import {
   ACCOUNT_RECOVERING_REASON,
   ACCOUNT_THROTTLED_REASON,
@@ -276,7 +276,7 @@ describe("follow-gated campaign runner", () => {
     });
   });
 
-  it("counts campaign limits by outbound message rather than participant events", async () => {
+  it("lets someone who has started finish when the daily limit is reached", async () => {
     const limitedAutomation: AutomationRecord = {
       ...automation,
       id: "automation_campaign_limited",
@@ -300,24 +300,29 @@ describe("follow-gated campaign runner", () => {
     };
 
     await processCampaignEvent(commentEvent, limitedAutomation, mapping, repository, options);
-    await processPendingCampaignInteraction(
-      interactionEvent(openingPostbackPayload(client), NOW + 1_000),
+    const opening = openingPostbackPayload(client);
+    const second = await processCampaignEvent(
+      { ...commentEvent, id: "comment_2", commentId: "comment_2", recipientId: "commenter_2" },
+      limitedAutomation,
       mapping,
       repository,
       options,
     );
+    await processPendingCampaignInteraction(interactionEvent(opening, NOW + 1_000), mapping, repository, options);
 
+    // The day is full after one person: the second gets nothing, the first gets the link.
+    expect(second).toMatchObject({ handled: true, sent: 0, skipped: 1 });
     expect(client.sendPrivateReply).toHaveBeenCalledTimes(1);
-    expect(client.sendDirectMessage).not.toHaveBeenCalled();
-    const [participant] = await repository.listParticipants(
+    expect(client.sendDirectMessage).toHaveBeenCalledTimes(1);
+    const participants = await repository.listParticipants(
       limitedAutomation.workspaceId,
       limitedAutomation.id,
-      1,
+      2,
     );
-    expect(participant).toMatchObject({
-      finalDeliveryStatus: "SKIPPED",
-      finalDeliveryError: "daily_send_limit_reached",
-    });
+    expect(participants.map(({ state, openingError }) => ({ state, openingError }))).toEqual(expect.arrayContaining([
+      { state: "LINK_SENT", openingError: undefined },
+      { state: "COMMENT_MATCHED", openingError: "This automation reached its limit for the day" },
+    ]));
   });
 
   it("creates one participant and records independent public and opening delivery results", async () => {
@@ -349,9 +354,10 @@ describe("follow-gated campaign runner", () => {
       text: definition.openingMessage.text,
       buttons: [{ type: "postback", title: definition.openingMessage.optInButtonLabel }],
     });
-    expect(readInteractionPayload(openingPostbackPayload(client), INTERACTION_SECRET, NOW)).toEqual({
+    expect(readInteractionPayload(openingPostbackPayload(client), INTERACTION_SECRET)).toEqual({
       participantId: participant.id,
       action: "opt_in",
+      madeAt: NOW,
     });
   });
 
@@ -465,10 +471,12 @@ describe("follow-gated campaign runner", () => {
   it("does not repeat a successful public reply or opening reply on comment replay", async () => {
     const { client, repository, mapping, options } = await createHarness();
 
-    await Promise.all([
+    const both = await Promise.allSettled([
       processCampaignEvent(commentEvent, automation, mapping, repository, options),
       processCampaignEvent(commentEvent, automation, mapping, repository, options),
     ]);
+    // One of them sends. The other looks again later, in case the first one stopped.
+    expect(both.flatMap((run) => run.status === "rejected" ? [run.reason] : [])).toEqual([expect.any(SendDeferredError)]);
     await processCampaignEvent(commentEvent, automation, mapping, repository, options);
 
     expect(await repository.listParticipants(automation.workspaceId, automation.id, 10)).toHaveLength(1);
@@ -600,9 +608,10 @@ describe("follow-gated campaign runner", () => {
     const recheckButton = prompt?.type === "button_template"
       ? prompt.buttons.find((button) => button.type === "postback")
       : undefined;
-    expect(readInteractionPayload(recheckButton?.payload ?? "", INTERACTION_SECRET, event.timestamp)).toEqual({
+    expect(readInteractionPayload(recheckButton?.payload ?? "", INTERACTION_SECRET)).toEqual({
       participantId: harness.participant.id,
       action: "recheck",
+      madeAt: event.timestamp,
     });
     expect(await readParticipant(harness.repository)).toMatchObject({
       state: "FOLLOW_REQUIRED",
@@ -995,28 +1004,43 @@ describe("follow-gated campaign runner", () => {
     expect((await readParticipant(repository)).recheckCount).toBe(10);
   });
 
-  it("expires a valid recheck when the 24-hour messaging window is exactly closed", async () => {
+  it("answers a recheck tapped after the 24-hour messaging window closed: the tap opens a new one", async () => {
     const harness = await openParticipant();
-    vi.mocked(harness.client.getUserFollowStatus).mockResolvedValueOnce({ isUserFollowingBusiness: false });
+    vi.mocked(harness.client.getUserFollowStatus)
+      .mockResolvedValueOnce({ isUserFollowingBusiness: false })
+      .mockResolvedValueOnce({ isUserFollowingBusiness: true });
     const optInEvent = interactionEvent(harness.optInPayload, NOW + 1_000);
     await processPendingCampaignInteraction(optInEvent, harness.mapping, harness.repository, harness.options);
-    const expiresAt = optInEvent.timestamp + 24 * 60 * 60 * 1_000;
-    const validAtBoundaryPayload = createInteractionPayload(
-      { participantId: harness.participant.id, action: "recheck" },
-      INTERACTION_SECRET,
-      expiresAt - 1_000,
-    );
+    const closedAt = optInEvent.timestamp + 24 * 60 * 60 * 1_000;
 
     await processPendingCampaignInteraction(
-      interactionEvent(validAtBoundaryPayload, expiresAt),
+      interactionEvent(directPostbackPayload(harness.client), closedAt),
+      harness.mapping,
+      harness.repository,
+      harness.options,
+    );
+
+    expect(await readParticipant(harness.repository)).toMatchObject({
+      state: "LINK_SENT",
+      messagingWindowExpiresAt: new Date(closedAt + 24 * 60 * 60 * 1_000).toISOString(),
+    });
+    expect(harness.client.sendDirectMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not answer a tap that itself waited 24 hours", async () => {
+    const harness = await openParticipant();
+    vi.setSystemTime(NOW + 1_000 + 24 * 60 * 60 * 1_000);
+
+    await processPendingCampaignInteraction(
+      interactionEvent(harness.optInPayload, NOW + 1_000),
       harness.mapping,
       harness.repository,
       harness.options,
     );
 
     expect(await readParticipant(harness.repository)).toMatchObject({ state: "EXPIRED" });
-    expect(harness.client.getUserFollowStatus).toHaveBeenCalledTimes(1);
-    expect(harness.client.sendDirectMessage).toHaveBeenCalledTimes(1);
+    expect(harness.client.getUserFollowStatus).not.toHaveBeenCalled();
+    expect(harness.client.sendDirectMessage).not.toHaveBeenCalled();
   });
 
   it("accepts a valid recheck one millisecond before the messaging window closes", async () => {
@@ -1260,7 +1284,8 @@ describe("follow-gated campaign runner", () => {
     });
   });
 
-  it("fails closed on an owned dispatch whose durable lease expired", async () => {
+  /** A worker took the final delivery and stopped; its lease is over. */
+  async function abandonedFinalDelivery() {
     const harness = await openParticipant();
     await harness.repository.transitionParticipant(harness.participant.id, ["OPENING_SENT"], {
       state: "FOLLOW_VERIFIED",
@@ -1279,6 +1304,45 @@ describe("follow-gated campaign runner", () => {
       dispatchStartedAt: new Date(NOW - 30_000).toISOString(),
       dispatchLeaseExpiresAt: new Date(NOW).toISOString(),
     });
+    const deliveryKey = deliveryKeys.campaignAction(harness.participant.id, "final_delivery");
+    const beginSending = async () => {
+      await harness.repository.ensureOutboundDelivery({
+        deliveryKey, workspaceId: automation.workspaceId, automationId: automation.id, participantId: harness.participant.id,
+        instagramAccountId: commentEvent.accountId, recipientId: "scoped_user_1", kind: "CAMPAIGN_ACTION", payload: {},
+      });
+      await harness.repository.claimOutboundDelivery(deliveryKey, "expired_owner", new Date(NOW).toISOString());
+    };
+    return { ...harness, dedupeKey, deliveryKey, beginSending };
+  }
+
+  it("finishes a final delivery whose worker stopped before sending it", async () => {
+    const harness = await abandonedFinalDelivery();
+    const payload = createInteractionPayload({ participantId: harness.participant.id, action: "recheck" }, INTERACTION_SECRET, NOW);
+    const resume = () => processPendingCampaignInteraction(interactionEvent(payload, NOW + 1_000), harness.mapping, harness.repository, harness.options);
+    await resume();
+    await resume();
+    expect(harness.client.sendDirectMessage).toHaveBeenCalledTimes(1);
+    expect(await readParticipant(harness.repository)).toMatchObject({ state: "LINK_SENT", finalDeliveryStatus: "SENT", finalProviderId: "final_message_1" });
+    expect(await harness.repository.getExecution(automation.workspaceId, harness.dedupeKey)).toMatchObject({ status: "SENT" });
+  });
+
+  it("writes down a final delivery whose worker stopped right after sending it", async () => {
+    const harness = await abandonedFinalDelivery();
+    await harness.beginSending();
+    await harness.repository.completeOutboundDelivery(harness.deliveryKey, "expired_owner", "final_before_the_stop", new Date(NOW - 20_000).toISOString());
+    const payload = createInteractionPayload({ participantId: harness.participant.id, action: "recheck" }, INTERACTION_SECRET, NOW);
+    await processPendingCampaignInteraction(interactionEvent(payload, NOW + 1_000), harness.mapping, harness.repository, harness.options);
+    expect(harness.client.sendDirectMessage).not.toHaveBeenCalled();
+    expect(await readParticipant(harness.repository)).toMatchObject({
+      state: "LINK_SENT", finalDeliveryStatus: "SENT", finalProviderId: "final_before_the_stop", finalDeliveredAt: new Date(NOW - 20_000).toISOString(),
+    });
+    expect(await harness.repository.getExecution(automation.workspaceId, harness.dedupeKey)).toMatchObject({ status: "SENT", providerMessageId: "final_before_the_stop" });
+  });
+
+  it("fails closed on an owned dispatch whose durable lease expired while it was sending", async () => {
+    const harness = await abandonedFinalDelivery();
+    await harness.beginSending();
+    const { dedupeKey } = harness;
     const payload = createInteractionPayload(
       { participantId: harness.participant.id, action: "recheck" },
       INTERACTION_SECRET,
@@ -1553,7 +1617,7 @@ describe("campaign expansion behavior", () => {
     expect(updated.state).toBe("LINK_SENT");
   });
 
-  it("skips comments outside the scheduled window without creating participants", async () => {
+  it("leaves comments outside the scheduled window to the next automation, without creating participants", async () => {
     const scheduledAutomation: AutomationRecord = {
       ...automation,
       id: "automation_scheduled",
@@ -1574,7 +1638,7 @@ describe("campaign expansion behavior", () => {
 
     const result = await processCampaignEvent(commentEvent, scheduledAutomation, mapping, repository, options);
 
-    expect(result).toMatchObject({ handled: true, skipped: 1 });
+    expect(result).toMatchObject({ handled: false, matched: 0, skipped: 1 });
     expect(await repository.listParticipants(scheduledAutomation.workspaceId, scheduledAutomation.id, 10)).toHaveLength(0);
     expect(client.sendPrivateReply).not.toHaveBeenCalled();
   });
@@ -2186,7 +2250,7 @@ describe("campaign kill switch on the comment paths", () => {
   it("skips an archived campaign's participant when the comment path asks for a live campaign", async () => {
     const harness = await createHarness();
     const participant = await pendingParticipant(harness);
-    const archived = { ...automation, archivedAt: "2026-08-21T09:45:00.000Z" } as AutomationRecord;
+    const archived = { ...automation, status: "PAUSED", archivedAt: "2026-08-21T09:45:00.000Z" } as AutomationRecord;
 
     const result = await processExistingCampaignParticipant(
       participant,

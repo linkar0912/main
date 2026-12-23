@@ -12,6 +12,7 @@ import {
   ChevronRight,
   Info,
   Plus,
+  Building2,
   Clock,
   CreditCard,
   ExternalLink,
@@ -21,25 +22,35 @@ import {
   UserPlus,
   Users,
 } from "lucide-react";
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useId, useRef, useState, type ReactNode } from "react";
 import { BillingSettings } from "./billing-settings";
 import { ContextHelpLink } from "./context-help-link";
+import { ErrorText } from "./error-text";
+import { LockedAction, NoRoomForAccount, PlanNotice, usePlanRefusal } from "./plan-notice";
 import { CopyDiagnosticsButton } from "./copy-diagnostics-button";
 import { InlineConfirm } from "./inline-confirm";
 import { InstagramGlyph } from "./instagram-glyph";
 import { FacebookGlyph } from "./facebook-glyph";
+import { useFacebookOffer } from "./facebook-offer";
+import { facebookPagesWaiting } from "./marketing/facebook-availability";
 import { SocialAvatar } from "./social-avatar";
 import { Collapse } from "./ui/collapse";
 import { RelativeTime } from "./ui/relative-time";
 import { StatusBadge, type StatusTone } from "./ui/status-badge";
 import { StatusSummary } from "./ui/status-summary";
+import { InvitationLink, type SharedInvitation } from "./settings/invitation-link";
 import { PrefsGroupHead, PrefsRow, PrefsSectionHead } from "./settings/prefs";
+import { GeneralSettings } from "./settings/workspace-general";
 import type { ConnectionStatus } from "@/src/lib/repository";
 import { PRODUCT_NAME } from "@/src/lib/branding";
 import { parsePlanIntent } from "@/src/lib/billing/plan-intent";
 import { isMarketingPath } from "@/src/lib/site-routing";
 import { formatDate } from "@/src/lib/format-date";
-import { toReadableApiError } from "@/src/lib/api-error-message";
+import { DEFAULT_TIME_ZONE, workspaceTimeZone } from "@/src/lib/workspace-day";
+import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
+import { forgetTeamMembers } from "@/src/lib/client/team-members";
+import { timeLimit } from "@/src/lib/client/time-limit";
+import { connectResultQuery, describeFacebookReturn, describeInstagramReturn, readConnectResult, type ConnectResult } from "@/src/lib/meta/connect-result";
 import { Skeleton } from "./skeleton";
 import { PageHeader } from "./page-header";
 import {
@@ -55,7 +66,7 @@ import {
   type TeamOverview,
 } from "@/src/lib/client/workspace-data";
 
-type Connection = { id: string; igUserId: string; username: string; status: ConnectionStatus; connectedAt: string; profilePictureUrl?: string | null };
+type Connection = { id: string; igUserId: string; username: string; status: ConnectionStatus; connectedAt: string; planLimited?: boolean; profilePictureUrl?: string | null };
 type ConnectionHealth = {
   id: string;
   username: string;
@@ -74,10 +85,17 @@ const WEBHOOK_FIELD_LABELS: Record<string, string> = {
   messaging_referral: "Referrals",
 };
 
+/** "2", or "1 of 2" when the plan has no room for all of them. */
+function replyingCount(accounts: Array<{ planLimited?: boolean }>): string {
+  const replying = accounts.filter((account) => !account.planLimited).length;
+  return replying === accounts.length ? `${replying}` : `${replying} of ${accounts.length}`;
+}
+
 /** One status word per account: the record's state, then what the health check found. */
-function accountStatus(status: ConnectionStatus, health?: { checkError?: string; missingFields: string[] }): { tone: StatusTone; label: string } {
+function accountStatus(status: ConnectionStatus, health?: { checkError?: string; missingFields: string[] }, planLimited?: boolean): { tone: StatusTone; label: string } {
   if (status === "EXPIRED") return { tone: "danger", label: "Expired" };
   if (status === "DISCONNECTED") return { tone: "danger", label: "Disconnected" };
+  if (planLimited) return { tone: "warning", label: "Over your plan" };
   if (health?.checkError) return { tone: "warning", label: "Not checked" };
   if (health && health.missingFields.length > 0) return { tone: "warning", label: "Needs reconnect" };
   return { tone: "success", label: "Connected" };
@@ -94,19 +112,20 @@ type FacebookHealth = {
   requiredFields: string[];
 };
 
-const SETTINGS_SECTIONS = ["connections", "delivery", "billing", "team", "policies", "security"] as const;
+const SETTINGS_SECTIONS = ["connections", "delivery", "billing", "team", "general", "policies", "security"] as const;
 
 /** One line per section for the phone drill-in list (hidden on wider screens). */
 const SECTION_HINTS: Record<(typeof SETTINGS_SECTIONS)[number], string> = {
   connections: "Instagram accounts and Facebook Pages",
-  delivery: "Quiet hours and safeguards",
+  delivery: "Quiet hours, time zone and safeguards",
   team: "Members and invitations",
+  general: "Workspace name, leaving and closing",
   billing: "Plan, usage and invite codes",
   policies: "Support, terms and privacy",
   security: "Password and sign-in",
 };
 
-/** The browser's own zone, so a new quiet-hours window starts in local time. */
+/** The browser's own zone, offered when a workspace first switches quiet hours on. */
 function browserTimeZone(): string {
   try {
     return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
@@ -133,9 +152,9 @@ function timeZoneOptions(current: string): string[] {
 type QuietHours = { enabled: boolean; start: number; end: number; timezone: string };
 
 function sameQuietHours(a: QuietHours, b: QuietHours): boolean {
-  if (a.enabled !== b.enabled) return false;
+  if (a.enabled !== b.enabled || a.timezone !== b.timezone) return false;
   // The window fields only matter while quiet hours are on.
-  return !a.enabled || (a.start === b.start && a.end === b.end && a.timezone === b.timezone);
+  return !a.enabled || (a.start === b.start && a.end === b.end);
 }
 
 const PLAN_REQUIRED_MESSAGE = "Your plan does not include this. Change plans in Billing.";
@@ -151,13 +170,12 @@ function inviteErrorMessage(payload: InviteErrorPayload): string {
     case "invalid_email":
       return "Enter a valid email address.";
     case "limit_reached":
-      return typeof payload.limit === "number"
-        ? `Your plan includes ${payload.limit} team ${payload.limit === 1 ? "seat" : "seats"}, and pending invitations count toward them. Revoke an invitation or upgrade in Billing to add someone.`
-        : "Your plan has no team seats left, and pending invitations count toward the limit. Revoke an invitation or upgrade in Billing to add someone.";
     case "entitlement_required":
-      return "Your current plan does not include teammates. Upgrade in Billing to invite people to this workspace.";
+      return toReadableApiError({ capability: "members", ...payload }, "Could not send the invitation.");
+    case "rate_limited":
+      return "That is a lot of invitations in one hour. Try again a little later.";
     default:
-      return "Could not send the invitation.";
+      return "Could not create the invitation.";
   }
 }
 type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
@@ -172,6 +190,8 @@ export function SettingsScreen() {
   // previously only ever saw health for whichever the API happened to list
   // first (`data?.[0]`), silently hiding the others' status entirely.
   const [health, setHealth] = useState<ConnectionHealth[]>([]);
+  // Both connection checks have come back, or failed to.
+  const [healthChecked, setHealthChecked] = useState(false);
   const [mode, setMode] = useState<"demo" | "configured">("demo");
   // Marks the signed-in person's own row in Team.
   const [viewerEmail, setViewerEmail] = useState("");
@@ -182,6 +202,7 @@ export function SettingsScreen() {
   const searchParams = useSearchParams();
   const metaState = searchParams.get("meta") ?? "";
   const facebookState = searchParams.get("facebook") ?? "";
+  const connectResult = readConnectResult(searchParams);
   // ?account=<connection id> (the sidebar's Accounts list) outlines that row
   // in Connections and scrolls it into view.
   const focusedAccountId = searchParams.get("account") ?? "";
@@ -243,16 +264,24 @@ export function SettingsScreen() {
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState("MEMBER");
   const [inviteBusy, setInviteBusy] = useState(false);
+  // The link of the invitation made last: this is the only time it can be shown.
+  const [sharedInvitation, setSharedInvitation] = useState<SharedInvitation | null>(null);
+  // Removing someone, or making them the owner, takes a second step in their row.
+  const [memberStep, setMemberStep] = useState<{ id: string; step: "remove" | "owner"; busy: boolean } | null>(null);
   const [quietEnabled, setQuietEnabled] = useState(false);
   const [quietStart, setQuietStart] = useState(22);
   const [quietEnd, setQuietEnd] = useState(8);
-  const [quietTz, setQuietTz] = useState("UTC");
+  const [quietTz, setQuietTz] = useState(DEFAULT_TIME_ZONE);
   // What the server holds, so the status line can say "not saved yet"
   // instead of claiming quiet hours are on before Save is pressed.
-  const [quietPersisted, setQuietPersisted] = useState<QuietHours>({ enabled: false, start: 22, end: 8, timezone: "UTC" });
+  const [quietPersisted, setQuietPersisted] = useState<QuietHours>({ enabled: false, start: 22, end: 8, timezone: DEFAULT_TIME_ZONE });
+  // False once the server says this workspace never saved a time zone.
+  const [timeZoneChosen, setTimeZoneChosen] = useState(true);
   const [quietSaved, setQuietSaved] = useState(false);
   const [quietBusy, setQuietBusy] = useState(false);
   const [quietError, setQuietError] = useState("");
+  // Until what is stored has loaded, the values above are only placeholders.
+  const [quietLoad, setQuietLoad] = useState<"loading" | "failed" | "loaded">("loading");
 
   useEffect(() => {
     if (!quietSaved) return;
@@ -267,26 +296,28 @@ export function SettingsScreen() {
   }, [focusedAccountId, connectionsLoading, section]);
 
   useEffect(() => {
-    if (section !== "delivery") return;
+    if (section !== "delivery" || quietLoad !== "loading") return;
     const controller = new AbortController();
     void getMessagingSettings(controller.signal)
-      .then((data) => {
-        if (data) {
+      .then(({ quietHours, timezone: saved }) => {
+        const timezone = workspaceTimeZone(quietHours?.timezone ?? saved);
+        setQuietTz(timezone);
+        setTimeZoneChosen(Boolean(quietHours ?? saved));
+        if (quietHours) {
           setQuietEnabled(true);
-          setQuietStart(data.startHour);
-          setQuietEnd(data.endHour);
-          setQuietTz(data.timezone);
-          setQuietPersisted({ enabled: true, start: data.startHour, end: data.endHour, timezone: data.timezone });
+          setQuietStart(quietHours.startHour);
+          setQuietEnd(quietHours.endHour);
+          setQuietPersisted({ enabled: true, start: quietHours.startHour, end: quietHours.endHour, timezone });
         } else {
-          // Nothing saved yet: offer the browser's own zone rather than UTC.
-          const local = browserTimeZone();
-          setQuietTz(local);
-          setQuietPersisted((current) => ({ ...current, timezone: local }));
+          setQuietPersisted((current) => ({ ...current, timezone }));
         }
+        setQuietLoad("loaded");
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (!controller.signal.aborted) setQuietLoad("failed");
+      });
     return () => controller.abort();
-  }, [section]);
+  }, [section, quietLoad]);
 
   useEffect(() => {
     if (facebookState !== "select-page") return;
@@ -295,7 +326,7 @@ export function SettingsScreen() {
     // call setFacebookChoices/setFacebookError after the picker it's for is
     // long gone.
     const controller = new AbortController();
-    void fetch("/api/facebook/oauth/pages", { signal: controller.signal })
+    void fetch("/api/facebook/oauth/pages", { signal: timeLimit(controller.signal) })
       .then(async (response) => {
         // A 502 from the edge is an HTML page, not JSON: never show a parse error.
         const payload = (await response.json().catch(() => ({}))) as { data?: Array<{ id: string; name: string; category?: string }>; error?: string };
@@ -306,8 +337,8 @@ export function SettingsScreen() {
         setFacebookChoicesFailed(false);
       })
       .catch((error) => {
-        if (error instanceof DOMException && error.name === "AbortError") return;
-        setFacebookError(error instanceof Error && !(error instanceof TypeError) ? error.message : "Could not reach Linkar to load your Facebook Pages. Check your connection and try again.");
+        if (controller.signal.aborted) return;
+        setFacebookError(requestErrorMessage(error, "Could not reach Linkar to load your Facebook Pages"));
         setFacebookChoicesFailed(true);
       });
     return () => controller.abort();
@@ -323,14 +354,16 @@ export function SettingsScreen() {
     if (!selectedFacebookPageId || facebookSelectionBusy) return;
     setFacebookSelectionBusy(true);
     setFacebookError("");
+    let returned: ConnectResult = {};
     try {
       const response = await fetch("/api/facebook/oauth/select", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ pageId: selectedFacebookPageId }),
       });
-      const payload = await response.json().catch(() => ({})) as { error?: string };
+      const payload = await response.json().catch(() => ({})) as { error?: string } & ConnectResult;
       if (!response.ok) throw new Error(facebookPagesError(response.status, payload.error, "Could not connect that Facebook Page. Try again in a moment."));
+      returned = { restored: payload.restored, overLimit: payload.overLimit };
     } catch (error) {
       setFacebookError(error instanceof Error && !(error instanceof TypeError) ? error.message : "Could not reach Linkar to connect the Page. Check your connection and try again.");
       setFacebookSelectionBusy(false);
@@ -346,7 +379,7 @@ export function SettingsScreen() {
     try {
       const [fbPages, fbHealthResponse] = await Promise.all([
         getFacebookPages(),
-        fetch("/api/facebook/connection/health"),
+        fetch("/api/facebook/connection/health", { signal: timeLimit() }),
       ]);
       const fbHealthPayload = (await fbHealthResponse.json().catch(() => ({ data: [] }))) as { data?: FacebookHealth[] };
       setFacebookPages(fbPages);
@@ -355,7 +388,7 @@ export function SettingsScreen() {
       // Keep what is on screen; the connected banner below still shows.
     }
     setFacebookSelectionBusy(false);
-    router.push("/settings?facebook=connected");
+    router.push(`/settings?${new URLSearchParams({ facebook: "connected", ...connectResultQuery(returned) })}`);
   }
 
   async function saveMessagingWindow(enabled: boolean) {
@@ -366,17 +399,18 @@ export function SettingsScreen() {
       const response = await fetch("/api/workspace/messaging", {
         method: "PATCH",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(enabled ? { startHour: quietStart, endHour: quietEnd, timezone: quietTz.trim() || "UTC" } : null),
+        body: JSON.stringify({ ...(enabled ? { startHour: quietStart, endHour: quietEnd } : {}), timezone: quietTz }),
       });
       if (!response.ok) {
         const payload = (await response.json().catch(() => ({}))) as { error?: string };
         throw new Error(toReadableApiError(payload.error, "Could not save messaging hours."));
       }
       invalidateWorkspaceResource("messaging-settings");
-      setQuietPersisted({ enabled, start: quietStart, end: quietEnd, timezone: quietTz.trim() || "UTC" });
+      setQuietPersisted({ enabled, start: quietStart, end: quietEnd, timezone: quietTz });
+      setTimeZoneChosen(true);
       setQuietSaved(true);
     } catch (error) {
-      setQuietError(error instanceof Error ? error.message : "Could not save messaging hours.");
+      setQuietError(requestErrorMessage(error, "Could not save messaging hours."));
     } finally {
       setQuietBusy(false);
     }
@@ -415,7 +449,7 @@ export function SettingsScreen() {
       setConnections((current) => current.filter((connection) => connection.id !== id));
       setHealth((current) => current.filter((entry) => entry.id !== id));
     } catch (error) {
-      setDisconnectError(error instanceof Error ? error.message : "Could not disconnect Instagram");
+      setDisconnectError(requestErrorMessage(error, "Could not disconnect Instagram"));
     } finally {
       setDisconnectingId("");
     }
@@ -445,13 +479,7 @@ export function SettingsScreen() {
 
       // Provider health can be noticeably slower than our own connection
       // records. Do not make account names wait for those external checks.
-      const [instagramHealth, facebookPageHealth] = await Promise.allSettled([
-        fetch("/api/meta/connection/health", { signal }).then((response) => response.json() as Promise<{ data?: ConnectionHealth[] }>),
-        fetch("/api/facebook/connection/health", { signal }).then((response) => response.json() as Promise<{ data?: FacebookHealth[] }>),
-      ]);
-      if (signal?.aborted) return;
-      if (instagramHealth.status === "fulfilled") setHealth(instagramHealth.value.data ?? []);
-      if (facebookPageHealth.status === "fulfilled") setFacebookHealth(facebookPageHealth.value.data ?? []);
+      await checkHealth(signal);
     } catch {
       if (signal?.aborted) return;
       // A network blip here previously left the page silently showing "No
@@ -464,6 +492,18 @@ export function SettingsScreen() {
     }
   }
 
+  async function checkHealth(signal?: AbortSignal) {
+    setHealthChecked(false);
+    const [instagramHealth, facebookPageHealth] = await Promise.allSettled([
+      fetch("/api/meta/connection/health", { signal: timeLimit(signal) }).then((response) => response.json() as Promise<{ data?: ConnectionHealth[] }>),
+      fetch("/api/facebook/connection/health", { signal: timeLimit(signal) }).then((response) => response.json() as Promise<{ data?: FacebookHealth[] }>),
+    ]);
+    if (signal?.aborted) return;
+    if (instagramHealth.status === "fulfilled") setHealth(instagramHealth.value.data ?? []);
+    if (facebookPageHealth.status === "fulfilled") setFacebookHealth(facebookPageHealth.value.data ?? []);
+    setHealthChecked(true);
+  }
+
   /** Retry entry point: clears the previous outcome, then refetches. */
   async function loadConnectionsData() {
     setConnectionsLoading(true);
@@ -471,12 +511,13 @@ export function SettingsScreen() {
     await fetchConnectionsData();
   }
 
+  const fetchAtStart = useEffectEvent((signal: AbortSignal) => fetchConnectionsData(signal));
   useEffect(() => {
     // Called from inside an async callback rather than directly in the effect
     // body: the state updates all happen after an await, and this is the shape
     // the sibling effects in this file already use.
     const controller = new AbortController();
-    void (async () => { await fetchConnectionsData(controller.signal); })();
+    void (async () => { await fetchAtStart(controller.signal); })();
     return () => controller.abort();
   }, []);
 
@@ -503,39 +544,43 @@ export function SettingsScreen() {
     setTeam(await getTeamOverview());
   }
 
-  async function sendInvitation(event: React.FormEvent<HTMLFormElement>) {
+  function sendInvitation(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (inviteBusy) return;
+    void invite(inviteEmail.trim(), inviteRole).then((created) => {
+      if (created) setInviteEmail("");
+    });
+  }
+
+  /** Invites someone, or gives someone already invited a new link; the server replaces the old one. */
+  async function invite(email: string, role: string): Promise<boolean> {
+    if (inviteBusy) return false;
     setInviteBusy(true);
     setTeamError("");
     setTeamNotice("");
-    const invitedEmail = inviteEmail.trim();
-    let emailDelivered = true;
+    setSharedInvitation(null);
+    const replaced = team?.invitations.some((invitation) => invitation.email.toLowerCase() === email.toLowerCase()) ?? false;
+    let created: { emailDelivered?: boolean; link?: string } | null;
     try {
       const response = await fetch("/api/team/invitations", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ email: inviteEmail, role: inviteRole }),
+        body: JSON.stringify({ email, role }),
       });
       if (!response.ok) {
         const payload = await response.json().catch(() => null) as InviteErrorPayload;
         throw new Error(inviteErrorMessage(payload));
       }
-      const created = await response.json().catch(() => null) as { emailDelivered?: boolean } | null;
-      emailDelivered = created?.emailDelivered !== false;
+      created = await response.json().catch(() => null) as typeof created;
     } catch (error) {
-      setTeamError(error instanceof Error ? error.message : "Could not send the invitation.");
+      setTeamError(error instanceof Error ? error.message : "Could not create the invitation.");
       setInviteBusy(false);
-      return;
+      return false;
     }
     // The invitation exists from here on. A failed list refresh must not read
     // as a failed invite, or people send it again.
-    setInviteEmail("");
-    if (emailDelivered) {
-      setTeamNotice(`Invitation sent to ${invitedEmail}.`);
-    } else {
-      setTeamError("The invitation was saved, but the email could not be sent. Revoke it and invite again once email delivery is working.");
-    }
+    const emailed = created?.emailDelivered !== false;
+    if (created?.link) setSharedInvitation({ email, link: created.link, emailed, replaced });
+    else if (emailed) setTeamNotice(`Invitation sent to ${email}.`);
     try {
       await refreshTeam();
     } catch {
@@ -543,6 +588,7 @@ export function SettingsScreen() {
     } finally {
       setInviteBusy(false);
     }
+    return true;
   }
 
   useEffect(() => () => window.clearTimeout(roleSavedTimerRef.current), []);
@@ -584,11 +630,42 @@ export function SettingsScreen() {
     }
   }
 
+  /** The confirmed second step: they lose access, or take the workspace over. */
+  async function changeMember(memberId: string, email: string, step: "remove" | "owner") {
+    setMemberStep({ id: memberId, step, busy: true });
+    setTeamError("");
+    setTeamNotice("");
+    const fallback = step === "remove" ? `Could not remove ${email}. Try again in a moment.` : `Could not make ${email} the owner. Try again in a moment.`;
+    try {
+      const response = await fetch(`/api/team/members/${encodeURIComponent(memberId)}`, step === "remove" ? { method: "DELETE" } : {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ role: "OWNER" }),
+      });
+      if (!response.ok) {
+        const payload = await response.json().catch(() => null) as { error?: string } | null;
+        throw new Error(memberErrorMessage(payload?.error, email, fallback));
+      }
+      setMemberStep(null);
+      setTeamNotice(step === "remove" ? `${email} no longer has access.` : `${email} owns this workspace now. You are an admin.`);
+      if (step === "remove") forgetTeamMembers();
+      else {
+        setViewerRole("ADMIN");
+        notifyWorkspaceChanged();
+      }
+      await refreshTeam().catch(() => setTeamError("The team list could not refresh. Reload the page to see the change."));
+    } catch (error) {
+      setMemberStep(null);
+      setTeamError(error instanceof Error ? error.message : fallback);
+    }
+  }
+
   async function revokeInvitation(id: string) {
     if (revokingId) return;
     setRevokingId(id);
     setTeamError("");
     setTeamNotice("");
+    setSharedInvitation(null);
     try {
       const response = await fetch(`/api/team/invitations?id=${encodeURIComponent(id)}`, { method: "DELETE" });
       if (!response.ok) throw new Error("Could not revoke the invitation.");
@@ -606,7 +683,6 @@ export function SettingsScreen() {
   }
 
   const statusMessage: Record<string, string> = {
-    connected: "Instagram is connected. Your automations can use it now.",
     "missing-config": "Instagram setup is not complete yet. Ask the workspace administrator to finish the connection settings.",
     "missing-encryption-key": "Secure connection storage is not ready yet. Ask the workspace administrator to finish setup.",
     "invalid-state": "The Meta sign-in expired. Start the connection again.",
@@ -637,6 +713,7 @@ export function SettingsScreen() {
     "page-listing": "Signed in, but Linkar could not read the Pages from Meta. This is usually transient - retry the connection.",
     "already-connected": "That Facebook Page already belongs to another Linkar workspace. Disconnect it there before connecting it here.",
     forbidden: "Only workspace owners and admins can connect Facebook Pages. Ask one of them to connect it.",
+    ...(facebookPagesWaiting ? { "waiting-for-meta": facebookPagesWaiting } : {}),
     "limit-reached": FACEBOOK_PAGE_LIMIT_MESSAGE,
     "plan-required": PLAN_REQUIRED_MESSAGE,
     unavailable: SIGN_IN_UNAVAILABLE_MESSAGE,
@@ -663,7 +740,7 @@ export function SettingsScreen() {
       setFacebookPages((current) => current.filter((page) => page.id !== id));
       setFacebookHealth((current) => current.filter((entry) => entry.id !== id));
     } catch (error) {
-      setFacebookError(error instanceof Error ? error.message : "Could not disconnect Facebook Page");
+      setFacebookError(requestErrorMessage(error, "Could not disconnect Facebook Page"));
     } finally {
       setFacebookBusyId("");
     }
@@ -674,15 +751,22 @@ export function SettingsScreen() {
     team: (team?.members.length ?? 0) + (team?.invitations.length ?? 0),
   };
   const connectedChannelCount = Number(connections.length > 0) + Number(facebookPages.length > 0);
-  // Members cannot connect Pages, so they get no link that ends in a refusal.
-  const canConnectFacebook = viewerRole === null || viewerRole === "OWNER" || viewerRole === "ADMIN";
+  // Members cannot connect or disconnect accounts, so they get no button that ends in a refusal.
+  const canManage = viewerRole === null || viewerRole === "OWNER" || viewerRole === "ADMIN";
+  const facebookOffer = useFacebookOffer(facebookPages.length > 0 || facebookState === "select-page");
+  const canConnectFacebook = canManage && facebookOffer.offered;
+  const instagramRefusal = usePlanRefusal("instagram", connections.length);
+  const facebookRefusal = usePlanRefusal("facebook", facebookPages.length);
+  const inviteRefusal = usePlanRefusal("members", sectionCounts.team);
 
   const healthEntries = [...health, ...facebookHealth];
+  // Healthy only when every account was checked, not just the channel that answered.
+  const everyAccountChecked = [...connections, ...facebookPages].every(({ id }) => healthEntries.some((entry) => entry.id === id));
   const webhookState = connectedChannelCount === 0
     ? "none"
-    : healthEntries.length === 0
-      ? "checking"
-      : healthEntries.some((entry) => entry.checkError || entry.missingFields.length > 0) ? "warn" : "ok";
+    : healthEntries.some((entry) => entry.checkError || entry.missingFields.length > 0)
+      ? "warn"
+      : everyAccountChecked ? "ok" : healthChecked ? "unknown" : "checking";
 
   const navGroups: Array<{ label: string; items: Array<{ key: SettingsSection; label: string; icon: typeof Plug; count?: number }> }> = [
     {
@@ -691,6 +775,7 @@ export function SettingsScreen() {
         { key: "connections", label: "Connections", icon: Plug, count: connectionsLoading || connectionsLoadError ? undefined : connections.length + facebookPages.length },
         { key: "delivery", label: "Delivery", icon: Clock },
         { key: "team", label: "Team", icon: Users, count: team ? sectionCounts.team : undefined },
+        { key: "general", label: "General", icon: Building2 },
       ],
     },
     {
@@ -705,6 +790,8 @@ export function SettingsScreen() {
 
   const timeOptions = Array.from({ length: 24 }, (_, h) => <option key={h} value={h}>{String(h).padStart(2, "0")}:00</option>);
   const quietDirty = !sameQuietHours({ enabled: quietEnabled, start: quietStart, end: quietEnd, timezone: quietTz }, quietPersisted);
+  // A new time zone alone leaves quiet hours as they were.
+  const quietHoursDirty = quietDirty && (quietEnabled || quietPersisted.enabled);
   const hour = (value: number) => `${String(value).padStart(2, "0")}:00`;
   // Phones only: the way back to the list of sections.
   const back = <Link className="prefs-back" href={settingsPath}><ChevronLeft size={16} aria-hidden="true" /> Settings</Link>;
@@ -718,8 +805,8 @@ export function SettingsScreen() {
         help={<ContextHelpLink topic="connecting-instagram" />}
       />
 
-      {metaState && <div className={`notice-banner ${metaState === "connected" ? "notice-success" : "notice-warning"}`} role="status">{metaState === "connected" ? <Check size={17} /> : <AlertCircle size={17} />}<p>{statusMessage[metaState] ?? "Connection status updated."}</p></div>}
-      {facebookState && <div className={`notice-banner ${facebookState === "connected" || facebookState === "select-page" ? "notice-success" : "notice-warning"}`} role="status">{facebookState === "connected" ? <Check size={17} /> : facebookState === "select-page" ? <Info size={17} /> : <AlertCircle size={17} />}<p>{facebookStatusMessage[facebookState] ?? "Facebook connection status updated."}</p></div>}
+      {metaState && <div className={`notice-banner ${metaState === "connected" ? "notice-success" : "notice-warning"}`} role="status">{metaState === "connected" ? <Check size={17} /> : <AlertCircle size={17} />}<p>{describeInstagramReturn(metaState, connectResult) ?? statusMessage[metaState] ?? "Connection status updated."}</p></div>}
+      {facebookState && <div className={`notice-banner ${facebookState === "connected" || facebookState === "select-page" ? "notice-success" : "notice-warning"}`} role="status">{facebookState === "connected" ? <Check size={17} /> : facebookState === "select-page" ? <Info size={17} /> : <AlertCircle size={17} />}<p>{describeFacebookReturn(facebookState, connectResult) ?? facebookStatusMessage[facebookState] ?? "Facebook connection status updated."}</p></div>}
 
       <div className="prefs-shell">
         {/* The selected section sits on a white tile that glides between items
@@ -776,7 +863,8 @@ export function SettingsScreen() {
                 <span className="prefs-status-item" role="group" aria-label="Incoming messages status">
                   {statusLoading ?? <>
                     <span className="prefs-dot" data-tone={webhookState === "ok" ? "ok" : webhookState === "warn" ? "warning" : "idle"} aria-hidden="true" />
-                    {webhookState === "ok" ? "Incoming messages healthy" : webhookState === "warn" ? "Incoming messages need attention" : webhookState === "checking" ? "Checking incoming messages…" : "Incoming messages not set up yet"}
+                    {webhookState === "ok" ? "Incoming messages healthy" : webhookState === "warn" ? "Incoming messages need attention" : webhookState === "checking" ? "Checking incoming messages…" : webhookState === "unknown" ? "Incoming messages couldn’t be checked" : "Incoming messages not set up yet"}
+                    {webhookState === "unknown" ? <button className="text-link" type="button" onClick={() => void checkHealth()}>Check again</button> : null}
                   </>}
                 </span>
               </section>
@@ -798,19 +886,23 @@ export function SettingsScreen() {
                     <PrefsGroupHead
                       id="instagram-group-title"
                       title={<><InstagramGlyph size={18} brand /> Instagram</>}
-                      description={connections.length > 0 ? `${connections.length} ${connections.length === 1 ? "account" : "accounts"} replying to comments and direct messages` : undefined}
-                      action={connections.length > 0 ? <a className="button button-secondary button-small" href="/api/meta/oauth/start"><Plus size={14} aria-hidden="true" /> Connect another account</a> : null}
+                      description={connections.length > 0 ? <>{`${replyingCount(connections)} ${connections.length === 1 ? "account" : "accounts"} replying to comments and direct messages`}{canManage ? <NoRoomForAccount refusal={instagramRefusal} /> : null}</> : undefined}
+                      action={connections.length === 0 || !canManage ? null : instagramRefusal
+                        ? <LockedAction refusal={instagramRefusal} className="button button-secondary button-small">Connect another account</LockedAction>
+                        : <a className="button button-secondary button-small" href="/api/meta/oauth/start"><Plus size={14} aria-hidden="true" /> Connect another account</a>}
                     />
                     <div className="prefs-card">
                       {connections.length === 0 ? (
                         <div className="prefs-row prefs-empty">
                           <div className="prefs-row-copy">
                             <strong id="instagram-channel-title">No account connected</strong>
-                            <small>Connect an Instagram professional account to start replying to comments and messages with {PRODUCT_NAME}.</small>
+                            <small>{canManage
+                              ? `Connect an Instagram professional account to start replying to comments and messages with ${PRODUCT_NAME}.`
+                              : "Only workspace owners and admins can connect Instagram. Ask one of them to connect it."}</small>
                           </div>
-                          <div className="prefs-row-control">
+                          {canManage ? <div className="prefs-row-control">
                             <a className="button button-primary button-small" href="/api/meta/oauth/start">Connect Instagram <ExternalLink size={13} aria-hidden="true" /></a>
-                          </div>
+                          </div> : null}
                         </div>
                       ) : (
                         <ul className="prefs-list">
@@ -826,22 +918,23 @@ export function SettingsScreen() {
                                 description={<>Instagram account, connected {formatDate(connection.connectedAt)}</>}
                                 idTitle={`Instagram account ID ${connection.igUserId}`}
                                 status={connection.status}
+                                planLimited={connection.planLimited}
                                 health={accountHealth ? {
                                   checkError: accountHealth.checkError,
                                   missingFields: accountHealth.missingFields,
                                   fields: accountHealth.requiredFields.map((field) => ({ label: WEBHOOK_FIELD_LABELS[field] ?? field, live: !accountHealth.missingFields.includes(field) })),
                                 } : undefined}
                                 healthLabel={connections.length > 1 ? `Connection check for @${connection.username}` : "Connection check"}
-                                reconnectHref={`/api/meta/oauth/start?reconnect=${encodeURIComponent(connection.id)}`}
-                                reconnectHint="Reconnect Instagram to refresh the subscription."
+                                reconnectHref={canManage ? `/api/meta/oauth/start?reconnect=${encodeURIComponent(connection.id)}` : undefined}
+                                reconnectHint={canManage ? "Reconnect Instagram to refresh the subscription." : "Ask a workspace owner or admin to reconnect it."}
                                 focused={focusedAccountId === connection.id}
                                 busy={disconnectingId === connection.id}
                                 confirming={confirmingDisconnect?.channel === "instagram" && confirmingDisconnect.id === connection.id}
-                                onAskDisconnect={() => setConfirmingDisconnect({ channel: "instagram", id: connection.id })}
+                                onAskDisconnect={canManage ? () => setConfirmingDisconnect({ channel: "instagram", id: connection.id }) : undefined}
                                 confirm={
                                   <InlineConfirm
                                     label={`Confirm disconnecting @${connection.username}`}
-                                    message={<>Disconnect <strong>@{connection.username}</strong>? Every automation on this account stops replying to comments and messages until you connect it again.</>}
+                                    message={<>Disconnect <strong>@{connection.username}</strong>? Its automations stop replying to comments and messages. They come back on when you connect the same account again.</>}
                                     confirmLabel={`Disconnect @${connection.username}`}
                                     busyLabel="Disconnecting…"
                                     busy={disconnectingId === connection.id}
@@ -862,8 +955,10 @@ export function SettingsScreen() {
                     <PrefsGroupHead
                       id="facebook-group-title"
                       title={<><FacebookGlyph size={18} brand /> Facebook Pages</>}
-                      description={facebookPages.length > 0 ? `${facebookPages.length} ${facebookPages.length === 1 ? "Page" : "Pages"} replying to public comments` : undefined}
-                      action={facebookPages.length > 0 && canConnectFacebook ? <a className="button button-secondary button-small" href="/api/facebook/oauth/start"><Plus size={14} aria-hidden="true" /> Connect another Page</a> : null}
+                      description={facebookPages.length > 0 ? <>{`${replyingCount(facebookPages)} ${facebookPages.length === 1 ? "Page" : "Pages"} replying to public comments`}{canConnectFacebook ? <NoRoomForAccount refusal={facebookRefusal} /> : null}</> : undefined}
+                      action={facebookPages.length === 0 || !canConnectFacebook ? null : facebookRefusal
+                        ? <LockedAction refusal={facebookRefusal} className="button button-secondary button-small">Connect another Page</LockedAction>
+                        : <a className="button button-secondary button-small" href="/api/facebook/oauth/start"><Plus size={14} aria-hidden="true" /> Connect another Page</a>}
                     />
                     <div className="prefs-card">
                       {facebookState === "select-page" && (
@@ -894,9 +989,9 @@ export function SettingsScreen() {
                         <div className="prefs-row prefs-empty">
                           <div className="prefs-row-copy">
                             <strong id="facebook-channel-title">No Page connected</strong>
-                            <small>{canConnectFacebook
+                            <small>{facebookOffer.waiting ?? (canManage
                               ? "Connect a Facebook Page to auto-reply to comments on its public posts."
-                              : "Only workspace owners and admins can connect a Facebook Page. Ask one of them to connect it."}</small>
+                              : "Only workspace owners and admins can connect a Facebook Page. Ask one of them to connect it.")}</small>
                           </div>
                           {canConnectFacebook ? (
                             <div className="prefs-row-control">
@@ -918,6 +1013,7 @@ export function SettingsScreen() {
                                 description={<>Facebook Page, connected {formatDate(page.connectedAt)}</>}
                                 idTitle={`Facebook Page ID ${page.pageId}`}
                                 status={page.status}
+                                planLimited={page.planLimited}
                                 health={pageHealth ? {
                                   checkError: pageHealth.checkError,
                                   missingFields: pageHealth.missingFields,
@@ -929,11 +1025,11 @@ export function SettingsScreen() {
                                 focused={focusedAccountId === page.id}
                                 busy={facebookBusyId === page.id}
                                 confirming={confirmingDisconnect?.channel === "facebook" && confirmingDisconnect.id === page.id}
-                                onAskDisconnect={() => setConfirmingDisconnect({ channel: "facebook", id: page.id })}
+                                onAskDisconnect={canManage ? () => setConfirmingDisconnect({ channel: "facebook", id: page.id }) : undefined}
                                 confirm={
                                   <InlineConfirm
                                     label={`Confirm disconnecting ${page.pageName}`}
-                                    message={<>Disconnect <strong>{page.pageName}</strong>? Every automation on this Page stops replying to comments until you connect it again.</>}
+                                    message={<>Disconnect <strong>{page.pageName}</strong>? Its automations stop replying to comments. They come back on when you connect the same Page again.</>}
                                     confirmLabel={`Disconnect ${page.pageName}`}
                                     busyLabel="Disconnecting…"
                                     busy={facebookBusyId === page.id}
@@ -976,21 +1072,34 @@ export function SettingsScreen() {
               <PrefsSectionHead id="delivery-title" title="Delivery" description="When automated messages may go out, and the safeguards that always apply." back={back} />
 
               <section className="prefs-group" aria-label="Messaging hours">
-                <PrefsGroupHead title="Quiet hours" description="Sequences and broadcasts hold their DMs during this window. Replies to someone’s own message are never delayed." />
-                <div className="prefs-card">
+                <PrefsGroupHead title="Quiet hours" description={`Sequences, broadcasts and reminders hold their DMs during this window. Replies to someone’s own message are never delayed.${canManage ? "" : " Only workspace owners and admins can change it."}`} />
+                {quietLoad === "failed" ? (
+                  <div className="notice-banner notice-warning settings-load-error" role="alert">
+                    <AlertCircle size={17} />
+                    <p>Your quiet hours didn’t load. What was saved still applies.</p>
+                    <button className="button button-secondary button-small" type="button" onClick={() => setQuietLoad("loading")}>Retry</button>
+                  </div>
+                ) : quietLoad === "loading" ? (
+                  <div className="prefs-card" aria-busy="true" aria-label="Loading quiet hours">
+                    {[0, 1, 2].map((index) => <div className="prefs-row" key={index}><Skeleton className="skeleton-word skeleton-row-title" /></div>)}
+                  </div>
+                ) : <div className="prefs-card">
                   <PrefsRow
                     className="prefs-row-switch"
                     label="Hold automated DMs during quiet hours"
                     helper={(
-                      <span className="delivery-status" data-enabled={quietEnabled} data-unsaved={quietDirty || undefined}>
-                        {quietDirty
+                      <span className="delivery-status" data-enabled={quietEnabled} data-unsaved={quietHoursDirty || undefined}>
+                        {quietHoursDirty
                           ? quietEnabled ? "Quiet hours on, not saved yet" : "Quiet hours off, not saved yet"
                           : quietEnabled ? "Quiet hours enabled" : "Quiet hours disabled"}
                       </span>
                     )}
                   >
                     <label className="settings-switch">
-                      <input type="checkbox" role="switch" aria-label="Hold automated DMs during quiet hours" checked={quietEnabled} onChange={(event) => setQuietEnabled(event.target.checked)} />
+                      <input type="checkbox" role="switch" aria-label="Hold automated DMs during quiet hours" checked={quietEnabled} disabled={!canManage} onChange={(event) => {
+                        setQuietEnabled(event.target.checked);
+                        if (!timeZoneChosen) setQuietTz(event.target.checked ? browserTimeZone() : quietPersisted.timezone);
+                      }} />
                       <span aria-hidden="true" />
                     </label>
                   </PrefsRow>
@@ -1002,23 +1111,23 @@ export function SettingsScreen() {
                     <div className="prefs-fields">
                       <label className="field">
                         <span>Start time</span>
-                        <select value={String(quietStart)} disabled={!quietEnabled} onChange={(e) => setQuietStart(Number(e.target.value))}>{timeOptions}</select>
+                        <select value={String(quietStart)} disabled={!quietEnabled || !canManage} onChange={(e) => setQuietStart(Number(e.target.value))}>{timeOptions}</select>
                       </label>
                       <label className="field">
                         <span>End time</span>
-                        <select value={String(quietEnd)} disabled={!quietEnabled} onChange={(e) => setQuietEnd(Number(e.target.value))}>{timeOptions}</select>
+                        <select value={String(quietEnd)} disabled={!quietEnabled || !canManage} onChange={(e) => setQuietEnd(Number(e.target.value))}>{timeOptions}</select>
                       </label>
                     </div>
                   </PrefsRow>
-                  <PrefsRow label="Timezone" helper="The quiet window follows this clock." disabled={!quietEnabled}>
+                  <PrefsRow label="Timezone" helper="Quiet hours, daily limits and the days on your charts follow this clock.">
                     <label className="field prefs-field-wide">
                       <span className="sr-only">Workspace timezone</span>
-                      <select aria-label="Workspace timezone" value={quietTz} disabled={!quietEnabled} onChange={(e) => setQuietTz(e.target.value)}>
+                      <select aria-label="Workspace timezone" value={quietTz} disabled={!canManage} onChange={(e) => setQuietTz(e.target.value)}>
                         {timeZoneOptions(quietTz).map((zone) => <option key={zone} value={zone}>{zone.replaceAll("_", " ")}</option>)}
                       </select>
                     </label>
                   </PrefsRow>
-                </div>
+                </div>}
                 {quietError && <p className="form-error prefs-group-error" role="alert">{quietError}</p>}
               </section>
 
@@ -1076,7 +1185,7 @@ export function SettingsScreen() {
             <section className="prefs-section" aria-labelledby="team-title">
               <PrefsSectionHead id="team-title" title="Team" description="Who can work in this workspace, and who has been invited." back={back} />
               {teamNotice && <p className="form-success prefs-notice" role="status"><Check size={15} /> {teamNotice}</p>}
-              {teamError && <p className="form-error prefs-notice" role="alert">{teamError}</p>}
+              {teamError && <p className="form-error prefs-notice" role="alert"><ErrorText>{teamError}</ErrorText></p>}
               {teamLoadError && (
                 <div className="notice-banner notice-warning settings-load-error" role="alert">
                   <AlertCircle size={17} />
@@ -1087,8 +1196,8 @@ export function SettingsScreen() {
               {teamManageable && team ? (
                 <>
                   <section className="prefs-group" aria-label="Invite a teammate">
-                    <PrefsGroupHead title="Invite a teammate" description="They get an email with a link to join. Invitations expire after 7 days and must be accepted with the invited email address." />
-                    <form className="prefs-card prefs-invite" onSubmit={(event) => void sendInvitation(event)}>
+                    <PrefsGroupHead title="Invite a teammate" description="You get a link to share with them. It works for 7 days, and only for the email address you enter here." />
+                    {inviteRefusal ? <div className="prefs-card"><PlanNotice refusal={inviteRefusal} /></div> : <form className="prefs-card prefs-invite" onSubmit={sendInvitation}>
                       <label className="field prefs-invite-email"><span>Email address</span><input value={inviteEmail} onChange={(event) => setInviteEmail(event.target.value)} type="email" inputMode="email" autoComplete="off" spellCheck={false} placeholder="teammate@example.com" required /></label>
                       <label className="field prefs-invite-role"><span>Role</span>
                         <select value={inviteRole} onChange={(event) => setInviteRole(event.target.value)}>
@@ -1096,8 +1205,9 @@ export function SettingsScreen() {
                           <option value="ADMIN">Admin</option>
                         </select>
                       </label>
-                      <button className="button button-primary" type="submit" disabled={inviteBusy}><UserPlus size={15} aria-hidden="true" /> {inviteBusy ? "Inviting…" : "Send invite"}</button>
-                    </form>
+                      <button className="button button-primary" type="submit" disabled={inviteBusy}><UserPlus size={15} aria-hidden="true" /> {inviteBusy ? "Inviting…" : "Invite"}</button>
+                    </form>}
+                    {sharedInvitation ? <InvitationLink key={sharedInvitation.link} invitation={sharedInvitation} /> : null}
                   </section>
 
                   <section className="prefs-group" aria-labelledby="members-title">
@@ -1108,13 +1218,14 @@ export function SettingsScreen() {
                         // Your own row and the owner's never change here.
                         const memberId = member.id;
                         const editable = Boolean(memberId) && Boolean(viewerEmail) && !isViewer && member.role !== "OWNER";
+                        const step = memberStep?.id === memberId ? memberStep : null;
                         return (
                           <li className="prefs-row prefs-person" key={member.email}>
                             <span className="prefs-person-who">
                               <span className="avatar avatar-small" aria-hidden="true">{member.email.slice(0, 2).toUpperCase()}</span>
                               <span className="prefs-person-copy">
                                 <strong>{member.email}</strong>
-                                {isViewer ? <small>You</small> : null}
+                                {isViewer ? <small>You</small> : member.joined === false ? <small>Has not signed in yet</small> : null}
                               </span>
                             </span>
                             {editable && memberId ? (
@@ -1126,16 +1237,44 @@ export function SettingsScreen() {
                                     value={member.role}
                                     disabled={roleSavingId === memberId}
                                     aria-busy={roleSavingId === memberId || undefined}
-                                    onChange={(event) => void changeMemberRole(memberId, member.email, event.target.value === "ADMIN" ? "ADMIN" : "MEMBER")}
+                                    onChange={(event) => {
+                                      if (event.target.value === "OWNER") setMemberStep({ id: memberId, step: "owner", busy: false });
+                                      else void changeMemberRole(memberId, member.email, event.target.value === "ADMIN" ? "ADMIN" : "MEMBER");
+                                    }}
                                   >
+                                    {viewerRole === "OWNER" && member.joined ? <option value="OWNER">Owner</option> : null}
                                     <option value="ADMIN">Admin</option>
                                     <option value="MEMBER">Member</option>
                                   </select>
                                 </label>
+                                <button
+                                  className="button button-ghost button-small prefs-danger-text"
+                                  type="button"
+                                  disabled={step?.busy}
+                                  aria-expanded={step?.step === "remove"}
+                                  aria-label={`Remove ${member.email}`}
+                                  onClick={() => setMemberStep({ id: memberId, step: "remove", busy: false })}
+                                >
+                                  Remove
+                                </button>
                               </span>
                             ) : (
                               <span className="prefs-person-role">{roleLabel(member.role)}</span>
                             )}
+                            {step && memberId ? (
+                              <InlineConfirm
+                                key={step.step}
+                                label={step.step === "remove" ? `Confirm removing ${member.email}` : `Confirm making ${member.email} the owner`}
+                                message={step.step === "remove"
+                                  ? <>Remove <strong>{member.email}</strong>? They lose access right away, on every device. What they built stays, and conversations assigned to them become unassigned.</>
+                                  : <>Make <strong>{member.email}</strong> the owner? They take over billing, and you become an admin. Only they can hand it back. A paid plan keeps charging the payment method it was bought with.</>}
+                                confirmLabel={step.step === "remove" ? "Remove from workspace" : "Make owner"}
+                                busyLabel={step.step === "remove" ? "Removing…" : "Changing…"}
+                                busy={step.busy}
+                                onConfirm={() => void changeMember(memberId, member.email, step.step)}
+                                onCancel={() => setMemberStep(null)}
+                              />
+                            ) : null}
                           </li>
                         );
                       })}
@@ -1152,6 +1291,15 @@ export function SettingsScreen() {
                               <span className="avatar avatar-small is-pending" aria-hidden="true">{invitation.email.slice(0, 2).toUpperCase()}</span>
                               <span className="prefs-person-copy"><strong>{invitation.email}</strong><small>{roleLabel(invitation.role)}, invite expires <RelativeTime value={invitation.expiresAt} inline /></small></span>
                             </span>
+                            <button
+                              className="button button-ghost button-small"
+                              type="button"
+                              disabled={inviteBusy}
+                              aria-label={`New link for ${invitation.email}`}
+                              onClick={() => void invite(invitation.email, invitation.role)}
+                            >
+                              New link
+                            </button>
                             <button
                               className="button button-ghost button-small prefs-danger-text"
                               type="button"
@@ -1191,11 +1339,14 @@ export function SettingsScreen() {
             </section>
           )}
 
+          {section === "general" && <GeneralSettings back={back} />}
+
           {section === "billing" && (
             <section className="prefs-section settings-billing" aria-label="Billing">
               <BillingSettings
                 back={back}
                 preselect={billingPreselect}
+                paymentPageFailed={searchParams.get("billing") === "payment-page-unavailable"}
                 usage={connectionsLoading || connectionsLoadError ? undefined : {
                   instagram: connections.length,
                   facebook: facebookPages.length,
@@ -1280,6 +1431,24 @@ function roleLabel(role: string): string {
   return role.charAt(0) + role.slice(1).toLowerCase();
 }
 
+/** A sentence for a refused removal or handover (/api/team/members/:id). */
+function memberErrorMessage(code: string | undefined, email: string, fallback: string): string {
+  switch (code) {
+    case "cannot_remove_owner":
+      return "The owner can’t be removed. They can hand the workspace over first.";
+    case "owner_only":
+      return "Only the owner can hand the workspace over.";
+    case "not_joined":
+      return `${email} has to sign in to this workspace once before they can own it.`;
+    case "forbidden":
+      return "Only workspace owners and admins can manage the team.";
+    case "not_found":
+      return `${email} is no longer in this workspace. Reload to see the current team.`;
+    default:
+      return fallback;
+  }
+}
+
 /** A sentence for a refused role change (PATCH /api/team/members/:id). */
 function roleErrorMessage(code: string | undefined, email: string): string {
   switch (code) {
@@ -1334,7 +1503,7 @@ type AccountHealthView = { checkError?: string; missingFields: string[]; fields:
  * disclosure (open from the start when something needs a reconnect).
  */
 function AccountRow({
-  id, channel, name, avatarUrl, description, idTitle, status, health, healthLabel, reconnectHref, reconnectHint,
+  id, channel, name, avatarUrl, description, idTitle, status, planLimited, health, healthLabel, reconnectHref, reconnectHint,
   focused, busy, confirming, onAskDisconnect, confirm,
 }: {
   id: string;
@@ -1344,6 +1513,7 @@ function AccountRow({
   description: ReactNode;
   idTitle: string;
   status: ConnectionStatus;
+  planLimited?: boolean;
   health?: AccountHealthView;
   healthLabel: string;
   /** Left out when the viewer cannot reconnect this account. */
@@ -1352,7 +1522,8 @@ function AccountRow({
   focused: boolean;
   busy: boolean;
   confirming: boolean;
-  onAskDisconnect: () => void;
+  /** Left out when the viewer may not disconnect this account. */
+  onAskDisconnect?: () => void;
   confirm: ReactNode;
 }) {
   const detailId = useId();
@@ -1371,9 +1542,9 @@ function AccountRow({
           <small title={idTitle}>{description}</small>
         </div>
         <div className="prefs-account-actions">
-          <StatusBadge {...accountStatus(status, health)} />
+          <StatusBadge {...accountStatus(status, health, planLimited)} />
           {reconnectHref ? <a className={`button ${problem ? "button-secondary" : "button-ghost"} button-small`} href={reconnectHref}>Reconnect</a> : null}
-          <button
+          {onAskDisconnect ? <button
             className="button button-ghost button-small prefs-danger-text"
             type="button"
             disabled={busy}
@@ -1381,20 +1552,27 @@ function AccountRow({
             onClick={onAskDisconnect}
           >
             {busy ? "Disconnecting…" : "Disconnect"}
-          </button>
+          </button> : null}
         </div>
       </div>
       {confirming ? confirm : null}
+      {planLimited ? (
+        <div className="prefs-account-health">
+          <p className="prefs-health-note">
+            Your plan has room for fewer accounts, so this one doesn’t reply for now. Its automations come back by themselves when you <Link className="text-link" href="/settings?section=billing">upgrade</Link> or disconnect another account.
+          </p>
+        </div>
+      ) : null}
       {health ? (
         <div className="prefs-account-health" role="group" data-channel-health={channel} data-state={healthState} aria-label={healthLabel}>
           <button className="prefs-health-toggle" type="button" aria-expanded={open} aria-controls={detailId} onClick={() => setOpen((current) => !current)}>
             <span className="health-orb" data-state={healthState} aria-hidden="true" />
-            <span>{health.missingFields.length > 0 ? "Some fields need a reconnect" : health.checkError ? "Could not check right now" : "All caught up"}</span>
+            <span>{health.checkError ? "Could not check right now" : health.missingFields.length > 0 ? "Some fields need a reconnect" : "All caught up"}</span>
             <ChevronDown className="prefs-health-chevron" size={14} aria-hidden="true" />
           </button>
           {health.checkError || health.missingFields.length > 0 ? (
             <p className="prefs-health-note">
-              {health.checkError ? `Meta said: ${health.checkError}. ` : ""}{reconnectHint}
+              {health.checkError ? `${health.checkError.replace(/\.$/, "")}. ` : ""}{reconnectHint}
             </p>
           ) : null}
           <Collapse open={open} id={detailId}>

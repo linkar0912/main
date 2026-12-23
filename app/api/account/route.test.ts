@@ -9,7 +9,11 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/src/lib/auth/session", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/src/lib/auth/session")>();
-  return { ...actual, getValidatedSession: mocks.getValidatedSession };
+  return {
+    ...actual,
+    getValidatedSession: mocks.getValidatedSession,
+    checkValidatedSession: async (request: Request) => ({ session: await mocks.getValidatedSession(request), authUnavailable: false }),
+  };
 });
 
 vi.mock("@/src/lib/supabase/server", () => ({
@@ -23,7 +27,8 @@ vi.mock("@/src/lib/repository-provider", () => ({
 }));
 
 const { GET, POST } = await import("./route");
-const { assertApplicationAccess } = await import("@/src/lib/auth/session");
+const { logger } = await import("@/src/lib/logger");
+const { resolveApplicationAccess } = await import("@/src/lib/auth/application-access");
 
 describe("GET /api/account", () => {
   beforeEach(() => {
@@ -80,8 +85,10 @@ describe("POST /api/account logout-all", () => {
 
   it("also rejects access tokens that were issued before the sign-out", async () => {
     await repository.ensureWorkspace("workspace_1", "owner@example.com", "user_1");
-    const issuedBefore = Math.floor(Date.now() / 1_000) - 60;
-    expect(await assertApplicationAccess("user_1", "owner@example.com", issuedBefore, repository)).not.toBeNull();
+    const now = Math.floor(Date.now() / 1_000);
+    const access = (issuedAt: number, signedInAt = issuedAt) =>
+      resolveApplicationAccess({ userId: "user_1", email: "owner@example.com", issuedAt, signedInAt }, { repository });
+    expect(await access(now - 60)).toMatchObject({ workspaceId: "workspace_1" });
 
     const form = new URLSearchParams({ action: "logout-all" });
     const response = await POST(new Request("http://localhost/api/account", {
@@ -93,10 +100,44 @@ describe("POST /api/account logout-all", () => {
     expect(response.headers.get("location")).toContain("/login?loggedOut=all");
     expect(mocks.signOut).toHaveBeenCalledWith({ scope: "global" });
     // A JWT another device obtained a minute ago no longer passes the gate...
-    expect(await assertApplicationAccess("user_1", "owner@example.com", issuedBefore, repository)).toBeNull();
+    expect(await access(now - 60)).toEqual({ denied: "session-ended" });
+    // ...nor does the token that device gets by refreshing the same session...
+    expect(await access(now + 60, now - 60)).toEqual({ denied: "session-ended" });
     // ...while a fresh sign-in afterwards does.
-    const issuedAfter = Math.floor(Date.now() / 1_000) + 1;
-    expect(await assertApplicationAccess("user_1", "owner@example.com", issuedAfter, repository)).not.toBeNull();
+    expect(await access(now + 1)).toMatchObject({ workspaceId: "workspace_1" });
+  });
+
+  it("holds, and clears this browser, when Supabase refuses to end the sessions", async () => {
+    await repository.ensureWorkspace("workspace_1", "owner@example.com", "user_1");
+    mocks.signOut.mockResolvedValueOnce({ error: Object.assign(new Error("Service Unavailable"), { name: "AuthRetryableFetchError", status: 503 }) });
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
+
+    const response = await POST(new Request("http://localhost/api/account", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: "action=logout-all",
+    }));
+
+    expect(response.headers.get("location")).toContain("/login?loggedOut=all");
+    expect(mocks.signOut.mock.calls).toEqual([[{ scope: "global" }], [{ scope: "local" }]]);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("did not end"), expect.objectContaining({ userId: "user_1", status: 503 }));
+    const now = Math.floor(Date.now() / 1_000);
+    expect(await resolveApplicationAccess({ userId: "user_1", email: "owner@example.com", issuedAt: now + 60, signedInAt: now - 60 }, { repository })).toEqual({ denied: "session-ended" });
+  });
+
+  it("says so, and signs nobody out, when the database does not answer", async () => {
+    await repository.ensureWorkspace("workspace_1", "owner@example.com", "user_1");
+    vi.spyOn(repository, "revokeUserSessions").mockRejectedValue(new Error("connection refused"));
+    const error = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+    const response = await POST(new Request("http://localhost/api/account", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: "action=logout-all",
+    }));
+    expect(response.status).toBe(303);
+    expect(new URL(response.headers.get("location")!).searchParams.get("accountError")).toBe("logout-all");
+    expect(mocks.signOut).not.toHaveBeenCalled();
+    expect(error).toHaveBeenCalled();
   });
 
   it("refuses a cross-site form post", async () => {

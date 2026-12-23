@@ -3,11 +3,13 @@
 import { Presence } from "@/src/components/ui/use-presence";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { Archive, Ban, Check, Copy, Plus, Save } from "lucide-react";
+import { Archive, Ban, Check, Copy, Plus, RotateCcw, Save } from "lucide-react";
 
 import { PageHeader } from "@/src/components/page-header";
 import { IdChip } from "@/src/components/ui/id-chip";
 import { RelativeTime } from "@/src/components/ui/relative-time";
+import { BILLING_PLANS } from "@/src/lib/billing/catalog";
+import { MAX_PLAN_LIMIT } from "@/src/lib/entitlements/types";
 import { ActionNotice } from "../action-notice";
 import { AdminCommandError, adminCommand, adminErrorMessage } from "./shared/admin-request";
 import { AdminDialog } from "./shared/admin-dialog";
@@ -100,6 +102,7 @@ function PlanFields({ value, onChange }: { value: Values; onChange: (value: Valu
               <input
                 type="number"
                 min="0"
+                max={MAX_PLAN_LIMIT}
                 step="1"
                 inputMode="numeric"
                 value={value[key] ?? ""}
@@ -130,7 +133,17 @@ function LocalNotice({ notice, onDismiss }: { notice: Notice | null; onDismiss: 
 
 type Confirming = "save" | "retire" | null;
 
-function PlanDialog({ plan, onClose, onDone }: { plan: Plan; onClose: () => void; onDone: (message: string) => void }) {
+/** What retiring does not end, so that nobody finds out later. */
+function whatRetiringKeeps(plan: Plan, unusedCodes: number): string {
+  return [
+    `Nobody can buy this plan or be given it any more. The ${workspaces(plan.workspaceCount)} already on it keep it, and whoever pays for it goes on paying.`,
+    ...(unusedCodes ? [`${unusedCodes === 1 ? "One unused invite code" : `${unusedCodes} unused invite codes`} for it still ${unusedCodes === 1 ? "works" : "work"} until you revoke ${unusedCodes === 1 ? "it" : "them"} below.`] : []),
+    ...(Object.hasOwn(BILLING_PLANS, plan.key) ? ["The public pricing page is part of the website and goes on listing it."] : []),
+    "You can bring the plan back later.",
+  ].join(" ");
+}
+
+function PlanDialog({ plan, unusedCodes, onClose, onDone }: { plan: Plan; unusedCodes: number; onClose: () => void; onDone: (message: string) => void }) {
   const router = useRouter();
   const [value, setValue] = useState<Values>(() => editableValues(plan));
   const [reason, setReason] = useState("");
@@ -141,7 +154,7 @@ function PlanDialog({ plan, onClose, onDone }: { plan: Plan; onClose: () => void
   const defaultPlan = plan.key === DEFAULT_PLAN_KEY;
   const editable = plan.isActive;
 
-  async function run(method: "PATCH" | "DELETE", body: unknown, success: string) {
+  async function run(method: "PATCH" | "DELETE" | "POST", body: unknown, success: string) {
     setBusy(true);
     setError(null);
     try {
@@ -156,7 +169,11 @@ function PlanDialog({ plan, onClose, onDone }: { plan: Plan; onClose: () => void
   }
 
   function save() {
-    if (!editable || busy) return;
+    if (busy) return;
+    if (!editable) {
+      void run("POST", { action: "bring_back", version: plan.version }, `${plan.name} is back.`);
+      return;
+    }
     // Plan edits apply to every assigned workspace at once, so a plan in use
     // needs a second, explicit confirmation that names how many are affected.
     if (plan.workspaceCount > 0 && confirming !== "save") {
@@ -177,7 +194,12 @@ function PlanDialog({ plan, onClose, onDone }: { plan: Plan; onClose: () => void
 
   let footer: React.ReactNode;
   if (!editable) {
-    footer = <button className="button button-secondary" type="button" onClick={onClose}>Close</button>;
+    footer = (
+      <>
+        <button className="button button-ghost" disabled={busy} type="button" onClick={onClose}>Close</button>
+        <button className="button button-primary" disabled={busy || !reasonReady} type="submit"><RotateCcw size={16} aria-hidden /> {busy ? "Working…" : "Bring back plan"}</button>
+      </>
+    );
   } else if (confirming === "save") {
     footer = (
       <>
@@ -208,7 +230,7 @@ function PlanDialog({ plan, onClose, onDone }: { plan: Plan; onClose: () => void
         {plan.workspaceCount ? `${workspaces(plan.workspaceCount)} on this plan.` : "No workspaces on this plan yet."}
         {editable ? " Changes apply to all of them as soon as you save." : null}
       </p>
-      {!editable ? <p className="admin-callout">Retired plans are read-only. Workspaces already on it keep these limits.</p> : null}
+      {!editable ? <p className="admin-callout">This plan is retired: nobody can buy it or be given it, and workspaces already on it keep these limits. Bring it back to change it.</p> : null}
       {editable && defaultPlan ? <p className="admin-hint">New workspaces start on this plan, so it cannot be retired.</p> : null}
       {error ? <div className="form-error admin-message" role="alert">{error}</div> : null}
       {/* A retired plan stays attached to its workspaces but can no longer be edited. */}
@@ -216,8 +238,9 @@ function PlanDialog({ plan, onClose, onDone }: { plan: Plan; onClose: () => void
         <PlanFields value={value} onChange={(next) => { setValue(next); setConfirming(null); }} />
         {editable ? <ReasonField value={reason} onChange={setReason} rows={2} /> : null}
       </fieldset>
+      {editable ? null : <ReasonField value={reason} onChange={setReason} rows={2} />}
       {confirming === "save" ? <p className="admin-callout" role="status">Saving changes the limits of {workspaces(plan.workspaceCount)} immediately.</p> : null}
-      {confirming === "retire" ? <p className="admin-callout">Retiring stops new workspaces from getting this plan. The {workspaces(plan.workspaceCount)} already on it keep it.</p> : null}
+      {confirming === "retire" ? <p className="admin-callout">{whatRetiringKeeps(plan, unusedCodes)}</p> : null}
     </AdminDialog>
   );
 }
@@ -415,6 +438,11 @@ function PremiumInviteManager({ plans, inviteCodes }: { plans: Plan[]; inviteCod
         setCommand(null);
         setListNotice({ tone: "error", message: type === "revoke" ? `${item.label} no longer exists. The list has been refreshed.` : `${item.label} has no premium access to end. The list has been refreshed.` });
         router.refresh();
+      } else if (cause instanceof AdminCommandError && cause.status === 409) {
+        // Used or ended meanwhile: the current list offers what is left to do.
+        setCommand(null);
+        setListNotice({ tone: "error", message: `${item.label}: ${adminErrorMessage(cause)}` });
+        router.refresh();
       } else {
         setCommandError(adminErrorMessage(cause));
       }
@@ -475,6 +503,7 @@ function PremiumInviteManager({ plans, inviteCodes }: { plans: Plan[]; inviteCod
           </ul>
         )}
       </div>
+      {inviteCodes.length >= 100 ? <p className="admin-hint">The newest 100 codes, and older ones that still work or still give access.</p> : null}
 
       <Presence>{creating ? <CreateInviteDialog plans={plans} onClose={() => setCreating(false)} /> : null}</Presence>
 
@@ -550,7 +579,7 @@ export function PlansScreen({ plans, inviteCodes = [] }: { plans: Plan[]; invite
         </div>
       </section>
 
-      <Presence>{editing ? <PlanDialog key={`${editing.id}:${editing.version}`} plan={editing} onClose={() => setEditing(null)} onDone={done} /> : null}</Presence>
+      <Presence>{editing ? <PlanDialog key={`${editing.id}:${editing.version}`} plan={editing} unusedCodes={inviteCodes.filter((item) => item.plan.key === editing.key && inviteState(item) === "ready").length} onClose={() => setEditing(null)} onDone={done} /> : null}</Presence>
       <Presence>{creating ? <CreatePlanDialog onClose={() => setCreating(false)} onDone={done} /> : null}</Presence>
     </main>
   );

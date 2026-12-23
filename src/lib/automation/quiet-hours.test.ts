@@ -67,9 +67,16 @@ describe("messaging window parsing", () => {
 
   it("treats genuinely unset columns as no window", () => {
     expect(toMessagingWindow({ quietStartHour: null, quietEndHour: null, timezone: null })).toBeNull();
-    expect(toMessagingWindow({ quietStartHour: 22, quietEndHour: 8, timezone: null })).toBeNull();
     expect(toMessagingWindow({ quietStartHour: null, quietEndHour: 8, timezone: "UTC" })).toBeNull();
     expect(toMessagingWindow(null)).toBeNull();
+  });
+
+  it("follows India's clock when no time zone is set", () => {
+    expect(toMessagingWindow({ quietStartHour: 22, quietEndHour: 8, timezone: null })).toEqual({
+      startHour: 22,
+      endHour: 8,
+      timezone: "Asia/Kolkata",
+    });
   });
 });
 

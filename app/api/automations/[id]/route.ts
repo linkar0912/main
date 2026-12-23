@@ -1,15 +1,22 @@
 import { NextResponse } from "next/server";
 import { validateFlowDefinition } from "@/src/lib/automation/definition";
+import { lengthIssues } from "@/src/lib/meta/message-limits";
 import { getRepository } from "@/src/lib/repository-provider";
 import { getValidatedSession } from "@/src/lib/auth/session";
 import { requireManager } from "@/src/lib/auth/require-role";
 import { resolveInstagramAccountId } from "@/src/lib/automation/account-pin";
+import { findMisplacedPosts } from "@/src/lib/automation/post-accounts";
 import { resolveFacebookPageId } from "@/src/lib/automation/facebook-page-pin";
 import type { UpdateAutomationInput } from "@/src/lib/repository";
 import { toReadableValidationError } from "@/src/lib/validation-error";
 import { parseAutomationTarget } from "@/src/lib/automation/channel-target";
 import { deriveAutomationSurface, validateDefinitionForTarget } from "@/src/lib/automation/channels/registry";
 import { checkActivationReadiness } from "@/src/lib/automation/activation-readiness";
+import { AutomationStatusChangedError } from "@/src/lib/automation/status-changed";
+import { entitlementErrorResponse } from "@/src/lib/entitlements/http";
+import { getEntitlementService } from "@/src/lib/entitlements/service";
+import { isNextPostCampaign, nextPostPatch } from "@/src/lib/automation/next-post";
+import { readJson } from "@/src/lib/security/request-body";
 
 export const runtime = "nodejs";
 
@@ -28,9 +35,9 @@ export async function PATCH(request: Request, context: RouteContext) {
   const session = await getValidatedSession(request);
   if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const { id } = await context.params;
-  let body: { provider?: unknown; name?: unknown; status?: unknown; definition?: unknown; priority?: unknown; instagramAccountId?: unknown; facebookPageId?: unknown };
+  let body: { provider?: unknown; name?: unknown; status?: unknown; expectedStatus?: unknown; definition?: unknown; priority?: unknown; instagramAccountId?: unknown; facebookPageId?: unknown; waitForNextPost?: unknown };
   try {
-    body = (await request.json()) as typeof body;
+    body = (await readJson(request)) as typeof body;
   } catch {
     return NextResponse.json({ error: "Request body must be valid JSON" }, { status: 400 });
   }
@@ -110,6 +117,13 @@ export async function PATCH(request: Request, context: RouteContext) {
     if (channelIssues.length > 0) {
       return NextResponse.json({ error: "invalid_channel_definition", issues: channelIssues }, { status: 400 });
     }
+    const [tooLong] = patch.definition && resultingProvider === "INSTAGRAM" ? lengthIssues(patch.definition) : [];
+    if (tooLong) return NextResponse.json({ error: tooLong.message }, { status: 400 });
+    const accountId = patch.instagramAccountId ?? current.instagramAccountId;
+    const misplaced = resultingProvider === "INSTAGRAM" && accountId
+      ? await findMisplacedPosts({ workspaceId: session.workspaceId, instagramAccountId: accountId, definition: resultingDefinition }, repository)
+      : null;
+    if (misplaced) return NextResponse.json(misplaced, { status: 400 });
   }
 
   if (body.status === "ACTIVE" && current.status !== "ACTIVE") {
@@ -130,36 +144,51 @@ export async function PATCH(request: Request, context: RouteContext) {
         ...(readiness.issues ? { issues: readiness.issues } : {}),
       }, { status: 409 });
     }
+    // A save has just looked at the posts, above.
+    const misplaced = parsedTarget || patch.definition
+      ? null
+      : await findMisplacedPosts({ workspaceId: session.workspaceId, instagramAccountId: current.instagramAccountId, definition: readiness.definition }, repository);
+    if (misplaced) return NextResponse.json(misplaced, { status: 409 });
     patch.status = "ACTIVE";
     patch.activatedAt = new Date().toISOString();
-    const definition = patch.definition ?? current.definition;
-    if (definition.version === 2 && definition.trigger.source === "next_media") patch.boundMediaId = null;
-  } else if (patch.definition) {
-    // The automation was already ACTIVE (or is staying ACTIVE via this same PATCH) and its
-    // definition is being edited. If the resulting definition uses next_media, re-arm the
-    // binding: clear any stale boundMediaId from a prior trigger-source config and refresh
-    // activatedAt so the next-media resolver (publishedAt > activatedAt) doesn't bind to an
-    // already-published post. Without this, switching trigger sources while ACTIVE leaves
-    // stale state that silently breaks binding (see task 8 edit-while-active follow-up).
-    const resultingStatus = patch.status ?? current.status;
-    if (
-      resultingStatus === "ACTIVE"
-      && patch.definition.version === 2
-      && patch.definition.trigger.source === "next_media"
-    ) {
-      patch.boundMediaId = null;
-      patch.activatedAt = new Date().toISOString();
-    }
   }
 
-  const automation = await repository.updateAutomation(
-    session.workspaceId,
-    id,
-    patch,
-    patch.definition !== undefined || patch.name !== undefined
-      ? { snapshotBy: session.userId }
-      : undefined,
-  );
+  // "My next post": keep the post it is attached to, or start waiting again.
+  const waitForNextPost = body.waitForNextPost === true;
+  const resulting = {
+    definition: patch.definition ?? current.definition,
+    instagramAccountId: patch.instagramAccountId !== undefined ? patch.instagramAccountId ?? undefined : current.instagramAccountId,
+    status: patch.status ?? current.status,
+  };
+  if (waitForNextPost && !isNextPostCampaign(resulting.definition)) {
+    return NextResponse.json({ error: "This automation isn’t set to “My next post”. Choose it under Posts first." }, { status: 400 });
+  }
+  Object.assign(patch, nextPostPatch(current, resulting, { waitAgain: waitForNextPost, now: new Date() }));
+
+  // Switching on, or moving a live one to another account, has to fit the plan.
+  const account = patch.facebookPageId ?? patch.instagramAccountId;
+  const goesLive = (patch.status ?? current.status) === "ACTIVE"
+    && (current.status !== "ACTIVE" || Boolean(account && account !== (current.facebookPageId ?? current.instagramAccountId)));
+  let automation;
+  try {
+    automation = await repository.updateAutomation(
+      session.workspaceId,
+      id,
+      patch,
+      {
+        ...(patch.definition !== undefined || patch.name !== undefined || waitForNextPost ? { snapshotBy: session.userId } : {}),
+        ...(body.expectedStatus === "DRAFT" || body.expectedStatus === "ACTIVE" || body.expectedStatus === "PAUSED" ? { expectedStatus: body.expectedStatus } : {}),
+        ...(goesLive ? { activeLimit: await getEntitlementService().assertEntitled(session.workspaceId, "automations", 0) } : {}),
+      },
+    );
+  } catch (error) {
+    if (error instanceof AutomationStatusChangedError) {
+      return NextResponse.json({ error: error.message, code: error.code, data: error.automation }, { status: 409 });
+    }
+    const refusal = entitlementErrorResponse(error);
+    if (refusal) return refusal;
+    throw error;
+  }
   if (!automation) return NextResponse.json({ error: "Automation not found" }, { status: 404 });
   return NextResponse.json({ data: automation });
 }

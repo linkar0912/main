@@ -20,9 +20,14 @@ import {
   X,
   Zap,
 } from "lucide-react";
+import { requestErrorMessage } from "@/src/lib/api-error-message";
 import { PRODUCT_NAME } from "@/src/lib/branding";
 import { friendlyFirstName } from "@/src/lib/display-name";
 import { LinkarMark } from "@/src/components/linkar-mark";
+import { navigateFromLayer, useBackToClose, useNarrowScreen } from "@/src/lib/client/back-to-close";
+import { saveCsv } from "@/src/lib/client/save-csv";
+import { forgetPrivateMemory, keepPrivateMemoryFor } from "@/src/lib/client/private-memory";
+import { useSessionEnded, watchSession } from "@/src/lib/client/session";
 import { getWorkspaceBootstrap, peekWorkspaceBootstrap, refreshWorkspaceBootstrap, WORKSPACE_CHANGE_EVENT, type WorkspaceBootstrap } from "@/src/lib/client/workspace-data";
 import {
   adoptOnboardingIdentity,
@@ -35,19 +40,27 @@ import {
 } from "@/src/lib/onboarding/redirect";
 import { planIntentRedirectPath } from "@/src/lib/billing/plan-intent";
 import type { OnboardingSummary } from "@/src/lib/onboarding/status";
+import type { WorkspaceLimits } from "@/src/lib/entitlements/refusal";
+import { ActionNotice } from "./action-notice";
 import { WORKSPACE_RECENT_KEY, workspaceActions, workspacePages } from "./command-palette-items";
 import { workspaceSources } from "./command-palette-sources";
 import { SidebarAccountsSection } from "./sidebar-accounts";
+import { InboxBadge } from "./inbox/inbox-badge";
+import { hashSection } from "./use-hash-section";
+import { SignedOutNotice } from "./signed-out-notice";
 import { DashboardSkeleton, ScreenSkeleton } from "./skeleton";
 import { AccountMenuButton, AccountMenuHead, MenuDivider, NewMenu, SearchTrigger, menuItemProps, usePaletteHotkey } from "./top-bar";
 import { Presence, usePresence } from "./ui/use-presence";
 import { slidingThumbRef } from "./ui/use-sliding-thumb";
 import { ThemeMenuSwitch } from "./theme-toggle";
+import { WorkspaceMenuRows, WorkspaceTabGuard, workspaceName } from "./workspace-switcher";
 
 const TemplatePickerModal = dynamic(() => import("./template-picker-modal").then((module) => module.TemplatePickerModal));
 // Only rendered once someone opens search (button or the keyboard shortcut),
 // so it stays out of every screen's first load.
 const CommandPalette = dynamic(() => import("./command-palette").then((module) => module.CommandPalette));
+
+if (typeof window !== "undefined") watchSession();
 
 /** Workspace destinations in the sidebar, grouped by job. */
 const workspaceNavigation = [
@@ -90,13 +103,19 @@ type AccountIdentityState = Omit<AccountIdentity, "role"> & {
   role: AccountIdentity["role"] | "";
   /** Runtime SUPPORT_EMAIL from the shell bootstrap; "" until it resolves. */
   supportEmail: string;
+  /** Whether the server can send emails (useCanSendEmail reads it); null until known. */
+  emailReady: boolean | null;
   /** "" until the bootstrap resolves, so callers can tell "unknown" from "live". */
   mode: "demo" | "configured" | "";
   /** First-time onboarding from the bootstrap (Home cards, saved goals, name); null until known. */
   onboarding: OnboardingSummary | null;
+  /** What the plan allows (usePlanRefusal in plan-notice.tsx reads it); null until known. */
+  limits: WorkspaceLimits | null;
+  /** Whether Facebook Pages are offered here (useFacebookOffer reads it); null until known. */
+  facebookPages: boolean | null;
 };
 
-const AccountIdentityContext = createContext<AccountIdentityState>({ email: "", plan: "free", role: "", supportEmail: "", mode: "", onboarding: null });
+const AccountIdentityContext = createContext<AccountIdentityState>({ email: "", plan: "free", role: "", supportEmail: "", emailReady: null, mode: "", onboarding: null, limits: null, facebookPages: null });
 
 export function useAccountIdentity(): AccountIdentityState {
   return useContext(AccountIdentityContext);
@@ -178,11 +197,17 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<AccountIdentity["role"] | "">("");
   const [plan, setPlan] = useState("free");
+  const [limits, setLimits] = useState<WorkspaceLimits | null>(null);
+  const [facebookPages, setFacebookPages] = useState<boolean | null>(null);
   const [supportEmail, setSupportEmail] = useState("");
+  const [emailReady, setEmailReady] = useState<boolean | null>(null);
   const [mode, setMode] = useState<AccountIdentityState["mode"]>("");
   const [igAvatarUrl, setIgAvatarUrl] = useState("");
   const [platformOwner, setPlatformOwner] = useState(false);
   const [identityError, setIdentityError] = useState("");
+  const [workspaceId, setWorkspaceId] = useState("");
+  const [workspaces, setWorkspaces] = useState<NonNullable<WorkspaceBootstrap["workspaces"]>>([]);
+  const sessionEnded = useSessionEnded();
   const [onboarding, setOnboarding] = useState<OnboardingSummary | null>(null);
   const [toOnboarding, setToOnboarding] = useState(false);
   // True only while hydrating server HTML. Server-rendered content always
@@ -193,13 +218,17 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
   const router = useRouter();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [templateOpen, setTemplateOpen] = useState(false);
+  const [exportError, setExportError] = useState("");
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   const sidebarRef = useRef<HTMLElement>(null);
   // Leaves with a short exit beat instead of vanishing (ui/use-presence).
   const drawer = usePresence(drawerOpen);
 
   const palettePages = useMemo(() => workspacePages({ platformOwner }), [platformOwner]);
-  const paletteActions = useMemo(() => workspaceActions(), []);
+  const paletteActions = useMemo(
+    () => workspaceActions({ canManage: role !== "MEMBER", canExport: limits?.exportsEnabled !== false, facebookPages: facebookPages === true }),
+    [role, limits, facebookPages],
+  );
   const paletteSearch = useMemo(() => workspaceSources(), []);
   usePaletteHotkey(paletteOpen, setPaletteOpen);
 
@@ -230,15 +259,37 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
     setDrawerOpen(false);
   };
 
+  // On a phone Back closes the open menu first. A page opened from the menu
+  // takes the place of the menu's history entry (back-to-close.ts).
+  useBackToClose(useNarrowScreen() && drawerOpen, closeDrawerAndRestoreFocus);
+  const openFromMenu = (href: string) => (event: { preventDefault: () => void }) => {
+    if (!drawerOpen) return;
+    event.preventDefault();
+    navigateFromLayer(router, href);
+  };
+
   useEffect(() => {
     if (drawerOpen || !restoreMenuFocus.current) return;
     restoreMenuFocus.current = false;
     menuButtonRef.current?.focus();
   }, [drawerOpen]);
 
+  // Back and Forward, once nothing is left to ask about (unsaved-changes.ts).
+  const cameBackTo = useRef<string | null>(null);
+  useEffect(() => {
+    const onPopState = () => { cameBackTo.current = window.location.pathname; };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
   // Instant, not smooth: html has scroll-behavior: smooth for in-page anchors,
   // and animating back to the top on every navigation made pages feel slow.
+  // Back returns to the place the page was left at (the browser sees to it),
+  // and an address with a section in it (#tracked-links) opens at that section.
   useEffect(() => {
+    const cameBack = cameBackTo.current === pathname;
+    cameBackTo.current = null;
+    if (cameBack || hashSection()) return;
     window.scrollTo({ top: 0, left: 0, behavior: "instant" });
   }, [pathname]);
 
@@ -257,6 +308,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
     // A different account signed in on this tab: the deferral and the
     // "not required" flag were someone else's.
     adoptOnboardingIdentity(data.email ?? "");
+    keepPrivateMemoryFor(data.email ?? "");
     if (data.onboarding) rememberOnboardingNotRequired(!data.onboarding.required);
     // A deferral (onboarding could not load, or a skip could not be saved)
     // lets people use the app instead of bouncing them straight back.
@@ -286,10 +338,15 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
         setEmail(data.email ?? "");
         setRole(data.role ?? "");
         setPlan(data.plan ?? "free");
+        setLimits(data.limits ?? null);
+        setFacebookPages(data.facebookPages ?? null);
         setSupportEmail(data.supportEmail ?? "");
+        setEmailReady(data.emailReady ?? null);
         setMode(data.mode ?? "");
         setIgAvatarUrl(data.igAvatarUrl ?? "");
         setPlatformOwner(data.platformOwner ?? false);
+        setWorkspaceId(data.workspaceId ?? "");
+        setWorkspaces(data.workspaces ?? []);
         setIdentityError("");
         routeOnboarding(data, true);
       })
@@ -297,7 +354,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
         if (!mounted) return;
         // Surface a recoverable error so the top bar can say so instead of
         // silently rendering the empty default identity forever.
-        setIdentityError(caught instanceof Error ? caught.message : "Could not load the workspace session");
+        setIdentityError(requestErrorMessage(caught, "Could not load the workspace session"));
         // Never redirect on an error: show the page.
         setHoldContent(false);
       });
@@ -321,10 +378,15 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
           setEmail(data.email ?? "");
           setRole(data.role ?? "");
           setPlan(data.plan ?? "free");
+          setLimits(data.limits ?? null);
+          setFacebookPages(data.facebookPages ?? null);
           setSupportEmail(data.supportEmail ?? "");
+          setEmailReady(data.emailReady ?? null);
           setMode(data.mode ?? "");
           setIgAvatarUrl(data.igAvatarUrl ?? "");
           setPlatformOwner(data.platformOwner ?? false);
+          setWorkspaceId(data.workspaceId ?? "");
+          setWorkspaces(data.workspaces ?? []);
           setIdentityError("");
           // Never a redirect from here (see routeOnboarding).
           routeOnboarding(data, false);
@@ -392,7 +454,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
   );
 
   return (
-    <AccountIdentityContext.Provider value={{ email, role, plan, supportEmail, mode, onboarding }}>
+    <AccountIdentityContext.Provider value={{ email, role, plan, supportEmail, emailReady, mode, onboarding, limits, facebookPages }}>
       <a className="skip-link" href="#main-content">Skip to content</a>
       <div className="app-frame">
       {drawer.mounted && (
@@ -412,7 +474,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
         tabIndex={-1}
       >
         <div className="sidebar-head">
-          <Link className="sidebar-brand" href="/dashboard" onClick={closeDrawer}>
+          <Link className="sidebar-brand" href="/dashboard" onClick={closeDrawer} onNavigate={openFromMenu("/dashboard")}>
             <LinkarMark className="brand-mark" />
             <span className="brand-name">{PRODUCT_NAME}</span>
           </Link>
@@ -423,6 +485,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
             </button>
           ) : null}
         </div>
+        {workspaces.length > 1 ? <p className="sidebar-workspace" title={workspaceName(workspaces, workspaceId) ?? undefined}>{workspaceName(workspaces, workspaceId)}</p> : null}
 
         <nav ref={slidingThumbRef} className="sidebar-nav" aria-label="Workspace sections">
           {[...workspaceNavigation, ...automateNavigation].map(({ href, label, icon: Icon }, index) => (
@@ -433,15 +496,17 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
                 href={href}
                 aria-current={isActive(pathname, href) ? "page" : undefined}
                 onClick={closeDrawer}
+                onNavigate={openFromMenu(href)}
               >
                 <Icon size={17} strokeWidth={1.9} />
                 {label}
+                {href === "/activity" ? <InboxBadge pathname={pathname} /> : null}
               </Link>
             </Fragment>
           ))}
         </nav>
 
-        <SidebarAccountsSection plan={plan} onNavigate={closeDrawer} />
+        <SidebarAccountsSection limits={role === "MEMBER" ? null : limits} onNavigate={closeDrawer} openFromMenu={openFromMenu} />
 
         <span className="sidebar-spacer" />
 
@@ -451,8 +516,10 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
           {platformOwner ? (
             // A plain link, not next/link: /admin redirects to the admin
             // host, and a prefetch or client-side fetch of it is blocked by
-            // connect-src. The browser just navigates there.
-            <a className="sidebar-link" href="/admin" onClick={closeDrawer}>
+            // connect-src. The browser just navigates there. The menu stays
+            // open meanwhile: closing it goes back in the history, which
+            // would stop the load.
+            <a className="sidebar-link" href="/admin">
               <ShieldCheck size={17} strokeWidth={1.9} />
               Admin
             </a>
@@ -464,6 +531,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
               href={href}
               aria-current={isActive(pathname, href) ? "page" : undefined}
               onClick={closeDrawer}
+              onNavigate={openFromMenu(href)}
             >
               <Icon size={17} strokeWidth={1.9} />
               {label}
@@ -508,6 +576,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
                       meta={`${displayRole(role)} · ${planLabel(plan)} plan`}
                     />
                     <MenuDivider />
+                    <WorkspaceMenuRows currentId={workspaceId} workspaces={workspaces} onClose={close} />
                     {accountMenuLinks.map(({ href, label, icon: Icon }) => (
                       <Fragment key={href}>
                         {/* The theme switch sits between Billing and Help. */}
@@ -525,8 +594,8 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
                       </Fragment>
                     ))}
                     <MenuDivider />
-                    {/* The next account on this tab must not inherit this one's onboarding flags. */}
-                    <form action="/api/auth/logout" method="post" onSubmit={() => clearOnboardingTabFlags()}>
+                    {/* The next account on this tab must not inherit this one's onboarding flags or half-typed replies. */}
+                    <form action="/api/auth/logout" method="post" onSubmit={() => { clearOnboardingTabFlags(); forgetPrivateMemory(); }}>
                       <button className="menu-item is-danger" type="submit" {...menuItemProps}>
                         <LogOut size={16} strokeWidth={1.9} aria-hidden />
                         <span className="menu-item-label">Sign out</span>
@@ -546,6 +615,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
         </div>
       </div>
 
+      <Presence>{sessionEnded ? <SignedOutNotice /> : null}</Presence>
       <Presence>
         {paletteOpen ? (
           <CommandPalette
@@ -555,13 +625,20 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
             actions={paletteActions}
             sources={paletteSearch.sources}
             recentKey={WORKSPACE_RECENT_KEY}
+            recentOwner={email}
             onAction={(action) => {
               if (action === "template") setTemplateOpen(true);
+              if (action === "export-contacts") {
+                setExportError("");
+                saveCsv("/api/contacts/export").catch((caught: unknown) => setExportError(requestErrorMessage(caught, "Could not export your contacts")));
+              }
             }}
             onClose={closePalette}
           />
         ) : null}
       </Presence>
+      <WorkspaceTabGuard currentId={workspaceId} workspaces={workspaces} />
+      <Presence>{exportError ? <ActionNotice tone="error" message={exportError} onDismiss={() => setExportError("")} /> : null}</Presence>
       <Presence>{templateOpen ? <TemplatePickerModal goals={onboarding?.goals} onClose={() => setTemplateOpen(false)} /> : null}</Presence>
     </AccountIdentityContext.Provider>
   );

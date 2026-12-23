@@ -54,9 +54,30 @@ describe("atomic daily send limits", () => {
       .resolves.toEqual({ allowed: false, reason: "daily_limit" });
   });
 
-  it("falls back to UTC dates without a workspace timezone", () => {
-    expect(bucketDate(new Date("2026-08-23T23:30:00.000Z"))).toBe("2026-08-23");
-    expect(bucketDate(new Date("2026-08-23T23:30:00.000Z"), "Not/AZone")).toBe("2026-08-23");
-    expect(bucketDate(new Date("2026-08-23T23:30:00.000Z"), "Asia/Kolkata")).toBe("2026-08-24");
+  it("resets at India's midnight in a workspace that never chose a time zone", async () => {
+    const repository = createMemoryRepository();
+    const reserve = (now: string) => reserveDailySendSlots({
+      repository, automationId: "automation_1", workspaceId: "workspace_a", limit: 1, now: new Date(now),
+    }, 1);
+
+    await expect(reserve("2026-12-22T14:00:00.000Z")).resolves.toMatchObject({ allowed: true });
+    await expect(reserve("2026-12-22T18:25:00.000Z")).resolves.toEqual({ allowed: false, reason: "daily_limit" });
+    // 12:15 am in India: a new day, though it is still the 22nd in UTC.
+    await expect(reserve("2026-12-22T18:45:00.000Z")).resolves.toMatchObject({ allowed: true });
+    expect(bucketDate(new Date("2026-08-23T23:30:00.000Z"), "Not/AZone")).toBe("2026-08-24");
+  });
+
+  it("keeps the workspace's own midnight when quiet hours are switched off", async () => {
+    const repository = createMemoryRepository();
+    await repository.setMessagingWindow("workspace_a", { startHour: 22, endHour: 7, timezone: "Asia/Dubai" });
+    await repository.setMessagingWindow("workspace_a", null);
+    const reserve = (now: string) => reserveDailySendSlots({
+      repository, automationId: "automation_1", workspaceId: "workspace_a", limit: 1, now: new Date(now),
+    }, 1);
+
+    await expect(repository.getMessagingWindow("workspace_a")).resolves.toBeNull();
+    // Midnight in Dubai is 20:00 UTC.
+    await expect(reserve("2026-12-22T19:55:00.000Z")).resolves.toMatchObject({ allowed: true, utcDate: "2026-12-22" });
+    await expect(reserve("2026-12-22T20:05:00.000Z")).resolves.toMatchObject({ allowed: true, utcDate: "2026-12-23" });
   });
 });

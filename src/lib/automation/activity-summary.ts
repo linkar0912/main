@@ -29,19 +29,24 @@ export type ParticipantActivitySummary = Pick<
 > & {
   /** Public Instagram handle captured from the matching comment webhook. */
   instagramUsername?: string;
+  /** Instagram gave no answer to whether they follow, which is where it stopped. */
+  followCheckFailed?: boolean;
+  /** They tapped the button, also when their 24 hours have ended since. */
+  optedIn?: boolean;
 };
 
 /**
- * Counts surfaced in the campaign funnel sidebar on the activity screen.
- * `commented` is the total inbound count, the others are monotonic
- * downstream stages. All zero by default when no participants exist.
+ * How far people got in a campaign: `comments` matched, by `commented`
+ * different people, and how many of those people reached each later step.
  */
 export type ParticipantFunnelSummary = {
+  comments: number;
   commented: number;
   openingSent: number;
   optedIn: number;
   followed: number;
   linkSent: number;
+  clicked: number;
 };
 
 // Funnel classification sets. These are the source of truth used by both the
@@ -56,24 +61,45 @@ export const OPTED_IN_OR_LATER_STATES = new Set<ParticipantState>([
 ]);
 export const FOLLOWED_STATES = new Set<ParticipantState>(["FOLLOW_VERIFIED", "LINK_SENT"]);
 
+type FunnelFacts = Pick<
+  AutomationParticipantRecord,
+  "state" | "openingStatus" | "messagingWindowExpiresAt" | "followStatus" | "finalDeliveryStatus" | "deliveryClickedAt"
+>;
+
 /**
- * Derive the funnel summary from a list of participants. Lives here (not
- * in the API route) so the activity dashboard can compute the same
- * numbers from cached client data when it needs to without an extra
- * round-trip.
+ * The steps one person reached. The state alone does not tell: it moves on to
+ * EXPIRED a day after they tapped. What is read here stays, and each step
+ * includes the ones after it. `countParticipantFunnel` in prisma.ts has the
+ * same rules in SQL.
  */
+export function reachedSteps(participant: FunnelFacts) {
+  const clicked = Boolean(participant.deliveryClickedAt);
+  const linkSent = clicked || participant.finalDeliveryStatus === "SENT";
+  const followed = linkSent || participant.followStatus === true || FOLLOWED_STATES.has(participant.state);
+  // Their 24 hours start with the tap.
+  const optedIn = followed || Boolean(participant.messagingWindowExpiresAt) || OPTED_IN_OR_LATER_STATES.has(participant.state);
+  const openingSent = optedIn || participant.openingStatus === "SENT";
+  return { openingSent, optedIn, followed, linkSent, clicked };
+}
+
+/** The funnel over a list of participants, counting each person once per step. */
 export function computeFunnelSummary(
-  participants: Pick<AutomationParticipantRecord, "state" | "openingStatus" | "followStatus" | "finalDeliveryStatus">[],
+  participants: (FunnelFacts & Pick<AutomationParticipantRecord, "id" | "igScopedUserId">)[],
 ): ParticipantFunnelSummary {
-  let openingSent = 0;
-  let optedIn = 0;
-  let followed = 0;
-  let linkSent = 0;
+  const steps = { commented: new Set(), openingSent: new Set(), optedIn: new Set(), followed: new Set(), linkSent: new Set(), clicked: new Set() };
   for (const participant of participants) {
-    if (participant.openingStatus === "SENT") openingSent += 1;
-    if (OPTED_IN_OR_LATER_STATES.has(participant.state as ParticipantState)) optedIn += 1;
-    if (participant.followStatus === true || FOLLOWED_STATES.has(participant.state as ParticipantState)) followed += 1;
-    if (participant.finalDeliveryStatus === "SENT") linkSent += 1;
+    const reached = { commented: true, ...reachedSteps(participant) };
+    for (const step of Object.keys(steps) as (keyof typeof steps)[]) {
+      if (reached[step]) steps[step].add(participant.igScopedUserId ?? participant.id);
+    }
   }
-  return { commented: participants.length, openingSent, optedIn, followed, linkSent };
+  return {
+    comments: participants.length,
+    commented: steps.commented.size,
+    openingSent: steps.openingSent.size,
+    optedIn: steps.optedIn.size,
+    followed: steps.followed.size,
+    linkSent: steps.linkSent.size,
+    clicked: steps.clicked.size,
+  };
 }

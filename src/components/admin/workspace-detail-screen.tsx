@@ -13,10 +13,13 @@ import { RelativeTime } from "@/src/components/ui/relative-time";
 import type { WorkspaceAbout } from "@/src/lib/onboarding/about";
 import { StatusBadge } from "@/src/components/ui/status-badge";
 import type { AdminWorkspaceDetail } from "@/src/lib/admin/accounts-repository";
+import type { WorkspaceBilling } from "@/src/lib/admin/workspace-billing";
+import type { WorkspaceSendProblems } from "@/src/lib/admin/workspace-sends";
 import { adminCommand, adminCommandResponse, adminErrorMessage, downloadAdminFile, humanizeAdminCode } from "./shared/admin-request";
 import { describeAuditAction } from "./shared/audit-actions";
 import { ReasonDialog } from "./shared/reason-dialog";
 import { StatusPill } from "./shared/status-pill";
+import { goesOn, renewalStopped, SuspendedPayments, WorkspaceBillingCard, type RenewalChoice } from "./workspace-billing-card";
 import {
   FEATURES,
   featureKeys,
@@ -37,7 +40,13 @@ import {
 type WorkspaceEntitlement = {
   plan: { id: string; key: string; name: string };
   effectivePlan?: { id: string; key: string; name: string };
+  /** What the owner gave beside `plan`, what is paid for at Razorpay, and what an invite code gives. */
+  grantPlan?: { id: string; key: string; name: string } | null;
+  paidPlan?: { id: string; key: string; name: string } | null;
+  premiumPlan?: { id: string; key: string; name: string } | null;
   premiumExpiresAt?: string | null;
+  /** Custom limits that give less than the plan. */
+  restrictions?: readonly string[];
   defaults: Record<string, number | boolean | null>;
   overrides: Record<string, number | boolean | null | undefined>;
   effective: Record<string, number | boolean | null>;
@@ -76,6 +85,10 @@ function roleLabel(role: string): string {
 
 function plural(count: number, one: string, many = `${one}s`): string {
   return `${formatCount(count)} ${count === 1 ? one : many}`;
+}
+
+function inWords(items: string[]): string {
+  return items.length > 1 ? `${items.slice(0, -1).join(", ")} and ${items.at(-1)}` : items[0] ?? "";
 }
 
 function isProblemStatus(status: string): boolean {
@@ -209,7 +222,7 @@ function LimitsFields({ form, setForm, defaults, samePlan, invalid }: { form: Li
     <>
       <fieldset className="admin-limits-fields">
         <legend>Limits</legend>
-        <p className="admin-hint">Leave a limit blank to use the plan&apos;s value.</p>
+        <p className="admin-hint">Leave a limit blank to use the plan&apos;s value. A number above it is an extra, and a bigger plan can still give more. A number below it always holds the workspace back.</p>
         {limitKeys.map((key) => {
           const field = form.limits[key];
           const fallback = planValue(key);
@@ -291,6 +304,8 @@ export function WorkspaceDetailScreen({
   plans = [],
   activity,
   about,
+  billing,
+  sendProblems,
   initialTab = "overview",
 }: {
   workspace: AdminWorkspaceDetail;
@@ -300,6 +315,10 @@ export function WorkspaceDetailScreen({
   activity?: WorkspaceActivityEvent[];
   /** Onboarding answers; omitted when they could not be read. */
   about?: WorkspaceAbout;
+  /** Null when it could not be read. */
+  billing?: WorkspaceBilling | null;
+  /** Null when they could not be read. */
+  sendProblems?: WorkspaceSendProblems | null;
   initialTab?: string;
 }) {
   const router = useRouter();
@@ -311,7 +330,9 @@ export function WorkspaceDetailScreen({
   const [notice, setNotice] = useState<Notice | null>(null);
   const [confirmation, setConfirmation] = useState("");
   const [exportFormat, setExportFormat] = useState<"csv" | "json">("csv");
-  const [planId, setPlanId] = useState(entitlement?.plan.id ?? "");
+  const [renewal, setRenewal] = useState<RenewalChoice>(null);
+  const givenPlan = entitlement?.grantPlan ?? entitlement?.plan;
+  const [planId, setPlanId] = useState(givenPlan?.id ?? "");
   const [limitsForm, setLimitsForm] = useState<LimitsForm>(() => limitsFormFrom(entitlement?.overrides ?? {}));
   const [invalidLimit, setInvalidLimit] = useState<{ key: LimitKey; message: string } | null>(null);
   const actionsAnchor = useRef<HTMLDivElement>(null);
@@ -325,7 +346,9 @@ export function WorkspaceDetailScreen({
     ...(workspace.instagramConnections ?? []).map((item) => ({ id: item.id, name: `@${item.username}`, search: item.username, type: "Instagram", status: item.status, connectedAt: item.connectedAt, tokenExpiresAt: item.tokenExpiresAt })),
     ...(workspace.facebookConnections ?? []).map((item) => ({ id: item.id, name: item.pageName, search: item.pageName, type: "Facebook Page", status: item.status, connectedAt: item.connectedAt, tokenExpiresAt: item.tokenExpiresAt })),
   ];
-  const assignablePlans = plans.filter((plan) => plan.isActive || plan.id === entitlement?.plan.id);
+  const assignablePlans = plans.filter((plan) => plan.isActive || plan.id === entitlement?.plan.id || plan.id === givenPlan?.id);
+  const paidPlan = entitlement?.paidPlan;
+  const heldBack = (entitlement?.restrictions ?? []).map((key) => key in LIMITS ? LIMITS[key as LimitKey].label : FEATURES[key as keyof typeof FEATURES]);
   const owner = members.find((member) => member.role === "OWNER");
   const planName = entitlement?.effectivePlan?.name ?? workspace.planName;
   const usage = { ...workspace, deliveriesReserved: entitlement?.usage.deliveriesReserved, broadcastsCreated: entitlement?.usage.broadcastsCreated };
@@ -333,14 +356,31 @@ export function WorkspaceDetailScreen({
   const topRows = rows.filter((row) => row.percent !== null).sort((a, b) => (b.percent ?? 0) - (a.percent ?? 0)).slice(0, 3);
   const accountsHealth = (hash: string) => `/admin/integrations?workspaceId=${encodeURIComponent(workspace.id)}${hash ? `&text=${encodeURIComponent(hash)}` : ""}`;
 
-  const problems: Array<{ tone: "warning" | "danger"; text: React.ReactNode; tab?: WorkspaceTab }> = [];
+  const problems: Array<{ tone: "warning" | "danger"; text: React.ReactNode; tab?: WorkspaceTab; href?: string }> = [];
   if (deletionLocked) problems.push({ tone: "danger", text: "Queued for permanent deletion. It can't be suspended or reactivated." });
   if (suspended) problems.push({ tone: "danger", text: <>Suspended{workspace.suspendedReason ? `: ${workspace.suspendedReason}` : "."}</> });
+  if (workspace.status === "DELETION_PENDING" && workspace.deletionScheduledAt) {
+    problems.push({ tone: "danger", text: <>Its owner closed it and can still reopen it. Data deletion: <RelativeTime inline value={workspace.deletionScheduledAt} />.</> });
+  }
   for (const account of accounts.filter((item) => isProblemStatus(item.status))) {
     problems.push({ tone: "danger", text: <>{account.name} is {account.status === "EXPIRED" ? "expired" : "disconnected"}, so its automations can&apos;t reply.</>, tab: "accounts" });
   }
   for (const row of rows.filter((item) => item.tone !== "normal")) {
     problems.push({ tone: row.tone === "danger" ? "danger" : "warning", text: <>{(row.percent ?? 0) > 100 ? "Over the limit for" : row.tone === "danger" ? "At the limit for" : "Close to the limit for"} {row.label.toLowerCase()}: {formatCount(row.used ?? 0)} of {formatCount(row.limit ?? 0)}.</>, tab: "usage" });
+  }
+  if (heldBack.length && paidPlan) problems.push({ tone: "warning", text: `Pays for ${paidPlan.name}, but gets less than that because of custom limits: ${heldBack.join(", ")}.`, tab: "usage" });
+  if (sendProblems === null) {
+    problems.push({ tone: "warning", text: "Failed sends could not be checked. Reload the page to try again." });
+  } else if (sendProblems) {
+    const { since, failed, unanswered } = sendProblems;
+    const sends = (status: string) => `/admin/operations?${new URLSearchParams({ kind: "delivery", workspaceId: workspace.id, status, from: since })}`;
+    const parts = [
+      ...(failed.messages ? [plural(failed.messages, "message")] : []),
+      ...(failed.leadEmails ? [plural(failed.leadEmails, "lead email")] : []),
+      ...(failed.leadWebhooks ? [plural(failed.leadWebhooks, "lead webhook")] : []),
+    ];
+    if (parts.length) problems.push({ tone: "warning", text: `${inWords(parts)} failed in the last 7 days.`, href: sends("FAILED") });
+    if (unanswered) problems.push({ tone: "warning", text: `${plural(unanswered, "send")} got no clear answer in the last 7 days and may not have arrived.`, href: sends("UNKNOWN") });
   }
   const failedActions = (activity ?? []).filter((event) => event.phase === "FAILURE").slice(0, 3);
   for (const event of failedActions) {
@@ -352,8 +392,9 @@ export function WorkspaceDetailScreen({
     setNotice(null);
     setConfirmation("");
     setInvalidLimit(null);
+    setRenewal(null);
     if (next === "plan") {
-      setPlanId(entitlement?.plan.id ?? "");
+      setPlanId(givenPlan?.id ?? "");
       setLimitsForm(limitsFormFrom(entitlement?.overrides ?? {}));
     }
     setAction(next);
@@ -388,19 +429,29 @@ export function WorkspaceDetailScreen({
         setDialogError(`Type ${phrase} exactly to continue.`);
         return;
       }
+      const decide = lifecycle === "SUSPEND" && goesOn(billing?.subscription);
+      if (decide && !renewal) {
+        setDialogError("Choose what happens to this customer's subscription.");
+        return;
+      }
       void run(
-        () => adminCommand(`/api/admin/workspaces/${workspace.id}/lifecycle`, { body: { action: lifecycle, version: workspace.version }, reason }),
-        lifecycle === "SUSPEND" ? "Workspace suspended." : "Workspace reactivated.",
+        () => adminCommand<{ renewal?: "scheduled" | "ended" | "confirming" | "left_running" }>(`/api/admin/workspaces/${workspace.id}/lifecycle`, { body: { action: lifecycle, version: workspace.version, ...(decide ? { stopRenewal: renewal === "stop" } : {}) }, reason }),
+        (data) => lifecycle === "RESTORE" ? "Workspace reactivated."
+          : `Workspace suspended.${!data?.renewal ? "" : data.renewal === "left_running" ? " Its subscription goes on." : ` ${renewalStopped(data.renewal)}`}`,
       );
     } else if (action === "pause") {
       void run(
         () => adminCommand<{ paused: number }>(`/api/admin/workspaces/${workspace.id}/automations/pause`, { body: { version: workspace.version }, reason }),
-        (data) => `${data?.paused ?? 0} live automations paused.`,
+        (data) => `${plural(data?.paused ?? 0, "live automation")} paused.`,
       );
     } else if (action === "resume") {
       void run(
-        () => adminCommand<{ resumed: number; skipped: number }>(`/api/admin/workspaces/${workspace.id}/automations/resume`, { body: { version: workspace.version }, reason }),
-        (data) => `${data?.resumed ?? 0} automations resumed.${data?.skipped ? ` ${data.skipped} changed since the pause and stay as they are.` : ""}`,
+        () => adminCommand<{ resumed: number; overPlanLimit: number; accountDisconnected: number }>(`/api/admin/workspaces/${workspace.id}/automations/resume`, { body: { version: workspace.version }, reason }),
+        (data) => [
+          `${plural(data?.resumed ?? 0, "automation")} resumed.`,
+          ...(data?.overPlanLimit ? [`${plural(data.overPlanLimit, "automation")} ${data.overPlanLimit === 1 ? "stays" : "stay"} off, because the plan has no room for more.`] : []),
+          ...(data?.accountDisconnected ? [`${plural(data.accountDisconnected, "automation")} ${data.accountDisconnected === 1 ? "comes" : "come"} back when the account is connected again.`] : []),
+        ].join(" "),
       );
     } else if (action === "export") {
       const format = exportFormat;
@@ -433,7 +484,7 @@ export function WorkspaceDetailScreen({
 
   const menuItems = [
     { action: "plan" as const, label: "Change plan & limits", icon: <SlidersHorizontal size={16} aria-hidden />, disabled: entitlement ? undefined : "No plan record yet" },
-    { action: "pause" as const, label: "Pause live automations", icon: <PauseCircle size={16} aria-hidden /> },
+    { action: "pause" as const, label: "Pause live automations", icon: <PauseCircle size={16} aria-hidden />, disabled: workspace.liveAutomationCount === 0 ? "No automation is live" : undefined },
     { action: "resume" as const, label: "Resume paused automations", icon: <PlayCircle size={16} aria-hidden />, disabled: deletionLocked ? "Queued for deletion" : suspended ? "Reactivate the workspace first" : undefined },
     suspended
       ? { action: "restore" as const, label: "Reactivate workspace", icon: <RotateCcw size={16} aria-hidden />, disabled: deletionLocked ? "Queued for deletion" : undefined }
@@ -516,12 +567,14 @@ export function WorkspaceDetailScreen({
                       <span className="health-problem-dot" aria-hidden />
                       <span>{problem.text}</span>
                       {problem.tab ? <button type="button" className="text-link" onClick={() => select(problem.tab!, true)}>View</button> : null}
+                      {problem.href ? <Link className="text-link" href={problem.href}>View</Link> : null}
                     </li>
                   ))}
                 </ul>
               )}
           </section>
         </div>
+        {billing === undefined ? null : <WorkspaceBillingCard workspaceId={workspace.id} billing={billing} />}
         {about ? <AboutWorkspace about={about} /> : null}
         <p className="admin-results workspace-ids">
           <IdChip id={workspace.id} prefix="Workspace ID" />
@@ -533,13 +586,16 @@ export function WorkspaceDetailScreen({
         {entitlement ? (
           <>
             {entitlement.premiumExpiresAt ? (
-              <p className="admin-callout"><Info size={16} aria-hidden /><span>Invite-code access to {entitlement.effectivePlan?.name ?? "a premium plan"} is active until <RelativeTime inline value={entitlement.premiumExpiresAt} />. Plan and limit changes take effect after that.</span></p>
+              <p className="admin-callout"><Info size={16} aria-hidden /><span>An invite code also gives {entitlement.premiumPlan?.name ?? "a paid plan"} until <RelativeTime inline value={entitlement.premiumExpiresAt} />. For each limit, the higher of the two counts.</span></p>
+            ) : null}
+            {heldBack.length ? (
+              <p className="admin-callout"><Info size={16} aria-hidden /><span>Custom limits below the plan hold this workspace back: {heldBack.join(", ")}.</span></p>
             ) : null}
             <section className="admin-card" aria-labelledby="usage-title">
               <div className="admin-card-head">
                 <div>
                   <h2 id="usage-title">Usage & limits</h2>
-                  <p>{entitlement.plan.name} plan. Monthly counts started <RelativeTime inline value={entitlement.usage.periodStart} />.</p>
+                  <p>{!paidPlan ? `${givenPlan?.name ?? entitlement.plan.name} plan.` : givenPlan && givenPlan.id !== paidPlan.id ? `Pays for ${paidPlan.name}, and you gave ${givenPlan.name}. For each limit, the higher one counts.` : `Pays for ${paidPlan.name}.`} Monthly counts started <RelativeTime inline value={entitlement.usage.periodStart} />.</p>
                 </div>
                 <button type="button" className="button button-secondary button-small" onClick={() => open("plan")}>Change plan & limits</button>
               </div>
@@ -648,28 +704,30 @@ export function WorkspaceDetailScreen({
         <ReasonDialog
           wide
           title="Change plan & limits"
-          intro="Pick the plan, then set any limits that should differ from it for this workspace only."
+          intro={paidPlan
+            ? `This customer pays for ${paidPlan.name}. Another plan you pick is kept beside it: for each limit the higher one counts, and it stays when the subscription renews or ends.`
+            : "Pick the plan, then set any limits that should differ from it for this workspace only."}
           busy={busy}
           error={dialogError}
           confirmLabel="Save plan and limits"
           onCancel={close}
           onConfirm={confirm}
         >
-          {entitlement.premiumExpiresAt ? <p className="admin-callout"><Info size={16} aria-hidden /><span>Invite-code access is active until <RelativeTime inline value={entitlement.premiumExpiresAt} />. These changes take effect after that.</span></p> : null}
+          {entitlement.premiumExpiresAt ? <p className="admin-callout"><Info size={16} aria-hidden /><span>An invite code also gives {entitlement.premiumPlan?.name ?? "a paid plan"} until <RelativeTime inline value={entitlement.premiumExpiresAt} />. For each limit, the higher of the two counts.</span></p> : null}
           <label className="field">
             <span>Plan</span>
             <select value={planId} onChange={(event) => setPlanId(event.target.value)}>
-              {assignablePlans.map((plan) => <option value={plan.id} key={plan.id}>{plan.name}{plan.isActive ? "" : " (retired)"}</option>)}
+              {assignablePlans.map((plan) => <option value={plan.id} key={plan.id}>{plan.name}{plan.id === paidPlan?.id ? " (paid for)" : ""}{plan.isActive ? "" : " (retired)"}</option>)}
             </select>
           </label>
-          <LimitsFields form={limitsForm} setForm={setLimitsForm} defaults={entitlement.defaults} samePlan={planId === entitlement.plan.id} invalid={invalidLimit} />
+          <LimitsFields form={limitsForm} setForm={setLimitsForm} defaults={entitlement.defaults} samePlan={planId === givenPlan?.id} invalid={invalidLimit} />
         </ReasonDialog>
       ) : null}</Presence>
 
       <Presence>{action === "pause" ? (
         <ReasonDialog
           title="Pause live automations"
-          intro="Stops every live automation in this workspace. People can still sign in, and you can resume them later."
+          intro="Stops every live automation in this workspace until you resume them. People can still sign in. Sequences and broadcasts keep going; suspend the workspace to stop those too."
           busy={busy}
           error={dialogError}
           confirmLabel="Pause live automations"
@@ -681,7 +739,7 @@ export function WorkspaceDetailScreen({
       <Presence>{action === "resume" ? (
         <ReasonDialog
           title="Resume paused automations"
-          intro="Turns back on the automations the last pause stopped, except any changed since."
+          intro="Turns on everything that was paused from here, however often. What the customer switched off themselves stays off."
           busy={busy}
           error={dialogError}
           confirmLabel="Resume paused automations"
@@ -701,6 +759,7 @@ export function WorkspaceDetailScreen({
           onCancel={close}
           onConfirm={confirm}
         >
+          {billing === undefined ? null : <SuspendedPayments billing={billing} choice={renewal} onChoose={(choice) => { setRenewal(choice); setDialogError(null); }} />}
           <label className="field">
             <span>Type <code className="admin-phrase">{phrase}</code> to confirm</span>
             <input required value={confirmation} onChange={(event) => setConfirmation(event.target.value)} autoComplete="off" spellCheck={false} />

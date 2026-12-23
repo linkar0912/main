@@ -12,8 +12,14 @@ import { GOAL_LABELS, type AccountType, type Goal, type Niche, type OnboardingAn
  * three different jobs, not three ways to answer a comment.
  */
 
-/** The follow-gated quick-start lives in the picker, not the recipe list. */
+/** The comment campaign quick-start lives in the picker, not the recipe list. */
 export const FOLLOW_GATE_ID = "campaign-follow-gate";
+
+/** Its words, the same in the picker and on Home. It opens a blank campaign, whose follow check is off. */
+export const CAMPAIGN_START = {
+  title: "Write your own comment campaign",
+  description: "Choose the post, the replies, and the link yourself. You can also ask people to follow you first.",
+} as const;
 
 type Candidate = {
   id: string;
@@ -26,8 +32,8 @@ type Candidate = {
 
 const followGateCandidate: Candidate = {
   id: FOLLOW_GATE_ID,
-  title: "Send a link after someone follows you",
-  description: "Ask people to follow you before Linkar sends the link they requested.",
+  title: CAMPAIGN_START.title,
+  description: CAMPAIGN_START.description,
   trigger: "comment",
   provider: "INSTAGRAM",
   popular: true,
@@ -67,7 +73,7 @@ const NICHE_WEIGHTS: Record<Niche, Record<string, number>> = {
 
 /** One plain line per template: what it does for this person. */
 const FIT_LINES: Record<string, string> = {
-  [FOLLOW_GATE_ID]: "turns comments into new followers before they get your link",
+  [FOLLOW_GATE_ID]: "sends your link after a comment, and can invite people to follow you",
   "comment-link-dm": "replies to comments with a button, then sends your link",
   "conversation-starters": "answers the questions you get every day with tap-to-reply buttons",
   "email-capture": "asks for an email in the chat and saves it to Contacts",
@@ -87,7 +93,7 @@ const FIT_LINES: Record<string, string> = {
   "event-registration": "registers people for your event inside the chat",
   "influencer-collab-intake": "collects brand and collab enquiries for you",
   "giveaway-comment-entry": "confirms every giveaway comment privately",
-  "offer-followup": "sends your offer and a reminder a day later",
+  "offer-followup": "sends your offer, and a reminder if they don’t reply",
   "facebook-keyword-comment-reply": "answers Page comments that use the words you choose",
   "facebook-every-comment-reply": "replies to every new comment on your Page",
   "facebook-product-pricing-faq": "answers price and product questions under the comment",

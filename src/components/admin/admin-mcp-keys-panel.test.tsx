@@ -40,6 +40,13 @@ describe("AdminMcpKeysPanel", () => {
     expect(within(revoked).queryByRole("button", { name: /Revoke/ })).toBeNull();
   });
 
+  it("says that a key ended with the owner's sessions, and offers no revoke for it", () => {
+    render(<AdminMcpKeysPanel initialKeys={[{ ...activeKey, status: "SIGNED_OUT" }]} mcpUrl={MCP_URL} />);
+    expect(screen.getByText("Signed out")).toBeTruthy();
+    expect(screen.queryByText("Active")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Revoke Work laptop" })).toBeNull();
+  });
+
   it("creates a key with a reason and shows it once with the Claude Code command", async () => {
     const fetchMock = vi.fn(async () => jsonResponse({ data: { key: { ...activeKey, id: "mcpkey_2", label: "Reporting", scope: "READ", tokenPrefix: TOKEN.slice(0, 12), lastUsedAt: null }, token: TOKEN } }, 201));
     global.fetch = fetchMock as typeof fetch;

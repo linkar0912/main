@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
-import { AutomationBuilder } from "@/src/components/automation-builder";
+import { NewAutomationBuilder } from "@/src/components/new-automation-builder";
 import { parseNewAutomationTarget } from "@/src/lib/automation/new-automation-target";
 import { getTemplateById } from "@/src/lib/automation/templates";
 
@@ -14,6 +14,7 @@ type NewAutomationPageProps = {
     surface?: string;
     connection?: string;
     media?: string;
+    account?: string;
   }>;
 };
 
@@ -33,12 +34,15 @@ export default async function NewAutomationPage({ searchParams }: NewAutomationP
         <Link className="back-link" href="/automations">
           <ArrowLeft size={16} /> Back to automations
         </Link>
-        <AutomationBuilder
+        <NewAutomationBuilder
+          // Picking another template from here starts that one, not the open form.
+          key={JSON.stringify(params)}
           variant={classic ? "classic" : "campaign"}
           templateTitle={setup ? template?.title : undefined}
           initialName={setup?.name}
           initialDefinition={setup?.definition}
           initialFacebookPageId={target.initialFacebookPageId}
+          initialInstagramAccountId={target.initialInstagramAccountId}
           initialMediaIds={target.initialMediaIds}
         />
       </div>

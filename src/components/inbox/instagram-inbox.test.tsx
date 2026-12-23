@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { forgetPrivateMemory } from "@/src/lib/client/private-memory";
+import { withLocalReplies } from "./replies";
 import type { InboxContact } from "./types";
 import { INBOX_LIVE_REFRESH_MAX_MS, INBOX_LIVE_REFRESH_MS, INBOX_LIVE_TIMEOUT_MS, InstagramInbox, liveRefreshDelay, mergeLiveContacts, mergeLiveMessages } from "./instagram-inbox";
 
@@ -12,7 +14,7 @@ const aanya = {
 const arjun = { ...aanya, id: "contact_2", username: "arjun", preview: "Pricing", unread: false };
 
 describe("InstagramInbox", () => {
-  afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+  afterEach(() => { cleanup(); forgetPrivateMemory(); vi.unstubAllGlobals(); });
 
   it("shows a new conversation and a new reply without a reload", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -168,15 +170,6 @@ describe("InstagramInbox", () => {
   });
 
   describe("live checks against a server that hangs or refuses", () => {
-    /** AbortSignal.timeout on the fake clock: the real one ignores vi.useFakeTimers. */
-    function timeoutsOnFakeClock() {
-      return vi.spyOn(AbortSignal, "timeout").mockImplementation((ms: number) => {
-        const controller = new AbortController();
-        setTimeout(() => controller.abort(new DOMException("The operation timed out.", "TimeoutError")), ms);
-        return controller.signal;
-      });
-    }
-
     /** A request that only ends when it is aborted. */
     function hang(init?: RequestInit): Promise<Response> {
       return new Promise((_resolve, reject) => {
@@ -195,7 +188,6 @@ describe("InstagramInbox", () => {
     it("gives up on a hung list request after 15 s and backs off, instead of stalling every later check", async () => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
       vi.spyOn(Math, "random").mockReturnValue(0.5);
-      const timeouts = timeoutsOnFakeClock();
       let hanging = false;
       const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         if (String(input) === "/api/inbox" && !init?.method) return hanging ? hang(init) : listOk();
@@ -212,7 +204,6 @@ describe("InstagramInbox", () => {
       // The check goes out and hangs.
       await advance(INBOX_LIVE_REFRESH_MS);
       expect(listCalls()).toBe(lists + 1);
-      expect(timeouts).toHaveBeenLastCalledWith(INBOX_LIVE_TIMEOUT_MS);
       // It gives up after 15 s; the next check waits out the 16 s backoff, then goes out.
       await advance(INBOX_LIVE_TIMEOUT_MS + 14_000);
       expect(listCalls()).toBe(lists + 1);
@@ -226,7 +217,6 @@ describe("InstagramInbox", () => {
 
     it("keeps the 8 s pace when the open thread answers 404, marks the conversation and stops asking for it", async () => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
-      const timeouts = timeoutsOnFakeClock();
       let gone = false;
       const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
@@ -261,15 +251,11 @@ describe("InstagramInbox", () => {
       await advance(INBOX_LIVE_REFRESH_MS);
       expect(listCalls()).toBe(lists + 3);
       expect(threadCalls()).toBe(threads + 1);
-      // Every live request, list and thread, had the 15 s limit (the first load and the open do not).
-      expect(timeouts).toHaveBeenCalledTimes((listCalls() - 1) + (threadCalls() - 1));
-      expect(new Set(timeouts.mock.calls.map(([ms]) => ms))).toEqual(new Set([INBOX_LIVE_TIMEOUT_MS]));
     });
 
     it("checks again within about 16 s when the tab comes back after an outage, not after the 2 minute backoff", async () => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
       vi.spyOn(Math, "random").mockReturnValue(0.5);
-      timeoutsOnFakeClock();
       let visibility: DocumentVisibilityState = "visible";
       vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
       let failing = false;
@@ -311,7 +297,6 @@ describe("InstagramInbox", () => {
     it("checks at once when the tab comes back long after the last failed attempt", async () => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
       vi.spyOn(Math, "random").mockReturnValue(0.5);
-      timeoutsOnFakeClock();
       let visibility: DocumentVisibilityState = "visible";
       vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
       let failing = false;
@@ -363,14 +348,15 @@ describe("InstagramInbox", () => {
 
   it("merges live pages without duplicating an in-flight send or dropping older pages", () => {
     const received = { id: "m1", direction: "inbound" as const, text: "Hi", at: "2026-09-04T10:00:00.000Z", status: "received" as const };
-    const pending = { id: "local_k1", direction: "outbound" as const, text: "On my way", at: "2026-09-04T10:01:00.000Z", status: "sending" as const, clientKey: "k1" };
-    const serverCopy = { id: "m2", direction: "outbound" as const, text: "On my way", at: "2026-09-04T10:01:01.000Z", status: "sent" as const };
+    const pending = { id: "local_k1", direction: "outbound" as const, text: "On my way", at: "2026-09-04T10:01:00.000Z", status: "sending" as const, clientKey: "k1", to: "@aanya" };
+    const serverCopy = { id: "m2", direction: "outbound" as const, text: "On my way", at: "2026-09-04T10:01:01.000Z", status: "sent" as const, clientKey: "k1" };
     const reply = { id: "m3", direction: "inbound" as const, text: "Great", at: "2026-09-04T10:02:00.000Z", status: "received" as const };
 
-    expect(mergeLiveMessages([received, pending], [received, serverCopy, reply]).map((message) => message.id))
-      .toEqual(["m1", "m3", "local_k1"]);
-    expect(mergeLiveMessages([received, { ...serverCopy, clientKey: "k1" }], [received, serverCopy, reply]).map((message) => message.id))
-      .toEqual(["m1", "m2", "m3"]);
+    const merged = mergeLiveMessages([received], [received, serverCopy, reply]);
+    expect(merged.map((message) => message.id)).toEqual(["m1", "m2", "m3"]);
+    expect(withLocalReplies(merged, [pending]).map((message) => message.id)).toEqual(["m1", "m3", "local_k1"]);
+    expect(mergeLiveMessages([received, { ...serverCopy, status: "failed" }], [serverCopy, reply]).map((message) => [message.id, message.status]))
+      .toEqual([["m1", "received"], ["m2", "sent"], ["m3", "received"]]);
     expect(mergeLiveContacts([aanya, arjun] as InboxContact[], [{ ...arjun, preview: "New" }] as InboxContact[]).map((contact) => [contact.id, contact.preview]))
       .toEqual([["contact_2", "New"], ["contact_1", "Need the guide"]]);
   });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { normalizeWebhook } from "./webhooks";
+import { normalizeUnsentMessages, normalizeWebhook } from "./webhooks";
 
 describe("normalizeWebhook", () => {
   it("normalizes a comment webhook", () => {
@@ -328,7 +328,7 @@ describe("normalizeWebhook", () => {
     ]);
   });
 
-  it("ignores outbound echoes and self messages", () => {
+  it("ignores outbound echoes, self messages and the notices of Meta's Business Agent", () => {
     expect(normalizeWebhook({
       object: "instagram",
       entry: [{
@@ -337,6 +337,7 @@ describe("normalizeWebhook", () => {
         messaging: [
           { sender: { id: "ig_business_1" }, recipient: { id: "person_1" }, message: { mid: "outbound", text: "sent by business", quick_reply: { payload: "signed-value" }, is_echo: true } },
           { sender: { id: "ig_business_1" }, recipient: { id: "ig_business_1" }, message: { mid: "self", text: "self", is_self: true } },
+          { sender: { id: "person_1" }, recipient: { id: "ig_business_1" }, message: { admin_text: "The agent left" } },
           { sender: { id: "person_1" }, recipient: { id: "ig_business_1" }, message: { mid: "inbound", text: "price" } },
         ],
       }],
@@ -381,5 +382,71 @@ describe("normalizeWebhook", () => {
     // A comment that arrived "just now" must be inside the 7-day private reply window.
     const age = 1760090460000 - events[0]!.timestamp;
     expect(age).toBe(60_000);
+  });
+});
+
+describe("comments on ads", () => {
+  const onMedia = (media: Record<string, unknown>) => {
+    const [{ mediaId, adMediaId }] = normalizeWebhook({
+      object: "instagram",
+      entry: [{ id: "ig_1", time: 1760090400, changes: [{ field: "comments", value: { id: "c_1", text: "guide", from: { id: "person" }, media } }] }],
+    });
+    return { mediaId, adMediaId };
+  };
+
+  it("belong to the post the ad promotes, and remember the ad", () => {
+    expect(onMedia({ id: "ad_media", ad_id: "1202", ad_title: "Autumn", original_media_id: "post", media_product_type: "AD" })).toEqual({ mediaId: "post", adMediaId: "ad_media" });
+  });
+
+  it("stay on the ad when it promotes no post", () => {
+    expect(onMedia({ id: "ad_media", ad_id: "1202", media_product_type: "AD" })).toEqual({ mediaId: "ad_media", adMediaId: undefined });
+    expect(onMedia({ id: "post", original_media_id: "post" })).toEqual({ mediaId: "post", adMediaId: undefined });
+  });
+});
+
+describe("where somebody new came from", () => {
+  const referralOf = (part: Record<string, unknown>) => normalizeWebhook({
+    object: "instagram",
+    entry: [{ id: "ig_1", time: 1760090400123, messaging: [{ sender: { id: "person" }, recipient: { id: "ig_1" }, timestamp: 1760090400456, ...part }] }],
+  }).map(({ type, text, referral }) => ({ type, text, referral }));
+
+  it.each([
+    ["a link, in a message", { message: { mid: "m", text: "Hi", referral: { ref: "store_qr", source: "SHORTLINKS", type: "OPEN_THREAD" } } }, "message.received", "Hi", "store_qr"],
+    ["an ad, in a message", { message: { mid: "m", text: "Hi", referral: { ad_id: "1202", source: "ADS", type: "OPEN_THREAD" } } }, "message.received", "Hi", "1202"],
+    ["a link, in a tap", { postback: { mid: "m", title: "Prices", payload: "P", referral: { ref: "store_qr" } } }, "postback.received", "Prices", "store_qr"],
+    ["a shop product, which is no referral", { message: { mid: "m", text: "Hi", referral: { product: { id: "1" } } } }, "message.received", "Hi", undefined],
+  ])("reads %s", (_label, part, type, text, referral) => {
+    expect(referralOf(part)).toEqual([{ type, text, referral }]);
+  });
+});
+
+describe("normalizeUnsentMessages", () => {
+  const item = (sender: string, recipient: string, message: Record<string, unknown>) =>
+    ({ sender: { id: sender }, recipient: { id: recipient }, timestamp: 1760090400456, message });
+
+  it("reads messages taken back by the person and by the account, and nothing else", () => {
+    const payload = {
+      object: "instagram",
+      entry: [{
+        id: "ig_1", time: 1760090400123,
+        messaging: [
+          item("person", "ig_1", { mid: "m_theirs", is_deleted: true }),
+          item("ig_1", "person", { mid: "m_ours", is_deleted: true, is_echo: true }),
+          item("person", "ig_1", { mid: "m_plain", text: "hi" }),
+          item("ig_1", "ig_1", { mid: "m_self", is_deleted: true, is_self: true }),
+          item("person", "ig_1", { is_deleted: true }),
+        ],
+      }],
+    };
+
+    expect(normalizeUnsentMessages(payload)).toEqual([
+      { messageId: "m_theirs", accountId: "ig_1", personId: "person", byAccount: false, timestamp: 1760090400456 },
+      { messageId: "m_ours", accountId: "ig_1", personId: "person", byAccount: true, timestamp: 1760090400456 },
+    ]);
+    expect(normalizeWebhook(payload).map(({ id }) => id)).toEqual(["m_plain"]);
+  });
+
+  it.each([null, {}, { entry: "x" }, { entry: [null, { id: "ig_1" }, { messaging: [item("person", "ig_1", { mid: "m", is_deleted: true })] }] }])("ignores %j", (payload) => {
+    expect(normalizeUnsentMessages(payload)).toEqual([]);
   });
 });

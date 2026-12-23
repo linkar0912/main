@@ -17,23 +17,27 @@ export type LegalEntity = {
   address: string;
   city: string;
   country: string;
-  grievanceOfficer: { name: string; email: string };
+  /** Customer care number, as customers should dial it, with the country code. */
+  phone: string;
+  /** `designation` is the officer's role in the business, such as "Proprietor". */
+  grievanceOfficer: { name: string; designation: string; email: string };
   /** Default public support address. Pages prefer the configured SUPPORT_EMAIL. */
   supportEmail: string;
   governingLaw: string;
   /** City whose courts hear disputes under the terms. */
   jurisdictionCity: string;
-  /** Effective date of the current legal document set. */
-  effectiveDate: string;
+  /** Only for a business registered for GST; leave it out otherwise. */
+  gstin?: string;
 };
 
 /**
  * The operator identity shown on the legal pages, the contact page, and the
  * footer. Razorpay's KYC review, the Consumer Protection (E-Commerce) Rules
- * 2020, and the DPDP Act all expect the seller's identity, address, and a named
- * grievance officer to be published. Replace every LEGAL_FILL_ME with the real
- * value and then set LEGAL_ENTITY_COMPLETE to true; legal-entity.test.ts fails
- * if the two disagree.
+ * 2020, and the DPDP Act all expect the seller's identity, address, customer
+ * care number, and a named grievance officer with their designation to be
+ * published. Replace every LEGAL_FILL_ME with the real value and then set
+ * LEGAL_ENTITY_COMPLETE to true; legal-entity.test.ts fails if the two
+ * disagree. The steps are in docs/owner-setup.md.
  */
 export const LEGAL_ENTITY: LegalEntity = {
   tradeName: PRODUCT_NAME,
@@ -42,11 +46,11 @@ export const LEGAL_ENTITY: LegalEntity = {
   address: LEGAL_FILL_ME,
   city: LEGAL_FILL_ME,
   country: "India",
-  grievanceOfficer: { name: LEGAL_FILL_ME, email: LEGAL_FILL_ME },
+  phone: LEGAL_FILL_ME,
+  grievanceOfficer: { name: LEGAL_FILL_ME, designation: LEGAL_FILL_ME, email: LEGAL_FILL_ME },
   supportEmail: "support@linkar.in",
   governingLaw: "India",
   jurisdictionCity: LEGAL_FILL_ME,
-  effectiveDate: "10 October 2026",
 };
 
 /** Flip to true once every LEGAL_FILL_ME above has a real value. */
@@ -65,12 +69,13 @@ export function missingLegalEntityFields(entity: LegalEntity = LEGAL_ENTITY): st
     ["address", entity.address],
     ["city", entity.city],
     ["country", entity.country],
+    ["phone", entity.phone],
     ["grievanceOfficer.name", entity.grievanceOfficer.name],
+    ["grievanceOfficer.designation", entity.grievanceOfficer.designation],
     ["grievanceOfficer.email", entity.grievanceOfficer.email],
     ["supportEmail", entity.supportEmail],
     ["governingLaw", entity.governingLaw],
     ["jurisdictionCity", entity.jurisdictionCity],
-    ["effectiveDate", entity.effectiveDate],
   ];
   return fields.filter(([, value]) => !isLegalValueSupplied(value)).map(([name]) => name);
 }
@@ -97,18 +102,28 @@ export function legalPostalAddress(entity: LegalEntity = LEGAL_ENTITY): string |
   return parts.join(", ");
 }
 
+/** Customer care number to show and to dial, or null while it has not been supplied. */
+export function legalPhone(entity: LegalEntity = LEGAL_ENTITY): { shown: string; href: string } | null {
+  if (!isLegalValueSupplied(entity.phone)) return null;
+  const shown = entity.phone.trim();
+  return { shown, href: `tel:${shown.replace(/[^+\d]/g, "")}` };
+}
+
 /**
  * Who handles grievances. Until a named officer is supplied, the proprietor is
- * the officer by default and complaints go to the support address.
+ * the officer by default and complaints go to the support address. The
+ * designation belongs to the named officer, so it is null without one.
  */
-export function grievanceOfficerContact(supportEmail: string, entity: LegalEntity = LEGAL_ENTITY): { name: string; email: string } {
-  const name = isLegalValueSupplied(entity.grievanceOfficer.name)
+export function grievanceOfficerContact(supportEmail: string, entity: LegalEntity = LEGAL_ENTITY): { name: string; designation: string | null; email: string } {
+  const named = isLegalValueSupplied(entity.grievanceOfficer.name);
+  const name = named
     ? entity.grievanceOfficer.name
     : isLegalValueSupplied(entity.proprietorName)
       ? entity.proprietorName
       : `the proprietor of ${entity.tradeName}`;
+  const designation = named && isLegalValueSupplied(entity.grievanceOfficer.designation) ? entity.grievanceOfficer.designation : null;
   const email = isLegalValueSupplied(entity.grievanceOfficer.email) ? entity.grievanceOfficer.email : supportEmail;
-  return { name, email };
+  return { name, designation, email };
 }
 
 /** "the courts at Pune, India", or the national fallback without a city. */

@@ -4,6 +4,7 @@ import {
   ADMIN_RECENT_KEY,
   adminPages,
   filterItems,
+  forgetRecent,
   groupBySection,
   isPaletteShortcut,
   isTypingTarget,
@@ -76,11 +77,12 @@ describe("palette keyboard", () => {
 });
 
 describe("recent picks", () => {
+  const OWNER = "maya@acme.test";
   afterEach(() => window.localStorage.clear());
 
   it("keeps the newest five, without duplicates, under Recent", () => {
-    for (const label of ["One", "Two", "Three", "Four", "Five", "Six", "Two"]) rememberRecent("test.recent", item(label));
-    const recent = readRecent("test.recent");
+    for (const label of ["One", "Two", "Three", "Four", "Five", "Six", "Two"]) rememberRecent("test.recent", OWNER, item(label));
+    const recent = readRecent("test.recent", OWNER);
     expect(recent).toHaveLength(RECENT_LIMIT);
     expect(recent.map((entry) => entry.label)).toEqual(["Two", "Six", "Five", "Four", "Three"]);
     expect(recent.every((entry) => entry.section === "Recent")).toBe(true);
@@ -88,24 +90,50 @@ describe("recent picks", () => {
 
   it("opens a remembered pick on the other host with a full page load, even one saved before it was marked", () => {
     // Saved by an older build: no external flag.
-    window.localStorage.setItem(ADMIN_RECENT_KEY, JSON.stringify([
+    window.localStorage.setItem(ADMIN_RECENT_KEY, JSON.stringify({ owner: OWNER, items: [
       { id: "page:/dashboard", kind: "page", label: "Back to workspace", href: "/dashboard" },
       { id: "page:/admin/users", kind: "page", label: "Users", href: "/admin/users" },
-    ]));
-    window.localStorage.setItem(WORKSPACE_RECENT_KEY, JSON.stringify([
+    ] }));
+    window.localStorage.setItem(WORKSPACE_RECENT_KEY, JSON.stringify({ owner: OWNER, items: [
       { id: "page:/admin", kind: "page", label: "Owner console", href: "/admin" },
       { id: "page:/contacts", kind: "page", label: "Contacts", href: "/contacts" },
       { id: "action:export-contacts", kind: "action", label: "Export contacts", href: "/api/contacts/export", external: true },
-    ]));
-    expect(readRecent(ADMIN_RECENT_KEY).map((entry) => [entry.href, Boolean(entry.external)])).toEqual([["/dashboard", true], ["/admin/users", false]]);
-    expect(readRecent(WORKSPACE_RECENT_KEY).map((entry) => [entry.href, Boolean(entry.external)])).toEqual([["/admin", true], ["/contacts", false], ["/api/contacts/export", true]]);
+    ] }));
+    expect(readRecent(ADMIN_RECENT_KEY, OWNER).map((entry) => [entry.href, Boolean(entry.external)])).toEqual([["/dashboard", true], ["/admin/users", false]]);
+    expect(readRecent(WORKSPACE_RECENT_KEY, OWNER).map((entry) => [entry.href, Boolean(entry.external)])).toEqual([["/admin", true], ["/contacts", false], [undefined, false]]);
+    // The export used to be a page load of its own.
+    expect(readRecent(WORKSPACE_RECENT_KEY, OWNER).at(-1)).toMatchObject({ id: "action:export-contacts", action: "export-contacts" });
   });
 
   it("survives corrupt storage", () => {
     window.localStorage.setItem("test.recent", "{not json");
-    expect(readRecent("test.recent")).toEqual([]);
-    window.localStorage.setItem("test.recent", JSON.stringify([{ id: 1 }, { id: "x", label: "No target" }]));
-    expect(readRecent("test.recent")).toEqual([]);
+    expect(readRecent("test.recent", OWNER)).toEqual([]);
+    window.localStorage.setItem("test.recent", JSON.stringify({ owner: OWNER, items: [{ id: 1 }, { id: "x", label: "No target" }] }));
+    expect(readRecent("test.recent", OWNER)).toEqual([]);
+  });
+
+  it("belongs to the person who picked it", () => {
+    rememberRecent("test.recent", OWNER, item("Priya Shah"));
+    expect(readRecent("test.recent", "someone@else.test")).toEqual([]);
+    // Nobody known yet: nothing is shown, and nothing is stored under no name.
+    expect(readRecent("test.recent", "")).toEqual([]);
+    rememberRecent("test.recent", "", item("Ravi"));
+    expect(readRecent("test.recent", OWNER).map((entry) => entry.label)).toEqual(["Priya Shah"]);
+
+    rememberRecent("test.recent", "someone@else.test", item("Contacts"));
+    expect(window.localStorage.getItem("test.recent")).not.toContain("Priya");
+  });
+
+  it("does not show a list from before it was kept per person", () => {
+    window.localStorage.setItem("test.recent", JSON.stringify([{ id: "contact:1", kind: "contact", label: "Priya Shah", href: "/contacts?contact=1" }]));
+    expect(readRecent("test.recent", OWNER)).toEqual([]);
+  });
+
+  it("is gone after signing out", () => {
+    rememberRecent(WORKSPACE_RECENT_KEY, OWNER, item("Priya Shah"));
+    rememberRecent(ADMIN_RECENT_KEY, OWNER, item("Acme"));
+    forgetRecent();
+    expect(window.localStorage.length).toBe(0);
   });
 });
 
@@ -132,6 +160,12 @@ describe("palette contents", () => {
     const labels = workspaceActions().map((action) => action.label);
     expect(labels).toEqual(expect.arrayContaining(["New automation", "Quick automation", "From a template", "New tracked link", "New broadcast", "Connect Instagram", "Export contacts"]));
     expect(workspaceActions().find((action) => action.label === "Connect Instagram")?.external).toBe(true);
+    // Nothing the server would refuse: a member connects and exports nothing, and exporting takes a plan that has it.
+    const ids = (options: Parameters<typeof workspaceActions>[0]) => workspaceActions(options).map((action) => action.id);
+    expect(ids({ canManage: false })).not.toContain("action:connect-instagram");
+    expect(ids({ canManage: false })).not.toContain("action:export-contacts");
+    expect(ids({ canExport: false })).toContain("action:connect-instagram");
+    expect(ids({ canExport: false })).not.toContain("action:export-contacts");
   });
 
   it("gives the owner console its own pages", () => {

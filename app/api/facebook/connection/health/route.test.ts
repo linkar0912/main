@@ -65,4 +65,18 @@ describe("GET /api/facebook/connection/health", () => {
       missingFields: ["feed"],
     });
   });
+
+  it("says in plain words that a check failed, and keeps the details in the log", async () => {
+    await repository.upsertFacebookPage({
+      workspaceId: "workspace_1", pageId: "page_1", pageName: "Linkar Page", facebookUserId: "facebook_user_1",
+      accessTokenEncrypted: "sealed-token", status: "CONNECTED",
+    });
+    mocks.readSubscription.mockRejectedValue(new Error("Error validating access token: session 1234 of user 5678"));
+
+    const response = await GET(new Request("http://localhost/api/facebook/connection/health"));
+    const [page] = (await response.json()).data;
+
+    expect(page).toMatchObject({ pageId: "page_1", subscribedFields: [], checkError: "The check did not get through" });
+    expect(JSON.stringify(page)).not.toContain("5678");
+  });
 });

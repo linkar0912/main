@@ -8,7 +8,7 @@ describe("EntitlementService", () => {
   it("allows one Facebook Page on the default free plan", async () => {
     const service = createEntitlementService(createMemoryEntitlementRepository());
 
-    await expect(service.assertEntitled("w1", "facebook", 0)).resolves.toBeUndefined();
+    await expect(service.assertEntitled("w1", "facebook", 0)).resolves.toBe(1);
     await expect(service.getEffectiveEntitlements("w1")).resolves.toMatchObject({
       facebookEnabled: true,
       facebookConnectionLimit: 1,
@@ -117,6 +117,18 @@ describe("EntitlementService", () => {
     await expect(service.assertEntitled("w1", "automations", 3)).rejects.toEqual(
       new EntitlementError("limit_reached", "automations", 3, 3),
     );
+  });
+
+  it("lets a customer who has just upgraded create more at once, whichever server took the payment", async () => {
+    const repository = createMemoryEntitlementRepository({ plan: { automationLimit: 5 } });
+    const service = createEntitlementService(repository);
+    await expect(service.assertEntitled("w1", "automations", 5)).rejects.toMatchObject({ code: "limit_reached", used: 5, limit: 5 });
+
+    vi.spyOn(repository, "getWorkspaceEntitlement").mockImplementation(
+      createMemoryEntitlementRepository({ plan: { automationLimit: 20 } }).getWorkspaceEntitlement,
+    );
+
+    await expect(service.assertEntitled("w1", "automations", 5)).resolves.toBe(20);
   });
 
   it("caches entitlement configuration for 30 seconds without caching usage", async () => {

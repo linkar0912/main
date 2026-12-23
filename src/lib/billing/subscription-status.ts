@@ -13,15 +13,11 @@ export const PAID_ACCESS_STATUSES: readonly BillingSubscriptionStatus[] = [
   BillingSubscriptionStatus.AUTHENTICATED,
 ];
 
-/** Statuses that keep the paid plan only until currentPeriodEnd. */
-export const LAPSED_STATUSES = new Set<BillingSubscriptionStatus>([
-  BillingSubscriptionStatus.PENDING,
-  BillingSubscriptionStatus.HALTED,
-  BillingSubscriptionStatus.PAUSED,
-  BillingSubscriptionStatus.CANCELLED,
-  BillingSubscriptionStatus.COMPLETED,
-  BillingSubscriptionStatus.EXPIRED,
-]);
+/**
+ * Kept as `providerStatus` of a subscription Razorpay says it does not have:
+ * made in test mode or in another Razorpay account, or never there.
+ */
+export const UNKNOWN_AT_RAZORPAY = "not_found";
 
 export function isLiveSubscriptionStatus(status: BillingSubscriptionStatus): boolean {
   return !TERMINAL_STATUSES.has(status);

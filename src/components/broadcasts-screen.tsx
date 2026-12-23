@@ -2,9 +2,19 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Megaphone } from "lucide-react";
+import { InlineConfirm } from "./inline-confirm";
+import { ErrorText } from "./error-text";
+import { PlanNotice, RoleNotice, useCanManage, usePlanRefusal } from "./plan-notice";
+import { MessageRoom } from "./message-room";
 import { InlineContentSkeleton } from "./skeleton";
+import { useUnsavedChangesGuard } from "./unsaved-changes";
+import { useHashSection } from "./use-hash-section";
 import { LocalStatusBadge, type StatusTone } from "./workspace-primitives";
-import { toReadableApiError } from "@/src/lib/api-error-message";
+import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
+import { timeLimit } from "@/src/lib/client/time-limit";
+import { BROADCAST_OPT_OUT_LINE, fullBroadcastText } from "@/src/lib/automation/broadcast-opt-out";
+import { tooLong } from "@/src/lib/meta/message-limits";
+import { BroadcastCheckText, broadcastBlocked, broadcastStartLabel, countPeople as people, type BroadcastCheck } from "./broadcast-check";
 
 type BroadcastRow = {
   id: string;
@@ -17,11 +27,15 @@ type BroadcastRow = {
   sent: number;
   failed: number;
   skipped: number;
+  startsAt?: string;
+  /** Set when the month's broadcast was given back, or never taken. */
+  usageReleasedAt?: string;
+  closedReason?: string;
 };
 
 type Segment = "all_contacts" | "captured_email";
 
-type Audience = { eligible: number; queued: number; truncated: boolean };
+type Audience = { eligible: number; queued: number; truncated: boolean; outOfMessages?: boolean };
 
 /** The stored status values are machine words; people see these. */
 const STATUS_LABELS: Record<string, string> = {
@@ -46,18 +60,40 @@ function isCancellable(status: string): boolean {
   return status === "PENDING" || status === "RUNNING";
 }
 
-function audienceNotice(audience: Audience | undefined, scheduled: boolean): string {
-  const lead = scheduled ? "Broadcast scheduled" : "Broadcast started";
-  if (!audience) return scheduled ? "Broadcast scheduled." : "Broadcast started - messages are going out now.";
-  if (audience.queued === 0) return `${lead}, but nobody messaged you in the last 24 hours, so there is no one to send it to.`;
+const NO_BROADCAST_USED = "No broadcast was used.";
+
+function startedNotice(row: BroadcastRow, audience: Audience | undefined): string {
+  if (row.status === "PENDING") {
+    return row.startsAt
+      ? `Broadcast scheduled for ${broadcastStartLabel(row.startsAt)}. Its people are chosen then.`
+      : "Broadcast scheduled.";
+  }
+  const lead = "Broadcast started";
+  if (!audience) return "Broadcast started - messages are going out now.";
+  if (audience.queued === 0) return `Nobody in this group messaged you in the last 24 hours, so there was no one to send it to. ${NO_BROADCAST_USED}`;
+  if (audience.outOfMessages) {
+    return `${lead} for ${audience.queued.toLocaleString()} of ${people(audience.eligible)}, as many as your messages this month allow.`;
+  }
   if (audience.truncated) {
     return `${lead} for the ${audience.queued.toLocaleString()} most recently active of ${audience.eligible.toLocaleString()} people in the 24-hour window. Send another broadcast to reach the rest.`;
   }
   return `${lead} for ${audience.queued.toLocaleString()} ${audience.queued === 1 ? "person" : "people"} in the 24-hour window.`;
 }
 
-function people(count: number): string {
-  return `${count.toLocaleString()} ${count === 1 ? "person" : "people"}`;
+/** The line under a broadcast's name: how far it got, or why it did not go out. */
+function progressLine(row: BroadcastRow): string {
+  const unused = row.usageReleasedAt ? ` ${NO_BROADCAST_USED}` : "";
+  if (row.status === "PENDING" && row.startsAt) return `Starts ${broadcastStartLabel(row.startsAt)}. Its people are chosen then.`;
+  if (row.closedReason === "no_messages_left") return `You had no messages left that month when it was due, so it did not go out.${unused}`;
+  if (row.closedReason === "missed_start" && row.sent === 0) return `Linkar could not send it in time, so it did not go out.${unused}`;
+  if (row.status === "COMPLETED" && row.total === 0) return `Nobody had messaged you in the 24 hours before, so there was no one to send it to.${unused}`;
+  const counts = [
+    `${row.sent.toLocaleString()} of ${row.total.toLocaleString()} sent`,
+    ...(row.failed > 0 ? [`${row.failed.toLocaleString()} failed`] : []),
+    ...(row.skipped > 0 ? [`${row.skipped.toLocaleString()} skipped`] : []),
+  ].join(" · ");
+  if (row.closedReason === "missed_start") return `${counts}. Linkar could not send the rest in time.`;
+  return unused ? `${counts}.${unused}` : counts;
 }
 
 /**
@@ -167,12 +203,32 @@ function newSendKey(): string {
     : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
 }
 
+/** GET /api/broadcasts lists this many unless asked for more. */
+const PAGE_SIZE = 20;
+
+async function fetchBroadcasts(limit: number, signal?: AbortSignal): Promise<{ data: BroadcastRow[]; hasMore: boolean }> {
+  const response = await fetch(limit > PAGE_SIZE ? `/api/broadcasts?limit=${limit}` : "/api/broadcasts", { signal: timeLimit(signal) });
+  const payload = (await response.json().catch(() => ({}))) as { data?: BroadcastRow[]; hasMore?: boolean; error?: string };
+  if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload.error, "Could not load broadcasts."));
+  return { data: payload.data, hasMore: payload.hasMore === true };
+}
+
 /** One-off DM blasts to a contact segment - its own tab, not a footnote on My Automations. */
 export function BroadcastsScreen() {
+  const canManage = useCanManage();
+  const refusal = usePlanRefusal("broadcasts");
   const [broadcasts, setBroadcasts] = useState<BroadcastRow[]>([]);
   const [loading, setLoading] = useState(true);
+  // How many are listed. Each refresh asks for as many, so a scheduled one
+  // further down is followed too.
+  const listedRef = useRef(PAGE_SIZE);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [olderError, setOlderError] = useState("");
+  useHashSection(!loading);
   const [name, setName] = useState("");
   const [text, setText] = useState("");
+  useUnsavedChangesGuard(Boolean(name.trim() || text.trim()), "You have an unfinished broadcast. Discard it?");
   const [segment, setSegment] = useState<Segment>("captured_email");
   const [scheduleStart, setScheduleStart] = useState("");
   const [sending, setSending] = useState(false);
@@ -211,6 +267,9 @@ export function BroadcastsScreen() {
   // Shown in the confirm step when the list holds this same message from the
   // last 24 hours, so a second send is a warned choice.
   const [repeatWarning, setRepeatWarning] = useState("");
+  // How many people it reaches and what it uses up, asked for on the first press.
+  const [check, setCheck] = useState<BroadcastCheck>(null);
+  const checkRequest = useRef<AbortController | null>(null);
 
   function dropKey() {
     sendKeyRef.current = null;
@@ -221,23 +280,53 @@ export function BroadcastsScreen() {
   }
 
   function edited() {
+    checkRequest.current?.abort();
     setConfirming(false);
     setRepeatWarning("");
+  }
+
+  async function checkAudience(startAt: Date | null) {
+    checkRequest.current?.abort();
+    const controller = new AbortController();
+    checkRequest.current = controller;
+    setCheck("checking");
+    const query = new URLSearchParams({ segment, ...(startAt ? { startAt: startAt.toISOString() } : {}) });
+    const answer = await fetch(`/api/broadcasts/audience?${query}`, { signal: timeLimit(controller.signal) })
+      .then(async (response) => (response.ok ? (await response.json() as { data?: BroadcastCheck }).data : null))
+      .catch(() => null);
+    if (controller.signal.aborted) return;
+    // Anything unreadable counts as "could not check"; the send itself still decides.
+    setCheck(answer && answer !== "checking" && typeof answer.people === "number" ? answer : null);
   }
 
   useEffect(() => {
     const controller = new AbortController();
     void refresh(controller.signal);
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      checkRequest.current?.abort();
+    };
   }, []);
 
-  // Broadcasts go out ~1/second; poll while one is running so the sent/failed
-  // counts move instead of freezing until a reload.
+  // Poll while a broadcast is running so the sent/failed counts move instead
+  // of freezing until a reload. Not in a tab nobody looks at, which catches up
+  // when it is opened again, and one question at a time.
   const running = broadcasts.some((broadcast) => broadcast.status === "RUNNING" || broadcast.status === "PENDING");
   useEffect(() => {
     if (!running) return;
-    const timer = window.setInterval(() => void refresh(), 5000);
-    return () => window.clearInterval(timer);
+    let asking = false;
+    const ask = async () => {
+      if (asking || document.hidden) return;
+      asking = true;
+      await refresh();
+      asking = false;
+    };
+    const timer = window.setInterval(ask, 5000);
+    document.addEventListener("visibilitychange", ask);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", ask);
+    };
   }, [running]);
 
   useEffect(() => {
@@ -246,28 +335,42 @@ export function BroadcastsScreen() {
     return () => window.clearTimeout(timer);
   }, [notice]);
 
-  async function refresh(signal?: AbortSignal) {
+  async function loadOlder() {
+    const limit = listedRef.current + PAGE_SIZE;
+    setLoadingOlder(true);
+    setOlderError("");
     try {
-      const response = await fetch("/api/broadcasts", { signal });
-      const payload = (await response.json().catch(() => ({}))) as { data?: BroadcastRow[]; error?: string };
+      const list = await fetchBroadcasts(limit);
+      listedRef.current = limit;
+      setBroadcasts(list.data);
+      setHasMore(list.hasMore);
+    } catch (caught) {
+      setOlderError(requestErrorMessage(caught, "Could not load older broadcasts."));
+    } finally {
+      setLoadingOlder(false);
+    }
+  }
+
+  async function refresh(signal?: AbortSignal) {
+    const limit = listedRef.current;
+    try {
+      const list = await fetchBroadcasts(limit, signal);
       if (signal?.aborted) return;
-      if (!response.ok) throw new Error(payload.error ?? "Could not load broadcasts.");
-      setBroadcasts(payload.data ?? []);
       setLoadError("");
+      // Asked for before the older ones came: it would take them off the screen again.
+      if (limit < listedRef.current) return;
+      setBroadcasts(list.data);
+      setHasMore(list.hasMore);
     } catch (caught) {
       if (signal?.aborted) return;
       // A rejected fetch (TypeError) carries the browser's own words, such as "Failed to fetch".
-      setLoadError(caught instanceof Error && !(caught instanceof TypeError) ? caught.message : "Could not load broadcasts.");
+      setLoadError(requestErrorMessage(caught, "Could not load broadcasts."));
     } finally {
       if (!signal?.aborted) setLoading(false);
     }
   }
 
   async function cancelBroadcast(id: string) {
-    if (confirmCancelId !== id) {
-      setConfirmCancelId(id);
-      return;
-    }
     setConfirmCancelId("");
     setCancellingId(id);
     setLoadError("");
@@ -277,12 +380,14 @@ export function BroadcastsScreen() {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ status: "CANCELLED" }),
       });
-      const payload = (await response.json().catch(() => ({}))) as { error?: string };
+      const payload = (await response.json().catch(() => ({}))) as { error?: string; data?: BroadcastRow };
       if (!response.ok) throw new Error(toReadableApiError(payload.error, "Could not cancel this broadcast."));
-      setNotice("Broadcast cancelled. Messages already sent stay sent.");
+      setNotice(payload.data?.usageReleasedAt
+        ? `Broadcast cancelled before anyone got it. ${NO_BROADCAST_USED}`
+        : "Broadcast cancelled. Messages already sent stay sent.");
       await refresh();
     } catch (caught) {
-      setLoadError(caught instanceof Error && !(caught instanceof TypeError) ? caught.message : "Could not cancel this broadcast.");
+      setLoadError(requestErrorMessage(caught, "Could not cancel this broadcast."));
     } finally {
       setCancellingId("");
     }
@@ -292,6 +397,7 @@ export function BroadcastsScreen() {
     event.preventDefault();
     setError("");
     if (!name.trim() || !text.trim()) return setError("Give the broadcast a name and a message.");
+    if (tooLong(fullBroadcastText(text))) return setError("Shorten the message first.");
     const scheduledFor = scheduleStart ? new Date(scheduleStart) : null;
     if (scheduledFor && Number.isNaN(scheduledFor.getTime())) return setError("Pick a valid schedule date.");
     // A past time used to fall through and send immediately.
@@ -308,6 +414,7 @@ export function BroadcastsScreen() {
         ? `You already sent this same message in the last 24 hours, as “${earlier.name}”. Sending it again would message anyone in both audiences twice.`
         : "");
       setConfirming(true);
+      void checkAudience(scheduledFor);
       return;
     }
     setConfirming(false);
@@ -359,7 +466,7 @@ export function BroadcastsScreen() {
         } else if (payload.data || outcomeUnknownRef.current) {
           void refresh();
         }
-        throw new Error(readable ? toReadableApiError(payload.error, "Could not start this broadcast.") : UNCONFIRMED_SEND);
+        throw new Error(readable ? toReadableApiError(payload, "Could not start this broadcast.") : UNCONFIRMED_SEND);
       }
       const row = payload.data;
       if (!row) {
@@ -370,7 +477,7 @@ export function BroadcastsScreen() {
       }
       // The server said what happened to this key.
       outcomeUnknownRef.current = false;
-      let message = audienceNotice(payload.audience, Boolean(schedule));
+      let message = startedNotice(row, payload.audience);
       if (payload.replayed) {
         heldTextRef.current = row.text ?? null;
         const outcome = replayOutcome(row);
@@ -410,7 +517,7 @@ export function BroadcastsScreen() {
       setNotice(message);
       await refresh();
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not start this broadcast.");
+      setError(requestErrorMessage(caught, "Could not start this broadcast."));
     } finally {
       setSending(false);
     }
@@ -423,15 +530,15 @@ export function BroadcastsScreen() {
         <div className="split-layout">
             <section className="surface is-flush" aria-label="Broadcast history">
               <div className="surface-head">
-                <div className="surface-head-copy"><h2>Your broadcasts</h2><p>{loading || broadcasts.length === 0 ? "Everything you’ve sent or scheduled." : `${broadcasts.length} sent or scheduled.`}</p></div>
+                <div className="surface-head-copy"><h2>Your broadcasts</h2><p>{loading || broadcasts.length === 0 ? "Everything you’ve sent or scheduled." : `${hasMore ? `Your newest ${broadcasts.length}` : `${broadcasts.length} sent or scheduled`}.`}</p></div>
               </div>
               <div className="surface-body">
               {loadError ? <p className="form-error" role="alert">{loadError} <button className="text-link" type="button" onClick={() => void refresh()}>Try again</button></p> : null}
-              {loading && broadcasts.length === 0 ? <InlineContentSkeleton label="Loading broadcasts" rows={3} /> : !loading && broadcasts.length === 0 ? (
+              {loading && broadcasts.length === 0 ? <InlineContentSkeleton label="Loading broadcasts" rows={3} /> : !loading && broadcasts.length === 0 ? loadError ? null : (
                 <div className="empty-state is-inline">
                   <span className="empty-icon"><Megaphone size={20} /></span>
                   <h3>No broadcasts yet</h3>
-                  <p>Write one in the form. It shows up here with how many people got it.</p>
+                  <p>{canManage && !refusal ? "Write one in the form. It shows up here with how many people got it." : "Each one shows up here with how many people got it."}</p>
                 </div>
               ) : (
                 <div className="automation-list">
@@ -443,11 +550,7 @@ export function BroadcastsScreen() {
                           <strong>{broadcast.name}</strong>
                           <LocalStatusBadge tone={statusTone(broadcast.status)} label={statusLabel(broadcast.status)} />
                         </div>
-                        <p>
-                          {broadcast.sent.toLocaleString()} of {broadcast.total.toLocaleString()} sent
-                          {broadcast.failed > 0 ? ` · ${broadcast.failed.toLocaleString()} failed` : ""}
-                          {broadcast.skipped > 0 ? ` · ${broadcast.skipped.toLocaleString()} skipped` : ""}
-                        </p>
+                        <p>{progressLine(broadcast)}</p>
                         {broadcast.status === "RUNNING" && broadcast.total > 0 ? (
                           // A live broadcast shows how far along it is, not just two numbers.
                           <span
@@ -462,31 +565,49 @@ export function BroadcastsScreen() {
                           </span>
                         ) : null}
                       </div>
-                      {isCancellable(broadcast.status) && (
+                      {canManage && isCancellable(broadcast.status) && (
                         <div className="button-row">
-                          {confirmCancelId === broadcast.id && (
-                            <button className="button button-secondary button-small" type="button" onClick={() => setConfirmCancelId("")}>
-                              Keep sending
-                            </button>
-                          )}
                           <button
                             className="button button-secondary button-small"
                             type="button"
                             disabled={cancellingId === broadcast.id}
-                            aria-label={confirmCancelId === broadcast.id ? `Confirm cancelling ${broadcast.name}` : `Cancel ${broadcast.name}`}
-                            onClick={() => void cancelBroadcast(broadcast.id)}
+                            aria-label={`Cancel ${broadcast.name}`}
+                            aria-expanded={confirmCancelId === broadcast.id}
+                            onClick={() => setConfirmCancelId(broadcast.id)}
                           >
-                            {cancellingId === broadcast.id ? "Cancelling…" : confirmCancelId === broadcast.id ? "Confirm cancel" : "Cancel"}
+                            {cancellingId === broadcast.id ? "Cancelling…" : "Cancel"}
                           </button>
                         </div>
                       )}
+                      {isCancellable(broadcast.status) && confirmCancelId === broadcast.id ? (
+                        <InlineConfirm
+                          label={`Confirm cancelling ${broadcast.name}`}
+                          message={broadcast.status === "PENDING"
+                            ? <>Cancel <strong>{broadcast.name}</strong>? It hasn’t started, so nobody gets it.</>
+                            : <>Stop sending <strong>{broadcast.name}</strong>? Messages already sent stay sent.</>}
+                          confirmLabel="Cancel broadcast"
+                          cancelLabel="Keep it"
+                          onConfirm={() => void cancelBroadcast(broadcast.id)}
+                          onCancel={() => setConfirmCancelId("")}
+                        />
+                      ) : null}
                     </article>
                   ))}
                 </div>
               )}
+              {olderError ? <p className="form-error" role="alert">{olderError}</p> : null}
+              {hasMore ? (
+                <button className="list-toggle" type="button" disabled={loadingOlder} onClick={() => void loadOlder()}>
+                  {loadingOlder ? "Loading…" : "Show older broadcasts"}
+                </button>
+              ) : null}
               </div>
             </section>
-            <form className="surface composer-card" id="new-broadcast" onSubmit={send} aria-label="New broadcast">
+            {!canManage || refusal ? (
+              <section className="surface composer-card" id="new-broadcast" aria-label="New broadcast">
+                {!canManage ? <RoleNotice action="send broadcasts" /> : refusal ? <PlanNotice refusal={refusal} /> : null}
+              </section>
+            ) : <form className="surface composer-card" id="new-broadcast" onSubmit={send} aria-label="New broadcast">
               <div className="surface-head">
                 <div className="surface-head-copy"><h2>New broadcast</h2><p>Write one message and send it to a group of contacts.</p></div>
               </div>
@@ -512,6 +633,8 @@ export function BroadcastsScreen() {
               <label className="field field-spaced">
                 <span>Message</span>
                 <textarea disabled={sending} value={text} onChange={(e) => { setText(e.target.value); edited(); }} rows={3} maxLength={1000} placeholder="Write the message everyone will get" />
+                <MessageRoom text={fullBroadcastText(text)} />
+                <small className="muted">Linkar adds “{BROADCAST_OPT_OUT_LINE}” at the end, unless your message already says so.</small>
                 {/* Non-blocking: a broadcast is one text for many people, so nudge toward fewer, more useful ones. */}
                 <small className="muted" role="note">
                   Sending the same text to many people can look repetitive. Keep broadcasts relevant to the
@@ -521,24 +644,30 @@ export function BroadcastsScreen() {
               <label className="field field-spaced">
                 <span>Start at (optional)</span>
                 <input disabled={sending} type="datetime-local" value={scheduleStart} onChange={(e) => { setScheduleStart(e.target.value); edited(); }} />
-                <small className="muted">Leave empty to start now. Sending also waits out your quiet hours.</small>
+                <small className="muted">
+                  Leave empty to start now. The people are chosen when it starts, so everyone who messaged you in
+                  the 24 hours before gets it. Sending also waits out your quiet hours.
+                </small>
               </label>
               <div className="composer-footer">
                 {/* Next to the button that raised it, so it can't be missed below the fold. */}
-                {error && <p className="form-error" role="alert">{error}</p>}
+                {error && <p className="form-error" role="alert"><ErrorText>{error}</ErrorText></p>}
                 {confirming ? (
                   <div className="broadcast-confirm" role="alert">
                     {repeatWarning ? <p>{repeatWarning}</p> : null}
                     <p>
                       {scheduleStart ? "Schedule" : "Send"} this DM to{" "}
                       <strong>{segment === "captured_email" ? "every lead with a captured email" : "all known contacts"}</strong>?
-                      {" "}This can’t be undone.
+                      {" "}{scheduleStart ? "You can cancel it until it starts." : "This can’t be undone."}
                     </p>
+                    <BroadcastCheckText check={check} askedFor={scheduleStart ? new Date(scheduleStart) : null} />
                     <div className="button-row">
                       <button className="button button-secondary" type="button" onClick={edited}>Cancel</button>
-                      <button className="button button-primary" type="submit" disabled={sending}>
-                        {scheduleStart ? "Confirm schedule" : "Confirm send"}
-                      </button>
+                      {broadcastBlocked(check) ? null : (
+                        <button className="button button-primary" type="submit" disabled={sending || check === "checking"}>
+                          {scheduleStart ? "Confirm schedule" : "Confirm send"}
+                        </button>
+                      )}
                     </div>
                   </div>
                 ) : (
@@ -548,7 +677,7 @@ export function BroadcastsScreen() {
                 )}
               </div>
               </div>
-            </form>
+            </form>}
         </div>
       </div>
     </>

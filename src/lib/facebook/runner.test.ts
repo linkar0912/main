@@ -103,6 +103,22 @@ describe("processNormalizedFacebookEvent", () => {
     vi.useRealTimers();
   });
 
+  it("fails the job when the comment could not be kept, and the retry does not reply twice", async () => {
+    const repository = createMemoryRepository();
+    await seedConnection(repository, "page_1");
+    await seedActiveAutomation(repository, "Guide", { match: "any", keywords: [] });
+    vi.spyOn(repository, "recordWebhookEvent").mockRejectedValueOnce(new Error("database unavailable"));
+    const { client, postCommentReply } = fakeClient();
+    const event = commentEvent({ text: "guide \ud83d please\u0000" });
+
+    const failure = await processNormalizedFacebookEvent(event, repository, { client, tokenEncryptionKey: TOKEN_KEY }).catch((error: unknown) => error);
+    expect(isRetryableFacebookError(failure)).toBe(true);
+    await processNormalizedFacebookEvent(event, repository, { client, tokenEncryptionKey: TOKEN_KEY });
+
+    expect(postCommentReply).toHaveBeenCalledTimes(1);
+    expect(await repository.listRecentWebhookEvents("workspace_a", 5)).toMatchObject([{ providerEventId: "evt_1", payload: { text: "guide \ufffd please" } }]);
+  });
+
   it("returns zero counts when the page is not connected to any workspace", async () => {
     const repository = createMemoryRepository();
     const result = await processNormalizedFacebookEvent(commentEvent(), repository);
@@ -182,6 +198,17 @@ describe("processNormalizedFacebookEvent", () => {
 
     expect(result.sent).toBe(1);
     expect(postCommentReply.mock.calls[0][2]).toBe("Here is the pri[cz]e list");
+  });
+
+  it("calls the post by a name, never by its number", async () => {
+    const repository = createMemoryRepository();
+    await seedConnection(repository, "page_1");
+    await seedActiveAutomation(repository, "Thanks", { match: "any", keywords: [] }, {
+      actions: [{ type: "private_reply", text: "Thanks for commenting on {media}, {username}!" }],
+    });
+    const { client, postCommentReply } = fakeClient();
+    await processNormalizedFacebookEvent(commentEvent({ senderName: "Asha" }), repository, { client, tokenEncryptionKey: TOKEN_KEY });
+    expect(postCommentReply.mock.calls[0][2]).toBe("Thanks for commenting on your post, Asha!");
   });
 
   it("selects one reply variant deterministically from the comment id", () => {
@@ -320,7 +347,7 @@ describe("processNormalizedFacebookEvent", () => {
       client,
       tokenEncryptionKey: TOKEN_KEY,
     });
-    const second = await processNormalizedFacebookEvent(commentEvent({ id: "evt_2", commentId: "comment_2" }), repository, {
+    const second = await processNormalizedFacebookEvent(commentEvent({ id: "evt_2", commentId: "comment_2", senderId: "user_2" }), repository, {
       client,
       tokenEncryptionKey: TOKEN_KEY,
     });
@@ -328,6 +355,13 @@ describe("processNormalizedFacebookEvent", () => {
     expect(first.sent).toBe(1);
     expect(second.skipped).toBe(1);
     expect(postCommentReply).toHaveBeenCalledTimes(1);
+
+    // The limit counts people: the first one still gets a second reply.
+    const again = await processNormalizedFacebookEvent(commentEvent({ id: "evt_3", commentId: "comment_3" }), repository, {
+      client,
+      tokenEncryptionKey: TOKEN_KEY,
+    });
+    expect(again.sent).toBe(1);
   });
 
   it("releases the daily quota reservation after a retryable provider failure", async () => {
@@ -434,6 +468,21 @@ describe("processNormalizedFacebookEvent", () => {
     expect((await repository.listFacebookPages("workspace_a"))[0]?.status).toBe("EXPIRED");
   });
 
+  it("leaves the Page alone when it was connected again while the reply was on its way", async () => {
+    const repository = createMemoryRepository();
+    await seedConnection(repository, "page_1");
+    await seedActiveAutomation(repository, "Guide", { match: "any", keywords: [] });
+    const { client } = fakeClient({
+      postCommentReply: vi.fn(async () => {
+        await seedConnection(repository, "page_1");
+        throw new FacebookApiError("Error validating access token", 400, true, false, 190);
+      }),
+    });
+
+    await processNormalizedFacebookEvent(commentEvent(), repository, { client, tokenEncryptionKey: TOKEN_KEY });
+    expect((await repository.listFacebookPages("workspace_a"))[0]?.status).toBe("CONNECTED");
+  });
+
   it("replyOncePerUser sends the first reply and skips later comments from that sender", async () => {
     const repository = createMemoryRepository();
     await seedConnection(repository, "page_1");
@@ -460,6 +509,47 @@ describe("processNormalizedFacebookEvent", () => {
     expect(first.sent).toBe(1);
     expect(second.skipped).toBe(1);
     expect(postCommentReply).toHaveBeenCalledTimes(1);
+  });
+
+  describe("a reply that is public already", () => {
+    const once = { type: "comment", match: "keyword", keywords: ["guide"], mediaIds: [], replyOncePerUser: true } as const;
+    const setUp = async (text = "Here is your guide.") => {
+      const repository = createMemoryRepository();
+      await seedConnection(repository, "page_1");
+      await seedActiveAutomation(repository, "Guide", { match: "keyword", keywords: ["guide"] }, {
+        trigger: { ...once, keywords: [...once.keywords], mediaIds: [] },
+        actions: [{ type: "private_reply", text }],
+        dailySendLimit: 1,
+      });
+      const { client, postCommentReply } = fakeClient();
+      const comment = (id: string, senderId = "user_1") =>
+        processNormalizedFacebookEvent(commentEvent({ id, commentId: `c_${id}`, senderId }), repository, { client, tokenEncryptionKey: TOKEN_KEY });
+      const runs = async () => repository.listAutomationExecutions("workspace_a", (await repository.listAutomations("workspace_a"))[0].id, 10);
+      return { repository, postCommentReply, comment, runs };
+    };
+
+    it("is written down also when the text is cut in the middle of an emoji", async () => {
+      const { comment, runs } = await setUp(`${"x".repeat(159)}\u{1F381} and more`);
+      await comment("evt_1");
+      const [run] = await runs();
+      expect(run).toMatchObject({ status: "SENT", reason: `reply:${"x".repeat(159)}` });
+      expect(run.reason?.isWellFormed()).toBe(true);
+    });
+
+    it.each(["completeExecution", "completeFacebookReplyRecipient"] as const)("counts as sent when the database fails right after it (%s)", async (write) => {
+      const { repository, postCommentReply, comment, runs } = await setUp();
+      vi.spyOn(repository, write).mockRejectedValueOnce(new Error("connection lost"));
+      await expect(comment("evt_1")).rejects.toBeInstanceOf(RetryableFacebookError);
+
+      expect(await comment("evt_1")).toMatchObject({ sent: 1, failed: 0 });
+      expect(postCommentReply).toHaveBeenCalledTimes(1);
+      expect(await runs()).toEqual([expect.objectContaining({ externalEventId: "evt_1", status: "SENT" })]);
+
+      // Once per person, and one person a day.
+      await comment("evt_2");
+      await comment("evt_3", "user_2");
+      expect(postCommentReply).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("treats any-comment match (keywords=[]) as a match without requiring a keyword", async () => {

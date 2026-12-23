@@ -2,13 +2,15 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
+const refresh = vi.fn();
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh }) }));
 
 const { PlansScreen } = await import("./plans-screen");
 
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  refresh.mockReset();
 });
 
 const growthPlan = {
@@ -197,12 +199,37 @@ describe("PlansScreen retirement", () => {
     expect(fetchMock).toHaveBeenCalledWith("/api/admin/plans/p_growth", expect.objectContaining({ method: "DELETE", body: JSON.stringify({ version: 2 }) }));
   });
 
-  it("keeps a retired plan read-only", () => {
+  it("keeps a retired plan read-only until it is brought back", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ data: {} }));
+    vi.stubGlobal("fetch", fetchMock);
     render(<PlansScreen plans={[retiredPlan]} />);
     const dialog = openPlan("View Retired Agency");
     expect(within(dialog).queryByRole("button", { name: "Save plan" })).toBeNull();
-    expect(within(dialog).getByText(/Retired plans are read-only/)).toBeTruthy();
+    expect(within(dialog).getByText(/nobody can buy it or be given it/)).toBeTruthy();
     expect(within(dialog).getByLabelText("Plan name").matches(":disabled")).toBe(true);
+
+    const back = within(dialog).getByRole("button", { name: "Bring back plan" }) as HTMLButtonElement;
+    expect(back.disabled).toBe(true);
+    fireEvent.change(within(dialog).getByLabelText(/^Reason/), { target: { value: "Retired by mistake" } });
+    fireEvent.click(back);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/admin/plans/p_retired", expect.objectContaining({ method: "POST", body: JSON.stringify({ action: "bring_back", version: 2 }) })));
+    expect(await screen.findByText("Retired Agency is back.")).toBeTruthy();
+  });
+
+  it("says what retiring a plan does not end", () => {
+    const code = { label: "Launch cohort", durationDays: 30, expiresAt: null, revokedAt: null, createdAt: "2026-09-05T00:00:00.000Z", plan: { key: "growth", name: "Growth" }, redemption: null };
+    render(<PlansScreen plans={[growthPlan]} inviteCodes={[{ ...code, id: "i1" }, { ...code, id: "i2", revokedAt: "2026-10-05T00:00:00.000Z" }, { ...code, id: "i3", plan: { key: "creator", name: "Creator" } }]} />);
+    const dialog = openPlan("Edit Growth");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Retire plan" }));
+    const text = within(dialog).getByText(/Nobody can buy this plan/).textContent;
+    expect(text).toContain("The 7 workspaces already on it keep it, and whoever pays for it goes on paying.");
+    expect(text).toContain("One unused invite code for it still works until you revoke it below.");
+    expect(text).toContain("The public pricing page is part of the website and goes on listing it.");
+  });
+
+  it("does not take a limit the database can't hold", () => {
+    render(<PlansScreen plans={[growthPlan]} />);
+    expect((within(openPlan("Edit Growth")).getByLabelText("Messages a month") as HTMLInputElement).max).toBe("2147483647");
   });
 });
 
@@ -217,7 +244,7 @@ describe("plan and invite safeguards", () => {
   it("revokes a code through its own reason dialog and handles a code that no longer exists", async () => {
     const fetchMock = vi.fn().mockResolvedValue(Response.json({ error: "invite_code_not_found" }, { status: 404 }));
     vi.stubGlobal("fetch", fetchMock);
-    render(<PlansScreen plans={[growthPlan]} inviteCodes={[{ id: "i1", label: "Launch cohort", durationDays: 30, expiresAt: "2026-12-01T00:00:00.000Z", revokedAt: null, createdAt: "2026-09-05T00:00:00.000Z", plan: { key: "growth", name: "Growth" }, redemption: null }]} />);
+    render(<PlansScreen plans={[growthPlan]} inviteCodes={[{ id: "i1", label: "Launch cohort", durationDays: 30, expiresAt: "2126-12-01T00:00:00.000Z", revokedAt: null, createdAt: "2026-09-05T00:00:00.000Z", plan: { key: "growth", name: "Growth" }, redemption: null }]} />);
     fireEvent.click(screen.getByRole("button", { name: "Revoke Launch cohort" }));
     const dialog = screen.getByRole("dialog");
     fireEvent.change(within(dialog).getByLabelText(/^Reason/), { target: { value: "Campaign cancelled" } });
@@ -227,6 +254,27 @@ describe("plan and invite safeguards", () => {
     expect(decodeURIComponent(fetchMock.mock.calls[0][1].headers["x-admin-reason"])).toBe("Campaign cancelled");
     expect((await screen.findByRole("alert")).textContent).toContain("Launch cohort no longer exists");
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("says that a code was used meanwhile, and gets the list that offers “End access”", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ error: "invite_code_used", message: "This code was already used, so revoking it changes nothing." }, { status: 409 })));
+    render(<PlansScreen plans={[growthPlan]} inviteCodes={[{ id: "i1", label: "Launch cohort", durationDays: 30, expiresAt: null, revokedAt: null, createdAt: "2026-09-05T00:00:00.000Z", plan: { key: "growth", name: "Growth" }, redemption: null }]} />);
+    fireEvent.click(screen.getByRole("button", { name: "Revoke Launch cohort" }));
+    const dialog = screen.getByRole("dialog");
+    fireEvent.change(within(dialog).getByLabelText(/^Reason/), { target: { value: "Campaign cancelled" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Revoke code" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Launch cohort: This code was already used, so revoking it changes nothing.");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(refresh).toHaveBeenCalledOnce();
+  });
+
+  it("says which codes a long list leaves out", () => {
+    const code = { label: "Old", durationDays: 30, expiresAt: null, revokedAt: null, createdAt: "2026-09-05T00:00:00.000Z", plan: { key: "growth", name: "Growth" }, redemption: null };
+    const codes = (count: number) => Array.from({ length: count }, (_, index) => ({ ...code, id: `i${index}` }));
+    const { rerender } = render(<PlansScreen plans={[growthPlan]} inviteCodes={codes(99)} />);
+    expect(screen.queryByText(/older ones/)).toBeNull();
+    rerender(<PlansScreen plans={[growthPlan]} inviteCodes={codes(100)} />);
+    expect(screen.getByText("The newest 100 codes, and older ones that still work or still give access.")).toBeTruthy();
   });
 
   it("ends active premium access from a redeemed code", async () => {

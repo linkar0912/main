@@ -1,3 +1,4 @@
+import { openedEmailLinkLately } from "@/src/lib/admin/authorization";
 import { createSupabaseServerClient } from "@/src/lib/supabase/server";
 
 export type AdminSecurityFactor = {
@@ -12,6 +13,8 @@ export type AdminSecurityState = {
   aal: "aal1" | "aal2";
   nextAal: "aal1" | "aal2";
   factors: Array<Omit<AdminSecurityFactor, "updatedAt">>;
+  /** The first authenticator can only be added after opening a link from an email. */
+  proofNeeded?: true;
 };
 
 export class AdminSecurityProviderError extends Error {
@@ -51,9 +54,12 @@ export async function loadAdminSecurityState(ownerAal: "aal1" | "aal2"): Promise
     throw new AdminSecurityProviderError();
   }
 
+  const factors = safeSecurityFactors(factorResult.data).map(({ updatedAt: _updatedAt, ...factor }) => factor);
+  const proofNeeded = !factors.some((factor) => factor.status === "verified") && !await openedEmailLinkLately();
   return {
     aal: aalResult.data.currentLevel === "aal2" ? "aal2" : ownerAal,
     nextAal: aalResult.data.nextLevel === "aal2" ? "aal2" : "aal1",
-    factors: safeSecurityFactors(factorResult.data).map(({ updatedAt: _updatedAt, ...factor }) => factor),
+    factors,
+    ...(proofNeeded ? { proofNeeded } : {}),
   };
 }

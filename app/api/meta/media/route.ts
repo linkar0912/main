@@ -1,8 +1,10 @@
 import { getValidatedSession } from "@/src/lib/auth/session";
 import { getServerEnv } from "@/src/lib/env";
 import { MetaApiError, MetaClient } from "@/src/lib/meta/client";
+import { META_ERROR_REASONS, isMetaRateLimit } from "@/src/lib/meta/errors";
 import type { MetaMedia } from "@/src/lib/meta/types";
 import { getRepository } from "@/src/lib/repository-provider";
+import { logger } from "@/src/lib/logger";
 import { unsealSecret } from "@/src/lib/security/secrets";
 
 export const runtime = "nodejs";
@@ -18,16 +20,22 @@ export async function GET(request: Request) {
     return Response.json({ error: "Token encryption is not configured" }, { status: 503 });
   }
 
-  const after = new URL(request.url).searchParams.get("after") ?? undefined;
+  const params = new URL(request.url).searchParams;
+  const accountId = params.get("accountId");
+  const after = params.get("after") ?? undefined;
   if (after !== undefined && (!after.trim() || after.length > MAX_CURSOR_LENGTH)) {
     return Response.json({ error: "Invalid cursor" }, { status: 400 });
   }
 
   try {
     const repository = getRepository();
+    // An automation only hears about its own account's posts, so another
+    // account never stands in for the one that was asked for.
     const connection = (await repository.listConnections(session.workspaceId))
-      .find((item) => item.status === "CONNECTED");
-    if (!connection) return Response.json({ error: "Connect Instagram first" }, { status: 409 });
+      .find((item) => item.status === "CONNECTED" && (!accountId || item.igUserId === accountId));
+    if (!connection) {
+      return Response.json({ error: accountId ? "That Instagram account is not connected to this workspace" : "Connect Instagram first" }, { status: 409 });
+    }
 
     const client = new MetaClient({ apiVersion: env.metaApiVersion });
     const page = await client.listMedia({
@@ -40,6 +48,10 @@ export async function GET(request: Request) {
       paging: { after: page.after },
     });
   } catch (error) {
+    logger.warn("Could not load Instagram media", {
+      workspaceId: session.workspaceId,
+      error: error instanceof Error ? error.message : String(error),
+    });
     return mapMediaError(error);
   }
 }
@@ -67,10 +79,15 @@ function toPublicMedia(media: MetaMedia): MetaMedia {
   };
 }
 
+/** The reasons a customer can do something about; the rest stays in the log. */
+const REASONS_TO_SHOW: readonly string[] = [META_ERROR_REASONS.tokenExpired, META_ERROR_REASONS.permissionMissing];
+
 function mapMediaError(error: unknown): Response {
   if (error instanceof MetaApiError) {
-    const status = error.status >= 400 && error.status <= 599 ? error.status : 502;
-    return Response.json({ error: error.message }, { status });
+    if (REASONS_TO_SHOW.includes(error.message)) return Response.json({ error: error.message }, { status: 502 });
+    if (isMetaRateLimit(error)) {
+      return Response.json({ error: "Instagram is limiting how often your posts can be loaded. Try again in a few minutes." }, { status: 429 });
+    }
   }
-  return Response.json({ error: "Unable to load media" }, { status: 502 });
+  return Response.json({ error: "Instagram did not send your posts. Try again in a moment." }, { status: 502 });
 }

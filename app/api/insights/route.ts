@@ -2,8 +2,11 @@ import { NextResponse } from "next/server";
 import { getValidatedSession } from "@/src/lib/auth/session";
 import { getRepository } from "@/src/lib/repository-provider";
 import type { AutomationRecord, AutomationRepository } from "@/src/lib/repository";
-import { collectsEmail, isCampaign } from "@/src/lib/automation-analytics";
+import { collectsEmail } from "@/src/lib/automation-analytics";
+import { paymentFailedUntil } from "@/src/lib/billing/failed-payment";
 import { getEntitlementService } from "@/src/lib/entitlements/service";
+import type { ReplyCounts } from "@/src/lib/reply-counts";
+import { recentDays, workspaceTimeZone, type WorkspaceDay } from "@/src/lib/workspace-day";
 
 export const runtime = "nodejs";
 
@@ -11,10 +14,8 @@ const TIMESERIES_DAYS = 14;
 /** Windows the Insights range control offers; anything else falls back to 14. */
 const ALLOWED_DAYS = new Set([7, 14, 30]);
 
-type DayPoint = { day: string; count: number };
-
 /**
- * Each view runs 4 to 18 queries, and Home, Insights and the automations list
+ * Each view runs 4 to 12 queries, and Home, Insights and the automations list
  * all ask for them, so the same answer is shared per workspace and view for
  * this long. A request that arrives while the same answer is still loading
  * waits for that load instead of starting another one.
@@ -58,7 +59,7 @@ type TaskResults<T extends readonly (() => Promise<unknown>)[]> = {
 /**
  * Runs the queries with at most QUERY_CONCURRENCY in flight, results in task
  * order. Each statement holds a pooled connection for its whole round trip,
- * so one page firing 18 at once took most of the web pool from everyone else.
+ * so one page firing them all at once took most of the web pool from everyone else.
  */
 async function runLimited<const T extends readonly (() => Promise<unknown>)[]>(tasks: T): Promise<TaskResults<T>> {
     const results: unknown[] = new Array(tasks.length);
@@ -80,24 +81,30 @@ async function runLimited<const T extends readonly (() => Promise<unknown>)[]>(t
     return results as TaskResults<T>;
 }
 
-/** UTC midnight that opens a trailing window of `days` days (today included). */
-function windowStart(days: number): string {
-    const since = new Date();
-    since.setUTCHours(0, 0, 0, 0);
-    since.setUTCDate(since.getUTCDate() - (days - 1));
-    return since.toISOString();
-}
+type InsightsWindow = { days: number; timeZone: string; all: WorkspaceDay[]; since: string; sinceBefore: string };
 
 /**
- * The series are queried over twice the window (oldest first), so one query
- * per series answers both "this period" and "the period before" - the
- * comparison Home and Insights put into words ("up 18% on the previous 14 days").
+ * The last `days` days in the workspace's time zone (today included) and as
+ * many before them, for the comparison Home and Insights put into words ("up
+ * 18% on the previous 14 days").
  */
-function splitWindow(points: DayPoint[], days: number): { current: DayPoint[]; previousTotal: number } {
-    const cut = Math.max(0, points.length - days);
+async function insightsWindow(repository: AutomationRepository, workspaceId: string, days: number): Promise<InsightsWindow> {
+    const timeZone = workspaceTimeZone(await repository.getSavedTimeZone(workspaceId));
+    const all = recentDays(days * 2, timeZone);
+    return { days, timeZone, all, since: all[days].startsAt, sinceBefore: all[0].startsAt };
+}
+
+function countReplies(repository: AutomationRepository, workspaceId: string, window: InsightsWindow, automationId?: string) {
+    return repository.countReplies(workspaceId, window.all.map((day) => day.startsAt), automationId);
+}
+
+/** The chart, and the different people reached in the window: someone who got replies on two days is in both days, but one person. */
+function replyFigures(window: InsightsWindow, replies: ReplyCounts) {
+    const series = (figure: "sent" | "people") => window.all.slice(window.days)
+        .map(({ day }, index) => ({ day, count: replies.days[window.days + index][figure] }));
     return {
-        current: points.slice(cut),
-        previousTotal: points.slice(0, cut).reduce((total, point) => total + point.count, 0),
+        timeseries: { days: window.days, timeZone: window.timeZone, participantsPerDay: series("people"), sentPerDay: series("sent") },
+        reached: replies.recent.people,
     };
 }
 
@@ -124,74 +131,45 @@ function planUsage(usage: { deliveriesReserved: number }, monthlyDeliveryLimit: 
     return { deliveriesThisMonth: usage.deliveriesReserved, monthlyDeliveryLimit };
 }
 
-type FunnelCounts = Awaited<ReturnType<AutomationRepository["countParticipantFunnel"]>>;
-
-function minusFunnel(wide: FunnelCounts, recent: FunnelCounts): FunnelCounts {
-    return {
-        commented: Math.max(0, wide.commented - recent.commented),
-        openingSent: Math.max(0, wide.openingSent - recent.openingSent),
-        optedIn: Math.max(0, wide.optedIn - recent.optedIn),
-        followed: Math.max(0, wide.followed - recent.followed),
-        linkSent: Math.max(0, wide.linkSent - recent.linkSent),
-    };
-}
-
 /**
- * include=automation: the series, this automation's send outcomes, its
- * comment-to-link funnel and per-post numbers - all for people and sends
- * inside the window - and the same totals for the window before. Each
- * "previous" figure is (twice the window) minus (the window), so one extra
- * query per measure answers both.
+ * include=automation: the series, what became of this automation's replies,
+ * its comment-to-link funnel and per-post numbers - all for people and
+ * replies inside the window - and the same totals for the window before.
  */
 async function automationAnalytics(repository: AutomationRepository, workspaceId: string, automation: AutomationRecord, days: number) {
     const automationId = automation.id;
-    const since = windowStart(days);
-    const sinceBefore = windowStart(days * 2);
-    // Email-capture automations also count people messaged, asked and
-    // captured; nothing else has those steps, so nothing else pays for them.
+    const window = await insightsWindow(repository, workspaceId, days);
+    const { since, sinceBefore } = window;
+    // Email-capture automations also count people asked and captured; nothing
+    // else has those steps, so nothing else pays for them.
     const capturing = collectsEmail(automation);
-    const [captureNow, captureWide, participantsSeries, sentSeries, outcomesNow, outcomesWide, funnelNow, funnelWide, mediaNow, mediaWide] = await runLimited([
+    const [captureNow, captureWide, replies, outcomesNow, outcomesWide, journey, journeyBefore, media] = await runLimited([
         async () => capturing ? repository.countEmailCaptureFunnel(workspaceId, automationId, since) : null,
         async () => capturing ? repository.countEmailCaptureFunnel(workspaceId, automationId, sinceBefore) : null,
-        // Campaigns reach people as participants; classic automations have
-        // none, so their reach is the distinct people a reply was sent to.
-        () => isCampaign(automation)
-            ? repository.countParticipantsPerDay(workspaceId, days * 2, automationId)
-            : repository.countRecipientsPerDay(workspaceId, days * 2, automationId),
-        () => repository.countExecutionsSentPerDay(workspaceId, days * 2, automationId),
+        () => countReplies(repository, workspaceId, window, automationId),
         // Counted for this automation only, not for every one in the workspace.
-        () => repository.countExecutionsByStatusPerAutomation(workspaceId, since, automationId),
-        () => repository.countExecutionsByStatusPerAutomation(workspaceId, sinceBefore, automationId),
+        () => repository.countReplyOutcomes(workspaceId, since, automationId),
+        () => repository.countReplyOutcomes(workspaceId, sinceBefore, automationId),
         () => repository.countParticipantFunnel(workspaceId, automationId, since),
-        () => repository.countParticipantFunnel(workspaceId, automationId, sinceBefore),
+        () => repository.countParticipantFunnel(workspaceId, automationId, sinceBefore, since),
         () => repository.countParticipantsByMedia(workspaceId, automationId, since),
-        () => repository.countParticipantsByMedia(workspaceId, automationId, sinceBefore),
     ]);
-    const participants = splitWindow(participantsSeries, days);
-    const sent = splitWindow(sentSeries, days);
-    const empty = { sent: 0, failed: 0, skipped: 0 };
-    const pick = (rows: typeof outcomesNow) => {
-        const row = rows.find((candidate) => candidate.automationId === automationId);
-        return row ? { sent: row.sent, failed: row.failed, skipped: row.skipped } : empty;
-    };
-    const outcome = pick(outcomesNow);
-    const outcomeWide = pick(outcomesWide);
-    const clicks = mediaNow.reduce((total, row) => total + row.clicked, 0);
-    const clicksWide = mediaWide.reduce((total, row) => total + row.clicked, 0);
+    const { sent = 0, failed = 0, tooLate = 0, notNeeded = 0 } = outcomesNow[0] ?? {};
     return {
-        timeseries: { days, participantsPerDay: participants.current, sentPerDay: sent.current },
-        outcome,
-        journey: funnelNow,
-        clicks,
-        mediaPerformance: mediaNow.sort((a, b) => b.matched - a.matched).slice(0, 5),
-        capture: captureNow,
+        ...replyFigures(window, replies),
+        outcome: { sent, failed, tooLate, notNeeded },
+        journey,
+        clicks: journey.clicked,
+        mediaPerformance: media.sort((a, b) => b.matched - a.matched).slice(0, 5),
+        // Messaged is people reached, so both figures on the page agree.
+        capture: captureNow && { messaged: replies.recent.people, ...captureNow },
         previous: {
-            sent: sent.previousTotal,
-            reached: participants.previousTotal,
-            failed: Math.max(0, outcomeWide.failed - outcome.failed),
-            clicks: Math.max(0, clicksWide - clicks),
+            sent: replies.before.sent,
+            reached: replies.before.people,
+            failed: Math.max(0, (outcomesWide[0]?.failed ?? 0) - failed),
+            clicks: journeyBefore.clicked,
             captured: captureNow && captureWide ? Math.max(0, captureWide.captured - captureNow.captured) : 0,
-            journey: minusFunnel(funnelWide, funnelNow),
+            journey: journeyBefore,
         },
     };
 }
@@ -203,7 +181,8 @@ async function automationAnalytics(repository: AutomationRepository, workspaceId
 //
 // `include` narrows the work to what the caller actually renders, because every
 // omitted field is a database query saved on a page that is waiting to paint:
-//   usage    - plan usage only (the campaign activity sidebar, Home's limit check).
+//   usage    - plan usage only (the campaign activity sidebar, Home's limit check),
+//              and until when the plan stays after a payment that failed (Home).
 //   overview - the series, previous-window totals and captured/opted-out totals
 //              (Home). Skips the funnel, per-post performance, per-automation
 //              outcomes and the usage count, none of which the dashboard displays.
@@ -213,6 +192,7 @@ async function automationAnalytics(repository: AutomationRepository, workspaceId
 //              also the people messaged, asked and captured (`capture`). No
 //              workspace-wide contact totals.
 //   (absent) - everything, for the full insights surface.
+// What counts as a reply, a person and a click: src/lib/reply-counts.ts.
 export async function GET(request: Request) {
     const session = await getValidatedSession(request);
     if (!session) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
@@ -237,8 +217,11 @@ export async function GET(request: Request) {
     const cacheKey = [workspaceId, view, automationId ?? "", days].join("|");
     return NextResponse.json(await sharedInsights(cacheKey, async () => {
         if (view === "usage") {
-            const [usage, monthlyDeliveryLimit] = await runLimited(planUsageTasks(repository, workspaceId));
-            return { usage: planUsage(usage, monthlyDeliveryLimit) };
+            const [usage, monthlyDeliveryLimit, failedUntil] = await runLimited([
+                ...planUsageTasks(repository, workspaceId),
+                () => paymentFailedUntil(workspaceId),
+            ]);
+            return { usage: { ...planUsage(usage, monthlyDeliveryLimit), ...(failedUntil ? { paymentFailedUntil: failedUntil } : {}) } };
         }
         // One automation's analytics view (its Overview tab). Everything is
         // inside the chosen window, plus the window before it for the
@@ -255,17 +238,15 @@ export async function GET(request: Request) {
 const contactTotalsScope = "workspace" as const;
 
 async function overviewInsights(repository: AutomationRepository, workspaceId: string, automationId: string | undefined, days: number) {
-    const [participantsSeries, sentSeries, capturedEmails, optedOut] = await runLimited([
-        () => repository.countParticipantsPerDay(workspaceId, days * 2, automationId),
-        () => repository.countExecutionsSentPerDay(workspaceId, days * 2, automationId),
+    const window = await insightsWindow(repository, workspaceId, days);
+    const [replies, capturedEmails, optedOut] = await runLimited([
+        () => countReplies(repository, workspaceId, window, automationId),
         () => repository.countCapturedContacts(workspaceId),
         () => repository.countSuppressedContacts(workspaceId),
     ]);
-    const participants = splitWindow(participantsSeries, days);
-    const sent = splitWindow(sentSeries, days);
     return {
-        timeseries: { days, participantsPerDay: participants.current, sentPerDay: sent.current },
-        previous: { sent: sent.previousTotal, reached: participants.previousTotal },
+        ...replyFigures(window, replies),
+        previous: { sent: replies.before.sent, reached: replies.before.people },
         capturedEmails,
         optedOut,
         contactTotalsScope,
@@ -273,29 +254,31 @@ async function overviewInsights(repository: AutomationRepository, workspaceId: s
 }
 
 async function fullInsights(repository: AutomationRepository, workspaceId: string, automationId: string | undefined, days: number) {
-    const [funnel, journey, participantsSeries, sentSeries, mediaPerformance, outcomes, capturedEmails, optedOut, usage, monthlyDeliveryLimit] = await runLimited([
+    const window = await insightsWindow(repository, workspaceId, days);
+    const [funnel, journey, inWindow, before, replies, mediaPerformance, outcomes, capturedEmails, optedOut, usage, monthlyDeliveryLimit] = await runLimited([
         () => repository.countParticipantsByState(workspaceId, automationId || undefined),
         () => repository.countParticipantFunnel(workspaceId, automationId),
-        () => repository.countParticipantsPerDay(workspaceId, days * 2, automationId),
-        () => repository.countExecutionsSentPerDay(workspaceId, days * 2, automationId),
+        () => repository.countParticipantFunnel(workspaceId, automationId, window.since),
+        () => repository.countParticipantFunnel(workspaceId, automationId, window.sinceBefore, window.since),
+        () => countReplies(repository, workspaceId, window, automationId),
         () => repository.countParticipantsByMedia(workspaceId, automationId),
-        () => repository.countExecutionsByStatusPerAutomation(workspaceId, windowStart(days), automationId),
+        () => repository.countReplyOutcomes(workspaceId, window.since, automationId),
         () => repository.countCapturedContacts(workspaceId),
         () => repository.countSuppressedContacts(workspaceId),
         ...planUsageTasks(repository, workspaceId),
     ]);
-    const participants = splitWindow(participantsSeries, days);
-    const sent = splitWindow(sentSeries, days);
 
     return {
         funnel,
         // Cumulative "reached at least this step" counts. `funnel` above is
         // where each person is right now, which doesn't read as a funnel.
         journey,
-        timeseries: { days, participantsPerDay: participants.current, sentPerDay: sent.current },
-        previous: { sent: sent.previousTotal, reached: participants.previousTotal },
-        // Send outcomes per automation inside the same window as the series.
-        automations: outcomes.filter((row) => !automationId || row.automationId === automationId),
+        ...replyFigures(window, replies),
+        // Of the people who commented in the window, as on an automation's page.
+        clicks: inWindow.clicked,
+        previous: { sent: replies.before.sent, reached: replies.before.people, clicks: before.clicked },
+        // What became of each automation's replies inside the same window as the series.
+        automations: outcomes,
         mediaPerformance: mediaPerformance
             .sort((a, b) => b.matched - a.matched)
             .slice(0, 10),

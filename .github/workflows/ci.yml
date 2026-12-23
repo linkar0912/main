@@ -25,12 +25,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # Reads the pnpm version from package.json "packageManager".
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: pnpm
@@ -63,6 +63,10 @@ jobs:
         run: |
           sh ops/dokploy/forced-deploy.test.sh
           sh ops/dokploy/release-linkar.test.sh
+
+      # Makes, encrypts and restores a copy with the runner's own PostgreSQL.
+      - name: Backup tests
+        run: sh ops/backup/linkar-backup.test.sh
 
       # The same `next build` + worker bundle the image runs. Runtime secrets
       # are injected by Dokploy, not at build time, and the build must not
@@ -104,12 +108,13 @@ jobs:
       CHECKPOINT_DISABLE: "1"
       DATABASE_URL: postgresql://linkar:linkar@localhost:5432/linkar?schema=public
       SHADOW_DATABASE_URL: postgresql://linkar:linkar@localhost:5433/linkar_shadow?schema=public
+      TEST_DATABASE_URL: postgresql://linkar:linkar@localhost:5432/linkar?schema=public
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: pnpm
@@ -130,6 +135,14 @@ jobs:
           --to-schema-datamodel prisma/schema.prisma
           --shadow-database-url "$SHADOW_DATABASE_URL"
           --exit-code
+
+      # What the in-memory tests cannot see: check constraints, raw SQL, time
+      # zones (src/test/postgres.ts).
+      - name: Tests against Postgres
+        run: |
+          pnpm db:generate
+          # One file at a time: they share this database, and some of them read all of it.
+          pnpm exec vitest run postgres.test --no-file-parallelism
 
   # End-to-end tests run only against services started inside this job: a
   # local Supabase stack (Postgres + Auth, configured by supabase/config.toml)
@@ -155,11 +168,11 @@ jobs:
       PLATFORM_OWNER_USER_IDS: 00000000-0000-4000-8000-000000000000
       META_TOKEN_ENCRYPTION_KEY: "0000000000000000000000000000000000000000000000000000000000000000"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: pnpm
@@ -176,7 +189,7 @@ jobs:
       # Pinned: "latest" makes the action query the GitHub releases API, which
       # rate-limits shared runners and failed a run with "supabase: command
       # not found". A fixed version downloads directly.
-      - uses: supabase/setup-cli@v1
+      - uses: supabase/setup-cli@v3
         with:
           version: 2.113.0
 
@@ -202,7 +215,7 @@ jobs:
 
       - name: Upload Playwright report
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: playwright-report
           path: playwright-report/

@@ -102,6 +102,20 @@
   line-height: 1.55;
   text-wrap: pretty;
 }
+/* What a visitor needs to know before the button: outlined like the label pill. */
+.waiting {
+  max-inline-size: 560px;
+  margin: 24px 0 0;
+  padding: 11px 16px;
+  color: #ffffff;
+  background: rgb(16 17 22 / 22%);
+  border: 1px solid rgb(255 255 255 / 40%);
+  border-radius: 14px;
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.45;
+  text-wrap: pretty;
+}
 .actions { margin-block-start: 34px; }
 .proof { margin: 18px 0 0; color: #ffffff; font-size: .875rem; font-weight: 600; line-height: 1.4; text-wrap: balance; }
 
@@ -159,7 +173,6 @@
   background: rgb(16 17 22 / 70%);
   border-radius: 999px;
   backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
   font-size: .75rem;
   font-weight: 700;
   line-height: 1.2;
@@ -265,7 +278,6 @@
   border-radius: 999px;
   box-shadow: 0 10px 26px rgb(16 17 22 / 18%);
   backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
   font-family: var(--font-sans, ui-sans-serif, sans-serif);
   font-size: .8125rem;
   font-weight: 700;

@@ -2,6 +2,7 @@ import type { AdminAuditPhase, Prisma } from "@prisma/client";
 
 import { createId } from "@/src/lib/id";
 import { prisma } from "@/src/lib/prisma";
+import { operationAlreadyRequested } from "./audit-repeat";
 
 const SECRET_KEY = /token|secret|password|cookie|authorization|otp|signedrequest|payload/i;
 const REDACTED = "[REDACTED]";
@@ -92,7 +93,7 @@ export async function appendAdminAuditEvent(input: AdminAuditInput, options: { a
     // A duplicate attempt must stop before side effects: silently dropping
     // it would execute a second command without recording its outcome.
     if ((error as { code?: string }).code === "P2002") {
-      if (input.phase === "ATTEMPT" && !options.allowReplay) throw Object.assign(new Error("operation_already_requested"), { status: 409, code: "operation_already_requested" });
+      if (input.phase === "ATTEMPT" && !options.allowReplay) throw await operationAlreadyRequested(input.requestId);
       return;
     }
     throw error;

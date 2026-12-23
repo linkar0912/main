@@ -3,6 +3,7 @@ import type { AddressInfo, Socket } from "node:net";
 import { AuthApiError, AuthRetryableFetchError } from "@supabase/supabase-js";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { SESSION_CHECK_DEADLINE_MS } from "@/src/lib/supabase/session-check";
+import { forgetRefreshes } from "@/src/lib/supabase/token-refresh";
 import { cookieHeader, fakeSession, nextRequestCookies, sessionCookies, sessionStorageKey, staleAndFreshSessions, startFakeSupabaseAuth, type FakeSupabaseAuth } from "./session-cookie-fixtures";
 
 const mocks = vi.hoisted(() => ({
@@ -23,6 +24,7 @@ const mocks = vi.hoisted(() => ({
   getSessionAccessSnapshot: vi.fn(),
   bindMemberUserId: vi.fn(),
   getApplicationAccessState: vi.fn(),
+  getPlatformUserControlState: vi.fn(async () => ({ status: "ACTIVE", sessionInvalidBefore: null, signInInvalidBefore: null })),
 }));
 
 vi.mock("@supabase/ssr", () => ({ createServerClient: mocks.createServerClient }));
@@ -40,10 +42,11 @@ vi.mock("@/src/lib/repository-provider", () => ({
     getSessionAccessSnapshot: mocks.getSessionAccessSnapshot,
     bindMemberUserId: mocks.bindMemberUserId,
     getApplicationAccessState: mocks.getApplicationAccessState,
+    getPlatformUserControlState: mocks.getPlatformUserControlState,
   }),
 }));
 
-const { checkRequestSession, checkValidatedSession, getRequestSession, getValidatedSession, safeNextPath } = await import("./session");
+const { checkSignedInPerson, checkValidatedSession, getRequestSession, getValidatedSession, safeNextPath } = await import("./session");
 
 /** The options session.ts gave the Supabase server client. */
 function clientOptions() {
@@ -62,6 +65,7 @@ const ACTIVE_MEMBER = {
 };
 
 beforeEach(() => {
+  forgetRefreshes();
   mocks.createServerClient.mockReset().mockReturnValue({ auth: { getClaims: mocks.getClaims } });
   mocks.requestCookies = [];
   mocks.cookieHeader = null;
@@ -97,7 +101,7 @@ describe("getValidatedSession", () => {
     const session = await getValidatedSession(new Request("http://localhost"));
 
     expect(session).toEqual({ userId: "user_1", email: "member@example.com", workspaceId: "workspace_1" });
-    expect(mocks.getSessionAccessSnapshot).toHaveBeenCalledWith("user_1");
+    expect(mocks.getSessionAccessSnapshot).toHaveBeenCalledWith("user_1", null);
     expect(mocks.findWorkspaceIdByMemberEmail).not.toHaveBeenCalled();
   });
 
@@ -214,7 +218,7 @@ describe("session checks while Supabase Auth is failing", () => {
       "publishable-key",
       expect.objectContaining({
         cookieOptions: expect.objectContaining({ path: "/", httpOnly: true, sameSite: "lax", secure: false }),
-        global: { fetch: expect.any(Function) },
+        global: { fetch: expect.any(Function), headers: {} },
       }),
     );
   });
@@ -257,23 +261,24 @@ describe("session checks while Supabase Auth is failing", () => {
 
   it("tells the sign-in page when Supabase Auth could not answer, and only then", async () => {
     mocks.getClaims.mockResolvedValue({ data: null, error: new AuthRetryableFetchError("Service Unavailable", 503) });
-    expect(await checkRequestSession()).toEqual({ session: null, authUnavailable: true });
+    expect(await checkSignedInPerson()).toEqual({ person: null, authUnavailable: true });
 
     mocks.getClaims.mockResolvedValue({ data: null, error: new AuthApiError("Request rate limit reached", 429, "over_request_rate_limit") });
-    expect(await checkRequestSession()).toEqual({ session: null, authUnavailable: true });
+    expect(await checkSignedInPerson()).toEqual({ person: null, authUnavailable: true });
 
     mocks.getClaims.mockRejectedValue(new AuthRetryableFetchError("Supabase Auth answered 503 to a token refresh", 503));
-    expect(await checkRequestSession()).toEqual({ session: null, authUnavailable: true });
+    expect(await checkSignedInPerson()).toEqual({ person: null, authUnavailable: true });
 
     mocks.getClaims.mockResolvedValue({ data: null, error: null });
-    expect(await checkRequestSession()).toEqual({ session: null, authUnavailable: false });
+    expect(await checkSignedInPerson()).toEqual({ person: null, authUnavailable: false });
 
     mocks.getClaims.mockResolvedValue({ data: null, error: new AuthApiError("Invalid Refresh Token: Refresh Token Not Found", 400, "refresh_token_not_found") });
-    expect(await checkRequestSession()).toEqual({ session: null, authUnavailable: false });
+    expect(await checkSignedInPerson()).toEqual({ person: null, authUnavailable: false });
 
     mocks.getClaims.mockResolvedValue({ data: { claims: { sub: "user_1", email: "member@example.com" } }, error: null });
-    expect(await checkRequestSession()).toEqual({
-      session: { userId: "user_1", email: "member@example.com", workspaceId: "workspace_1" },
+    expect(await checkSignedInPerson()).toMatchObject({
+      person: { userId: "user_1" },
+      access: { email: "member@example.com", workspaceId: "workspace_1" },
       authUnavailable: false,
     });
   });
@@ -305,6 +310,17 @@ describe("session checks while Supabase Auth is failing", () => {
     });
     expect(await checkValidatedSession(request, { validateApplicationSession: () => false }))
       .toEqual({ session: null, authUnavailable: false });
+  });
+
+  it("stops a page still open on a workspace the person has lost, instead of letting it work in their next one", async () => {
+    mocks.getClaims.mockResolvedValue({ data: { claims: { sub: "user_1", email: "member@example.com" } }, error: null });
+    const request = new Request("http://localhost");
+    mocks.requestCookies = [{ name: "linkar_workspace", value: "workspace_lost" }];
+    expect(await checkValidatedSession(request)).toEqual({ session: null, authUnavailable: false });
+    // A page load opens the next one, and the proxy remembers it from then on.
+    expect((await getRequestSession())?.workspaceId).toBe("workspace_1");
+    mocks.requestCookies = [{ name: "linkar_workspace", value: "workspace_1" }];
+    expect((await checkValidatedSession(request)).session?.workspaceId).toBe("workspace_1");
   });
 
   it("still resolves the session in a Server Component render, where cookies cannot be written", async () => {
@@ -433,14 +449,14 @@ describe("session checks against a failing Supabase Auth", () => {
     // auth-js removed the session, but its cookie deletions were dropped.
     expect(clearedSessionCookies()).toEqual([]);
 
-    expect(await checkRequestSession()).toEqual({ session: null, authUnavailable: true });
+    expect(await checkSignedInPerson()).toEqual({ person: null, authUnavailable: true });
     expect(clearedSessionCookies()).toEqual([]);
   });
 
   it("still signs the person out when Supabase rejects the refresh token", async () => {
     fake.answerRefreshesWith({ status: 400, body: { code: 400, error_code: "refresh_token_not_found", msg: "Invalid Refresh Token: Refresh Token Not Found" } });
 
-    expect(await checkRequestSession()).toEqual({ session: null, authUnavailable: false });
+    expect(await checkSignedInPerson()).toEqual({ person: null, authUnavailable: false });
     expect(clearedSessionCookies().length).toBeGreaterThan(0);
   });
 
@@ -512,7 +528,7 @@ describe("session checks with a leftover host-only session", () => {
     // Next keeps the last value of each name, which here is the stale one.
     sendCookies([...freshCookies, ...staleCookies]);
 
-    expect(await checkRequestSession()).toEqual({ session: OWNER_SESSION, authUnavailable: false });
+    expect(await checkValidatedSession(new Request("http://localhost"))).toEqual({ session: OWNER_SESSION, authUnavailable: false });
     expect(fake.refreshPosts()).toEqual([]);
     expect(mocks.setCookie).not.toHaveBeenCalled();
   });

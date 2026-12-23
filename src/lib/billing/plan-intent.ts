@@ -1,5 +1,7 @@
 import { BILLING_PLANS } from "./catalog";
+import { subscriptionStanding } from "./subscription-words";
 import type { BillingInterval, BillingPlanKey } from "./types";
+import type { BillingSubscriptionView } from "@/src/lib/client/workspace-data";
 import type { OnboardingSummary } from "@/src/lib/onboarding/status";
 
 /**
@@ -115,18 +117,20 @@ type BillingState = {
   canManage: boolean;
   billingConfigured: boolean;
   entitlementPlanKey: string;
-  subscription: unknown;
+  subscription: BillingSubscriptionView | null;
+  paymentProcessing?: boolean;
 };
 
 /**
  * What Billing does with an intent once its view has loaded: open the
  * checkout, or just show the normal view (the workspace already has that plan
- * or a subscription, the person cannot manage billing, or checkout is not set
- * up). Either way the intent is used up.
+ * or a subscription that is not over, a payment is being confirmed, the person
+ * cannot manage billing, or checkout is not set up). Either way the intent is
+ * used up.
  */
 export function planIntentCheckoutAction(view: BillingState, intent: PlanIntent): "checkout" | "show" {
   if (!view.canManage || !view.billingConfigured) return "show";
-  if (view.subscription) return "show";
+  if (view.paymentProcessing || (view.subscription && subscriptionStanding(view.subscription) !== "ended")) return "show";
   if (view.entitlementPlanKey === intent.plan) return "show";
   return "checkout";
 }

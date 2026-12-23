@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ANALYTICS_CONSENT_COOKIE } from "@/src/lib/analytics-consent";
+import { ANALYTICS_CONSENT_COOKIE, writeAnalyticsConsent } from "@/src/lib/analytics-consent";
 import { SiteAnalytics, resetSiteAnalyticsForTests, resolveMeasurementId } from "./site-analytics";
 
 const navigation = vi.hoisted(() => ({ pathname: "/" }));
@@ -94,21 +94,38 @@ describe("SiteAnalytics", () => {
     expect(screen.queryByRole("region", { name: "Analytics cookies" })).toBeNull();
   });
 
-  it("starts denied and asks a visitor in Europe, then grants on Accept", () => {
+  it("loads nothing from Google for a visitor in Europe until they accept", () => {
     zone.timeZone = "Europe/Berlin";
-    render(<SiteAnalytics measurementId={ID} />);
+    const { container } = render(<SiteAnalytics measurementId={ID} />);
 
-    expect(commands()).toContainEqual(["consent", "default", expect.objectContaining({ analytics_storage: "denied" })]);
-    expect(commands().some((command) => command[0] === "consent" && command[1] === "default" && (command[2] as Record<string, unknown>).analytics_storage === "granted")).toBe(false);
+    // No script, no command waiting for one, and no page views.
+    expect(loaderScripts(container)).toHaveLength(0);
+    expect(window.dataLayer).toBeUndefined();
+    expect(window.gtag).toBeUndefined();
+    expect(container.querySelector("[data-page-views]")).toBeNull();
 
     const banner = screen.getByRole("region", { name: "Analytics cookies" });
-    expect(banner.textContent).toMatch(/stay off unless you accept/);
+    expect(banner.textContent).toMatch(/off unless you accept/);
     act(() => { fireEvent.click(screen.getByRole("button", { name: "Accept" })); });
 
     expect(screen.queryByRole("region", { name: "Analytics cookies" })).toBeNull();
     expect(document.cookie).toContain(`${ANALYTICS_CONSENT_COOKIE}=granted`);
-    expect(commands()).toContainEqual(["consent", "update", { analytics_storage: "granted" }]);
-    expect(window[`ga-disable-${ID}`]).toBe(false);
+    expect(loaderScripts(container)).toHaveLength(1);
+    expect(container.querySelector("[data-page-views]")?.getAttribute("data-page-views")).toBe("true");
+    const queued = commands();
+    const accepted = queued.findIndex((command) => command[0] === "consent" && command[1] === "update" && (command[2] as Record<string, unknown>).analytics_storage === "granted");
+    expect(accepted).toBeGreaterThan(-1);
+    expect(accepted).toBeLessThan(queued.findIndex((command) => command[0] === "config"));
+    expect(queued.some((command) => command[0] === "consent" && command[1] === "default" && (command[2] as Record<string, unknown>).analytics_storage === "granted")).toBe(false);
+    expect(window[`ga-disable-${ID}`]).toBeFalsy();
+  });
+
+  it("asks when the browser does not say where the visitor is", () => {
+    zone.timeZone = undefined;
+    const { container } = render(<SiteAnalytics measurementId={ID} />);
+    expect(screen.getByRole("region", { name: "Analytics cookies" })).toBeTruthy();
+    expect(loaderScripts(container)).toHaveLength(0);
+    expect(window.dataLayer).toBeUndefined();
   });
 
   it("reserves room for the notice at the end of the page until a choice is made", () => {
@@ -122,24 +139,35 @@ describe("SiteAnalytics", () => {
     expect(root.style.getPropertyValue("--consent-banner-space")).toBe("");
   });
 
-  it("stops sending at once on Decline, and never loads the tag again", () => {
+  it("never loads the tag after Decline", () => {
     zone.timeZone = "Europe/Paris";
     const first = render(<SiteAnalytics measurementId={ID} />);
     act(() => { fireEvent.click(screen.getByRole("button", { name: "Decline" })); });
 
     expect(document.cookie).toContain(`${ANALYTICS_CONSENT_COOKIE}=denied`);
-    expect(window[`ga-disable-${ID}`]).toBe(true);
-    expect(commands()).toContainEqual(["consent", "update", { analytics_storage: "denied" }]);
     expect(loaderScripts(first.container)).toHaveLength(0);
+    expect(window.dataLayer).toBeUndefined();
     first.unmount();
 
     // A later page load reads the stored choice: no tag, no notice.
     resetSiteAnalyticsForTests();
-    delete window.dataLayer;
     const second = render(<SiteAnalytics measurementId={ID} />);
     expect(loaderScripts(second.container)).toHaveLength(0);
     expect(window.dataLayer).toBeUndefined();
     expect(screen.queryByRole("region", { name: "Analytics cookies" })).toBeNull();
+  });
+
+  // Both ways in: on from the start outside Europe, and after Accept in Europe.
+  it.each([["Asia/Kolkata", false], ["Europe/Paris", true]])("stops sending at once when a visitor in %s changes their mind", (timeZone, accepts) => {
+    zone.timeZone = timeZone;
+    const { container } = render(<SiteAnalytics measurementId={ID} />);
+    if (accepts) act(() => { fireEvent.click(screen.getByRole("button", { name: "Accept" })); });
+    expect(loaderScripts(container)).toHaveLength(1);
+
+    act(() => { writeAnalyticsConsent("denied"); });
+    expect(window[`ga-disable-${ID}`]).toBe(true);
+    expect(commands().at(-1)).toEqual(["consent", "update", { analytics_storage: "denied" }]);
+    expect(loaderScripts(container)).toHaveLength(0);
   });
 
   it("applies a stored acceptance before the first hit", () => {

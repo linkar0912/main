@@ -84,11 +84,14 @@ Use these deployed URLs:
 | --- | --- |
 | OAuth redirect URI | `https://app.linkar.in/api/meta/oauth/callback` |
 | Webhooks callback URL | `https://app.linkar.in/api/meta/webhook` |
-| Data deletion callback URL | `https://app.linkar.in/api/meta/data-deletion` |
+| Deauthorize callback URL | `https://app.linkar.in/api/meta/deauthorize` |
+| Data deletion request URL | `https://app.linkar.in/api/meta/data-deletion` |
 | Privacy policy URL | `https://linkar.in/privacy` |
 | Terms URL | `https://linkar.in/terms` |
 | Data deletion instructions URL | `https://linkar.in/data-deletion` |
 | Support URL | `https://linkar.in/support` |
+
+The redirect, deauthorize and data deletion addresses go under **API setup with Instagram login**, section **Set up Instagram business login**, **Business login settings**. Without the deauthorize address, Meta does not tell Linkar when someone removes it in Instagram: the account stays connected on screen until Linkar next uses it.
 
 Set the webhook verify token in the dashboard to the same value as `META_VERIFY_TOKEN`. Configure these five app-level webhook fields in Meta:
 

@@ -1,4 +1,6 @@
-export function clientAddress(request: Request, trustedProxyHops: number): string {
+import { isIPv6 } from "node:net";
+
+export function clientAddress(request: { headers: Pick<Headers, "get"> }, trustedProxyHops: number): string {
     // Cloudflare sets this on every request it proxies. The header is forgeable
     // on a direct (non-CF) connection, so only honor it when the operator has
     // told us a trusted reverse proxy sits in front of the app - the same gate
@@ -24,4 +26,19 @@ export function clientAddress(request: Request, trustedProxyHops: number): strin
     const entries = forwarded.split(",").map((entry) => entry.trim()).filter(Boolean);
     const index = entries.length - 1 - trustedProxyHops;
     return index >= 0 ? (entries[index] ?? "unknown") : "unknown";
+}
+
+/**
+ * What to count one visitor by. A home or a phone gets a whole /64 of IPv6
+ * addresses, so with limits per address it would never run into one.
+ */
+export function visitorNetwork(address: string): string {
+    if (!isIPv6(address)) return address;
+    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(address);
+    if (mapped) return mapped[1];
+    // Without its scope ("%eth0"), the URL parser writes every address one way.
+    const [start, end] = new URL(`http://[${address.replace(/%.*$/, "")}]`).hostname.slice(1, -1).split("::");
+    const groups = start ? start.split(":") : [];
+    const missing = end === undefined ? 0 : 8 - groups.length - (end ? end.split(":").length : 0);
+    return `${[...groups, ...Array<string>(missing).fill("0"), ...(end ? end.split(":") : [])].slice(0, 4).join(":")}::/64`;
 }

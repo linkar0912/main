@@ -10,7 +10,9 @@ const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
 vi.mock("next/navigation", () => ({ usePathname: () => navigation.pathname, useRouter: () => router }));
 
 const { AppShell } = await import("./app-shell");
+const { watchSession } = await import("@/src/lib/client/session");
 const { invalidateWorkspaceResource, notifyWorkspaceChanged } = await import("@/src/lib/client/workspace-data");
+const { contactEdits } = await import("@/src/lib/client/contact-edits");
 const { OnboardingScreen } = await import("./onboarding/onboarding-screen");
 const {
   deferOnboarding,
@@ -68,6 +70,57 @@ describe("AppShell", () => {
     view.rerender(<AppShell><main>Settings</main></AppShell>);
 
     expect(scrollTo).toHaveBeenCalledWith({ top: 0, left: 0, behavior: "instant" });
+  });
+
+  it("names the open workspace and offers the others to someone in more than one", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => ({
+      ok: true,
+      json: async () => ({
+        data: String(input).includes("/api/workspace/bootstrap")
+          ? { email: "alex.rivera@example.com", role: "MEMBER", plan: "free", platformOwner: false, workspaceId: "ws_b", workspaces: [{ id: "ws_a", name: "Alex's shop", open: true }, { id: "ws_b", name: "Priya's bakery", open: true }] }
+          : [],
+      }),
+    } as Response)));
+    render(<AppShell><main>Workspace</main></AppShell>);
+
+    expect((await within(screen.getByRole("complementary", { name: "Workspace sidebar" })).findByText("Priya's bakery")).className).toBe("sidebar-workspace");
+    fireEvent.click(await screen.findByRole("button", { name: "Account menu" }));
+    expect(screen.getAllByRole("menuitemradio").map((item) => [item.textContent, item.getAttribute("aria-checked")])).toEqual([["Alex's shop", "false"], ["Priya's bakery", "true"]]);
+  });
+
+  it("leaves the scroll alone for a section in the address, and on Back", async () => {
+    stubShellFetch();
+    const scrollTo = vi.mocked(window.scrollTo);
+    const open = (path: string) => {
+      navigation.pathname = path.split("#")[0];
+      window.history.pushState(null, "", path);
+      view.rerender(<AppShell><section id="tracked-links">{path}</section></AppShell>);
+    };
+    const view = render(<AppShell><main>Dashboard</main></AppShell>);
+    await screen.findByText("Dashboard");
+
+    try {
+      scrollTo.mockClear();
+      open("/insights#tracked-links");
+      expect(scrollTo).not.toHaveBeenCalled();
+      // Nothing by that name on the page.
+      open("/contacts#gone");
+      expect(scrollTo).toHaveBeenCalledOnce();
+
+      scrollTo.mockClear();
+      window.history.replaceState(null, "", "/automations");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      navigation.pathname = "/automations";
+      view.rerender(<AppShell><main>List</main></AppShell>);
+      expect(scrollTo).not.toHaveBeenCalled();
+
+      // The next link starts at the top again.
+      open("/automations/1");
+      open("/automations");
+      expect(scrollTo).toHaveBeenCalledTimes(2);
+    } finally {
+      window.history.replaceState(null, "", "/");
+    }
   });
 
   it("shows the signed-in user's actual workspace role", async () => {
@@ -163,7 +216,7 @@ describe("AppShell", () => {
     expect(within(menu).getByRole("menuitem", { name: /^New automation/ }).getAttribute("href")).toBe("/automations/new");
     expect(within(menu).getByRole("menuitem", { name: /^Quick automation/ }).getAttribute("href")).toBe("/quick-automation");
     expect(within(menu).getByRole("menuitem", { name: /^From a template/ }).tagName).toBe("BUTTON");
-    expect(within(menu).getByRole("menuitem", { name: /^New tracked link/ }).getAttribute("href")).toBe("/insights#tracked-links");
+    expect(within(menu).getByRole("menuitem", { name: /^New tracked link/ }).getAttribute("href")).toBe("/insights?new=link#tracked-links");
     expect(within(menu).getByRole("menuitem", { name: /^New broadcast/ }).getAttribute("href")).toBe("/automations/broadcasts#new-broadcast");
   });
 
@@ -470,6 +523,11 @@ describe("AppShell", () => {
     await screen.findByRole("button", { name: "Account menu" });
     // That account's onboarding could not load, so it was deferred.
     deferOnboarding();
+    contactEdits.change("contact_1", () => ({ notes: { value: "Half a note", base: "" } }));
+    cleanup();
+    render(<AppShell><p>Home content</p></AppShell>);
+    await screen.findByRole("button", { name: "Account menu" });
+    expect(contactEdits.get("contact_1").notes?.value).toBe("Half a note");
     cleanup();
 
     invalidateWorkspaceResource("bootstrap");
@@ -482,6 +540,7 @@ describe("AppShell", () => {
     render(<AppShell><p>Home content</p></AppShell>);
     await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/onboarding"));
     expect(readOnboardingDeferral()).toBeNull();
+    expect(contactEdits.get("contact_1")).toEqual({});
   });
 
   it("shows the page when the bootstrap fails, and never redirects on an error", async () => {
@@ -491,6 +550,25 @@ describe("AppShell", () => {
     expect(await screen.findByText("Home content")).toBeTruthy();
     expect(await screen.findByText("Account unavailable")).toBeTruthy();
     expect(router.replace).not.toHaveBeenCalled();
+  });
+
+  it("offers a way to sign in when a screen finds the session ended, and takes it back once signed in", async () => {
+    window.history.replaceState(null, "", "/contacts?status=NEW");
+    let signedIn = false;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => signedIn
+      ? Response.json({ data: String(input).includes("bootstrap") ? { email: "alex.rivera@example.com", role: "OWNER", plan: "free" } : [] })
+      : Response.json({ error: "Unauthorized" }, { status: 401 })));
+    // The shell started listening when its module loaded; this test's fetch came later.
+    watchSession();
+    render(<AppShell><p>Contacts</p></AppShell>);
+
+    const link = await screen.findByRole("link", { name: "Sign in" });
+    expect(link.getAttribute("href")).toBe("/login?next=%2Fcontacts%3Fstatus%3DNEW");
+
+    signedIn = true;
+    act(() => { window.dispatchEvent(new Event("focus")); });
+    expect(await screen.findByRole("button", { name: "Account menu" })).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole("link", { name: "Sign in" })).toBeNull());
   });
 
   it("hydrates server-rendered page content as it is", async () => {
@@ -677,6 +755,7 @@ describe("AppShell", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Account menu" }));
     deferOnboarding();
     rememberOnboardingNotRequired(true);
+    contactEdits.change("contact_1", () => ({ notes: { value: "Half a note", base: "" } }));
     expect(window.sessionStorage.getItem(ONBOARDING_IDENTITY_KEY)).not.toBeNull();
 
     fireEvent.submit(screen.getByRole("menuitem", { name: "Sign out" }).closest("form") as HTMLFormElement);
@@ -684,6 +763,7 @@ describe("AppShell", () => {
     for (const key of [ONBOARDING_DEFERRED_KEY, ONBOARDING_NOT_REQUIRED_KEY, ONBOARDING_IDENTITY_KEY]) {
       expect(window.sessionStorage.getItem(key), key).toBeNull();
     }
+    expect(contactEdits.get("contact_1")).toEqual({});
   });
 
   it("does not redirect when the bootstrap carries no onboarding requirement", async () => {

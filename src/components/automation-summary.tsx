@@ -8,9 +8,12 @@ import {
   describeDelay,
   quotedList,
 } from "./automation-builder/review-section";
+import { EmailNotReadyNote, useCanSendEmail } from "./automation-builder/email-not-ready";
 import type { AutomationRecord } from "@/src/lib/repository";
 import type { FlowAction, FlowDefinitionV1, FlowDefinitionV2 } from "@/src/lib/automation/types";
-import { formatDateTime } from "@/src/lib/format-date";
+import { keywordPhrases } from "@/src/lib/automation/keyword-phrases";
+import { reminderReachProblem } from "@/src/lib/automation/reminder";
+import { LocalTime } from "./ui/local-time";
 
 /**
  * "What it does", read back from a saved automation the way the builder's
@@ -36,7 +39,8 @@ function triggerSentence(trigger: V1Trigger, facebook: boolean): string {
 /** The opening beat: what starts it, which words count, which posts. */
 export function describeTrigger(definition: FlowDefinitionV1, facebook: boolean): string {
   const trigger = definition.trigger;
-  const keywords = "match" in trigger && trigger.match === "keyword" ? trigger.keywords.filter((word) => word.trim()) : [];
+  const words = "match" in trigger && trigger.match === "keyword" ? trigger.keywords.filter((word) => word.trim()) : [];
+  const keywords = trigger.type === "comment" && trigger.phrase ? keywordPhrases(words) : words;
   let sentence = trigger.type === "comment" ? "Someone comments" : triggerSentence(trigger, facebook);
   if ("match" in trigger && trigger.match === "keyword") {
     sentence += keywords.length ? `${trigger.type === "comment" ? "" : " with"} ${quotedList(keywords)}` : " with a keyword";
@@ -87,28 +91,32 @@ function quote(action: FlowAction, index: number): ReactNode {
   );
 }
 
-function scheduleSentence(schedule: { startsAt?: string; endsAt?: string } | undefined): string | null {
+function scheduleSentence(schedule: { startsAt?: string; endsAt?: string } | undefined): ReactNode {
   if (!schedule?.startsAt && !schedule?.endsAt) return null;
-  return `It runs${schedule.startsAt ? ` from ${formatDateTime(schedule.startsAt)}` : ""}${schedule.endsAt ? ` until ${formatDateTime(schedule.endsAt)}` : ""}.`;
+  return (
+    <>
+      It runs{schedule.startsAt ? <> from <LocalTime value={schedule.startsAt} /></> : null}
+      {schedule.endsAt ? <> until <LocalTime value={schedule.endsAt} /></> : null}.
+    </>
+  );
 }
 
 /** The "how often and when" beat, as the Review step words it. */
-export function limitsSentences({ dailyLimit, schedule, priority, oncePerPerson, noun }: {
+export function limitsSentences({ dailyLimit, schedule, priority, oncePerPerson }: {
   dailyLimit?: number;
   schedule?: { startsAt?: string; endsAt?: string };
   priority: number;
   oncePerPerson?: boolean;
-  noun: string;
-}): string[] {
-  const sentences: string[] = [];
+}): ReactNode[] {
+  const sentences: ReactNode[] = [];
   if (oncePerPerson) sentences.push("Each person gets one reply, even if they comment again.");
-  if (dailyLimit) sentences.push(`It stops for the day after ${dailyLimit.toLocaleString("en-IN")} ${noun}.`);
+  if (dailyLimit) sentences.push(`It stops for the day after ${dailyLimit.toLocaleString("en-IN")} ${dailyLimit === 1 ? "person" : "people"}.`);
   const when = scheduleSentence(schedule);
   if (when) sentences.push(when);
   if (Number.isFinite(priority) && priority !== 0) {
     sentences.push(`If another automation also matches, the higher priority wins (this one is ${priority}).`);
   }
-  if (sentences.length === 0) sentences.push("No daily limit or end date. It keeps running until you turn it off.");
+  if (sentences.length === (oncePerPerson ? 1 : 0)) sentences.push("No daily limit or end date. It keeps running until you turn it off.");
   return sentences;
 }
 
@@ -124,12 +132,15 @@ function ClassicStory({ automation, definition, facebook, place }: {
     ? facebook ? "Your Page replies under their comment:" : "Linkar sends them a private DM:"
     : actions.length === 1 ? "Linkar replies with:" : `Linkar replies with ${actions.length} messages, in order:`;
   const followUps = (definition.followUps ?? []).filter((followUp) => followUp.text.trim());
+  const reminderNote = reminderReachProblem(...followUps.map((followUp) => followUp.delayMinutes));
   const reminders = followUps.length > 0
     ? `Then ${followUps.length} reminder message${followUps.length === 1 ? " follows" : "s follow"}, ${followUps
       .map((followUp) => describeDelay(Math.max(1, Math.min(10_080, followUp.delayMinutes || 60))))
-      .join(" and ")} later.`
+      .join(" and ")} later.${reminderNote ? ` ${reminderNote}` : ""}`
     : null;
   const capture = trigger.type !== "comment" ? definition.emailCapture : undefined;
+  const emailSubject = capture?.delivery?.subject.trim();
+  const canSendEmail = useCanSendEmail();
   return (
     <ReviewStory title={<>“{automation.name}” on {place}</>}>
       <ReviewBeat icon={<MessageCircle size={17} />}>
@@ -143,8 +154,9 @@ function ClassicStory({ automation, definition, facebook, place }: {
         <ReviewBeat icon={<Mail size={17} />}>
           <p>
             Then it asks for their email and saves it to Contacts.
-            {capture.delivery?.subject.trim() ? ` It emails them “${capture.delivery.subject.trim()}” straight away.` : ""}
+            {emailSubject && canSendEmail ? ` It emails them “${emailSubject}” straight away.` : ""}
           </p>
+          {emailSubject && !canSendEmail ? <EmailNotReadyNote /> : null}
         </ReviewBeat>
       ) : null}
       {reminders ? (
@@ -158,14 +170,13 @@ function ClassicStory({ automation, definition, facebook, place }: {
           schedule: definition.schedule,
           priority: automation.priority,
           oncePerPerson: trigger.type === "comment" && trigger.replyOncePerUser,
-          noun: "replies",
-        }).map((sentence) => <p key={sentence}>{sentence}</p>)}
+        }).map((sentence, index) => <p key={index}>{sentence}</p>)}
       </ReviewBeat>
     </ReviewStory>
   );
 }
 
-function CampaignStory({ automation, definition, place }: { automation: AutomationRecord; definition: FlowDefinitionV2; place: string }) {
+function CampaignStory({ automation, definition, place, nextPost }: { automation: AutomationRecord; definition: FlowDefinitionV2; place: string; nextPost?: ReactNode }) {
   const trigger = definition.trigger;
   const keywords = trigger.match === "keyword" ? trigger.keywords.filter((word) => word.trim()) : [];
   const replies = definition.publicReplies.filter((reply) => reply.trim());
@@ -179,7 +190,7 @@ function CampaignStory({ automation, definition, place }: { automation: Automati
   return (
     <ReviewStory title={<>“{automation.name}” on {place}</>}>
       <ReviewBeat icon={<Film size={17} />}>
-        <p>Linkar watches {source}.</p>
+        {trigger.source === "next_media" && nextPost ? nextPost : <p>Linkar watches {source}.</p>}
       </ReviewBeat>
       <ReviewBeat icon={<MessageCircle size={17} />}>
         <p>
@@ -215,24 +226,30 @@ function CampaignStory({ automation, definition, place }: { automation: Automati
         </div>
       </ReviewBeat>
       <ReviewBeat icon={<CalendarClock size={17} />}>
-        {limitsSentences({ dailyLimit: definition.dailySendLimit, schedule: definition.schedule, priority: automation.priority, noun: "links" })
-          .map((sentence) => <p key={sentence}>{sentence}</p>)}
+        {limitsSentences({
+          dailyLimit: definition.dailySendLimit,
+          schedule: definition.schedule,
+          priority: automation.priority,
+          oncePerPerson: trigger.replyOncePerUser !== false,
+        }).map((sentence, index) => <p key={index}>{sentence}</p>)}
       </ReviewBeat>
     </ReviewStory>
   );
 }
 
-export function AutomationSummary({ automation, accountName, pageName }: {
+export function AutomationSummary({ automation, accountName, pageName, nextPost }: {
   automation: AutomationRecord;
   /** @username it is pinned to, when known. */
   accountName?: string;
   /** Facebook Page name, when known. */
   pageName?: string;
+  /** What to say about a "My next post" campaign instead of its setting (next-post-beat.tsx). */
+  nextPost?: ReactNode;
 }) {
   const facebook = automation.provider === "FACEBOOK" || Boolean(automation.facebookPageId);
   // The builder's unnamed-Page phrase points at its step 1; here there is no step 1.
   const place = facebook && !pageName ? "your Facebook Page" : channelPhrase(facebook ? "FACEBOOK" : "INSTAGRAM", facebook ? pageName : accountName);
   const definition = automation.definition;
-  if (definition.version === 2) return <CampaignStory automation={automation} definition={definition} place={place} />;
+  if (definition.version === 2) return <CampaignStory automation={automation} definition={definition} place={place} nextPost={nextPost} />;
   return <ClassicStory automation={automation} definition={definition} facebook={facebook} place={place} />;
 }

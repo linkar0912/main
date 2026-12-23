@@ -151,6 +151,52 @@ describe("personalization tokens and follow-up scheduling", () => {
     });
   });
 
+  describe("the moment from which a message counts as a reply", () => {
+    const offer: FlowDefinition = {
+      version: 1,
+      trigger: { type: "message", match: "keyword", keywords: ["offer"] },
+      conditions: [],
+      actions: [{ type: "send_text", text: "20% off" }, { type: "send_text", text: "Until Sunday" }],
+      followUps: [{ delayMinutes: 60, text: "Still interested?" }],
+    };
+    const event = (timestamp: number): NormalizedEvent => ({ id: "message_4", accountId: "ig_1", type: "message.received", text: "offer", recipientId: "person_5", timestamp });
+    const answeredAt = () => vi.mocked(enqueueFlowFollowUps).mock.calls.at(-1)![0][0].answeredAt!;
+
+    it("is when the first message goes out, not when the reminder is scheduled after the last", async () => {
+      const repository = await seed(offer);
+      const client = runnerClient();
+      let first = 0;
+      vi.mocked(client.sendDirectMessage).mockImplementation(async () => {
+        first ||= Date.now();
+        await new Promise((done) => setTimeout(done, 15));
+        return { message_id: "dm_1" };
+      });
+      await processNormalizedEvent(event(Date.now() - 1_000), repository, { client, tokenEncryptionKey: TOKEN_KEY });
+      expect(client.sendDirectMessage).toHaveBeenCalledTimes(2);
+      expect(answeredAt()).toBeLessThanOrEqual(first);
+    });
+
+    it("stays the same when the job is tried again", async () => {
+      const repository = await seed(offer);
+      const client = runnerClient();
+      vi.mocked(enqueueFlowFollowUps).mockRejectedValueOnce(new Error("the queue is not there"));
+      const mine = event(Date.now() - 1_000);
+      await expect(processNormalizedEvent(mine, repository, { client, tokenEncryptionKey: TOKEN_KEY })).rejects.toThrow();
+      const { sentAt } = (await repository.getOutboundDelivery("automation:automation_1:event:message_4:action:0"))!;
+      await new Promise((done) => setTimeout(done, 15));
+      await processNormalizedEvent(mine, repository, { client, tokenEncryptionKey: TOKEN_KEY });
+      expect(client.sendDirectMessage).toHaveBeenCalledTimes(2);
+      expect(answeredAt()).toBe(Date.parse(sentAt!));
+    });
+
+    it("is never before the message that was answered, should the clocks differ", async () => {
+      const repository = await seed(offer);
+      const ahead = Date.now() + 5_000;
+      await processNormalizedEvent(event(ahead), repository, { client: runnerClient(), tokenEncryptionKey: TOKEN_KEY });
+      expect(answeredAt()).toBe(ahead);
+    });
+  });
+
   it("does not schedule follow-ups when the flow defines none", async () => {
     const repository = await seed({
       version: 1,

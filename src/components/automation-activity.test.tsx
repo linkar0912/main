@@ -56,7 +56,7 @@ describe("AutomationActivity", () => {
   it("renders the funnel summary with counts and conversion rates", async () => {
     stubFetch(
       [participant({ state: "LINK_SENT", followStatus: true, finalDeliveryStatus: "SENT" })],
-      { commented: 12, openingSent: 9, optedIn: 6, followed: 4, linkSent: 3 },
+      { comments: 15, commented: 12, openingSent: 9, optedIn: 6, followed: 4, linkSent: 3, clicked: 2 },
     );
     render(<AutomationActivity automationId="automation_1" />);
 
@@ -69,21 +69,33 @@ describe("AutomationActivity", () => {
     expect(funnel.textContent).toContain("3");
   });
 
-  it("shows the campaign's all-time numbers in the same figure style as Home", async () => {
+  it("shows the campaign's numbers, in people, in the same figure style as Home", async () => {
     stubFetch(
       [participant({ state: "LINK_SENT", followStatus: true, finalDeliveryStatus: "SENT", deliveryClickedAt: "2026-08-20T09:00:00.000Z" })],
-      { commented: 12, openingSent: 9, optedIn: 6, followed: 4, linkSent: 3 },
+      { comments: 15, commented: 12, openingSent: 9, optedIn: 6, followed: 4, linkSent: 3, clicked: 2 },
     );
     render(<AutomationActivity automationId="automation_1" />);
 
     const summary = await screen.findByRole("list", { name: "Campaign summary" });
-    expect(screen.getByRole("heading", { name: "All time" })).toBeTruthy();
+    // People's records are kept for 90 days, so that is what these cover.
+    expect(screen.getByRole("heading", { name: "Last 90 days" })).toBeTruthy();
+    expect(screen.queryByText(/all time/i)).toBeNull();
     const labels = Array.from(summary.querySelectorAll(".perf-figure-label")).map((label) => label.textContent);
     expect(labels).toEqual(["Commented", "Links delivered", "Link clicks", "Needs attention"]);
     const clicks = Array.from(summary.querySelectorAll("[role=listitem]")).find((item) => item.textContent?.includes("Link clicks"))!;
-    await waitFor(() => expect(clicks.textContent).toContain("100%"));
-    expect(clicks.textContent).toContain("1 of 1 recent deliveries");
+    await waitFor(() => expect(clicks.textContent).toContain("67%"));
+    expect(clicks.textContent).toContain("2 of 3 people opened their link");
     expect(summary.textContent).toContain("25% of commenters");
+    expect(screen.getByText("Latest 1 of 15 comments. Export CSV for the full history.")).toBeTruthy();
+  });
+
+  it("still shows that someone tapped the button once their 24 hours are over", async () => {
+    stubFetch([participant({ state: "EXPIRED", followStatus: false, optedIn: true })]);
+    render(<AutomationActivity automationId="automation_1" />);
+
+    const journey = await screen.findByLabelText("Participant journey");
+    expect(Array.from(journey.querySelectorAll("li")).map((step) => step.className)).toEqual(["is-done", "is-done", "is-done", "is-expired", "is-upcoming"]);
+    expect(journey.parentElement?.textContent).toContain("Stopped at Follow");
   });
 
   it("does not render a funnel summary when the server does not return one", async () => {
@@ -171,6 +183,31 @@ describe("AutomationActivity", () => {
 
     expect(await screen.findByText("Failed")).toBeTruthy();
     expect(screen.getByText(/meta rate limit/i)).toBeTruthy();
+  });
+
+  it.each([
+    ["sent", "Sent. They have the link now.", "form-success"],
+    ["failed", "It didn't go out: Monthly delivery limit reached.", "form-error"],
+    ["refused", "Instagram may have delivered this message already, so Linkar won't send it twice.", "form-error"],
+  ])("says in the person's row what became of a retry (%s)", async (outcome, message, className) => {
+    const failed = participant({ id: "failed", state: "FAILED", finalDeliveryStatus: "FAILED" });
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => ({
+      ok: true,
+      json: async () => ({ data: url.endsWith("/retry") ? { outcome, message } : [failed, participant({ id: "other" })] }),
+    }) as unknown as Response));
+    render(<AutomationActivity automationId="automation_1" />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Retry delivery" }));
+    const note = await screen.findByRole("status");
+    expect(note.textContent).toBe(message);
+    expect(note.className).toContain(className);
+    expect(note.closest("article")).toBe(screen.getByRole("button", { name: "Retry delivery" }).closest("article"));
+  });
+
+  it("shows a follow check that failed as the reason", async () => {
+    stubFetch([participant({ state: "FAILED", followCheckFailed: true })]);
+    render(<AutomationActivity automationId="automation_1" />);
+    expect(await screen.findByText("Instagram didn't say whether they follow you")).toBeTruthy();
   });
 
   it("filters the feed with status chips, search, and refresh", async () => {

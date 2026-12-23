@@ -33,6 +33,7 @@ export function previewView(variant: PreviewVariant, step: number): OnboardingVi
       skippedAt: null,
       suggestedName: "Arjun",
       canConnect: false,
+      facebookPages: false,
       connections: { instagram: [], facebook: [] },
     };
   }
@@ -45,6 +46,7 @@ export function previewView(variant: PreviewVariant, step: number): OnboardingVi
     skippedAt: null,
     suggestedName: "Priya",
     canConnect: true,
+    facebookPages: false,
     connections: {
       instagram: connected ? [{ username: "studio.priya", status: "CONNECTED" }] : [],
       facebook: [],

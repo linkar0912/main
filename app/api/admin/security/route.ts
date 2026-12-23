@@ -2,27 +2,32 @@ import { prisma } from "@/src/lib/prisma";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 
-import { appendAdminAuditEvent } from "@/src/lib/admin/audit";
 import {
   consumeAdminChallenge,
   createAdminChallenge,
 } from "@/src/lib/admin/challenges";
-import { getPlatformOwnerIdentity } from "@/src/lib/admin/authorization";
+import { getPlatformOwnerIdentity, openedEmailLinkLately } from "@/src/lib/admin/authorization";
+import { adminRouteError, runAuditedAdminMutation } from "@/src/lib/admin/http";
 import { currentAdminKeyPrincipal } from "@/src/lib/admin/mcp/principal";
 import {
   requireAdminIdentityWrite,
   requireAdminWrite,
-  type AdminWriteContext,
 } from "@/src/lib/admin/request-guard";
+import { askedAgainTooSoon, noteAuthEmailFailure } from "@/src/lib/auth/auth-email-failures";
+import { LoginRateLimitStore } from "@/src/lib/auth/rate-limit";
+import { getServerEnv } from "@/src/lib/env";
+import { OWNER_SECURITY_PATH } from "@/src/lib/site-routing";
 import { createSupabaseServerClient } from "@/src/lib/supabase/server";
 import {
   loadAdminSecurityFactors,
   loadAdminSecurityState,
   type AdminSecurityFactor,
 } from "@/src/lib/admin/security";
+import { readJson } from "@/src/lib/security/request-body";
 
 const FactorId = z.string().trim().min(1).max(200);
 const SecurityAction = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("email_proof") }).strict(),
   z.object({ action: z.literal("enroll") }).strict(),
   z.object({ action: z.literal("verify"), factorId: FactorId, code: z.string().regex(/^\d{6}$/) }).strict(),
   z.object({ action: z.literal("prepare_unenroll"), factorId: FactorId }).strict(),
@@ -49,62 +54,8 @@ function noStoreJson(body: unknown, init: ResponseInit = {}): NextResponse {
   return response;
 }
 
-async function audit(
-  context: AdminWriteContext,
-  phase: "ATTEMPT" | "SUCCESS" | "FAILURE",
-  after?: unknown,
-  errorCode?: string,
-): Promise<void> {
-  await appendAdminAuditEvent({
-    requestId: context.requestId,
-    phase,
-    actorUserId: context.owner.userId,
-    actorEmail: context.owner.email,
-    sessionId: context.owner.sessionId,
-    action: context.action,
-    targetType: context.targetType,
-    targetId: context.targetId,
-    reason: context.reason,
-    after,
-    errorCode,
-    ipHash: context.ipHash,
-    userAgent: context.userAgent,
-    origin: context.origin,
-  });
-}
-
-async function audited<T>(
-  context: AdminWriteContext,
-  operation: () => Promise<T>,
-  summary: (result: T) => unknown,
-): Promise<T> {
-  await audit(context, "ATTEMPT");
-  try {
-    const result = await operation();
-    await audit(context, "SUCCESS", summary(result));
-    return result;
-  } catch (error) {
-    const errorCode = error instanceof SecurityRouteError ? error.code : "mfa_operation_failed";
-    await audit(context, "FAILURE", undefined, errorCode);
-    throw error;
-  }
-}
-
 function routeError(error: unknown): NextResponse {
-  if (error instanceof z.ZodError || error instanceof SyntaxError) {
-    return noStoreJson({ error: "invalid_request" }, { status: 422 });
-  }
-  if (
-    typeof error === "object" &&
-    error !== null &&
-    "status" in error &&
-    typeof error.status === "number" &&
-    "code" in error &&
-    typeof error.code === "string"
-  ) {
-    return noStoreJson({ error: error.code }, { status: error.status });
-  }
-  return noStoreJson({ error: "security_operation_failed" }, { status: 500 });
+  return adminRouteError(error, "security_operation_failed");
 }
 
 function removableFactor(factors: AdminSecurityFactor[], factorId: string): AdminSecurityFactor {
@@ -114,6 +65,32 @@ function removableFactor(factors: AdminSecurityFactor[], factorId: string): Admi
     throw new SecurityRouteError(409, "last_verified_factor");
   }
   return factor;
+}
+
+// Once an authenticator is verified, its code is the proof.
+async function requireProofForFirst(factors: AdminSecurityFactor[]): Promise<void> {
+  if (factors.some((factor) => factor.status === "verified")) return;
+  if (!await openedEmailLinkLately()) throw new SecurityRouteError(403, "email_proof_required");
+}
+
+let proofEmails: LoginRateLimitStore | undefined;
+
+/** Supabase's password email: its link signs in whoever can read the mailbox, and leaves the password alone. */
+async function sendEmailProof(owner: { userId: string; email: string }): Promise<{ sent: true }> {
+  const env = getServerEnv();
+  proofEmails ??= new LoginRateLimitStore(env.redisUrl, 5, 15 * 60_000, "owner-proof");
+  if (!await proofEmails.consume(owner.userId)) throw new SecurityRouteError(429, "too_many_emails");
+  const confirmUrl = new URL("/auth/confirm", env.appUrl);
+  confirmUrl.searchParams.set("type", "recovery");
+  confirmUrl.searchParams.set("next", OWNER_SECURITY_PATH);
+  const supabase = await createSupabaseServerClient();
+  const { error } = await supabase.auth.resetPasswordForEmail(owner.email, { redirectTo: confirmUrl.toString() });
+  // One sent less than a minute ago is still on its way.
+  if (error && !askedAgainTooSoon(error)) {
+    await noteAuthEmailFailure("password reset", error);
+    throw new SecurityRouteError(502, "proof_email_not_sent");
+  }
+  return { sent: true };
 }
 
 const FRIENDLY_NAME = "Linkar Operator";
@@ -153,7 +130,17 @@ export async function POST(request: Request): Promise<NextResponse> {
   const refused = refuseMcpKey();
   if (refused) return refused;
   try {
-    const input = SecurityAction.parse(await request.json());
+    const input = SecurityAction.parse(await readJson(request));
+
+    if (input.action === "email_proof") {
+      const identity = await getPlatformOwnerIdentity();
+      const context = await requireAdminIdentityWrite(request, {
+        action: "security.owner.email_proof",
+        targetType: "owner",
+        targetId: identity.userId,
+      });
+      return noStoreJson({ data: await runAuditedAdminMutation(context, () => sendEmailProof(context.owner)) });
+    }
 
     if (input.action === "enroll") {
       const identity = await getPlatformOwnerIdentity();
@@ -169,7 +156,8 @@ export async function POST(request: Request): Promise<NextResponse> {
         ? await requireAdminWrite(request, guard)
         : await requireAdminIdentityWrite(request, guard);
       const friendlyName = uniqueFriendlyName(factors);
-      const data = await audited(context, async () => {
+      const data = await runAuditedAdminMutation(context, async () => {
+        await requireProofForFirst(factors);
         const result = await supabase.auth.mfa.enroll({
           factorType: "totp",
           friendlyName,
@@ -179,7 +167,7 @@ export async function POST(request: Request): Promise<NextResponse> {
           throw new SecurityRouteError(502, "mfa_provider_error");
         }
         return result.data;
-      }, (result) => ({ factorId: result.id, friendlyName, status: "unverified" }));
+      }, { summarize: (result) => ({ factorId: result.id, friendlyName, status: "unverified" }) });
 
       return noStoreJson({
         data: {
@@ -199,15 +187,16 @@ export async function POST(request: Request): Promise<NextResponse> {
         targetType: "mfa_factor",
         targetId: input.factorId,
       });
-      const supabase = await createSupabaseServerClient();
-      await audited(context, async () => {
+      const { supabase, factors } = await loadAdminSecurityFactors();
+      await runAuditedAdminMutation(context, async () => {
+        await requireProofForFirst(factors);
         const result = await supabase.auth.mfa.challengeAndVerify({
           factorId: input.factorId,
           code: input.code,
         });
         if (result.error || !result.data) throw new SecurityRouteError(422, "invalid_mfa_code");
         return { verified: true };
-      }, (result) => ({ factorId: input.factorId, ...result }));
+      }, { summarize: (result) => ({ factorId: input.factorId, ...result }) });
 
       return noStoreJson({ data: { verified: true, redirectTo: "/admin" } });
     }
@@ -221,7 +210,7 @@ export async function POST(request: Request): Promise<NextResponse> {
       const { factors } = await loadAdminSecurityFactors();
       const factor = removableFactor(factors, input.factorId);
       const confirmation = confirmationPhrase(factor);
-      const challenge = await audited(context, () => createAdminChallenge({
+      const challenge = await runAuditedAdminMutation(context, () => createAdminChallenge({
         userId: context.owner.userId,
         sessionId: context.owner.sessionId,
         action: "security.factor.unenroll",
@@ -229,7 +218,7 @@ export async function POST(request: Request): Promise<NextResponse> {
         targetId: factor.id,
         expectedVersion: factor.updatedAt,
         confirmation,
-      }), () => ({ factorId: factor.id, challengeCreated: true }));
+      }), { summarize: () => ({ factorId: factor.id, challengeCreated: true }) });
 
       return noStoreJson({ data: { ...challenge, confirmationPhrase: confirmation } });
     }
@@ -239,7 +228,7 @@ export async function POST(request: Request): Promise<NextResponse> {
       targetType: "mfa_factor",
       targetId: input.factorId,
     });
-    await audited(context, () => prisma.$transaction(async (transaction) => {
+    await runAuditedAdminMutation(context, () => prisma.$transaction(async (transaction) => {
       // Serialize removals across app instances, then count fresh factors.
       await transaction.$executeRaw`SELECT set_config('lock_timeout', '5000', true)`;
       await transaction.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${context.owner.userId}, 0))`;
@@ -258,7 +247,7 @@ export async function POST(request: Request): Promise<NextResponse> {
       const result = await supabase.auth.mfa.unenroll({ factorId: factor.id });
       if (result.error || !result.data) throw new SecurityRouteError(502, "mfa_provider_error");
       return { factorId: factor.id, removed: true };
-    }, { maxWait: 5_000, timeout: 30_000 }), (result) => result);
+    }, { maxWait: 5_000, timeout: 30_000 }));
 
     return noStoreJson({ data: { removed: true } });
   } catch (error) {

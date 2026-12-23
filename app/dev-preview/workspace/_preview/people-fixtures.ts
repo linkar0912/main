@@ -43,7 +43,7 @@ function avatar(initials: string, hue: number): string {
 }
 
 const MEMBERS = [
-  { userId: "user_owner_tejas", email: "tejastelkar9@gmail.com", role: "OWNER" },
+  { userId: "user_owner_tejas", email: "kavya@studiokavya.in", role: "OWNER" },
   { userId: "user_long", email: "priyadarshini.venkataraman.operations.lead@studiokavyaboutique.co.in", role: "ADMIN" },
   { userId: "user_kunal_dm", email: "kunal@studiokavya.in", role: "MEMBER" },
 ];
@@ -61,6 +61,13 @@ function handleAt(index: number): string {
   return HANDLES[index] ?? `customer.${String(index).padStart(3, "0")}`;
 }
 
+/** Two accounts, so each chat names its own. */
+const ACCOUNTS = [
+  { id: "17841405822304914", username: "studio.kavya" },
+  { id: "17841405822309999", username: "studio.kavya.bridal.and.occasion.wear" },
+];
+const LONG_PAUSE = (now: number) => ({ kind: "handoff", since: ago(2 * DAY, now), byUserId: "user_long", reason: LONG_MESSAGE });
+
 function inboxList() {
   const now = Date.now();
   const contacts = Array.from({ length: 40 }, (_, index) => ({
@@ -77,9 +84,12 @@ function inboxList() {
     favorite: index % 6 === 0,
     ...(index % 8 === 2 ? { reminderAt: ago(-5 * HOUR, now) } : {}),
     ...(index % 9 === 1 ? { assigneeUserId: "user_long" } : {}),
-    ...(index % 10 === 4 ? { automationsPausedUntil: ago(-6 * HOUR, now) } : {}),
+    ...(index % 10 === 4 ? { pause: LONG_PAUSE(now) } : {}),
+    ...(index % 10 === 8 ? { optedOut: true, canMessage: false } : {}),
+    lastMessageDirection: index % 4 === 1 ? "outbound" : "inbound",
+    accountId: ACCOUNTS[index % 2].id,
   }));
-  return { data: { contacts, members: MEMBERS, nextCursor: "page_2" } };
+  return { data: { contacts, members: MEMBERS, accounts: ACCOUNTS, nextCursor: "page_2" } };
 }
 
 function inboxThread(id: string) {
@@ -134,7 +144,7 @@ function contactDetail(id: string) {
   const row = contactsList().data.contacts.find((contact) => contact.id === id) ?? contactsList().data.contacts[0];
   return {
     data: {
-      contact: { ...row, notes: `${LONG_MESSAGE} ${LONG_WORD}`, sourceAutomationId: "auto_price_list", automationsPaused: true },
+      contact: { ...row, notes: `${LONG_MESSAGE} ${LONG_WORD}`, sourceAutomationId: "auto_price_list", automationsPaused: true, pause: LONG_PAUSE(now), answers: [{ question: LONG_MESSAGE, answer: `${LONG_WORD} ${LONG_MESSAGE}`, at: ago(DAY, now) }, { question: "Answer", answer: LONG_WORD }] },
       timeline: Array.from({ length: 12 }, (_, index) => ({
         id: `t_${index}`,
         kind: "interaction",
@@ -186,6 +196,7 @@ export function peopleAnswer(method: string, url: URL): FixtureAnswer | null {
   if (mode === "fail") return json({ error: "Linkar could not reach the server. Check your connection and try again." }, 500);
 
   if (path === "/api/inbox") return json(url.searchParams.get("cursor") ? { data: { contacts: [], members: MEMBERS } } : inboxList());
+  if (path === "/api/inbox/assigned") return json({ data: [0, 1, 2].map((index) => ({ contactId: `long_${index}`, username: handleAt(index), by: MEMBERS[1].email, reason: LONG_MESSAGE, createdAt: ago(index * DAY) })) });
   const thread = /^\/api\/inbox\/([^/]+)$/.exec(path);
   if (thread) return json(inboxThread(decodeURIComponent(thread[1])));
   if (path === "/api/contacts") return json(contactsList());

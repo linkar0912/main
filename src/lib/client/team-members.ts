@@ -1,39 +1,67 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { onForget } from "./private-memory";
 
 export type TeamMember = { userId: string; email: string; role: string };
 
-// One request per session: the member list rarely changes and both the
-// Contacts table (owner names) and the contact drawer (assignee picker) need it.
-let membersRequest: Promise<TeamMember[]> | undefined;
-let membersFetcher: typeof fetch | undefined;
+/** `loaded` is false until the list has really arrived, so nobody is called a former member before that. */
+export type Team = { members: TeamMember[]; loaded: boolean };
 
-export function loadTeamMembers(): Promise<TeamMember[]> {
-  if (!membersRequest || membersFetcher !== fetch) {
-    membersFetcher = fetch;
-    membersRequest = fetch("/api/team/members")
-      .then(async (response) => {
-        const payload = (await response.json().catch(() => ({}))) as { data?: TeamMember[] };
-        return response.ok && Array.isArray(payload.data) ? payload.data : [];
-      })
-      .catch(() => {
-        membersRequest = undefined;
-        return [];
-      });
-  }
-  return membersRequest;
+const NOT_LOADED: Team = { members: [], loaded: false };
+const FRESH_FOR_MS = 5 * 60_000;
+const RETRY_AFTER_MS = 2_000;
+const RETRY_AT_MOST_MS = 60_000;
+
+// One request for the whole app: the Contacts table (owner names) and the
+// contact window (owner picker) both need the list. Only a good answer is
+// kept, and it is asked for again once it is a few minutes old.
+let kept: { team: Team; at: number } | undefined;
+let request: Promise<Team> | undefined;
+/** After someone was removed: the next screen that needs the list asks again. */
+export function forgetTeamMembers(): void {
+  kept = undefined;
+  request = undefined;
+}
+onForget(forgetTeamMembers);
+
+function loadTeam(): Promise<Team> {
+  if (kept && Date.now() - kept.at < FRESH_FOR_MS) return Promise.resolve(kept.team);
+  if (request) return request;
+  const started: Promise<Team> = fetch("/api/team/members").then(async (response) => {
+    const payload = (await response.json().catch(() => ({}))) as { data?: TeamMember[] };
+    if (!response.ok || !Array.isArray(payload.data)) throw new Error("Could not load the team");
+    const team: Team = { members: payload.data, loaded: true };
+    if (request === started) kept = { team, at: Date.now() };
+    return team;
+  }).finally(() => {
+    if (request === started) request = undefined;
+  });
+  request = started;
+  return started;
 }
 
-/** Workspace members keyed by userId -> email. Empty until loaded. */
-export function useTeamMembers(): Map<string, string> {
-  const [members, setMembers] = useState<Map<string, string>>(new Map());
+/** The people a contact can belong to. A refused or lost answer is asked for again until it arrives. */
+export function useTeam(): Team {
+  const [team, setTeam] = useState<Team>(() => kept?.team ?? NOT_LOADED);
   useEffect(() => {
     let active = true;
-    void loadTeamMembers().then((list) => {
-      if (active) setMembers(new Map(list.map((member) => [member.userId, member.email])));
-    });
-    return () => { active = false; };
+    let timer: number | undefined;
+    let wait = RETRY_AFTER_MS;
+    const load = () => {
+      void loadTeam().then((loaded) => {
+        if (active) setTeam(loaded);
+      }, () => {
+        if (!active) return;
+        timer = window.setTimeout(load, wait);
+        wait = Math.min(wait * 2, RETRY_AT_MOST_MS);
+      });
+    };
+    load();
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
   }, []);
-  return members;
+  return team;
 }

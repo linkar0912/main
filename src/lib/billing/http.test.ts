@@ -16,10 +16,22 @@ describe("billing error responses", () => {
     });
   });
 
-  it("keeps other billing errors code-only", async () => {
-    const response = billingErrorResponse(new BillingServiceError("subscription_conflict"));
+  it("tells an outage, a refusal and an unconfirmed answer apart", async () => {
+    const answer = async (code: ConstructorParameters<typeof BillingServiceError>[0]) => {
+      const response = billingErrorResponse(new BillingServiceError(code));
+      return { status: response.status, ...await response.json() as { error: string; message: string } };
+    };
+    await expect(answer("provider_unavailable")).resolves.toMatchObject({ status: 503, message: expect.stringContaining("Nothing was changed") });
+    await expect(answer("change_refused")).resolves.toMatchObject({ status: 409, error: "change_refused" });
+    await expect(answer("view_outdated")).resolves.toEqual({ status: 409, error: "view_outdated", message: "Things have changed since this page was opened. Nothing was changed or charged." });
+    const unconfirmed = await answer("not_confirmed");
+    expect(unconfirmed).toMatchObject({ status: 503, message: expect.stringContaining("may have worked") });
+    expect(unconfirmed.message).not.toContain("Nothing was changed");
+  });
 
-    expect(response.status).toBe(409);
-    await expect(response.json()).resolves.toEqual({ error: "subscription_conflict" });
+  it("says nothing about unexpected failures", async () => {
+    const response = billingErrorResponse(new Error("connection string postgres://secret"));
+    expect(response.status).toBe(500);
+    await expect(response.json()).resolves.toEqual({ error: "billing_failed" });
   });
 });

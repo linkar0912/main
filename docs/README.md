@@ -2,6 +2,7 @@
 
 Current operational guidance:
 
+- [Owner setup](owner-setup.md): what only the owner can do, step by step
 - [Admin console](admin-console-operations.md)
 - [Permanent deletion](admin-console-deletion-runbook.md)
 - [Performance](performance-runbook.md)

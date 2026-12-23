@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { showPaidPlan } from "./plan";
 
 /**
  * The builder only moves past its first step once a channel account is
@@ -6,7 +7,7 @@ import { expect, test, type Page } from "@playwright/test";
  * with one connected Instagram account (and no media to pick from).
  */
 async function mockConnectedInstagram(page: Page) {
-  await page.route("**/api/meta/media", (route) => route.fulfill({ json: { data: [], paging: {} } }));
+  await page.route("**/api/meta/media**", (route) => route.fulfill({ json: { data: [], paging: {} } }));
   await page.route("**/api/meta/connection", (route) => route.fulfill({
     json: { data: [{ id: "connection_1", igUserId: "ig_1", username: "testbrand", status: "CONNECTED", connectedAt: "2026-09-01T00:00:00.000Z" }] },
   }));
@@ -82,7 +83,7 @@ test("builder exposes image actions, token hints, suggestions, and follow-ups", 
   // Follow-up nudge editor on DM triggers.
   await page.getByRole("button", { name: "Add a reminder message" }).click();
   const reminder = page.getByRole("group", { name: "Reminder 1" });
-  await reminder.getByLabel("Wait before sending (minutes)").fill("1440");
+  await reminder.getByLabel("Wait before sending (minutes)").fill("1200");
   await reminder
     .getByLabel("Reminder message")
     .fill("Still interested, {username}? Your offer ends tonight.");
@@ -94,7 +95,7 @@ test("builder exposes image actions, token hints, suggestions, and follow-ups", 
   await advance(page);
   await advance(page);
   await advance(page);
-  await expect(page.getByText(/1 reminder message follows, 1 day later/i)).toBeVisible();
+  await expect(page.getByText(/1 reminder message follows, 20 hours later/i)).toBeVisible();
 });
 
 test("capture fields support answer types and stop words", async ({ page }) => {
@@ -124,6 +125,7 @@ test("capture fields support answer types and stop words", async ({ page }) => {
 });
 
 test("broadcasts screen offers eligible contact segments", async ({ page }) => {
+  await showPaidPlan(page);
   await page.route("**/api/broadcasts", (route) =>
     route.fulfill({ json: { data: [] } }, ));
   await page.goto("/automations/broadcasts");

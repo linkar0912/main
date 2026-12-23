@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { NormalizedEvent } from "../automation/types";
+import type { UnsentMessage } from "../repository";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -78,13 +79,44 @@ function storyMentionAttachment(message: JsonRecord): JsonRecord | null {
  * what was sent instead of an empty bubble. Automations keep matching on
  * `text` alone.
  */
-function messageAttachment(message: JsonRecord): { attachmentType: string; attachmentUrl?: string } | undefined {
+export function messageAttachment(message: JsonRecord): { attachmentType: string; attachmentUrl?: string } | undefined {
   const attachments = Array.isArray(message.attachments) ? message.attachments : [];
   const first = record(attachments[0]);
   const type = stringValue(first?.type) ?? (message.is_unsupported === true ? "unsupported" : undefined);
   if (!type) return undefined;
   const url = stringValue(record(first?.payload)?.url);
   return { attachmentType: type.slice(0, 40), ...(url && /^https:\/\//.test(url) ? { attachmentUrl: url.slice(0, 2000) } : {}) };
+}
+
+/**
+ * Somebody new has no chat to open yet, so Meta says where they came from (a
+ * referral link, an ad) inside their first message or tap. A product from the
+ * account's shop arrives in the same place and is no referral.
+ */
+function carriedReferral(message: JsonRecord): { referral?: string } {
+  const details = record(message.referral);
+  const referral = stringValue(details?.ref) ?? stringValue(details?.ad_id);
+  return referral ? { referral } : {};
+}
+
+/** Messages taken back in Instagram, by the person or by the account itself. */
+export function normalizeUnsentMessages(payload: unknown): UnsentMessage[] {
+  const entries = record(payload)?.entry;
+  return (Array.isArray(entries) ? entries : []).flatMap((entryValue) => {
+    const entry = record(entryValue);
+    const accountId = stringValue(entry?.id);
+    const messaging = Array.isArray(entry?.messaging) ? entry.messaging : [];
+    return messaging.flatMap((itemValue) => {
+      const item = record(itemValue);
+      const message = record(item?.message);
+      const messageId = stringValue(message?.mid);
+      const senderId = stringValue(record(item?.sender)?.id);
+      const byAccount = senderId === accountId;
+      const personId = byAccount ? stringValue(record(item?.recipient)?.id) : senderId;
+      if (message?.is_deleted !== true || !accountId || !messageId || !personId || personId === accountId) return [];
+      return [{ messageId, accountId, personId, byAccount, timestamp: unixTimestampMs(item?.timestamp, Date.now()) }];
+    });
+  });
 }
 
 export function normalizeWebhook(payload: unknown): NormalizedEvent[] {
@@ -113,6 +145,9 @@ export function normalizeWebhook(payload: unknown): NormalizedEvent[] {
       const commentId = stringValue(value.id);
       if (!commentId) continue;
       const media = record(value.media);
+      const mediaId = stringValue(media?.id) ?? stringValue(value.media_id);
+      // On an ad for a post that is the ad's own id; people pick the post.
+      const promotedPostId = stringValue(media?.original_media_id);
       const from = record(value.from);
       // Skip comments authored by the connected business account itself. v2 posts a
       // *public* comment reply (unlike v1's private-only reply), so if Meta ever
@@ -126,7 +161,8 @@ export function normalizeWebhook(payload: unknown): NormalizedEvent[] {
         type: "comment.created",
         text: stringValue(value.text) ?? "",
         commentId,
-        mediaId: stringValue(media?.id) ?? stringValue(value.media_id),
+        mediaId: promotedPostId ?? mediaId,
+        ...(promotedPostId && mediaId && mediaId !== promotedPostId ? { adMediaId: mediaId } : {}),
         recipientId: stringValue(from?.id),
         ...(stringValue(from?.username) ? { senderUsername: stringValue(from?.username) } : {}),
         timestamp: unixTimestampMs(value.created_time, entryTime),
@@ -154,7 +190,9 @@ export function normalizeWebhook(payload: unknown): NormalizedEvent[] {
         inbound &&
         message.is_echo !== true &&
         message.is_self !== true &&
-        message.is_deleted !== true
+        message.is_deleted !== true &&
+        // A notice of Meta's own Business Agent; nobody wrote it.
+        message.admin_text === undefined
       ) {
         const messageId = stringValue(message.mid) ?? messagingEventId(accountId, timestamp, item);
         const storyAttachment = storyMentionAttachment(message);
@@ -189,6 +227,7 @@ export function normalizeWebhook(payload: unknown): NormalizedEvent[] {
           ...(interactionPayload !== undefined ? { interactionPayload } : {}),
           ...(storyId ? { storyId } : {}),
           ...messageAttachment(message),
+          ...carriedReferral(message),
           recipientId,
           timestamp,
         });
@@ -200,6 +239,7 @@ export function normalizeWebhook(payload: unknown): NormalizedEvent[] {
           type: "postback.received",
           text: stringValue(postback.title) ?? stringValue(postback.payload) ?? "",
           ...(interactionPayload !== undefined ? { interactionPayload } : {}),
+          ...carriedReferral(postback),
           recipientId,
           timestamp,
         });

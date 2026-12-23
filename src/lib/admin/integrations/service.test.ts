@@ -28,12 +28,13 @@ describe("integration disconnect", () => {
     facebookPageConnection: { deleteMany: vi.fn() },
     automation: { updateMany: vi.fn() },
     automationParticipant: { updateMany: vi.fn() },
+    disconnectedMetaAccount: { upsert: vi.fn() },
   };
 
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.findInstagram.mockResolvedValue({ id: "c1", igUserId: "ig1", username: "acme", status: "CONNECTED", version: 4, tokenExpiresAt: null, connectedAt, accessTokenEncrypted: "sealed", workspace });
-    mocks.findFacebook.mockResolvedValue({ id: "p1", pageId: "page1", pageName: "Acme", status: "CONNECTED", version: 2, tokenExpiresAt: null, connectedAt, accessTokenEncrypted: "sealed", workspace });
+    mocks.findInstagram.mockResolvedValue({ id: "c1", igUserId: "ig1", appScopedUserId: "app1", username: "acme", status: "CONNECTED", version: 4, tokenExpiresAt: null, connectedAt, accessTokenEncrypted: "sealed", workspace });
+    mocks.findFacebook.mockResolvedValue({ id: "p1", pageId: "page1", facebookUserId: "person1", pageName: "Acme", status: "CONNECTED", version: 2, tokenExpiresAt: null, connectedAt, accessTokenEncrypted: "sealed", workspace });
     mocks.unsubscribeInstagram.mockResolvedValue(undefined);
     mocks.unsubscribeFacebook.mockResolvedValue(undefined);
     mocks.transaction.mockImplementation(async (run: (client: typeof tx) => Promise<unknown>) => run(tx));
@@ -52,12 +53,20 @@ describe("integration disconnect", () => {
       where: {
         workspaceId: "w1",
         instagramAccountId: "ig1",
-        state: { in: ["COMMENT_MATCHED", "OPENING_SENT", "OPTED_IN", "FOLLOW_REQUIRED", "FOLLOW_VERIFIED"] },
+        state: { notIn: ["LINK_SENT", "EXPIRED", "FAILED"] },
       },
-      data: { state: "EXPIRED" },
+      data: { state: "EXPIRED", finalDeliveryError: "Instagram account disconnected" },
     });
-    expect(update.where.state.in).not.toContain("LINK_SENT");
-    expect(update.where.state.in).not.toContain("FAILED");
+  });
+
+  it.each([
+    ["instagram", "c1", 4, "INSTAGRAM", "ig1", "app1"],
+    ["facebook", "p1", 2, "FACEBOOK", "page1", "person1"],
+  ] as const)("keeps whose %s account it was, so a later deletion request from Meta still finds the data", async (provider, id, version, stored, accountId, metaUserId) => {
+    await executeAdminIntegration(provider, id, "disconnect", version);
+    expect(tx.disconnectedMetaAccount.upsert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      create: expect.objectContaining({ workspaceId: "w1", provider: stored, accountId, metaUserId }),
+    }));
   });
 
   it.each([

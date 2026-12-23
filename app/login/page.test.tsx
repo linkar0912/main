@@ -3,14 +3,14 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // signOut answers the way auth-js does: { error }.
-const mocks = vi.hoisted(() => ({ checkRequestSession: vi.fn(), redirect: vi.fn(), verifyOtp: vi.fn(), signOut: vi.fn(async () => ({ error: null })), host: "app.linkar.in" }));
+const mocks = vi.hoisted(() => ({ checkSignedInPerson: vi.fn(), redirect: vi.fn(), verifyOtp: vi.fn(), signOut: vi.fn(async () => ({ error: null })), host: "app.linkar.in" }));
 
 vi.mock("@/src/lib/env", () => ({
   getServerEnv: () => ({ publicSiteUrl: "https://linkar.in", appUrl: "https://app.linkar.in", adminUrl: "https://admin.linkar.in" }),
 }));
 vi.mock("@/src/lib/auth/session", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/src/lib/auth/session")>()),
-  checkRequestSession: mocks.checkRequestSession,
+  checkSignedInPerson: mocks.checkSignedInPerson,
 }));
 vi.mock("next/navigation", () => ({
   redirect: (path: string) => {
@@ -37,9 +37,16 @@ const { contentSecurityPolicy } = await import("@/src/lib/security/headers");
 const { default: SignupPage, metadata: signupMetadata } = await import("@/app/signup/page");
 const { default: ConfirmPage } = await import("@/app/auth/confirm/page");
 
+/** checkSignedInPerson's answer for someone signed in, who can open the app unless `denied`. */
+const signedIn = (email: string, denied?: string) => ({
+  person: { userId: "u1", email, issuedAt: null, signedInAt: null },
+  access: denied ? { denied } : { workspaceId: "w1", email },
+  authUnavailable: false,
+});
+
 describe("auth pages", () => {
   beforeEach(() => {
-    mocks.checkRequestSession.mockReset().mockResolvedValue({ session: null, authUnavailable: false });
+    mocks.checkSignedInPerson.mockReset().mockResolvedValue({ person: null, authUnavailable: false });
     mocks.redirect.mockReset();
     vi.stubGlobal("matchMedia", vi.fn((query: string) => ({
       matches: false, media: query, onchange: null,
@@ -55,16 +62,38 @@ describe("auth pages", () => {
   });
 
   it("sends an already signed-in visitor on to their destination", async () => {
-    mocks.checkRequestSession.mockResolvedValue({ session: { userId: "u1", email: "a@example.com", workspaceId: "w1" }, authUnavailable: false });
+    mocks.checkSignedInPerson.mockResolvedValue(signedIn("a@example.com"));
     await expect(LoginPage({ searchParams: Promise.resolve({ next: "/automations" }) })).rejects.toThrow("NEXT_REDIRECT");
     expect(mocks.redirect).toHaveBeenCalledWith("/automations");
+  });
+
+  it("shows a signed-in visitor their invitation instead of dropping it", async () => {
+    mocks.checkSignedInPerson.mockResolvedValue(signedIn("a@example.com"));
+    for (const page of [LoginPage, SignupPage]) {
+      await expect(page({ searchParams: Promise.resolve({ invite: "raw-token", next: "/automations" }) })).rejects.toThrow("NEXT_REDIRECT");
+      expect(mocks.redirect).toHaveBeenLastCalledWith("/workspaces?invite=raw-token&next=%2Fautomations");
+    }
+  });
+
+  it("tells someone who cannot open the app why, instead of asking them to sign in again", async () => {
+    mocks.checkSignedInPerson.mockResolvedValue(signedIn("a@example.com", "person-suspended"));
+    await expect(LoginPage({ searchParams: Promise.resolve({ next: "/automations" }) })).rejects.toThrow("NEXT_REDIRECT");
+    expect(mocks.redirect).toHaveBeenLastCalledWith("/workspaces?next=%2Fautomations");
+  });
+
+  it("still offers the owner console's own form to an account without a workspace", async () => {
+    mocks.host = "admin.linkar.in";
+    mocks.checkSignedInPerson.mockResolvedValue(signedIn("owner@example.com", "no-workspace"));
+    render(await LoginPage({ searchParams: Promise.resolve({ next: "/admin" }) }));
+    expect(screen.getByRole("form", { name: "Sign in to Linkar" })).toBeTruthy();
+    expect(mocks.redirect).not.toHaveBeenCalled();
   });
 
   // Nothing was submitted on a page load, so the notice does not mention a password.
   const SESSION_CHECK_NOTICE = "We could not check your sign-in just now, so signing in may not work yet. Try again in a minute.";
 
   it("still shows the form when the session check fails, with a notice that sign-in may not work yet", async () => {
-    mocks.checkRequestSession.mockRejectedValue(Object.assign(new Error("Timed out fetching a new connection from the connection pool."), { code: "P2024" }));
+    mocks.checkSignedInPerson.mockRejectedValue(Object.assign(new Error("Timed out fetching a new connection from the connection pool."), { code: "P2024" }));
     render(await LoginPage({ searchParams: Promise.resolve({ next: "/automations" }) }));
 
     expect(mocks.redirect).not.toHaveBeenCalled();
@@ -77,7 +106,7 @@ describe("auth pages", () => {
   });
 
   it("shows the same notice when Supabase Auth could not answer the session check", async () => {
-    mocks.checkRequestSession.mockResolvedValue({ session: null, authUnavailable: true });
+    mocks.checkSignedInPerson.mockResolvedValue({ person: null, authUnavailable: true });
     render(await LoginPage({ searchParams: Promise.resolve({ next: "/automations" }) }));
 
     expect(mocks.redirect).not.toHaveBeenCalled();
@@ -86,7 +115,7 @@ describe("auth pages", () => {
   });
 
   it("keeps a more specific error from the last attempt over the notice", async () => {
-    mocks.checkRequestSession.mockRejectedValue(new Error("database unreachable"));
+    mocks.checkSignedInPerson.mockRejectedValue(new Error("database unreachable"));
     render(await LoginPage({ searchParams: Promise.resolve({ error: "locked" }) }));
     expect(screen.getByRole("alert").textContent).toBe("Too many attempts. Wait fifteen minutes before trying again.");
   });
@@ -117,7 +146,7 @@ describe("auth pages", () => {
 
   it("sends a signed-in owner on the console host to the console, not the workspace", async () => {
     mocks.host = "admin.linkar.in";
-    mocks.checkRequestSession.mockResolvedValue({ session: { userId: "u1", email: "owner@example.com", workspaceId: "w1" }, authUnavailable: false });
+    mocks.checkSignedInPerson.mockResolvedValue(signedIn("owner@example.com"));
     await expect(LoginPage({ searchParams: Promise.resolve({ next: "/dashboard" }) })).rejects.toThrow("NEXT_REDIRECT");
     expect(mocks.redirect).toHaveBeenCalledWith("/admin");
   });
@@ -220,6 +249,33 @@ describe("auth pages", () => {
     expect(document.getElementById("signup-password-rules")?.textContent).toMatch(/12 characters/);
   });
 
+  it("opens for an address that repeats a value or names something that is no message", async () => {
+    for (const params of [{ error: ["locked", "invalid"] }, { next: ["/automations", "/admin"] }, { error: "constructor" }, { error: "toString", notice: "valueOf" }, { invite: ["a", "b"], email: ["x", "y"] }]) {
+      for (const [page, form] of [[LoginPage, "Sign in to Linkar"], [SignupPage, "Create your account"]] as const) {
+        render(await page({ searchParams: Promise.resolve(params) }));
+        expect(screen.getByRole("form", { name: form }), JSON.stringify(params)).toBeTruthy();
+        // The first value counts, and a made-up code shows no message.
+        if (Array.isArray(params.error)) expect(screen.getByRole("alert").textContent).toMatch(/^Too many/);
+        else expect(screen.queryByRole("alert"), JSON.stringify(params)).toBeNull();
+        if (Array.isArray(params.next)) expect(document.querySelector<HTMLInputElement>('input[name="next"]')?.value).toBe("/automations");
+        cleanup();
+      }
+    }
+  });
+
+  it("tells somebody who had an account already what the email is for", async () => {
+    render(await SignupPage({ searchParams: Promise.resolve({ sent: "1", email: "known@example.com" }) }));
+    expect(screen.getByRole("heading", { name: "Check your email" })).toBeTruthy();
+    expect(screen.getByText(/Did you already have an account with this address\?/).textContent).toContain("the link lets you choose a new password");
+    expect(screen.getByRole("link", { name: "sign in" }).getAttribute("href")).toBe("/login?next=%2Fautomations");
+  });
+
+  it("keeps a confirmation link usable when it could not be checked", async () => {
+    render(await ConfirmPage({ searchParams: Promise.resolve({ token_hash: "hash", type: "signup", next: "/automations", error: "unavailable" }) }));
+    expect(screen.getByRole("alert").textContent).toBe("We could not check your link just now. It still works: try again in a minute.");
+    expect(document.querySelector<HTMLInputElement>('input[name="token_hash"]')?.value).toBe("hash");
+  });
+
   it("offers resend and start over on the signup confirmation screen", async () => {
     render(await SignupPage({ searchParams: Promise.resolve({ sent: "1", email: "new@example.com", invite: "raw-token" }) }));
     const form = screen.getByRole("form", { name: "Resend confirmation email" });
@@ -236,6 +292,30 @@ describe("auth pages", () => {
     expect(form?.getAttribute("action")).toBe("/api/auth/confirm");
     expect(form?.querySelector<HTMLInputElement>('input[name="token_hash"]')?.value).toBe("hash");
     expect(screen.getByRole("button", { name: "Continue" })).toBeTruthy();
+  });
+
+  it("says that an owner's link from the console leaves the password alone", async () => {
+    render(await ConfirmPage({ searchParams: Promise.resolve({ token_hash: "hash", type: "recovery", next: "/admin/security" }) }));
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Confirm it’s you");
+    expect(screen.getByText(/Your password stays as it is/)).toBeTruthy();
+
+    cleanup();
+    render(await ConfirmPage({ searchParams: Promise.resolve({ token_hash: "hash", type: "recovery" }) }));
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Reset your password");
+  });
+
+  it("has a field on sign-up that people neither see nor reach, and explains itself when something filled it", async () => {
+    render(await SignupPage({ searchParams: Promise.resolve({}) }));
+    const field = screen.getByRole("form", { name: "Create your account" }).querySelector<HTMLInputElement>('input[name="website"]')!;
+    expect(field.closest(".sr-only")?.getAttribute("aria-hidden")).toBe("true");
+    expect(field.tabIndex).toBe(-1);
+    expect(field.autocomplete).toBe("off");
+    expect(field.value).toBe("");
+
+    cleanup();
+    render(await SignupPage({ searchParams: Promise.resolve({ error: "filled", email: "new@example.com" }) }));
+    expect(screen.getByRole("alert").textContent).toBe("Something in your browser filled in a field that stays empty. Reload this page and type your details yourself, or continue with Google.");
+    expect((screen.getByLabelText("Email") as HTMLInputElement).value).toBe("new@example.com");
   });
 
   it("tells a returning customer that checkout follows sign-in, unless they were invited", async () => {

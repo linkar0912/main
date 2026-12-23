@@ -20,6 +20,7 @@ function view(patch: Partial<OnboardingView> = {}): OnboardingView {
     skippedAt: null,
     suggestedName: "Priya",
     canConnect: true,
+    facebookPages: true,
     connections: { instagram: [], facebook: [] },
     ...patch,
   };
@@ -129,6 +130,13 @@ describe("OnboardingScreen when setup cannot load", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Go to Home" }));
     expect(router.push).toHaveBeenCalledWith("/dashboard");
     expect(readOnboardingDeferral()).not.toBeNull();
+  });
+
+  it("lets the last answers arrive although Connect leaves the page", async () => {
+    stubOnboarding(view({ step: 1 }));
+    render(<OnboardingScreen />);
+    fireEvent.click(await screen.findByRole("button", { name: "Continue" }));
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.find(([, init]) => init?.method === "PUT")?.[1]?.keepalive).toBe(true));
   });
 
   it("clears the hold once setup loads", async () => {

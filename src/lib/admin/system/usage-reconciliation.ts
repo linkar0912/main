@@ -11,11 +11,12 @@ export async function reconcileUsageReservations(client: PrismaClient = prisma):
       return await client.$transaction(async (transaction) => {
         // Reservations for deliveries that can never re-claim and confirm them
         // (FAILED / UNKNOWN) are orphans - drop them before rebuilding the counter.
+        // So are those of lead alerts, which older releases counted as messages.
         await transaction.$executeRaw`
           DELETE FROM "WorkspaceUsageReservation" AS reservation
           USING "OutboundDelivery" AS delivery
           WHERE reservation."deliveryKey" = delivery."deliveryKey"
-            AND delivery."state" IN ('FAILED', 'UNKNOWN')
+            AND (delivery."state" IN ('FAILED', 'UNKNOWN') OR delivery."kind" IN ('LEAD_EMAIL', 'LEAD_WEBHOOK'))
         `;
         const periodsUpdated = await transaction.$executeRaw`
           UPDATE "WorkspaceUsagePeriod" AS period

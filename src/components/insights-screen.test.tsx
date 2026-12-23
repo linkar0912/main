@@ -3,11 +3,11 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AutomationRecord } from "@/src/lib/repository";
 
-const automationState = vi.hoisted(() => ({ automations: [] as AutomationRecord[] }));
+const automationState = vi.hoisted(() => ({ automations: [] as AutomationRecord[], error: "", reload: vi.fn() }));
 
-vi.mock("next/navigation", () => ({ usePathname: () => "/insights" }));
+vi.mock("next/navigation", () => ({ usePathname: () => "/insights", useSearchParams: () => new URLSearchParams() }));
 vi.mock("./automation-list", () => ({
-  useAutomations: () => ({ automations: automationState.automations, loading: false, error: "", reload: () => undefined }),
+  useAutomations: () => ({ automations: automationState.automations, loading: false, error: automationState.error, reload: automationState.reload }),
 }));
 
 const { InsightsScreen } = await import("./insights-screen");
@@ -35,10 +35,12 @@ function payload(days = 14, scale = 1) {
       sentPerDay: Array.from({ length: days }, (_, index) => ({ day: day(index), count: 10 * scale })).reverse(),
       participantsPerDay: Array.from({ length: days }, (_, index) => ({ day: day(index), count: 5 * scale })),
     },
-    previous: { sent: 100, reached: 50 },
+    reached: 40 * scale,
+    clicks: 12,
+    previous: { sent: 100, reached: 50, clicks: 6 },
     automations: [
-      { automationId: "a_price", sent: 90 * scale, failed: 10, skipped: 0 },
-      { automationId: "a_welcome", sent: 50 * scale, failed: 0, skipped: 4 },
+      { automationId: "a_price", sent: 90 * scale, failed: 10, tooLate: 0, notNeeded: 0 },
+      { automationId: "a_welcome", sent: 50 * scale, failed: 0, tooLate: 4, notNeeded: 0 },
     ],
     mediaPerformance: [
       { mediaId: "18101928374650011", matched: 8, delivered: 6, clicked: 3 },
@@ -89,7 +91,32 @@ describe("InsightsScreen", () => {
 
     // 14 days x 10 = 140 replies against 100 before.
     expect((await screen.findByRole("heading", { name: "Replies are up 40% on the previous 14 days." })).tagName).toBe("H2");
-    expect(screen.getByText(/140 replies reached 70 people\. Price list sent the most \(90\)\./)).toBeTruthy();
+    // Some of the 40 people were reached on several days; they are still one person each.
+    expect(screen.getByText(/140 replies reached 40 people\. Price list sent the most \(90\)\./)).toBeTruthy();
+  });
+
+  it("shows the link clicks of the chosen days, from every post, and says what the numbers mean", async () => {
+    stubFetch(() => new Response(JSON.stringify(payload())));
+    render(<InsightsScreen />);
+
+    const summary = await screen.findByRole("list", { name: "Performance summary" });
+    const clicks = within(summary).getByText("Link clicks").closest("[role=listitem]") as HTMLElement;
+    // The two top posts alone have four.
+    await waitFor(() => expect(within(clicks).getByText("12")).toBeTruthy());
+    expect(clicks.textContent).toContain("Up 100% on the previous 14 days");
+    expect(screen.getByText(/^Replies are the messages your automations sent\. People are counted once.*Link clicks are people who opened the link they were sent\.$/)).toBeTruthy();
+    expect(screen.queryByText(/comment-to-link flows.*all time/i)).toBeNull();
+  });
+
+  it("says where the replies of a deleted automation went", async () => {
+    automationState.automations = [automation("a_price", "Price list")];
+    stubFetch(() => new Response(JSON.stringify(payload())));
+    render(<InsightsScreen />);
+
+    const table = await screen.findByRole("table", { name: /automation results/i });
+    const row = within(table).getByText("Deleted automations").closest("tr")!;
+    expect(row.textContent).toContain("50");
+    expect(within(row).queryByRole("link")).toBeNull();
   });
 
   it("asks for the chosen range and automation, and keeps the numbers on screen while the next answer loads", async () => {
@@ -188,6 +215,8 @@ describe("InsightsScreen", () => {
     stubFetch(() => new Response(JSON.stringify({
       ...payload(),
       timeseries: { days: 14, sentPerDay: [], participantsPerDay: [] },
+      reached: 0,
+      clicks: 0,
       previous: { sent: 0, reached: 0 },
       journey: { commented: 0, openingSent: 0, optedIn: 0, followed: 0, linkSent: 0 },
       automations: [],
@@ -212,6 +241,27 @@ describe("InsightsScreen", () => {
     expect(await screen.findByText(/Insights are unavailable/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /try again/i }));
     expect(await screen.findByRole("img", { name: /last 14 days/ })).toBeTruthy();
+  });
+
+  it("says that the automations did not load, instead of leaving their results out", async () => {
+    automationState.automations = [];
+    automationState.error = "Could not load automations";
+    try {
+      stubFetch(() => new Response(JSON.stringify(payload())));
+      render(<InsightsScreen />);
+      expect((await screen.findByRole("alert")).textContent).toContain("Your automations didn’t load");
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      expect(automationState.reload).toHaveBeenCalledOnce();
+
+      // Nor is somebody without numbers told to make a first automation.
+      cleanup();
+      stubFetch(() => new Response(JSON.stringify({ journey: { commented: 0, openingSent: 0, optedIn: 0, followed: 0, linkSent: 0 } })));
+      render(<InsightsScreen />);
+      expect(await screen.findByRole("link", { name: "Check your automations" })).toBeTruthy();
+      expect(screen.queryByText("Create an automation")).toBeNull();
+    } finally {
+      automationState.error = "";
+    }
   });
 
   it("keeps tracked link management on the page", async () => {

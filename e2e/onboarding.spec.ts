@@ -34,13 +34,9 @@ test("a new owner walks first-time onboarding and lands on Home", async ({ brows
     await page.getByRole("button", { name: "Beauty" }).click();
     await continueButton.click();
 
-    // 4. Audience size and where they follow.
+    // 4. Audience size.
     await expect(heading).toHaveText("How big is your audience?");
     await page.getByRole("button", { name: "10k to 50k" }).click();
-    // Instagram is chosen already; add the Facebook Page too.
-    await expect(page.getByRole("button", { name: "Instagram" })).toHaveAttribute("aria-pressed", "true");
-    await page.getByRole("button", { name: "Facebook Page" }).click();
-    await expect(page.getByRole("button", { name: "Facebook Page" })).toHaveAttribute("aria-pressed", "true");
     await continueButton.click();
 
     // 5. Goals.

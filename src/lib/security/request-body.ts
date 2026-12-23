@@ -1,3 +1,5 @@
+import { storableText } from "../storable";
+
 /**
  * Bounded request-body readers for unauthenticated provider callbacks (Meta
  * webhooks, data-deletion and deauthorize callbacks). Those endpoints must
@@ -51,6 +53,34 @@ export async function readBoundedFormData(request: Request, maxBytes = PROVIDER_
   const bytes = await readBoundedBytes(request, maxBytes);
   const contentType = request.headers.get("content-type") ?? "application/x-www-form-urlencoded";
   return new Response(bytes, { headers: { "content-type": contentType } }).formData();
+}
+
+/** The fields of a form Linkar's own pages send. None when the request holds no form, so the route answers as for an empty one. */
+export async function readForm(request: Request): Promise<FormData> {
+  return request.formData().catch(() => new FormData());
+}
+
+// Deeper than anything a page of ours sends, and no deeper, so that a body made
+// of brackets cannot exhaust the stack.
+const MAX_DEPTH = 60;
+
+function storable(value: unknown, depth: number): unknown {
+  if (typeof value === "string") return storableText(value);
+  if (typeof value !== "object" || value === null || depth > MAX_DEPTH) return value;
+  for (const [key, entry] of Object.entries(value)) {
+    const kept = storable(entry, depth + 1);
+    if (kept !== entry) (value as Record<string, unknown>)[key] = kept;
+  }
+  return value;
+}
+
+/**
+ * The JSON a page of ours sent, ready to store: pasted text that holds a zero
+ * character or half an emoji is saved without it instead of being refused.
+ * Throws for a body that is no JSON, as request.json() does.
+ */
+export async function readJson(request: Request): ReturnType<Request["json"]> {
+  return storable(await request.json(), 0);
 }
 
 export function payloadTooLargeResponse(): Response {

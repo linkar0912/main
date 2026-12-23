@@ -52,7 +52,7 @@ type Analytics = Record<string, unknown>;
 function analytics(days: number, overrides: Analytics = {}): Analytics {
   return {
     timeseries: { days, sentPerDay: [10, 20, 30].map(day), participantsPerDay: [5, 6, 7].map(day) },
-    outcome: { sent: 60, failed: 3, skipped: 0 },
+    outcome: { sent: 60, failed: 3, tooLate: 0, notNeeded: 0 },
     journey: zeroJourney,
     clicks: 0,
     mediaPerformance: [],
@@ -61,7 +61,7 @@ function analytics(days: number, overrides: Analytics = {}): Analytics {
   };
 }
 
-function stubApi({ insightsStatus = 200, failures = [] as unknown[], payload = analytics as (days: number) => Analytics } = {}) {
+function stubApi({ insightsStatus = 200, failures = [] as unknown[], failedLastWeek = {} as Record<string, number>, payload = analytics as (days: number) => Analytics } = {}) {
   const calls: string[] = [];
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
@@ -76,7 +76,7 @@ function stubApi({ insightsStatus = 200, failures = [] as unknown[], payload = a
       return new Response(JSON.stringify({ data: [{ id: "c1", igUserId: "ig_1", username: "studio", status: "CONNECTED", connectedAt: "" }] }));
     }
     if (url.includes("/api/facebook/connection")) return new Response(JSON.stringify({ data: [] }));
-    if (url.startsWith("/api/automations/deliveries")) return new Response(JSON.stringify({ data: failures }));
+    if (url.startsWith("/api/automations/deliveries")) return new Response(JSON.stringify({ data: failures, failedLastWeek }));
     if (url.startsWith("/api/automations/auto_1/activity")) {
       return new Response(JSON.stringify({ data: [{ id: "p1", instagramUsername: "riya", matchedKeyword: "PRICE", state: "LINK_SENT", createdAt: new Date().toISOString() }] }));
     }
@@ -104,9 +104,40 @@ describe("AutomationOverview", () => {
     expect(story.textContent).toContain("Linkar sends them a private DM:");
     expect(story.textContent).toContain("Photo, then “Our prices”");
     expect(story.textContent).toContain("Each person gets one reply, even if they comment again.");
-    expect(story.textContent).toContain("It stops for the day after 500 replies.");
+    expect(story.textContent).toContain("It stops for the day after 500 people.");
     expect(within(setup).getByRole("link", { name: "Change it" }).getAttribute("href")).toBe("/automations/auto_1/edit");
     expect(await screen.findByText(/on @studio/)).toBeTruthy();
+  });
+
+  it("says why it is paused when nobody here paused it, in the list's words", () => {
+    stubApi();
+    const { rerender } = render(<AutomationOverview automation={automation({ status: "PAUSED", pausedReason: "plan_limit" })} />);
+    const note = screen.getByText("Over your plan’s limit. It comes back with a bigger plan, or switch it on yourself once there is room.");
+    expect(within(note.parentElement!).getByRole("link", { name: "See plan" }).getAttribute("href")).toBe("/settings?section=billing");
+
+    rerender(<AutomationOverview automation={automation({ status: "PAUSED", pausedReason: "workspace_paused" })} />);
+    expect(screen.getByText("Paused by Linkar support. Ask us if you didn’t expect this.")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "See plan" })).toBeNull();
+
+    // Their own decision needs no explanation, and neither does a live one.
+    for (const own of [automation({ status: "PAUSED", pausedReason: "customer" }), automation({ status: "PAUSED" }), automation()]) {
+      rerender(<AutomationOverview automation={own} />);
+      expect(screen.queryByText(/your plan’s limit|Linkar support/)).toBeNull();
+    }
+  });
+
+  it("says that a campaign replies once per person, unless that is switched off", () => {
+    stubApi();
+    const story = () => screen.getByTestId("review-summary").textContent;
+    const saved = campaign();
+    render(<AutomationOverview automation={saved} />);
+    expect(story()).toContain("Each person gets one reply, even if they comment again.No daily limit or end date.");
+    cleanup();
+
+    const off = structuredClone(saved);
+    if (off.definition.version === 2) off.definition.trigger.replyOncePerUser = false;
+    render(<AutomationOverview automation={off} />);
+    expect(story()).not.toContain("Each person gets one reply");
   });
 
   it("shows the window's key numbers in Home's words and switches window from the range control", async () => {
@@ -146,11 +177,49 @@ describe("AutomationOverview", () => {
   });
 
   it("hides failed deliveries when there are none", async () => {
-    stubApi({ payload: (days) => analytics(days, { outcome: { sent: 60, failed: 0, skipped: 0 } }) });
+    stubApi({ payload: (days) => analytics(days, { outcome: { sent: 60, failed: 0, tooLate: 0, notNeeded: 0 } }) });
     render(<AutomationOverview automation={automation()} />);
     const figures = await screen.findByRole("list", { name: "Key numbers" });
     await waitFor(() => expect(within(figures).getByText("60")).toBeTruthy());
     expect(within(figures).queryByText("Failed deliveries")).toBeNull();
+  });
+
+  it("counts a person reached on several days once, and says what the numbers mean", async () => {
+    stubApi({ payload: (days) => analytics(days, {
+      reached: 9,
+      timeseries: { days, timeZone: "Asia/Kolkata", sentPerDay: [10, 20, 30].map(day), participantsPerDay: [5, 6, 7].map(day) },
+    }) });
+    render(<AutomationOverview automation={campaign()} />);
+    const figures = await screen.findByRole("list", { name: "Key numbers" });
+    const reached = within(figures).getByText("People reached").closest("[role=listitem]") as HTMLElement;
+    await waitFor(() => expect(within(reached).getByText("9")).toBeTruthy());
+    expect(screen.getByText("Replies are the messages your automations sent. People are counted once, however many replies they got. Link clicks are people who opened the link they were sent. Days start at midnight, India Standard Time.")).toBeTruthy();
+  });
+
+  it("explains messages it left out on purpose instead of calling them failures", async () => {
+    stubApi({ payload: (days) => analytics(days, { outcome: { sent: 60, failed: 0, tooLate: 4, notNeeded: 0 } }) });
+    render(<AutomationOverview automation={automation()} />);
+    const issues = await screen.findByRole("region", { name: "Delivery issues" });
+    expect(await within(issues).findByText("Left out on purpose in the last 14 days: 4 because Instagram’s 24 hours for a reply were over.")).toBeTruthy();
+    expect(within(issues).getByText("No messages waiting on a retry.")).toBeTruthy();
+    expect(screen.queryByText("Failed deliveries")).toBeNull();
+  });
+
+  it("does not raise an alarm for a message that is still being retried", async () => {
+    stubApi({ failures: [{ kind: "CLASSIC_ACTION", state: "FAILED", retrying: true, attemptCount: 1, automationId: "auto_1", lastError: "Meta 503", updatedAt: new Date().toISOString() }] });
+    render(<AutomationOverview automation={automation()} />);
+    expect(await screen.findByText("Retry pending")).toBeTruthy();
+    expect(screen.queryByRole("status")).toBeNull();
+    // It is from today, so nothing here is "older".
+    expect(screen.queryByText(/None in the last 7 days/)).toBeNull();
+  });
+
+  it("says when its last failure was more than a week ago", async () => {
+    const updatedAt = new Date(Date.now() - 8 * 24 * 60 * 60_000).toISOString();
+    stubApi({ failures: [{ kind: "CLASSIC_ACTION", state: "FAILED", attemptCount: 1, automationId: "auto_1", updatedAt }] });
+    render(<AutomationOverview automation={automation()} />);
+    expect(await screen.findByText("None in the last 7 days. Older ones are below.")).toBeTruthy();
+    expect(screen.queryByRole("status")).toBeNull();
   });
 
   it("adds link clicks, the funnel and top posts for a comment-to-link campaign", async () => {
@@ -231,7 +300,7 @@ describe("AutomationOverview", () => {
     stubApi({
       payload: (days) => analytics(days, {
         timeseries: { days, sentPerDay: [], participantsPerDay: [] },
-        outcome: { sent: 0, failed: 0, skipped: 0 },
+        outcome: { sent: 0, failed: 0, tooLate: 0, notNeeded: 0 },
         previous: { sent: 0, reached: 0, failed: 0, clicks: 0, journey: zeroJourney },
       }),
     });
@@ -244,12 +313,16 @@ describe("AutomationOverview", () => {
     expect(screen.getByRole("link", { name: "Review and turn on" }).getAttribute("href")).toBe("/automations/auto_1/edit");
   });
 
-  it("flags recent failures at the top and lists them", async () => {
-    stubApi({ failures: [{ kind: "CLASSIC_ACTION", state: "FAILED", attemptCount: 2, automationId: "auto_1", lastError: "(#4) Application request limit reached", updatedAt: new Date().toISOString() }] });
+  it("flags recent failures at the top and lists its own, however many another automation has", async () => {
+    const calls = stubApi({
+      failures: [{ kind: "CLASSIC_ACTION", state: "FAILED", attemptCount: 2, automationId: "auto_1", lastError: "(#4) Application request limit reached", updatedAt: new Date().toISOString() }],
+      failedLastWeek: { auto_1: 1, auto_2: 900 },
+    });
     render(<AutomationOverview automation={automation()} />);
 
     const status = await screen.findByRole("status");
     expect(status.textContent).toContain("1 message couldn't be sent in the last 7 days.");
+    expect(calls).toContain("/api/automations/deliveries?limit=100&automationId=auto_1");
     expect(within(status).getByRole("link", { name: "Review" }).getAttribute("href")).toBe("#automation-problems");
     expect(within(screen.getByRole("region", { name: "Delivery issues" })).getByText("Tried 2 times")).toBeTruthy();
   });
@@ -260,8 +333,35 @@ describe("AutomationOverview", () => {
 
     const recent = await screen.findByRole("region", { name: "Recent activity" });
     expect(within(recent).getByRole("link", { name: "View all activity" }).getAttribute("href")).toBe("/automations/auto_1/activity");
-    // A Facebook Page automation counts comments answered, not people reached.
-    expect(await screen.findByText("Comments answered")).toBeTruthy();
+    // The same figures as on Instagram: replies, and the people who got them.
+    expect(await screen.findByText("People reached")).toBeTruthy();
+  });
+
+  it("never reads a request that failed as good news, and asks again", async () => {
+    stubApi({ failures: [{ kind: "CLASSIC_ACTION", state: "FAILED", attemptCount: 1, automationId: "auto_1", updatedAt: new Date().toISOString() }] });
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    let down = true;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (down && url.startsWith("/api/automations/deliveries")) return new Response(null, { status: 503 });
+      if (down && url.includes("/activity")) throw new TypeError("Failed to fetch");
+      return answer(input, init);
+    });
+    render(<AutomationOverview automation={campaign()} />);
+
+    const activity = await screen.findByRole("region", { name: "Recent activity" });
+    const issues = screen.getByRole("region", { name: "Delivery issues" });
+    expect((await within(activity).findByRole("alert")).textContent).toContain("The latest activity didn’t load.");
+    expect((await within(issues).findByRole("alert")).textContent).toContain("These didn’t load");
+    expect(screen.queryByText(/Nobody has triggered it yet/)).toBeNull();
+    expect(screen.queryByText(/No messages waiting on a retry/)).toBeNull();
+
+    down = false;
+    fireEvent.click(within(activity).getByRole("button", { name: "Try again" }));
+    fireEvent.click(within(issues).getByRole("button", { name: "Try again" }));
+    expect(await within(activity).findByText("@riya")).toBeTruthy();
+    expect(await within(issues).findByText("Not sent")).toBeTruthy();
+    expect(within(issues).queryByRole("alert")).toBeNull();
   });
 
   it("offers a retry when the numbers fail to load", async () => {

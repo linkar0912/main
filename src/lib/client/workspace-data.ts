@@ -1,22 +1,32 @@
 import type { ConnectionStatus, MemberRole } from "../repository";
 import type { BillingCatalogPlan } from "../billing/types";
+import type { EffectiveEntitlements } from "../entitlements/types";
+import type { WorkspaceLimits } from "../entitlements/refusal";
 import type { OnboardingSummary } from "../onboarding/status";
 import type { PlanIntent } from "../billing/plan-intent";
 import { DEFAULT_RANGE, parseRange, type AnalyticsRange } from "../analytics-range";
+import { forgetMedia } from "./media-pages";
+import { timeLimit } from "./time-limit";
 
 export type WorkspaceBootstrap = {
   email: string;
   role: MemberRole;
   plan: string;
   planName?: string;
+  /** What the plan allows, so a screen can say no before any work is done; absent from older payloads. */
+  limits?: WorkspaceLimits;
   igAvatarUrl?: string | null;
   platformOwner: boolean;
+  /** Whether Facebook Pages are offered here (src/lib/facebook/access.ts); null when it could not be read. */
+  facebookPages?: boolean | null;
   /**
    * Runtime SUPPORT_EMAIL, carried on the shell payload so the help centre can
    * render as a static client page instead of a force-dynamic server page that
    * blocks every navigation on a fresh server round trip.
    */
   supportEmail?: string;
+  /** False while this server cannot send emails; absent from older payloads. */
+  emailReady?: boolean;
   /**
    * "demo" when the deployment has no database or Redis configured. Config-only
    * on the server, so reading it here costs nothing - unlike /api/health, which
@@ -31,6 +41,10 @@ export type WorkspaceBootstrap = {
   onboarding?: OnboardingSummary | null;
   /** A paid plan picked on /pricing that is still waiting for checkout (owners only). */
   planIntent?: PlanIntent | null;
+  /** The workspace this answer is about; absent from older payloads. */
+  workspaceId?: string;
+  /** Every workspace the person is in. `open` is false for one that is suspended or closing. */
+  workspaces?: Array<{ id: string; name: string; open: boolean }>;
 };
 
 /**
@@ -47,6 +61,10 @@ export type AccountProfile = {
   planName?: string;
   memberSince: string | null;
   emailVerified: boolean;
+  /** False for someone who only ever signed in with Google or Facebook. */
+  hasPassword?: boolean;
+  /** Whether a password change needs the code of an authenticator app. */
+  authenticator?: boolean;
 };
 
 export type InstagramConnectionSummary = {
@@ -55,6 +73,8 @@ export type InstagramConnectionSummary = {
   username: string;
   status: ConnectionStatus;
   connectedAt: string;
+  /** More accounts than the plan allows: this one stays connected but does not answer. */
+  planLimited?: boolean;
   profilePictureUrl?: string | null;
 };
 
@@ -64,20 +84,22 @@ export type FacebookPageSummary = {
   pageName: string;
   status: ConnectionStatus;
   connectedAt: string;
+  planLimited?: boolean;
   avatarUrl?: string;
 };
 
 export type TeamOverview = {
-  /** `id` is what PATCH /api/team/members/:id takes; older payloads may lack it. */
-  members: Array<{ id?: string; email: string; role: string }>;
+  /** `id` is what /api/team/members/:id takes; older payloads may lack it. `joined`: they have signed in here. */
+  members: Array<{ id?: string; email: string; role: string; joined?: boolean }>;
   invitations: Array<{ id: string; email: string; role: string; expiresAt: string }>;
 };
 
 export type MessagingSettings = {
-  startHour: number;
-  endHour: number;
-  timezone: string;
-} | null;
+  /** Null while quiet hours are off. */
+  quietHours: { startHour: number; endHour: number; timezone: string } | null;
+  /** Null until the workspace chooses one. */
+  timezone: string | null;
+};
 
 export type BillingView = {
   catalog: BillingCatalogPlan[];
@@ -85,24 +107,53 @@ export type BillingView = {
   billingConfigured: boolean;
   billingMissing?: string[];
   entitlementPlanKey: string;
+  /** The plan in force by name; it can be one the owner made that is not in the catalog. */
+  entitlementPlanName?: string;
+  /** What the workspace may use, custom limits included. Null is unlimited. */
+  limits?: Partial<Omit<EffectiveEntitlements, "planKey" | "planName">>;
+  /** Switched off because the plan has no room; back by themselves once it has. */
+  waiting?: Record<"accounts" | "automations" | "sequences", Array<{ id: string; name: string }>>;
+  inviteAccess?: { planName: string; expiresAt: string } | null;
+  /** A payment was made and Razorpay has not confirmed it yet. */
+  paymentProcessing?: boolean;
+  /** The payment for a new plan failed or never came, so that plan did not start. */
+  paymentNotReceived?: boolean;
   deliveriesUsed: number;
-  subscription: null | {
-    status: string;
-    planId?: string;
-    interval?: "MONTHLY" | "ANNUAL";
-    currentPeriodEnd?: string | null;
-    cancelAtPeriodEnd?: boolean;
-    pendingPlanId?: string | null;
-  };
+  subscription: null | BillingSubscriptionView;
+};
+
+export type BillingSubscriptionView = {
+  status: string;
+  planId?: string;
+  planName?: string | null;
+  interval?: "MONTHLY" | "ANNUAL";
+  /** What Razorpay charges each time. */
+  pricePaise?: number | null;
+  currentPeriodStart?: string | null;
+  currentPeriodEnd?: string | null;
+  paidThroughAt?: string | null;
+  /** When paid features stop; null while nothing says they will. */
+  accessEndsAt?: string | null;
+  cancelAtPeriodEnd?: boolean;
+  pendingPlanId?: string | null;
+  pendingPlanName?: string | null;
+  pendingInterval?: "MONTHLY" | "ANNUAL" | null;
+  /** Asked of Razorpay, and its answer was lost: `cancel`, `change_now` or `change_later`. */
+  unconfirmedAction?: string | null;
+  paymentMethod?: string | null;
 };
 
 export type InsightsDayPoint = { day: string; count: number };
 export type InsightsOverview = {
   timeseries?: {
     days?: number;
+    /** The clock these days follow. */
+    timeZone?: string;
     participantsPerDay?: InsightsDayPoint[];
     sentPerDay?: InsightsDayPoint[];
   };
+  /** Different people over the whole window. */
+  reached?: number;
   /** Totals for the window before the series, for "up 18% on the previous 14 days". */
   previous?: { sent?: number; reached?: number };
   capturedEmails?: number;
@@ -154,7 +205,7 @@ function insightsOverviewCache(days: AnalyticsRange): ClientCache<InsightsOvervi
 }
 
 async function requestJson<T>(url: string, select: (payload: unknown) => T): Promise<T> {
-  const response = await fetch(url);
+  const response = await fetch(url, { signal: timeLimit() });
   if (!response.ok) {
     const error = new Error(`Could not load ${url}`) as Error & { status?: number };
     error.status = response.status;
@@ -290,6 +341,11 @@ export function getInstagramConnections(): Promise<InstagramConnectionSummary[]>
   return cachedRequest(connectionsCache, "/api/meta/connection");
 }
 
+/** The accounts already confirmed in memory, without a request. */
+export function peekInstagramConnections(): InstagramConnectionSummary[] | undefined {
+  return connectionsCache.fetcher === fetch ? connectionsCache.value : undefined;
+}
+
 export function getFacebookPages(): Promise<FacebookPageSummary[]> {
   return cachedRequest(facebookPagesCache, "/api/facebook/connection");
 }
@@ -302,11 +358,26 @@ export function getTeamOverview(signal?: AbortSignal): Promise<TeamOverview> {
 }
 
 export function getMessagingSettings(signal?: AbortSignal): Promise<MessagingSettings> {
-  return cachedRequest(messagingSettingsCache, "/api/workspace/messaging", signal);
+  return forCaller(sharedRequest(messagingSettingsCache, "/api/workspace/messaging", (payload) => {
+    const { data = null, timezone = null } = payload as { data?: MessagingSettings["quietHours"]; timezone?: string | null };
+    return { quietHours: data, timezone };
+  }), signal);
 }
 
 export function getBillingView(signal?: AbortSignal): Promise<BillingView> {
   return cachedRequest(billingCache, "/api/billing", signal);
+}
+
+/** Billing after the server has asked Razorpay how things stand. Replaces the cached view. */
+export async function refreshBillingView(): Promise<BillingView> {
+  const response = await fetch("/api/billing/refresh", { method: "POST" });
+  if (!response.ok) throw new Error(`Billing could not be refreshed (${response.status})`);
+  const { data } = await response.json() as { data: BillingView };
+  resetCache(billingCache);
+  billingCache.value = data;
+  billingCache.fetchedAt = Date.now();
+  billingCache.fetcher = fetch;
+  return data;
 }
 
 /** Home's request for one window. 14 days keeps the plain URL older clients and tests know. */
@@ -416,6 +487,7 @@ export function notifyWorkspaceChanged(): void {
 export function clearWorkspaceDataCache(scope: "connections" | "all" = "all"): void {
   invalidateWorkspaceResource("instagram-connections");
   invalidateWorkspaceResource("facebook-pages");
+  forgetMedia();
   if (scope === "all") {
     invalidateWorkspaceResource("bootstrap");
     invalidateWorkspaceResource("account-profile");

@@ -47,4 +47,22 @@ describe("admin user listing", () => {
     expect(result.items.map((item) => item.email)).toEqual(["needle@acme.test"]);
     expect(result.searchLimited).toBe(true);
   });
+
+  it("finds a person by their user id, without reading everybody", async () => {
+    const user = authUser(7);
+    getUserById.mockResolvedValueOnce({ data: { user }, error: null });
+    await expect(repository.listAdminUsers({ search: ` ${user.id.toUpperCase()} ` })).resolves.toMatchObject({ items: [{ id: user.id, email: user.email }], nextCursor: null });
+    getUserById.mockResolvedValueOnce({ data: { user: null }, error: { status: 404 } });
+    await expect(repository.listAdminUsers({ search: user.id })).resolves.toEqual({ items: [], nextCursor: null });
+    getUserById.mockResolvedValueOnce({ data: { user: null }, error: { status: 500 } });
+    await expect(repository.listAdminUsers({ search: user.id })).rejects.toMatchObject({ status: 500 });
+    expect(listUsers).not.toHaveBeenCalled();
+  });
+
+  it("says whose sign-in is blocked at Supabase, and forgets a block that is over", async () => {
+    const [until, past] = [new Date(Date.now() + 86_400_000).toISOString(), "2020-01-01T00:00:00.000Z"];
+    listUsers.mockResolvedValue({ data: { users: [{ ...authUser(1), banned_until: until }, { ...authUser(2), banned_until: past }, authUser(3)], nextPage: null, lastPage: 1, total: 3 }, error: null });
+    const { items } = await repository.listAdminUsers({});
+    expect(Object.fromEntries(items.map((item) => [item.id, item.authBannedUntil]))).toEqual({ [authUser(1).id]: until, [authUser(2).id]: null, [authUser(3).id]: null });
+  });
 });

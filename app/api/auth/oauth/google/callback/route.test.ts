@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { AuthApiError, AuthRetryableFetchError } from "@supabase/supabase-js";
 import { createGoogleOAuthState, GOOGLE_OAUTH_STATE_COOKIE } from "@/src/lib/auth/google-oauth-state";
-import { hashToken } from "@/src/lib/auth/tokens";
 
 const SECRET = "test-secret-at-least-32-characters";
 const OWNER_ID = "0b6f5f7e-6d1e-4c39-9d43-3a8f3e2b9a10";
@@ -24,7 +23,8 @@ const mocks = vi.hoisted(() => ({
   findWorkspaceIdByMemberUserId: vi.fn(),
   bindMemberUserId: vi.fn(),
   findInvitationByTokenHash: vi.fn(),
-  ensureWorkspace: vi.fn(),
+  listWorkspaceMembershipsByUserId: vi.fn(),
+  startWorkspace: vi.fn(),
   acceptInvitation: vi.fn(),
   loggerWarn: vi.fn(),
   loggerError: vi.fn(),
@@ -46,10 +46,13 @@ vi.mock("@/src/lib/repository-provider", () => ({
     findWorkspaceIdByMemberUserId: mocks.findWorkspaceIdByMemberUserId,
     bindMemberUserId: mocks.bindMemberUserId,
     findInvitationByTokenHash: mocks.findInvitationByTokenHash,
-    ensureWorkspace: mocks.ensureWorkspace,
+    getWorkspaceStatus: async () => "ACTIVE",
+    listWorkspaceMembershipsByUserId: mocks.listWorkspaceMembershipsByUserId,
+    startWorkspace: mocks.startWorkspace,
     acceptInvitation: mocks.acceptInvitation,
   }),
 }));
+vi.mock("@/src/lib/auth/seat-limit", () => ({ teamSeatLimit: async () => 5 }));
 vi.mock("@/src/lib/id", () => ({ createId: (prefix: string) => `${prefix}_fixed` }));
 vi.mock("@/src/lib/logger", () => ({ logger: { warn: mocks.loggerWarn, error: mocks.loggerError } }));
 
@@ -91,8 +94,9 @@ beforeEach(() => {
   mocks.findWorkspaceIdByMemberUserId.mockReset().mockResolvedValue(null);
   mocks.bindMemberUserId.mockReset().mockResolvedValue(true);
   mocks.findInvitationByTokenHash.mockReset().mockResolvedValue(null);
-  mocks.ensureWorkspace.mockReset();
-  mocks.acceptInvitation.mockReset();
+  mocks.listWorkspaceMembershipsByUserId.mockReset().mockResolvedValue([]);
+  mocks.startWorkspace.mockReset().mockResolvedValue({ workspaceId: "workspace_fixed", created: true });
+  mocks.acceptInvitation.mockReset().mockResolvedValue({ workspaceId: "ws_invited" });
   mocks.loggerWarn.mockReset();
   mocks.loggerError.mockReset();
 });
@@ -167,9 +171,19 @@ describe("GET /api/auth/oauth/google/callback", () => {
     const { state } = validState({ next: "/automations" });
     const response = await GET(callbackRequest(`?code=abc&state=${state}`, state));
     expect(location(response)).toBe("http://localhost:3000/automations");
-    expect(mocks.ensureWorkspace).not.toHaveBeenCalled();
+    expect(mocks.startWorkspace).not.toHaveBeenCalled();
     expect(mocks.acceptInvitation).not.toHaveBeenCalled();
     expect(clearsStateCookie(response)).toBe(true);
+  });
+
+  it("shows someone who already has a workspace the invitation they came with", async () => {
+    mocks.findWorkspaceIdByMemberUserId.mockResolvedValue("ws_existing");
+    mocks.findInvitationByTokenHash.mockResolvedValue(invitation("person@example.com"));
+    const { state } = validState({ next: "/automations", invite: "raw-token" });
+    const response = await GET(callbackRequest(`?code=abc&state=${state}`, state));
+    expect(location(response)).toBe("http://localhost:3000/workspaces?invite=raw-token&next=%2Fautomations");
+    expect(clearsStateCookie(response)).toBe(true);
+    expect(mocks.acceptInvitation).not.toHaveBeenCalled();
   });
 
   it("redirects an owner-console sign-in to the admin origin", async () => {
@@ -186,15 +200,15 @@ describe("GET /api/auth/oauth/google/callback", () => {
     mocks.findInvitationByTokenHash.mockResolvedValue(invitation("person@example.com"));
     const { state } = validState({ next: "/automations", invite: "raw-token" });
     const response = await GET(callbackRequest(`?code=abc&state=${state}`, state));
-    expect(mocks.acceptInvitation).toHaveBeenCalledWith("inv_1", expect.any(String), "user-google");
-    expect(mocks.ensureWorkspace).not.toHaveBeenCalled();
+    expect(mocks.acceptInvitation).toHaveBeenCalledWith("inv_1", expect.any(String), "user-google", 5);
+    expect(mocks.startWorkspace).not.toHaveBeenCalled();
     expect(location(response)).toBe("http://localhost:3000/automations");
   });
 
   it("provisions a fresh workspace for a first-time sign-in with no invite", async () => {
     const { state } = validState({ next: "/automations" });
     const response = await GET(callbackRequest(`?code=abc&state=${state}`, state));
-    expect(mocks.ensureWorkspace).toHaveBeenCalledWith("workspace_fixed", "person@example.com", "user-google");
+    expect(mocks.startWorkspace).toHaveBeenCalledWith({ workspaceId: "workspace_fixed", email: "person@example.com", userId: "user-google", unless: "member" });
     expect(location(response)).toBe("http://localhost:3000/automations");
   });
 
@@ -214,12 +228,12 @@ describe("GET /api/auth/oauth/google/callback", () => {
     const { state } = validState({ next: "/automations", invite: "raw-token" });
     const response = await GET(callbackRequest(`?code=abc&state=${state}`, state));
     expect(location(response)).toBe("http://localhost:3000/login?error=invite-mismatch&next=%2Fautomations&invite=raw-token");
-    expect(mocks.ensureWorkspace).not.toHaveBeenCalled();
+    expect(mocks.startWorkspace).not.toHaveBeenCalled();
     expect(mocks.acceptInvitation).not.toHaveBeenCalled();
     expect(mocks.signOut).toHaveBeenCalledWith({ scope: "local" });
   });
 
-  it("accepts an invitation kept in the account's metadata by an earlier password signup", async () => {
+  it("asks about an invitation kept in the account's metadata by an earlier password signup", async () => {
     mocks.signInWithIdToken.mockResolvedValue({
       data: { user: { id: "user-google", email: "person@example.com", user_metadata: { pending_invite: "pending-token" } } },
       error: null,
@@ -227,20 +241,21 @@ describe("GET /api/auth/oauth/google/callback", () => {
     mocks.findInvitationByTokenHash.mockResolvedValue(invitation("person@example.com"));
     const { state } = validState({ next: "/automations" });
     const response = await GET(callbackRequest(`?code=abc&state=${state}`, state));
-    expect(mocks.findInvitationByTokenHash).toHaveBeenCalledWith(hashToken("pending-token"));
-    expect(mocks.acceptInvitation).toHaveBeenCalledWith("inv_1", expect.any(String), "user-google");
-    expect(location(response)).toBe("http://localhost:3000/automations");
+    expect(location(response)).toBe("http://localhost:3000/workspaces?invite=pending-token&next=%2Fautomations");
+    expect(mocks.acceptInvitation).not.toHaveBeenCalled();
+    expect(mocks.startWorkspace).not.toHaveBeenCalled();
   });
 
-  it("does not refuse sign-in over a stale invitation in the metadata alone", async () => {
+  it("does not refuse sign-in over a stale invitation in the metadata alone, but says what became of it", async () => {
     mocks.signInWithIdToken.mockResolvedValue({
       data: { user: { id: "user-google", email: "person@example.com", user_metadata: { pending_invite: "expired-token" } } },
       error: null,
     });
     const { state } = validState({ next: "/automations" });
     const response = await GET(callbackRequest(`?code=abc&state=${state}`, state));
-    expect(mocks.ensureWorkspace).toHaveBeenCalledWith("workspace_fixed", "person@example.com", "user-google");
-    expect(location(response)).toBe("http://localhost:3000/automations");
+    expect(location(response)).toBe("http://localhost:3000/workspaces?invite=expired-token&next=%2Fautomations");
+    expect(mocks.startWorkspace).not.toHaveBeenCalled();
+    expect(mocks.signOut).not.toHaveBeenCalled();
   });
 
   it("takes a platform owner with no workspace straight to the owner console", async () => {
@@ -251,7 +266,7 @@ describe("GET /api/auth/oauth/google/callback", () => {
       headers: { cookie: `${GOOGLE_OAUTH_STATE_COOKIE}=${state}` },
     }));
     expect(location(response)).toBe("https://admin.linkar.in/admin");
-    expect(mocks.ensureWorkspace).not.toHaveBeenCalled();
+    expect(mocks.startWorkspace).not.toHaveBeenCalled();
     expect(mocks.findWorkspaceIdByMemberUserId).not.toHaveBeenCalled();
     expect(mocks.signOut).not.toHaveBeenCalled();
   });

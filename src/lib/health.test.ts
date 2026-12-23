@@ -419,6 +419,20 @@ describe("health probe deadline", () => {
     expect(isWebServing(health)).toBe(false);
   });
 
+  it("tells a probe that gave no answer in time apart from one that was refused", async () => {
+    vi.useFakeTimers();
+    vi.stubEnv("DATABASE_URL", "postgresql://user:secret@database/linkar");
+    vi.stubEnv("REDIS_URL", "redis://:secret@valkey:6379");
+    const silent = getHealth({ database: never, redis: async () => { throw new Error("Command timed out"); } });
+    await vi.advanceTimersByTimeAsync(HEALTH_DATABASE_PROBE_TIMEOUT_MS);
+    // Both still count against this container: only the console reads the difference.
+    await expect(silent).resolves.toMatchObject({ status: "degraded", dependencies: { database: "error", redis: "error" }, timedOut: ["redis", "database"] });
+
+    const refused = await getHealth({ database: async () => { throw new Error("ECONNREFUSED"); }, redis: async () => undefined });
+    expect(refused.dependencies.database).toBe("error");
+    expect(refused).not.toHaveProperty("timedOut");
+  });
+
   it("reports Redis that never answers as an error once its shorter deadline passes", async () => {
     vi.useFakeTimers();
     stubConfigured();

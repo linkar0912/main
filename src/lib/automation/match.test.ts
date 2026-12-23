@@ -6,10 +6,12 @@ import {
   describeRegexKeyword,
   evaluateTrigger,
   findMatchedKeyword,
+  isOnlyAKeyword,
   KEYWORD_MATCHER_CACHE_SIZE,
   keywordMatcherCacheSize,
   MAX_MATCH_TEXT_LENGTH,
   matchesTrigger,
+  mentionsAnyPhrase,
   resolveReplyForMedia,
 } from "./match";
 
@@ -453,16 +455,15 @@ describe("one keyword budget per event for every match mode", () => {
     expect(includes.mock.calls.filter(([word]) => word === "pdf")).toHaveLength(1);
   });
 
-  it("rules out a phrase with a missing word before building or running its pattern", () => {
-    const exec = vi.spyOn(RegExp.prototype, "exec");
-    const ran = (word: string) => exec.mock.contexts.filter((pattern) => (pattern as RegExp).source.includes(word)).length;
+  it("looks for a phrase only when every word of it is there", () => {
+    const indexOf = vi.spyOn(String.prototype, "indexOf");
+    const lookedFor = (phrase: string) => indexOf.mock.calls.filter(([value]) => value === phrase).length;
     const event = { ...commentEvent, id: "prefilter", text: "send the guide" };
 
     expect(matchesTrigger(keywordFlow(["free yoga guide"]), event)).toBe(false);
-    expect(ran("yoga")).toBe(0);
-    // Every word is there but not as one phrase, so the pattern runs and says no.
+    expect(lookedFor("free yoga guide")).toBe(0);
     expect(matchesTrigger(keywordFlow(["guide send"]), event)).toBe(false);
-    expect(ran("guide\\s+send")).toBe(1);
+    expect(lookedFor("guide send")).toBe(1);
   });
 
   it("counts any-mode keywords as no match once the event's budget is spent", () => {
@@ -653,5 +654,255 @@ describe("regex keywords the engine refuses", () => {
     } finally {
       warn.mockRestore();
     }
+  });
+});
+
+/** Invisible characters by name, so the cases below can be read. */
+const ZWJ = "\u200d";
+const ZWNJ = "\u200c";
+const ZERO_WIDTH_SPACE = "\u200b";
+const RIGHT_TO_LEFT_MARK = "\u200f";
+const BYTE_ORDER_MARK = "\ufeff";
+
+describe("keywords in every script our customers write", () => {
+  it.each([
+    // Inside a longer word is a different word, in every script.
+    ["फ्री", "मेरा फ्रीज खराब है", "free, my fridge is broken"],
+    ["दाम", "दामाद जी", "price, son-in-law"],
+    ["सेल", "सेलिब्रिटी लुक", "sale, celebrity look"],
+    ["दो", "मेरे दोस्त को दिखाओ", "give, friend"],
+    ["लिंक", "लिंकन कार", "link, a Lincoln car"],
+    ["दर", "दरवाजा कुठे आहे", "Marathi: rate, door"],
+    ["भाव", "भावाला सांग", "Marathi: price, to the brother"],
+    ["दाम", "दामादों को", "price, to the sons-in-law"],
+    ["कॉल", "कॉलेज की फीस", "call, college fees"],
+    ["बुक", "बुकमार्क", "book, bookmark"],
+    ["দাম", "দামি জিনিস", "Bengali: price, expensive thing"],
+    ["চা", "চার", "Bengali: tea, four"],
+    ["دام", "دامن کا رنگ", "Urdu: price, hem"],
+    ["ભાવ", "ભાવના છે", "Gujarati: price, feeling"],
+    ["ధర", "ధరణి", "Telugu: price, earth"],
+    ["ದರ", "ದರ್ಶನ", "Kannada: rate, a visit to a temple"],
+    ["ਮੁੱਲ", "ਮੁੱਲਵਾਨ", "Punjabi: price, valuable"],
+    ["price", "priceless", "English"],
+    ["price", "the prices", "English"],
+  ])("does not find %s in %s (%s)", (keyword, text) => {
+    expect(findMatchedKeyword(text, [keyword])).toBeUndefined();
+    expect(mentionsAnyPhrase(text, [keyword])).toBe(false);
+  });
+
+  // Words with an ending, and in the south with the next word, as people write them.
+  it.each([
+    ["दाम", "दामों की लिस्ट"],
+    ["लिंक", "लिंक्स भेजो"],
+    ["रेट", "रेट्स?"],
+    ["हाँ", "हांजी"],
+    ["कीमत", "कीमतें बताओ"],
+    ["किताब", "मुझे किताबें चाहिए"],
+    ["फ्री गाइड", "फ्री गाइड्स"],
+    ["माहिती", "माहितीसाठी"],
+    ["किंमत", "किंमतीत"],
+    ["দাম", "শাড়ির দামটা কত?"],
+    ["দাম", "দামের লিস্ট"],
+    ["লিংক", "লিংকে"],
+    ["কত", "দাম কতো"],
+    ["લિંક", "લિંકો મોકલો"],
+    ["ਰੇਟ", "ਰੇਟਾਂ"],
+    ["விலை", "விலையென்ன?"],
+    ["விலை", "விலையா"],
+    ["விலை", "விலைக்கு"],
+    ["விலை", "விலைப்பட்டியல் அனுப்புங்க"],
+    ["வேண்டும்", "எனக்கு வேண்டுமா"],
+    ["லிங்க்", `லிங்க்${ZWNJ}கு`],
+    ["ధర", "ధరెంత"],
+    ["లింక్", `లింక్${ZWNJ}ని పంపండి`],
+    ["లింక్", "లింకు పంపండి"],
+    ["ఎంత", `రేట్${ZWNJ}ఎంత`],
+    ["ఫ్రీ", "ఫ్రీగా ఇస్తారా"],
+    ["ಬೆಲೆ", "ಬೆಲೆಯೆಷ್ಟು"],
+    ["ಬೆಲೆ", "ಬೆಲೆಎಷ್ಟು"],
+    ["ಲಿಂಕ್", `ಲಿಂಕ್${ZWNJ}ಗಳು`],
+    ["ಮಾಹಿತಿ", "ಮಾಹಿತಿಗಾಗಿ"],
+    ["ലിങ്ക്", "ലിങ്കുണ്ടോ"],
+    ["ലിങ്ക്", `ലിങ്ക്${ZWNJ}ണ്ടോ`],
+  ])("finds %s in %s", (keyword, text) => {
+    expect(findMatchedKeyword(text, [keyword])).toBe(keyword);
+    expect(findMatchedKeyword(text, [keyword], "all")).toBe(keyword);
+    expect(mentionsAnyPhrase(text, [keyword])).toBe(true);
+  });
+
+  it("finds a southern word written with a joiner in the middle, with it and without it", () => {
+    const software = `సాఫ్ట్${ZWNJ}వేర్`;
+    for (const [keyword, text] of [[software, software], [software, "సాఫ్ట్వేర్ కావాలి"], ["సాఫ్ట్వేర్", `${software} కావాలి`]]) {
+      expect(findMatchedKeyword(text, [keyword]), text).toBe(keyword);
+    }
+  });
+
+  it.each([
+    ["फ्री", "फ्री में मिलेगा?"],
+    ["फ्री", "भाई फ्री!"],
+    ["दाम", "इसका दाम क्या है"],
+    ["दाम", "दाम?"],
+    ["दाम", "क्या दाम।"],
+    ["हां", "हाँ जी"],
+    ["हाँ", "हां"],
+    ["लिंक", "लिंक भेजो"],
+    ["किंमत", "किंमत काय आहे?"],
+    ["भाव", "भाव सांगा"],
+    ["விலை", "விலை என்ன?"],
+    ["விலை", "இதன் விலை"],
+    ["দাম", "দাম কত"],
+    ["দাম", "এর দাম?"],
+    ["قیمت", "اس کی قیمت کیا ہے؟"],
+    ["قیمت", "قِیمت؟"],
+    ["ભાવ", "ભાવ શું છે"],
+    ["free guide", "Send the FREE\n GUIDE pls"],
+    ["cafe", "Café?"],
+    ["price", "price?"],
+    ["price", "PRICE!!"],
+    ["price", "Price🙏"],
+    ["price", "@shop price pls"],
+    ["500", "₹500?"],
+  ])("finds %s in %s", (keyword, text) => {
+    expect(findMatchedKeyword(text, [keyword])).toBe(keyword);
+    expect(mentionsAnyPhrase(text, [keyword])).toBe(true);
+  });
+
+  it.each([
+    ["a hidden joiner in the comment", "फ्री", `फ्${ZWJ}री`],
+    ["a hidden joiner in the keyword", `फ्${ZWJ}री`, "फ्री दो"],
+    ["a non-joiner inside a Hindi word", "क्षमा", `क्${ZWNJ}षमा`],
+    ["a zero-width space around the word", "price", `${ZERO_WIDTH_SPACE}price${ZERO_WIDTH_SPACE}please`],
+    ["a direction mark after an Urdu word", "قیمت", `قیمت${RIGHT_TO_LEFT_MARK}`],
+    ["two Persian parts written with a non-joiner", "قیمت", `قیمت${ZWNJ}ها`],
+    ["a byte order mark pasted with the keyword", `${BYTE_ORDER_MARK}price`, "price"],
+    ["a red heart with its emoji selector", "❤️", "❤"],
+    ["a red heart without its emoji selector", "❤", "❤️❤️"],
+    ["fire among other emoji", "🔥", "😍🔥🔥"],
+    ["a keycap emoji for a digit", "1️⃣", "1"],
+    ["a digit for a keycap emoji", "1", "1️⃣ please"],
+  ])("sees through %s", (_label, keyword, text) => {
+    expect(findMatchedKeyword(text, [keyword])).toBe(keyword);
+  });
+
+  it("keeps finding every whole word it found before", () => {
+    // The matcher as it was until December 2026, for whole words that no vowel sign touches.
+    const plain = (value: string) => value.trim().toLowerCase().normalize("NFD").replace(/\p{Diacritic}/gu, "");
+    const before = (keyword: string, text: string) => {
+      const phrase = plain(keyword);
+      const escaped = phrase.split(/\s+/u).map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s+");
+      const head = /^[\p{L}\p{N}_]/u.test(phrase) ? "(?<![\\p{L}\\p{N}_])" : "";
+      const tail = /[\p{L}\p{N}_]$/u.test(phrase) ? "(?![\\p{L}\\p{N}_])" : "";
+      return new RegExp(`${head}${escaped}${tail}`, "u").test(plain(text));
+    };
+    const keywords = [
+      "price", "link", "free guide", "c++", "50%", "#sale", "@shop", "café", "a_b", "don't", "size 42", "🔥", "❤", "👍🏽", "👩‍💻", "1️⃣",
+      "फ्री", "दाम", "हाँ", "हां", "फ़ोन", "விலை", "দাম", "قیمت", "ਮੁੱਲ", "ok", "no", "₹500", "5,000", "e-book", "buy now!",
+    ];
+    const wrappers = [
+      "%", "%?", "%!!", "please % bhejo", "(%)", "“%”", "%,%", "hey\t%\nnow", "%…", "🔥%🔥", "%❤️", `${ZWJ}%`, `%${ZWNJ}`, `% ${ZWJ}x`,
+      `%${ZERO_WIDTH_SPACE}please`, `%${RIGHT_TO_LEFT_MARK}`, "%।", "%؟", "%/%", "#%", "@% hi", "%'s", "%-wala", "%\u0489", "%\u20e3", "%\ufe0f",
+    ];
+    const lost: string[] = [];
+    let found = 0;
+    for (const keyword of keywords) {
+      for (const wrapper of wrappers) {
+        const text = wrapper.replaceAll("%", keyword.toUpperCase());
+        if (!before(keyword, text)) continue;
+        found += 1;
+        if (findMatchedKeyword(text, [keyword]) === undefined) lost.push(`${JSON.stringify(keyword)} in ${JSON.stringify(text)}`);
+      }
+    }
+    expect(found).toBeGreaterThan(700);
+    expect(lost).toEqual([]);
+  });
+
+  it("leaves patterns (regex keywords) on the raw text", () => {
+    expect(matchesTrigger(regexFlow(["^दाम"]), { ...commentEvent, id: "regex_hindi", text: "दामाद" })).toBe(true);
+    expect(matchesTrigger(regexFlow(["हां"]), { ...commentEvent, id: "regex_nasal", text: "हाँ" })).toBe(false);
+  });
+});
+
+describe("the words as one phrase", () => {
+  const phrase = (keywords: string[]) => keywordFlow(keywords, { mode: "contains", phrase: true });
+  let next = 0;
+  const comment = (text: string) => ({ ...commentEvent, id: `phrase_${next += 1}`, text });
+
+  it("needs the words next to each other, in order, as whole words", () => {
+    const flow = phrase(["free", "guide"]);
+    expect(evaluateTrigger(flow, comment("Send me the FREE guide!"))).toEqual({ matched: true, keyword: "free guide" });
+    for (const text of ["I feel so carefree today", "please guide me to your store", "is it free?", "guide free", "free guidelines", "free yoga guide"]) {
+      expect(matchesTrigger(flow, comment(text)), text).toBe(false);
+    }
+  });
+
+  it("takes each entry as a phrase of its own once one of them holds several words", () => {
+    const flow = phrase(["free guide", "price list"]);
+    expect(matchesTrigger(flow, comment("price list please"))).toBe(true);
+    expect(matchesTrigger(flow, comment("free guide?"))).toBe(true);
+    expect(matchesTrigger(flow, comment("free guides"))).toBe(false);
+    expect(matchesTrigger(phrase(["guide"]), comment("the guide"))).toBe(true);
+    expect(matchesTrigger(phrase(["मुफ्त", "गाइड"]), comment("मुफ्त गाइड भेजो"))).toBe(true);
+  });
+
+  it("leaves automations saved before it alone: each word, also inside longer words", () => {
+    const saved = keywordFlow(["free", "guide"], { mode: "contains" });
+    expect(matchesTrigger(saved, comment("the guides please"))).toBe(true);
+    expect(matchesTrigger(saved, comment("please guide me"))).toBe(true);
+  });
+});
+
+describe("words to ignore", () => {
+  const ignoring = (...negativeKeywords: string[]) => keywordFlow(["link"], { negativeKeywords });
+  let next = 0;
+  const comment = (text: string) => ({ ...commentEvent, id: `ignore_${next += 1}`, text });
+
+  it.each([
+    ["no", "link please, I want to know more"],
+    ["not", "another link please"],
+    ["bad", "link bhejo Hyderabad se"],
+    ["old", "gold wala link"],
+    ["दो", "link मेरे दोस्त के लिए"],
+  ])("does not hear %s inside the words of: %s", (ignored, text) => {
+    expect(matchesTrigger(ignoring(ignored), comment(text))).toBe(true);
+  });
+
+  it.each([
+    ["no", "no link please"],
+    ["scam", "SCAM! that link"],
+    ["not interested", "Not  interested in your link"],
+    ["नहीं", "link नहीं चाहिए"],
+    ["🤮", "link 🤮🤮"],
+    ["bit.ly/", "link at bit.ly/abc"],
+  ])("still ignores a comment that says %s: %s", (ignored, text) => {
+    expect(matchesTrigger(ignoring(ignored), comment(text))).toBe(false);
+  });
+
+  it("stays quick on a comment made to be slow", () => {
+    const words = Array.from({ length: 20 }, (_, index) => "ा".repeat(index + 1));
+    const started = performance.now();
+    for (let index = 0; index < 50; index += 1) {
+      const flow = keywordFlow([], { match: "any", negativeKeywords: words.map((word) => `${word}${index}`).concat(words) });
+      matchesTrigger(flow, { ...commentEvent, id: "slow_comment", text: "ा".repeat(MAX_MATCH_TEXT_LENGTH) });
+    }
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+});
+
+describe("a message that is nothing but a keyword", () => {
+  it.each(["price", "PRICE!!", " Price ? ", "price 🙏", "“price”", `price${ZERO_WIDTH_SPACE}`])("accepts %j", (text) => {
+    expect(isOnlyAKeyword(text, ["link", "Price"])).toBe(true);
+  });
+
+  it.each(["price please", "Priceless", "my name is Price Kumar", "", "🙏", "!!"])("refuses %j", (text) => {
+    expect(isOnlyAKeyword(text, ["link", "price"])).toBe(false);
+  });
+
+  it("knows phrases, other scripts and emoji", () => {
+    expect(isOnlyAKeyword("Free  guide!", ["free guide"])).toBe(true);
+    expect(isOnlyAKeyword("हाँ।", ["हां"])).toBe(true);
+    expect(isOnlyAKeyword("🔥", ["🔥"])).toBe(true);
+    expect(isOnlyAKeyword("❤️", ["❤"])).toBe(true);
+    expect(isOnlyAKeyword("x".repeat(5_000), ["x"])).toBe(false);
   });
 });

@@ -28,4 +28,25 @@ describe("POST /api/razorpay/webhook", () => {
     expect(response.status).toBe(400);
     expect(mocks.process).not.toHaveBeenCalled();
   });
+
+  // The signature covers the whole body, so it can only be checked after
+  // reading it. Razorpay's own notices are a few kilobytes.
+  it("stops reading a body over 1 MB, whether or not its length is declared", async () => {
+    const headers = { "x-razorpay-event-id": "evt_1", "x-razorpay-signature": "a".repeat(64) };
+    const url = "https://app.linkar.in/api/razorpay/webhook";
+    const declared = await POST(new Request(url, { method: "POST", headers: { ...headers, "content-length": String(1024 * 1024 + 1) }, body: "{}" }));
+    expect(declared.status).toBe(413);
+
+    let sent = 0;
+    const endless = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        sent += 1;
+        controller.enqueue(new Uint8Array(64 * 1024));
+      },
+    });
+    const streamed = await POST(new Request(url, { method: "POST", headers, body: endless, duplex: "half" } as RequestInit));
+    expect(streamed.status).toBe(413);
+    expect(sent).toBeLessThan(25);
+    expect(mocks.process).not.toHaveBeenCalled();
+  });
 });

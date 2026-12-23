@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
 import { validateFlowDefinition } from "@/src/lib/automation/definition";
+import { lengthIssues } from "@/src/lib/meta/message-limits";
 import { getRepository } from "@/src/lib/repository-provider";
 import { getValidatedSession } from "@/src/lib/auth/session";
 import { resolveInstagramAccountId } from "@/src/lib/automation/account-pin";
+import { findMisplacedPosts } from "@/src/lib/automation/post-accounts";
 import { resolveFacebookPageId } from "@/src/lib/automation/facebook-page-pin";
 import { isValidationError, toReadableValidationError } from "@/src/lib/validation-error";
 import { logger } from "@/src/lib/logger";
@@ -11,6 +13,7 @@ import { EntitlementError, getEntitlementService } from "@/src/lib/entitlements/
 import { entitlementErrorResponse } from "@/src/lib/entitlements/http";
 import { parseAutomationTarget } from "@/src/lib/automation/channel-target";
 import { deriveAutomationSurface, validateDefinitionForTarget } from "@/src/lib/automation/channels/registry";
+import { readJson } from "@/src/lib/security/request-body";
 
 export const runtime = "nodejs";
 
@@ -50,7 +53,7 @@ export async function POST(request: Request) {
   try {
     let body: { provider?: unknown; name?: unknown; status?: unknown; definition?: unknown; priority?: unknown; instagramAccountId?: unknown; facebookPageId?: unknown };
     try {
-      body = (await request.json()) as typeof body;
+      body = (await readJson(request) ?? {}) as typeof body;
     } catch {
       return NextResponse.json({ error: "Request body must be valid JSON" }, { status: 400 });
     }
@@ -80,6 +83,8 @@ export async function POST(request: Request) {
     if (channelIssues.length > 0) {
       return NextResponse.json({ error: "invalid_channel_definition", issues: channelIssues }, { status: 400 });
     }
+    const [tooLong] = target.provider === "INSTAGRAM" ? lengthIssues(definition) : [];
+    if (tooLong) return NextResponse.json({ error: tooLong.message }, { status: 400 });
     const instagramAccountId = target.provider === "INSTAGRAM"
       ? await resolveInstagramAccountId(session.workspaceId, target.instagramAccountId)
       : undefined;
@@ -101,23 +106,12 @@ export async function POST(request: Request) {
       const existing = await repository.getAutomation(session.workspaceId, automationId);
       if (existing) return NextResponse.json({ data: existing, replayed: true }, { status: 200 });
     }
-    try {
-      await getEntitlementService().assertEntitled(
-        session.workspaceId,
-        "automations",
-        (await repository.listAutomations(session.workspaceId)).length,
-      );
-    } catch (error) {
-      // A same-key attempt running alongside this one may have just filled
-      // the last slot with this very automation; that is a replay, not a limit.
-      if (automationId && error instanceof EntitlementError && error.code === "limit_reached") {
-        const existing = await repository.getAutomation(session.workspaceId, automationId);
-        if (existing) return NextResponse.json({ data: existing, replayed: true }, { status: 200 });
-      }
-      throw error;
-    }
+    const misplaced = instagramAccountId ? await findMisplacedPosts({ workspaceId: session.workspaceId, instagramAccountId, definition }, repository) : null;
+    if (misplaced) return NextResponse.json(misplaced, { status: 400 });
     let automation;
     try {
+      // The store counts them, in the same step that creates this one.
+      const limit = await getEntitlementService().assertEntitled(session.workspaceId, "automations", 0);
       automation = await repository.createAutomation(session.workspaceId, {
         ...(automationId ? { id: automationId } : {}),
         provider: target.provider,
@@ -128,10 +122,13 @@ export async function POST(request: Request) {
         ...(status === "ACTIVE" ? { activatedAt: new Date().toISOString() } : {}),
         ...(instagramAccountId ? { instagramAccountId } : {}),
         ...(facebookPageId ? { facebookPageId } : {}),
-      });
+      }, { limit });
     } catch (error) {
-      // Two attempts with the same key both got past the lookup; the other one won.
-      if (automationId && isUniqueViolation(error)) {
+      // Two attempts with the same key both got past the lookup, and the other
+      // one won. It may have filled the last slot with this very automation;
+      // that is a replay, not a limit.
+      const full = error instanceof EntitlementError && error.code === "limit_reached";
+      if (automationId && (full || isUniqueViolation(error))) {
         const existing = await repository.getAutomation(session.workspaceId, automationId);
         if (existing) return NextResponse.json({ data: existing, replayed: true }, { status: 200 });
       }

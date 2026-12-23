@@ -168,7 +168,9 @@ describe("runner claims and first contact", () => {
     await processNormalizedEvent(event, repository, { client, tokenEncryptionKey: TOKEN_KEY });
 
     expect(client.sendDirectMessage).toHaveBeenCalledTimes(2);
-    expect(await repository.getExecution("workspace_a", `automation_0:${event.id}`)).toMatchObject({ status: "SENT" });
+    expect(await repository.listAutomationExecutions("workspace_a", "automation_0", 5)).toEqual([
+      expect.objectContaining({ externalEventId: event.id, status: "SENT" }),
+    ]);
 
     // A later message from the same person is not first contact.
     await processNormalizedEvent(messageEvent({ text: "again", timestamp: event.timestamp + 60_000 }), repository, {
@@ -218,7 +220,9 @@ describe("runner claims and first contact", () => {
     });
     const client = runnerClient();
 
-    await processNormalizedEvent(commentEvent("comment_1"), repository, { client, tokenEncryptionKey: TOKEN_KEY });
+    // It looks again when the claim is over, in case that worker stopped.
+    await expect(processNormalizedEvent(commentEvent("comment_1"), repository, { client, tokenEncryptionKey: TOKEN_KEY }))
+      .rejects.toBeInstanceOf(SendDeferredError);
 
     expect(client.sendPrivateReply).not.toHaveBeenCalled();
   });

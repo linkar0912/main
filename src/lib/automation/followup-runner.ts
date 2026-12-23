@@ -5,10 +5,13 @@ import { MetaApiError } from "../meta/client";
 import { logger } from "../logger";
 import type { FlowFollowUpJob } from "../queue";
 import { executeOutboundDelivery } from "./outbound-delivery";
-import { isQuietNow, isWithinMessagingWindow, msUntilQuietEnd } from "../messaging-window";
+import { isQuietNow, isWithinMessagingWindow, msUntilQuietEnd, msUntilWindowCloses } from "../messaging-window";
 import { checkSendRateLimit } from "./send-rate-limiter";
 import { SendDeferredError } from "./send-deferral";
 import { lastInboundDmAt } from "./last-inbound-dm";
+import { contactAutomationsPaused } from "./manual-reply";
+import { ACCOUNT_OVER_LIMIT } from "../entitlements/error";
+import { currentReminder } from "./reminder";
 
 export type FlowFollowUpRunnerOptions = {
   client?: {
@@ -21,6 +24,8 @@ export type FlowFollowUpRunnerOptions = {
   tokenEncryptionKey?: string;
   finalAttempt?: boolean;
   claimLeaseMs?: number;
+  /** When the reminder was scheduled (ms). Someone who wrote after that has replied. */
+  queuedAt?: number;
 };
 
 async function markKnownOutcome(
@@ -60,7 +65,8 @@ async function markKnownOutcome(
 
 /**
  * Delivers one scheduled flow follow-up through its ledger row. Skips - never
- * retries - when the automation was paused/deleted, the person opted out, or
+ * retries - when the automation was paused/deleted, the owner removed the
+ * reminder, the person replied or opted out, a teammate took over the chat, or
  * the 24-hour messaging window closed while the nudge waited in the queue.
  */
 export async function processFlowFollowUp(
@@ -96,6 +102,12 @@ export async function processFlowFollowUp(
     await skip("Automation is not active", "SUPPRESSED");
     return;
   }
+  const { definition } = automation;
+  const message = currentReminder(job, definition.version === 1 ? definition.followUps ?? [] : []);
+  if (!message) {
+    await skip("The reminder was changed or removed", "SUPPRESSED");
+    return;
+  }
 
   const contact = await repository.getContact(job.workspaceId, job.instagramAccountId, job.recipientId);
   if (contact?.suppressedAt) {
@@ -106,9 +118,19 @@ export async function processFlowFollowUp(
     await skip("Recipient no longer exists", "WINDOW_CLOSED", false);
     return;
   }
+  if (contactAutomationsPaused(contact, Date.now())
+    || await repository.hasPausedParticipant(job.workspaceId, job.instagramAccountId, job.recipientId)) {
+    await skip("A teammate has taken over this chat", "SUPPRESSED");
+    return;
+  }
   // The window runs from the person's last inbound DM; with none on record it
   // counts as closed.
   const lastInboundAt = await lastInboundDmAt(repository, job.workspaceId, job.instagramAccountId, job.recipientId);
+  const answeredAt = job.answeredAt ?? options.queuedAt;
+  if (answeredAt && lastInboundAt && Date.parse(lastInboundAt) > answeredAt) {
+    await skip("They replied, so the reminder was not needed", "SUPPRESSED");
+    return;
+  }
   if (!isWithinMessagingWindow(lastInboundAt)) {
     await skip("The 24-hour messaging window has closed", "WINDOW_CLOSED");
     return;
@@ -124,17 +146,21 @@ export async function processFlowFollowUp(
     await skip("Instagram account mapping is unavailable", "PROVIDER_REJECTED");
     return;
   }
+  if (mapping.connection.planLimitedAt) {
+    await skip(ACCOUNT_OVER_LIMIT, "SUPPRESSED");
+    return;
+  }
 
   // Quiet hours and the account's send window defer the nudge (the worker
   // parks the job without spending an attempt). A nudge that could only go
   // out after the 24-hour window closes is settled as WINDOW_CLOSED instead.
-  const defer = async (message: string, delayMs: number): Promise<void> => {
-    const deferral = new SendDeferredError(message, delayMs);
-    if (!isWithinMessagingWindow(lastInboundAt, Date.now() + deferral.delayMs)) {
+  const defer = async (reason: string, delayMs: number): Promise<void> => {
+    const closesInMs = msUntilWindowCloses(lastInboundAt);
+    if (delayMs >= closesInMs) {
       await skip("The 24-hour messaging window closes before the nudge could go out", "WINDOW_CLOSED");
       return;
     }
-    throw deferral;
+    throw new SendDeferredError(reason, delayMs, Math.random, closesInMs - 60_000);
   };
   const messagingWindow = await repository.getMessagingWindow(job.workspaceId);
   const now = new Date();
@@ -160,7 +186,7 @@ export async function processFlowFollowUp(
     instagramAccountId: job.instagramAccountId,
     recipientId: job.recipientId,
     kind: "FLOW_FOLLOWUP",
-    payload: { ...job.message },
+    payload: { ...message },
     claimLeaseMs: options.claimLeaseMs ?? 30_000,
     repository,
   }, async (payload) => {

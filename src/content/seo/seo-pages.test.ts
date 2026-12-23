@@ -12,7 +12,7 @@ import templatesSitemap from "@/app/templates/sitemap";
 import { GET } from "@/app/templates/[slug]/recipe/route";
 
 function editorialText(page: SeoPage) {
-  return [page.label, page.headline, page.description, page.intro, ...page.benefits.flat(), ...page.steps.flat(), ...Object.values(page.example), ...page.tip, ...page.faq].join(" ");
+  return [page.label, page.headline, page.description, page.intro, ...page.benefits.flat(), ...page.steps.flat(), ...Object.values(page.example), ...page.tip, ...page.faq, ...page.moreFaq.flat()].join(" ");
 }
 
 function shingles(text: string): Set<string> {
@@ -40,7 +40,8 @@ describe("public SEO catalogue", () => {
       expect(page.steps).toHaveLength(3);
       expect(page.benefits.length).toBeGreaterThanOrEqual(2);
       expect(page.description.length).toBeGreaterThanOrEqual(120);
-      expect(page.description.length).toBeLessThanOrEqual(165);
+      // Search results cut a description off after about 160 characters.
+      expect(page.description.length, seoPagePath(page)).toBeLessThanOrEqual(160);
       expect(`${page.label} · Linkar`.length).toBeLessThanOrEqual(60);
     }
     for (let i = 0; i < prose.length; i++) {
@@ -59,6 +60,13 @@ describe("public SEO catalogue", () => {
     for (const text of [page.description, page.intro]) {
       expect(text).toMatch(/\bauto DM\b/i);
       expect(text).toMatch(/\bprivate reply\b/);
+    }
+  });
+
+  it("keeps the hub descriptions short enough for a search result", () => {
+    for (const [collection, hub] of Object.entries(seoCollections)) {
+      expect(hub.description.length, collection).toBeGreaterThanOrEqual(120);
+      expect(hub.description.length, collection).toBeLessThanOrEqual(160);
     }
   });
 

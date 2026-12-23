@@ -73,11 +73,17 @@ describe("sequence delivery claims", () => {
       .mockRejectedValueOnce(new Error("database unavailable"))
       .mockImplementation(advance);
 
-    await expect(processDueSequences(repository, options)).rejects.toThrow("database unavailable");
-    await processDueSequences(repository, options);
+    expect(await processDueSequences(repository, options)).toMatchObject({ sent: 1, failed: 1 });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.now() + 20 * 60_000);
+      await processDueSequences(repository, options);
+    } finally {
+      vi.useRealTimers();
+    }
 
     expect(client.sendDirectMessage).toHaveBeenCalledTimes(1);
-    expect(repository.advanceSequenceEnrollment).toHaveBeenCalledTimes(2);
+    expect(await repository.countEnrollmentsBySequence("workspace_a")).toMatchObject([{ finished: 1 }]);
   });
 
   it("cancels the enrollment after a terminal provider rejection", async () => {

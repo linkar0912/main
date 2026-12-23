@@ -5,11 +5,15 @@ import { MetaApiError } from "../meta/client";
 import { logger } from "../logger";
 import type { BroadcastSendJob } from "../queue";
 import { executeOutboundDelivery } from "./outbound-delivery";
-import { isQuietNow, isWithinMessagingWindow, msUntilQuietEnd } from "../messaging-window";
+import { isQuietNow, isWithinMessagingWindow, msUntilQuietEnd, msUntilWindowCloses } from "../messaging-window";
 import { checkSendRateLimit } from "./send-rate-limiter";
 import { findSendDeferral, SendDeferredError } from "./send-deferral";
 import { lastInboundDmAt } from "./last-inbound-dm";
-import { withBroadcastOptOutLine } from "./broadcast-opt-out";
+import { contactAutomationsPaused } from "./manual-reply";
+import { tooLong } from "../meta/message-limits";
+import { fullBroadcastText, withBroadcastOptOutLine } from "./broadcast-opt-out";
+import { personalize } from "./personalize";
+import { ACCOUNT_OVER_LIMIT } from "../entitlements/error";
 
 export type BroadcastRunnerOptions = {
   client?: {
@@ -66,15 +70,22 @@ async function settleBroadcast(
   job: BroadcastSendJob,
   outcome: BroadcastOutcome | null,
 ): Promise<void> {
+  const reconcile = async () => {
+    const counters = await repository.reconcileBroadcastCounters(job.workspaceId, job.broadcastId);
+    // Finished without messaging anyone: the month's broadcast goes back.
+    if (counters.pending === 0 && counters.sent === 0) {
+      await repository.releaseUnsentBroadcasts({ workspaceId: job.workspaceId, id: job.broadcastId });
+    }
+  };
   if (!outcome) {
-    await repository.reconcileBroadcastCounters(job.workspaceId, job.broadcastId);
+    await reconcile();
     return;
   }
   await repository.incrementBroadcastCounters(job.broadcastId, { [outcome]: 1 });
   const broadcast = await repository.getBroadcast(job.workspaceId, job.broadcastId);
   if (!broadcast) return;
   if (broadcast.status === "PENDING" || broadcast.sent + broadcast.failed + broadcast.skipped >= broadcast.total) {
-    await repository.reconcileBroadcastCounters(job.workspaceId, job.broadcastId);
+    await reconcile();
   }
 }
 
@@ -142,6 +153,12 @@ async function deliverBroadcastRecipient(
     await skipRecipient(repository, job, "Recipient is suppressed", "SUPPRESSED");
     return;
   }
+  // Checked again here: a teammate may have taken over since the people were chosen.
+  if (contactAutomationsPaused(contact, Date.now())
+    || await repository.hasPausedParticipant(job.workspaceId, job.igAccountId, job.igScopedUserId)) {
+    await skipRecipient(repository, job, "A teammate has taken over this chat", "SUPPRESSED");
+    return;
+  }
 
   // Meta's 24-hour messaging window. This runner previously declared
   // WINDOW_CLOSED in its result-code union but never actually checked the
@@ -163,6 +180,10 @@ async function deliverBroadcastRecipient(
     await skipRecipient(repository, job, "Instagram account mapping is unavailable", "PROVIDER_REJECTED");
     return;
   }
+  if (mapping.connection.planLimitedAt) {
+    await skipRecipient(repository, job, ACCOUNT_OVER_LIMIT, "SUPPRESSED");
+    return;
+  }
 
   if (!options.client || !options.tokenEncryptionKey) {
     await skipRecipient(repository, job, "Meta delivery is disabled", "SUPPRESSED");
@@ -174,12 +195,12 @@ async function deliverBroadcastRecipient(
   // can never deliver, so that recipient is settled as WINDOW_CLOSED now
   // rather than parked and retried into a policy violation.
   const defer = async (message: string, delayMs: number) => {
-    const deferral = new SendDeferredError(message, delayMs);
-    if (!isWithinMessagingWindow(lastInboundAt, Date.now() + deferral.delayMs)) {
+    const closesInMs = msUntilWindowCloses(lastInboundAt);
+    if (delayMs >= closesInMs) {
       await skipRecipient(repository, job, "The 24-hour messaging window closes before the send could go out", "WINDOW_CLOSED");
       return;
     }
-    throw deferral;
+    throw new SendDeferredError(message, delayMs, Math.random, closesInMs - 60_000);
   };
   const messagingWindow = await repository.getMessagingWindow(job.workspaceId);
   const now = new Date();
@@ -200,6 +221,17 @@ async function deliverBroadcastRecipient(
     igUserId: mapping.connection.igUserId,
     accessToken: unsealSecret(mapping.connection.accessTokenEncrypted, options.tokenEncryptionKey),
   };
+  // The row was stored with the text as written, before anyone's name was
+  // known. It takes the text this person gets: the inbox shows it, and the
+  // echo check has to recognise it as Linkar's own.
+  let { payload } = persisted;
+  if (typeof payload.text === "string") {
+    const text = personalize(payload.text, { username: contact.instagramUsername ?? "there" }, (filled) => tooLong(fullBroadcastText(filled)));
+    if (text !== payload.text) {
+      payload = { ...payload, text };
+      await repository.setUnsentDeliveryPayload(persisted.deliveryKey, payload);
+    }
+  }
   const delivery = await executeOutboundDelivery({
     deliveryKey: persisted.deliveryKey,
     workspaceId: persisted.workspaceId,
@@ -207,7 +239,7 @@ async function deliverBroadcastRecipient(
     instagramAccountId: persisted.instagramAccountId,
     recipientId: persisted.recipientId,
     kind: "BROADCAST_RECIPIENT",
-    payload: persisted.payload,
+    payload,
     claimLeaseMs: options.claimLeaseMs ?? 30_000,
     repository,
   }, async (payload) => {

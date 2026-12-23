@@ -9,6 +9,10 @@ import { withinSchedule } from "./types";
  * log from an ordinary comment that did not match.
  */
 export const UNSUPPORTED_REGEX_REASON = "regex pattern not supported";
+/** The event is simply not for this automation. Never written to the run history: it is true of nearly every event. */
+export const NO_MATCH_REASON = "trigger did not match";
+/** The event is for this automation, but it had ended or not started yet. */
+export const OUTSIDE_SCHEDULE_REASON = "outside scheduled window";
 
 export function evaluateFlow(
   flow: FlowDefinitionV1,
@@ -16,12 +20,15 @@ export function evaluateFlow(
   context: TriggerEvaluationContext = {},
 ): EvaluationResult {
   if (!withinSchedule(flow.schedule, new Date(event.timestamp))) {
-    return { status: "skipped", reason: "outside scheduled window", actions: [] };
+    // Checked only to tell the owner "this would have replied". It has its own
+    // keyword budget, so an ended automation never uses up the running ones'.
+    const wouldMatch = evaluateTrigger(flow, { ...event, id: `${event.id}:outside-schedule` }, context).matched;
+    return { status: "skipped", reason: wouldMatch ? OUTSIDE_SCHEDULE_REASON : NO_MATCH_REASON, actions: [] };
   }
 
   const triggerMatch = evaluateTrigger(flow, event, context);
   if (!triggerMatch.matched) {
-    const reason = triggerMatch.unsupportedPattern ? UNSUPPORTED_REGEX_REASON : "trigger did not match";
+    const reason = triggerMatch.unsupportedPattern ? UNSUPPORTED_REGEX_REASON : NO_MATCH_REASON;
     return { status: "skipped", reason, actions: [] };
   }
 

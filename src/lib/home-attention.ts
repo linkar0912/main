@@ -5,6 +5,7 @@
  * rules live in one pure function that tests can pin down.
  */
 
+import { neededPlan } from "./entitlements/needed-plan";
 import { formatDateParts } from "./format-date";
 import { parseAccountPauseReason, type AccountPausePlatform } from "./meta/errors";
 
@@ -27,16 +28,20 @@ export type AttentionConnection = {
   kind: "instagram" | "facebook";
   name: string;
   status: "CONNECTED" | "DISCONNECTED" | "EXPIRED";
+  /** More accounts than the plan allows: this one does not answer. */
+  planLimited?: boolean;
 };
 
 export type AttentionInput = {
   /** null while unknown: never claim "not connected" before the answer arrives. */
   connections: AttentionConnection[] | null;
-  automations: Array<{ id: string; name: string; status: string }>;
+  automations: Array<{ id: string; name: string; status: string; pausedReason?: string }>;
   /** False while the automation list is loading or failed. */
   automationsKnown: boolean;
-  failures: Array<{ updatedAt: string; lastError?: string; resultCode?: string }> | null;
+  failures: Array<{ updatedAt: string; lastError?: string; resultCode?: string; retrying?: boolean }> | null;
   usage: { deliveriesThisMonth: number; monthlyDeliveryLimit: number | null } | null;
+  /** The last payment failed, and paid features stay on until then. Only for whoever can pay. */
+  paymentFailedUntil?: string | null;
   now?: number;
 };
 
@@ -67,6 +72,8 @@ function inCurrentPeriod(updatedAt: string, now: number): boolean {
 
 /** Failures older than this are history, not something to act on today. */
 export const RECENT_FAILURE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+/** GET /api/insights/failures lists the newest ones, at most this many. */
+export const FAILURES_LISTED = 50;
 /** Plan use at or above this share is flagged before it runs out. */
 export const USAGE_WARNING_RATIO = 0.8;
 
@@ -102,7 +109,7 @@ function connectionName(connection: AttentionConnection): string {
   return connection.kind === "instagram" ? `@${connection.name.replace(/^@/, "")}` : connection.name;
 }
 
-export function deriveAttentionItems({ connections, automations, automationsKnown, failures, usage, now = Date.now() }: AttentionInput): AttentionItem[] {
+export function deriveAttentionItems({ connections, automations, automationsKnown, failures, usage, paymentFailedUntil, now = Date.now() }: AttentionInput): AttentionItem[] {
   const items: AttentionItem[] = [];
 
   for (const connection of connections ?? []) {
@@ -112,8 +119,43 @@ export function deriveAttentionItems({ connections, automations, automationsKnow
       key: `connection:${connection.kind}:${connection.name}`,
       tone: "danger",
       chip: expired ? "Expired" : "Disconnected",
-      text: `${connectionName(connection)} needs reconnecting. Nothing replies on it until you do.`,
+      text: `${connectionName(connection)} needs reconnecting. Nothing replies on it until you do${connection.kind === "instagram" ? ", and messages from that time are not answered later. Check the Inbox and the Instagram app." : "."}`,
       action: { kind: "link", label: "Reconnect", href: "/settings" },
+    });
+  }
+
+  // Once the plan has been over for a while, going on without it was a choice.
+  const planUntil = Date.parse(paymentFailedUntil ?? "");
+  if (now - planUntil <= RECENT_FAILURE_WINDOW_MS) {
+    const access = planUntil > now
+      ? `Paid features stay on until ${formatDateParts(new Date(planUntil), { day: "numeric", month: "short", year: "numeric" })}.`
+      : "Paid features have ended.";
+    items.push({
+      key: "payment-failed",
+      tone: "danger",
+      chip: "Payment failed",
+      text: `Your last payment did not go through. ${access}`,
+      action: { kind: "link", label: "Fix payment", href: "/settings?section=billing" },
+    });
+  }
+
+  // After a move to a smaller plan. Nothing is lost, so this is no alarm, but
+  // people who write there get no answer.
+  const overPlan = (connections ?? []).filter((connection) => connection.status === "CONNECTED" && connection.planLimited);
+  const waiting = automationsKnown ? automations.filter((automation) => automation.status === "PAUSED" && automation.pausedReason === "plan_limit") : [];
+  if (overPlan.length > 0 || waiting.length > 0) {
+    const accounts = overPlan.length === 1 ? connectionName(overPlan[0]) : `${count(overPlan.length)} accounts`;
+    const paused = waiting.length === 1 ? waiting[0].name : `${count(waiting.length)} automations`;
+    const what = [...(overPlan.length ? [accounts] : []), ...(waiting.length ? [paused] : [])].join(" and ");
+    const one = overPlan.length + waiting.length === 1;
+    // Room alone brings back an account, never an automation (see plan-limits.ts).
+    const otherWay = !waiting.length ? ", or when you disconnect another account." : !overPlan.length ? `. Or make room and switch ${one ? "it" : "them"} on yourself.` : ".";
+    items.push({
+      key: "over-plan",
+      tone: "warning",
+      chip: "Over your plan",
+      text: `${what} ${one ? "is" : "are"} over your plan's limit, so ${one ? "it isn't" : "they aren't"} replying. ${one ? "It comes" : "They come"} back with a bigger plan${otherWay}`,
+      action: { kind: "link", label: "See plan", href: "/settings?section=billing" },
     });
   }
 
@@ -124,7 +166,7 @@ export function deriveAttentionItems({ connections, automations, automationsKnow
       key: "connection:none",
       tone: "danger",
       chip: "Not connected",
-      text: "Connect Instagram or a Facebook Page so your automations can reply.",
+      text: "Connect an account so your automations can reply.",
       action: { kind: "link", label: "Connect", href: "/settings" },
     });
   }
@@ -149,13 +191,15 @@ export function deriveAttentionItems({ connections, automations, automationsKnow
     isMonthlyLimitBlock(failure) && inCurrentPeriod(failure.updatedAt, now));
   const limit = usage?.monthlyDeliveryLimit ?? null;
   const ratio = usage && limit && limit > 0 ? usage.deliveriesThisMonth / limit : 0;
+  // Nobody is told to upgrade when there is no bigger plan.
+  const canUpgrade = limit === null || neededPlan("deliveries", limit) !== null;
   if (limitBlocked || ratio >= 1) {
     items.push({
       key: "usage",
       tone: "danger",
       chip: "Limit reached",
-      text: `Monthly limit reached - replies are paused until ${resetDateLabel(now)} or you upgrade.`,
-      action: { kind: "link", label: "Upgrade", href: "/settings?section=billing" },
+      text: `Monthly limit reached - replies are paused until ${resetDateLabel(now)}${canUpgrade ? " or you upgrade" : ""}.`,
+      action: { kind: "link", label: canUpgrade ? "Upgrade" : "See usage", href: "/settings?section=billing" },
     });
   } else if (usage && limit && ratio >= USAGE_WARNING_RATIO) {
     items.push({
@@ -163,33 +207,37 @@ export function deriveAttentionItems({ connections, automations, automationsKnow
       tone: "warning",
       chip: "Limit near",
       text: `${count(usage.deliveriesThisMonth)} of ${count(limit)} messages used this month (${Math.floor(ratio * 100)}%).`,
-      action: { kind: "link", label: "See plans", href: "/settings?section=billing" },
+      action: { kind: "link", label: canUpgrade ? "See plans" : "See usage", href: "/settings?section=billing" },
     });
   }
 
   // Plan-limit blocks are covered by the item above; counting them here too
   // read as hundreds of Meta failures.
   const recentFailures = (failures ?? []).filter((failure) => {
-    if (isMonthlyLimitBlock(failure)) return false;
+    // Another try is on its way, so nothing has failed yet.
+    if (failure.retrying || isMonthlyLimitBlock(failure)) return false;
     // Same for sends the running account pause already explains.
     if (pause && parseAccountPauseReason(failure.lastError)) return false;
     const time = Date.parse(failure.updatedAt);
     return Number.isFinite(time) && now - time <= RECENT_FAILURE_WINDOW_MS;
   });
   if (recentFailures.length > 0) {
+    // A full list that does not reach back 7 days leaves some out.
+    const listEnd = failures && failures.length >= FAILURES_LISTED ? Date.parse(failures[failures.length - 1].updatedAt) : 0;
+    const more = now - listEnd <= RECENT_FAILURE_WINDOW_MS ? " or more" : "";
     items.push({
       key: "failures",
       tone: "warning",
       chip: "Failed",
-      text: recentFailures.length === 1
+      text: recentFailures.length === 1 && !more
         ? "1 message couldn't be sent in the last 7 days."
-        : `${count(recentFailures.length)} messages couldn't be sent in the last 7 days.`,
+        : `${count(recentFailures.length)}${more} messages couldn't be sent in the last 7 days.`,
       action: { kind: "failures", label: "Review" },
     });
   }
 
   if (automationsKnown) {
-    const paused = automations.filter((automation) => automation.status === "PAUSED");
+    const paused = automations.filter((automation) => automation.status === "PAUSED" && !waiting.includes(automation));
     const active = automations.filter((automation) => automation.status === "ACTIVE");
     if (paused.length === 1) {
       items.push({
@@ -207,7 +255,7 @@ export function deriveAttentionItems({ connections, automations, automationsKnow
         text: `${count(paused.length)} automations are paused, so they aren't replying.`,
         action: { kind: "link", label: "Review", href: "/automations" },
       });
-    } else if (automations.length > 0 && active.length === 0) {
+    } else if (automations.length > 0 && active.length === 0 && waiting.length === 0) {
       items.push({
         key: "none-on",
         tone: "warning",

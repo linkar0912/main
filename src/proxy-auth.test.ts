@@ -8,7 +8,7 @@ import { cookieHeader, encodeSessionCookie, fakeSession, sessionCookies, session
 const mocks = vi.hoisted(() => ({
   getClaims: vi.fn(),
   createServerClient: vi.fn(),
-  assertApplicationAccess: vi.fn(),
+  resolveApplicationAccess: vi.fn(),
   getServerEnv: vi.fn(),
   logError: vi.fn(),
 }));
@@ -17,11 +17,11 @@ vi.mock("@supabase/ssr", () => ({
   createServerClient: mocks.createServerClient,
 }));
 
-vi.mock("@/src/lib/auth/session", async () => {
-  const actual = await vi.importActual<typeof import("@/src/lib/auth/session")>("@/src/lib/auth/session");
+vi.mock("@/src/lib/auth/application-access", async () => {
+  const actual = await vi.importActual<typeof import("@/src/lib/auth/application-access")>("@/src/lib/auth/application-access");
   return {
     ...actual,
-    assertApplicationAccess: mocks.assertApplicationAccess,
+    resolveApplicationAccess: mocks.resolveApplicationAccess,
   };
 });
 
@@ -34,12 +34,16 @@ vi.mock("@/src/lib/logger", () => ({
 }));
 
 import { proxy } from "../proxy";
+import { forgetRefreshes } from "@/src/lib/supabase/token-refresh";
+
+// Each test is a minute of its own: no answer kept from the one before.
+beforeEach(() => forgetRefreshes());
 
 describe("proxy authentication boundaries", () => {
   beforeEach(() => {
     mocks.getClaims.mockReset();
     mocks.createServerClient.mockReset().mockReturnValue({ auth: { getClaims: mocks.getClaims } });
-    mocks.assertApplicationAccess.mockReset();
+    mocks.resolveApplicationAccess.mockReset();
     mocks.logError.mockReset();
     mocks.getServerEnv.mockReset().mockReturnValue({
       adminUrl: "https://admin.linkar.in",
@@ -55,13 +59,13 @@ describe("proxy authentication boundaries", () => {
       data: { claims: { sub: "owner-user-id", email: "owner@example.com" } },
       error: null,
     });
-    mocks.assertApplicationAccess.mockResolvedValue(null);
+    mocks.resolveApplicationAccess.mockResolvedValue({ denied: "no-workspace" });
 
     const result = await proxy(new NextRequest("https://admin.linkar.in/admin"));
 
     expect(result.status).toBe(200);
     expect(result.headers.get("location")).toBeNull();
-    expect(mocks.assertApplicationAccess).not.toHaveBeenCalled();
+    expect(mocks.resolveApplicationAccess).not.toHaveBeenCalled();
     expect(mocks.createServerClient).toHaveBeenCalledWith(
       "https://example.supabase.co",
       "publishable-key",
@@ -135,7 +139,7 @@ describe("proxy session gate when a dependency fails", () => {
   beforeEach(() => {
     mocks.getClaims.mockReset();
     mocks.createServerClient.mockReset().mockReturnValue({ auth: { getClaims: mocks.getClaims } });
-    mocks.assertApplicationAccess.mockReset();
+    mocks.resolveApplicationAccess.mockReset();
     mocks.logError.mockReset();
     mocks.getServerEnv.mockReset().mockReturnValue({
       adminUrl: "https://admin.linkar.in",
@@ -152,7 +156,7 @@ describe("proxy session gate when a dependency fails", () => {
 
   it("gives the proxy's Supabase client a fetch that times out", async () => {
     mocks.getClaims.mockResolvedValue(VALID_CLAIMS);
-    mocks.assertApplicationAccess.mockResolvedValue({ workspaceId: "workspace-1", email: "person@example.com" });
+    mocks.resolveApplicationAccess.mockResolvedValue({ workspaceId: "workspace-1", email: "person@example.com" });
 
     const result = await proxy(documentRequest("https://app.linkar.in/dashboard"));
 
@@ -160,7 +164,7 @@ describe("proxy session gate when a dependency fails", () => {
     expect(mocks.createServerClient).toHaveBeenCalledWith(
       "https://example.supabase.co",
       "publishable-key",
-      expect.objectContaining({ global: { fetch: expect.any(Function) } }),
+      expect.objectContaining({ global: { fetch: expect.any(Function), headers: {} } }),
     );
   });
 
@@ -171,7 +175,7 @@ describe("proxy session gate when a dependency fails", () => {
       options.cookies.setAll([{ name: "sb-session", value: "refreshed", options: { path: "/", httpOnly: true } }]);
       return VALID_CLAIMS;
     });
-    mocks.assertApplicationAccess.mockRejectedValue(poolTimeout());
+    mocks.resolveApplicationAccess.mockRejectedValue(poolTimeout());
 
     const result = await proxy(documentRequest("https://app.linkar.in/dashboard"));
 
@@ -192,7 +196,7 @@ describe("proxy session gate when a dependency fails", () => {
 
   it("answers a client-side navigation or prefetch with an empty 503", async () => {
     mocks.getClaims.mockResolvedValue(VALID_CLAIMS);
-    mocks.assertApplicationAccess.mockRejectedValue(poolTimeout());
+    mocks.resolveApplicationAccess.mockRejectedValue(poolTimeout());
 
     const result = await proxy(routerRequest("https://app.linkar.in/contacts"));
 
@@ -216,7 +220,7 @@ describe("proxy session gate when a dependency fails", () => {
     expect(result.status).toBe(503);
     expect(result.headers.get("location")).toBeNull();
     expect(result.headers.get("retry-after")).toBe("5");
-    expect(mocks.assertApplicationAccess).not.toHaveBeenCalled();
+    expect(mocks.resolveApplicationAccess).not.toHaveBeenCalled();
     expect(mocks.logError).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ stage: "claims" }));
     // Later refresh attempts by the abandoned check fail at once instead of
     // reaching Supabase.
@@ -235,10 +239,10 @@ describe("proxy session gate when a dependency fails", () => {
     const admin = await proxy(documentRequest("https://admin.linkar.in/admin"));
     expect(admin.status).toBe(503);
     expect(admin.headers.get("location")).toBeNull();
-    expect(mocks.assertApplicationAccess).not.toHaveBeenCalled();
+    expect(mocks.resolveApplicationAccess).not.toHaveBeenCalled();
   });
 
-  it("still sends a request with no session, a rejected token or no access to /login", async () => {
+  it("still sends a request with no session, a rejected token or an ended session to /login", async () => {
     mocks.getClaims.mockResolvedValue({ data: null, error: null });
     const noSession = await proxy(documentRequest("https://app.linkar.in/dashboard"));
     expect(noSession.status).toBe(307);
@@ -250,11 +254,79 @@ describe("proxy session gate when a dependency fails", () => {
     expect(missing.headers.get("location")).toBe("https://app.linkar.in/login?next=%2Fcontacts");
 
     mocks.getClaims.mockResolvedValue(VALID_CLAIMS);
-    mocks.assertApplicationAccess.mockResolvedValue(null);
-    const noAccess = await proxy(documentRequest("https://app.linkar.in/settings"));
-    expect(noAccess.status).toBe(307);
-    expect(noAccess.headers.get("location")).toBe("https://app.linkar.in/login?next=%2Fsettings");
+    mocks.resolveApplicationAccess.mockResolvedValue({ denied: "session-ended" });
+    const ended = await proxy(documentRequest("https://app.linkar.in/settings"));
+    expect(ended.status).toBe(307);
+    expect(ended.headers.get("location")).toBe("https://app.linkar.in/login?next=%2Fsettings");
     expect(mocks.logError).not.toHaveBeenCalled();
+  });
+
+  // Sending them to /login instead would be a loop: they are signed in, so
+  // signing in again changes nothing.
+  it.each(["person-suspended", "workspace-suspended", "workspace-closing", "other-account", "no-workspace"])(
+    "sends a signed-in person whose access is %s to the page that says why, and keeps them signed in",
+    async (denied) => {
+      mocks.getClaims.mockImplementation(async () => {
+        mocks.createServerClient.mock.calls[0][2].cookies.setAll([{ name: "sb-session", value: "refreshed", options: { path: "/", httpOnly: true } }]);
+        return VALID_CLAIMS;
+      });
+      mocks.resolveApplicationAccess.mockResolvedValue({ denied });
+
+      const result = await proxy(documentRequest("https://app.linkar.in/automations?page=2"));
+
+      expect(result.status).toBe(307);
+      expect(result.headers.get("location")).toBe("https://app.linkar.in/workspaces?next=%2Fautomations%3Fpage%3D2");
+      expect(result.cookies.get("sb-session")?.value).toBe("refreshed");
+    },
+  );
+
+  it("opens the workspaces page for anyone with a session, and only for them", async () => {
+    mocks.getClaims.mockResolvedValue(VALID_CLAIMS);
+    const signedIn = await proxy(documentRequest("https://app.linkar.in/workspaces?next=%2Fdashboard"));
+    expect(signedIn.status).toBe(200);
+    expect(signedIn.headers.get("location")).toBeNull();
+    expect(mocks.resolveApplicationAccess).not.toHaveBeenCalled();
+
+    mocks.getClaims.mockResolvedValue({ data: null, error: null });
+    const signedOut = await proxy(documentRequest("https://app.linkar.in/workspaces"));
+    expect(signedOut.headers.get("location")).toBe("https://app.linkar.in/login?next=%2Fworkspaces");
+  });
+
+  it("passes on when the session began and which workspace this browser has open", async () => {
+    mocks.getClaims.mockResolvedValue({
+      data: { claims: { sub: "user-1", email: "person@example.com", iat: 1_700_003_600, amr: [{ method: "totp", timestamp: 1_700_000_060 }, { method: "password", timestamp: 1_700_000_000 }] } },
+      error: null,
+    });
+    mocks.resolveApplicationAccess.mockResolvedValue({ workspaceId: "workspace-2", email: "person@example.com" });
+    const request = documentRequest("https://app.linkar.in/dashboard");
+    request.cookies.set("linkar_workspace", "workspace-2");
+
+    await proxy(request);
+
+    expect(mocks.resolveApplicationAccess).toHaveBeenCalledWith(
+      { userId: "user-1", email: "person@example.com", issuedAt: 1_700_003_600, signedInAt: 1_700_000_000 },
+      { workspaceChoice: "workspace-2" },
+    );
+  });
+
+  it("remembers the workspace a page load opens, and leaves it alone for the page's own requests", async () => {
+    mocks.getClaims.mockResolvedValue(VALID_CLAIMS);
+    mocks.resolveApplicationAccess.mockResolvedValue({ workspaceId: "workspace-1", email: "person@example.com" });
+    const withChoice = (request: NextRequest, workspaceId: string) => {
+      request.cookies.set("linkar_workspace", workspaceId);
+      return request;
+    };
+
+    const firstLoad = await proxy(documentRequest("https://app.linkar.in/dashboard"));
+    expect(firstLoad.cookies.get("linkar_workspace")).toMatchObject({ value: "workspace-1", httpOnly: true, secure: true, sameSite: "lax", path: "/" });
+    const lostTheirOther = await proxy(withChoice(documentRequest("https://app.linkar.in/dashboard"), "workspace-2"));
+    expect(lostTheirOther.cookies.get("linkar_workspace")?.value).toBe("workspace-1");
+
+    const unchanged = await proxy(withChoice(documentRequest("https://app.linkar.in/dashboard"), "workspace-1"));
+    expect(unchanged.cookies.get("linkar_workspace")).toBeUndefined();
+    const insideThePage = await proxy(withChoice(routerRequest("https://app.linkar.in/contacts"), "workspace-2"));
+    expect(insideThePage.status).toBe(200);
+    expect(insideThePage.cookies.get("linkar_workspace")).toBeUndefined();
   });
 
   it("answers a 429 on the token refresh with 503 and does not pass on auth-js's cookie deletion", async () => {
@@ -269,7 +341,8 @@ describe("proxy session gate when a dependency fails", () => {
 
     expect(result.status).toBe(503);
     expect(result.headers.get("location")).toBeNull();
-    expect(result.headers.get("retry-after")).toBe("5");
+    expect(result.headers.get("retry-after")).toBe("60");
+    expect(await result.text()).toContain("Please try again in a minute.");
     expect(result.headers.getSetCookie()).toEqual([]);
     expect(mocks.logError).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ stage: "claims", code: "over_request_rate_limit" }));
   });
@@ -347,7 +420,7 @@ describe("proxy session gate against a failing Supabase Auth", () => {
     fake.hits.length = 0;
     const actual = await vi.importActual<typeof import("@supabase/ssr")>("@supabase/ssr");
     mocks.createServerClient.mockReset().mockImplementation(actual.createServerClient);
-    mocks.assertApplicationAccess.mockReset().mockResolvedValue({ workspaceId: "workspace-1", email: "person@example.com" });
+    mocks.resolveApplicationAccess.mockReset().mockResolvedValue({ workspaceId: "workspace-1", email: "person@example.com" });
     mocks.logError.mockReset();
     mocks.getServerEnv.mockReset().mockReturnValue({
       adminUrl: "https://admin.linkar.in",
@@ -369,7 +442,7 @@ describe("proxy session gate against a failing Supabase Auth", () => {
     expect(result.headers.get("location")).toBeNull();
     expect(result.headers.get("retry-after")).toBe("5");
     expect(fake.refreshPosts()).toBeLessThanOrEqual(2);
-    expect(mocks.assertApplicationAccess).not.toHaveBeenCalled();
+    expect(mocks.resolveApplicationAccess).not.toHaveBeenCalled();
   });
 
   it("answers a 429 on the refresh with 503 and keeps the session cookie", async () => {
@@ -432,7 +505,7 @@ describe("proxy session gate with a leftover host-only session", () => {
         },
       });
     });
-    mocks.assertApplicationAccess.mockReset().mockResolvedValue({ workspaceId: "workspace-1", email: "owner@example.com" });
+    mocks.resolveApplicationAccess.mockReset().mockResolvedValue({ workspaceId: "workspace-1", email: "owner@example.com" });
     mocks.logError.mockReset();
   });
 
@@ -487,7 +560,10 @@ describe("proxy session gate with a leftover host-only session", () => {
 
     expect(fake.refreshPosts()).toEqual([]);
     expect(result.status).toBe(200);
-    expect(mocks.assertApplicationAccess).toHaveBeenCalledWith("owner-user-id", "owner@example.com", fresh.expires_at - 3600);
+    expect(mocks.resolveApplicationAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: "owner-user-id", email: "owner@example.com", issuedAt: fresh.expires_at - 3600 }),
+      { workspaceChoice: null },
+    );
     expect(sharedDeletions(result)).toEqual([]);
     expect(hostOnlyDeletions(result)).toHaveLength(3);
   });
@@ -510,7 +586,7 @@ describe("proxy session gate with a leftover host-only session", () => {
     expect(hop.headers.get("location")).toBe("https://admin.linkar.in/admin");
     expect(hostOnlyDeletions(hop)).toHaveLength(3);
 
-    mocks.assertApplicationAccess.mockRejectedValue(Object.assign(new Error("pool timeout"), { code: "P2024" }));
+    mocks.resolveApplicationAccess.mockRejectedValue(Object.assign(new Error("pool timeout"), { code: "P2024" }));
     const unavailable = await proxy(pageRequest("https://app.linkar.in/dashboard", conflictingCookies()));
     expect(unavailable.status).toBe(503);
     expect(hostOnlyDeletions(unavailable)).toHaveLength(3);
@@ -690,7 +766,7 @@ describe("proxy session gate with a session cookie added from another host", () 
         },
       });
     });
-    mocks.assertApplicationAccess.mockReset().mockImplementation(async (sub: string, email: string) => ({ workspaceId: `workspace-of-${sub}`, email }));
+    mocks.resolveApplicationAccess.mockReset().mockImplementation(async ({ userId, email }: { userId: string; email: string }) => ({ workspaceId: `workspace-of-${userId}`, email }));
     mocks.logError.mockReset();
     mocks.getServerEnv.mockReset().mockReturnValue({ ...SHARED_ENV, supabaseUrl: fake.url, supabasePublishableKey: "sb_publishable_test" });
   });
@@ -716,7 +792,7 @@ describe("proxy session gate with a session cookie added from another host", () 
 
     expect(result.status).toBe(307);
     expect(new URL(result.headers.get("location") ?? "").pathname).toBe("/login");
-    expect(mocks.assertApplicationAccess).not.toHaveBeenCalled();
+    expect(mocks.resolveApplicationAccess).not.toHaveBeenCalled();
     // The attacker's renewed session never reaches the browser, and the
     // person's own cookie is not overwritten or deleted.
     expect(sharedSessionWrites(result)).toEqual([]);

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { PageHeader } from "./page-header";
 import {
   AlertTriangle,
@@ -18,12 +18,17 @@ import type { FlowAction, FlowCondition, FlowDefinition, FlowDefinitionV1, FlowD
 import { MediaPicker } from "./media-picker";
 import { FollowGateFields } from "./follow-gate-fields";
 import { InstagramPreview, type DmBubble, type PreviewView } from "./instagram-preview";
+import { useFacebookOffer } from "./facebook-offer";
 import { FacebookPagePreview } from "./facebook-page-preview";
 import { getInstagramConnections, getFacebookPages, type FacebookPageSummary } from "@/src/lib/client/workspace-data";
-import { ChannelSelector } from "./automation-builder/channel-selector";
+import { AccountsFailed, ChannelSelector, InstagramAccountField } from "./automation-builder/channel-selector";
 import { CommentKeywordControls, type CommentKeywordMode } from "./automation-builder/trigger-section";
-import { CommentPostsField, ReplyOncePerPersonToggle } from "./automation-builder/comment-conditions-section";
+import { CommentPostsField, PostsNotice, ReplyOncePerPersonToggle } from "./automation-builder/comment-conditions-section";
 import { PublicPageReplyVariants, ReplyVarietyHint } from "./automation-builder/action-section";
+import { AnswerAddressField, answerAddressProblem, useAnswerAddress } from "./automation-builder/email-answers";
+import { EmailNotReadyNote, useCanSendEmail } from "./automation-builder/email-not-ready";
+import { DAILY_LIMIT_FIELD, dailyLimitProblem, priorityProblem, reminderDelayField, reminderDelayProblem } from "./automation-builder/numbers";
+import { saveChoices, savedMessage, type SaveIntent } from "./automation-builder/saving";
 import { AutomationPriorityField } from "./automation-builder/delivery-controls-section";
 import {
   ReviewBeat,
@@ -50,11 +55,19 @@ import {
   appendToken,
 } from "./automation-builder/wizard";
 import { ActionNotice } from "./action-notice";
+import { useCanManage, usePlanRefusal } from "./plan-notice";
 import { toReadableApiError } from "@/src/lib/api-error-message";
+import { useBackToClose } from "@/src/lib/client/back-to-close";
+import type { AutomationRecord, AutomationStatus } from "@/src/lib/repository";
 import { formatDateTime } from "@/src/lib/format-date";
+import { keywordPhrases } from "@/src/lib/automation/keyword-phrases";
+import { postsOnAnotherAccount } from "@/src/lib/automation/picked-posts";
+import { DEFAULT_REMINDER_MINUTES, reminderReachProblem } from "@/src/lib/automation/reminder";
 import { renderTemplate } from "@/src/lib/automation/send-limits";
+import { lengthIssues } from "@/src/lib/meta/message-limits";
 import { useFocusTrap } from "./use-focus-trap";
-import { useUnsavedChangesGuard } from "./automation-builder/unsaved-changes";
+import { adoptEditUrl, useStepHistory } from "./automation-builder/step-history";
+import { UNSAVED_AUTOMATION_MESSAGE, useUnsavedChangesGuard } from "./unsaved-changes";
 
 type AutomationBuilderProps = {
   automationId?: string;
@@ -66,16 +79,24 @@ type AutomationBuilderProps = {
   initialFacebookPageId?: string;
   initialMediaIds?: string[];
   initialPriority?: number;
-  onSaved?: (automation: unknown) => void;
+  /** On, paused or draft when it was opened; a new one is a draft. */
+  initialStatus?: AutomationStatus;
+  /** Under an automation's own header, which already names it: no heading here. */
+  embedded?: boolean;
+  /** "My next post" has found its post: saving keeps it there. */
+  attachedToPost?: boolean;
+  onSaved?: (automation: AutomationRecord, intent: SaveIntent) => void;
 };
 
 type ConnectionSummary = { username: string; igUserId: string; avatarUrl?: string; status?: string };
 
 /** Every Instagram account connected to this workspace, for the account picker and previews.
- * `loaded` lets callers tell "none connected" apart from "still loading". */
-function useInstagramConnections(): { connections: ConnectionSummary[]; loaded: boolean } {
+ * `loaded` and `failed` let callers tell "none connected" apart from "still
+ * loading" and from "did not load". */
+function useInstagramConnections() {
   const [connections, setConnections] = useState<ConnectionSummary[]>([]);
   const [loaded, setLoaded] = useState(false);
+  const { failed, setFailed, attempt, retry } = useRetry();
   useEffect(() => {
     let active = true;
     getInstagramConnections()
@@ -91,16 +112,36 @@ function useInstagramConnections(): { connections: ConnectionSummary[]; loaded: 
               ...(connection.profilePictureUrl ? { avatarUrl: connection.profilePictureUrl } : {}),
             })),
         );
+        setLoaded(true);
       })
-      .catch(() => undefined)
-      .finally(() => {
-        if (active) setLoaded(true);
+      .catch(() => {
+        if (active) setFailed(true);
       });
     return () => {
       active = false;
     };
-  }, []);
-  return { connections, loaded };
+  }, [attempt, setFailed]);
+  return { connections, loaded, failed, retry };
+}
+
+/** Why the posts picked on one account are gone after the automation moved to another; "" when there were none. */
+function leftBehind(postIds: string[], from: ConnectionSummary | null, to: ConnectionSummary | undefined): string {
+  return postIds.length > 0 && to ? postsOnAnotherAccount(postIds.length, from ? [from.username] : [], to.username) : "";
+}
+
+/** A list that did not load, and asking for it again. */
+function useRetry() {
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  return {
+    failed,
+    setFailed,
+    attempt,
+    retry: () => {
+      setFailed(false);
+      setAttempt((value) => value + 1);
+    },
+  };
 }
 
 /** The account an automation pins to when nobody picked one: the first
@@ -112,40 +153,48 @@ function defaultInstagramAccountId(connections: { igUserId?: string; status?: st
     || "";
 }
 
+/** What a save has to wait for when the automation's own account was disconnected since. */
+function chooseAccountFirst(connections: ConnectionSummary[]): StepIssue {
+  return {
+    field: "target",
+    message: connections.length > 0 ? "Choose a connected Instagram account." : "Connect an Instagram account in Settings before saving this automation.",
+  };
+}
+
+/** The account a save pins to. The API requires one; "all accounts" (null) was
+ * always a 400. A save racing the first load of the accounts, or coming after
+ * it failed, asks for them itself. */
+async function accountToSave(picked: string): Promise<string> {
+  const accountId = picked || defaultInstagramAccountId(await getInstagramConnections().catch(() => {
+    throw new Error("Not saved: your Instagram accounts didn’t load. Check your connection and save again.");
+  }));
+  if (!accountId) throw new Error("Connect an Instagram account in Settings before saving this automation.");
+  return accountId;
+}
+
 /** Every Facebook Page connected to this workspace, for the page picker and the
  * Facebook preview. Mirrors `useInstagramConnections` so the two channels
  * can be interchanged by the channel toggle. */
-function useFacebookPages(): { pages: FacebookPageSummary[]; loaded: boolean } {
+function useFacebookPages() {
   const [pages, setPages] = useState<FacebookPageSummary[]>([]);
   const [loaded, setLoaded] = useState(false);
+  const { failed, setFailed, attempt, retry } = useRetry();
   useEffect(() => {
     let active = true;
     getFacebookPages()
       .then((data) => {
         if (!active) return;
         setPages(data);
+        setLoaded(true);
       })
-      .catch(() => undefined)
-      .finally(() => {
-        if (active) setLoaded(true);
+      .catch(() => {
+        if (active) setFailed(true);
       });
     return () => {
       active = false;
     };
-  }, []);
-  return { pages, loaded };
-}
-
-/**
- * After the first save of a new automation, point the address bar at its edit
- * route so a reload (or Back/Forward) opens the saved automation instead of a
- * blank builder that would POST a duplicate. replaceState keeps the mounted
- * builder - and its success notice - in place; Next.js syncs its router to it.
- */
-function adoptEditUrl(id: string) {
-  if (typeof window === "undefined") return;
-  if (!window.location.pathname.startsWith("/automations/new")) return;
-  window.history.replaceState(window.history.state, "", `/automations/${encodeURIComponent(id)}/edit`);
+  }, [attempt, setFailed]);
+  return { pages, loaded, failed, retry };
 }
 
 function newCreateKey(): string {
@@ -154,7 +203,21 @@ function newCreateKey(): string {
     : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
 }
 
-type SavedAutomation = { id?: string };
+type SavedAutomation = Partial<AutomationRecord>;
+
+/** A save refused because these picked posts are on another account. */
+class PostsRefusedError extends Error {
+  constructor(message: string, readonly mediaIds: string[]) {
+    super(message);
+  }
+}
+
+/** A save refused because somebody turned the automation on, paused it or took it back to a draft meanwhile. */
+class StatusChangedError extends Error {
+  constructor(message: string, readonly automation: AutomationRecord) {
+    super(message);
+  }
+}
 
 /** A saved-snapshot value no form state serializes to (snapshots are JSON objects). */
 const SERVER_HOLDS_EARLIER_TRY = "";
@@ -173,8 +236,10 @@ async function sendAutomation(
     },
     body,
   });
-  const payload = (await response.json().catch(() => ({}))) as { data?: SavedAutomation; replayed?: boolean; error?: string };
-  if (!response.ok || !payload.data) throw new Error(payload.error ?? "Could not save this automation");
+  const payload = (await response.json().catch(() => ({}))) as { data?: SavedAutomation; replayed?: boolean; error?: string; code?: string; mediaIds?: string[] };
+  if (!response.ok && payload.error && payload.mediaIds) throw new PostsRefusedError(payload.error, payload.mediaIds);
+  if (!response.ok && payload.error && payload.code === "status_changed" && payload.data) throw new StatusChangedError(payload.error, payload.data as AutomationRecord);
+  if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload, "Could not save this automation"));
   return { data: payload.data, replayed: payload.replayed === true };
 }
 
@@ -185,19 +250,33 @@ async function sendAutomation(
  * try already made it, `adopt` takes its id and the current body is PATCHed
  * onto it straight away: the form may have changed since that try, and the
  * caller only marks the builder saved once the server holds this content.
+ * A PATCH says which status the pressed button was for (`shown`; after a
+ * replay the one that earlier try left), so it changes no other one.
  */
 async function writeAutomation(
   savedAutomationId: string | undefined,
+  shown: AutomationStatus,
   createKey: () => string,
-  body: unknown,
+  body: object,
   adopt: (id: string) => void,
 ): Promise<SavedAutomation> {
-  const json = JSON.stringify(body);
-  if (savedAutomationId) return (await sendAutomation(`/api/automations/${savedAutomationId}`, "PATCH", json)).data;
-  const created = await sendAutomation("/api/automations", "POST", json, createKey());
+  const patch = async (id: string, expectedStatus: AutomationStatus | undefined) =>
+    (await sendAutomation(`/api/automations/${id}`, "PATCH", JSON.stringify({ ...body, expectedStatus }))).data;
+  if (savedAutomationId) return patch(savedAutomationId, shown);
+  const created = await sendAutomation("/api/automations", "POST", JSON.stringify(body), createKey());
   if (!created.replayed || !created.data.id) return created.data;
   adopt(created.data.id);
-  return (await sendAutomation(`/api/automations/${created.data.id}`, "PATCH", json)).data;
+  return patch(created.data.id, created.data.status);
+}
+
+/** "Save changes" sends no status, so it can neither switch a live automation off nor a paused one on. */
+function statusToSave(intent: SaveIntent): { status?: "DRAFT" | "ACTIVE" } {
+  return intent === "keep" ? {} : { status: intent === "activate" ? "ACTIVE" : "DRAFT" };
+}
+
+/** What the automation is doing after a save: the server's word, or what was asked when it doesn't say. */
+function savedStatus(saved: SavedAutomation, intent: SaveIntent, before: AutomationStatus): AutomationStatus {
+  return saved.status ?? (intent === "activate" ? "ACTIVE" : intent === "off" ? "PAUSED" : intent === "draft" ? "DRAFT" : before);
 }
 
 const QUICK_REPLY_LABEL_MAX_LENGTH = 20;
@@ -241,6 +320,21 @@ const defaultDefinitionV1: FlowDefinitionV1 = {
 };
 
 type ClassicTriggerType = FlowDefinitionV1["trigger"]["type"];
+
+/**
+ * The part of the classic form that belongs to one channel. Trying the other
+ * channel puts it aside until the form is saved or left, so going back finds
+ * it as it was.
+ */
+type ChannelPart = {
+  triggerType: ClassicTriggerType;
+  actions: FlowAction[];
+  otherActions: FlowAction[] | null;
+  limitPosts: boolean;
+  mediaIds: string;
+  conditionType: "" | FlowCondition["type"];
+  conditionValue: string;
+};
 const MAX_CLASSIC_ACTIONS = 3;
 
 /**
@@ -257,6 +351,11 @@ function isPlaceholderUrl(url: string | undefined): boolean {
   } catch {
     return false;
   }
+}
+
+/** The same in the words of a message: a thank-you carries its link that way. */
+function mentionsPlaceholder(text: string): boolean {
+  return /(^|[^\w@.-])(https?:\/\/)?([\w-]+\.)*example\.com\b/i.test(text);
 }
 
 function classicActionOptions(trigger: ClassicTriggerType, isFacebook = false): { value: FlowAction["type"]; label: string; description: string }[] {
@@ -336,9 +435,42 @@ function templateLede(lede: string, templateTitle?: string) {
   );
 }
 
+/** The builder's own title, or just its steps under an automation's header (one page, one h1). */
+function BuilderHeader({ embedded, title, description, stepper }: { embedded: boolean; title: string; description: ReactNode; stepper: ReactNode }) {
+  if (embedded) return <div className="page-header has-tabs builder-header">{stepper}</div>;
+  return <PageHeader className="builder-header" title={title} description={description} tabs={stepper} />;
+}
+
 /** A failed check: the message plus the field it belongs to, so it can be
  * shown (and focused) next to that field instead of in a distant banner. */
 type StepIssue = { field: string; message: string };
+
+/** What is wrong on the Limits step, in the order its fields appear. Both builders share the step. */
+function limitsIssue(root: ParentNode | null, { dailyLimit, scheduleStart, scheduleEnd, priority }: {
+  dailyLimit: string;
+  scheduleStart: string;
+  scheduleEnd: string;
+  priority: string;
+}): StepIssue | null {
+  const limit = dailyLimitProblem(dailyLimit, root);
+  if (limit) return { field: "dailyLimit", message: limit };
+  const startsAt = localInputToIso(scheduleStart);
+  const endsAt = localInputToIso(scheduleEnd);
+  if (scheduleStart && !startsAt) return { field: "schedule", message: "Enter a valid start date and time." };
+  if (scheduleEnd && !endsAt) return { field: "schedule", message: "Enter a valid end date and time." };
+  if (startsAt && endsAt && startsAt > endsAt) return { field: "schedule", message: "The start must come before the end of the schedule." };
+  const order = priorityProblem(priority, root);
+  return order ? { field: "priority", message: order } : null;
+}
+
+/** What the form holds by now, for a save whose answer comes after somebody went on writing. */
+function useNewest(value: string) {
+  const newest = useRef(value);
+  useEffect(() => {
+    newest.current = value;
+  });
+  return newest;
+}
 
 /**
  * Error plumbing shared by both builders. An issue on the visible step renders
@@ -358,6 +490,13 @@ function useStepErrors(rootRef: RefObject<HTMLElement | null>) {
     if (target.matches("input, textarea, select")) target.focus({ preventScroll: true });
     const reduceMotion = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     target.scrollIntoView?.({ block: "center", behavior: reduceMotion ? "auto" : "smooth" });
+    // It is about what was there; once they type, it may no longer be true.
+    const forget = () => {
+      setError("");
+      setErrorField(null);
+    };
+    target.addEventListener("input", forget, { once: true });
+    return () => target.removeEventListener("input", forget);
   }, [error, errorField, rootRef]);
 
   return {
@@ -388,25 +527,24 @@ function scheduleSentence(scheduleStart: string, scheduleEnd: string): string | 
 }
 
 /** The "how often and when" beat of a review story. */
-function limitsSentences({ dailyLimit, scheduleStart, scheduleEnd, priority, oncePerPerson, noun }: {
+function limitsSentences({ dailyLimit, scheduleStart, scheduleEnd, priority, oncePerPerson }: {
   dailyLimit: string;
   scheduleStart: string;
   scheduleEnd: string;
   priority: string;
   oncePerPerson?: boolean;
-  noun: string;
 }): string[] {
   const sentences: string[] = [];
   if (oncePerPerson) sentences.push("Each person gets one reply, even if they comment again.");
   const parsedLimit = Number.parseInt(dailyLimit, 10);
-  if (dailyLimit) sentences.push(`It stops for the day after ${Number.isFinite(parsedLimit) ? parsedLimit.toLocaleString("en-IN") : dailyLimit} ${noun}.`);
+  if (dailyLimit) sentences.push(`It stops for the day after ${Number.isFinite(parsedLimit) ? parsedLimit.toLocaleString("en-IN") : dailyLimit} ${parsedLimit === 1 ? "person" : "people"}.`);
   const schedule = scheduleSentence(scheduleStart, scheduleEnd);
   if (schedule) sentences.push(schedule);
   const parsedPriority = Number.parseInt(priority, 10);
   if (Number.isFinite(parsedPriority) && parsedPriority !== 0) {
     sentences.push(`If another automation also matches, the higher priority wins (this one is ${parsedPriority}).`);
   }
-  if (sentences.length === 0) sentences.push("No daily limit or end date. It keeps running until you turn it off.");
+  if (sentences.length === (oncePerPerson ? 1 : 0)) sentences.push("No daily limit or end date. It keeps running until you turn it off.");
   return sentences;
 }
 
@@ -438,6 +576,8 @@ function AutomationBuilderV1({
   initialFacebookPageId = "",
   initialMediaIds = [],
   initialPriority = 0,
+  initialStatus = "DRAFT",
+  embedded = false,
   onSaved,
 }: {
   automationId?: string;
@@ -448,7 +588,9 @@ function AutomationBuilderV1({
   initialFacebookPageId?: string;
   initialMediaIds?: string[];
   initialPriority?: number;
-  onSaved?: (automation: unknown) => void;
+  initialStatus?: AutomationStatus;
+  embedded?: boolean;
+  onSaved?: AutomationBuilderProps["onSaved"];
 }) {
   const [name, setName] = useState(initialName);
   const [instagramAccountId, setInstagramAccountId] = useState(initialInstagramAccountId);
@@ -460,7 +602,8 @@ function AutomationBuilderV1({
   const [channel, setChannel] = useState<"INSTAGRAM" | "FACEBOOK">(
     initialFacebookPageId ? "FACEBOOK" : "INSTAGRAM",
   );
-  const { pages: facebookPages, loaded: facebookPagesLoaded } = useFacebookPages();
+  const { pages: facebookPages, loaded: facebookPagesLoaded, failed: facebookPagesFailed, retry: retryFacebookPages } = useFacebookPages();
+  const facebookOffer = useFacebookOffer(facebookPages.length > 0);
   // Default the channel off; once a Facebook page is selected the preview +
   // pin all use Facebook. If both fields are set on the server, the API will
   // return 400 so we clear the other channel when the user picks one.
@@ -479,7 +622,9 @@ function AutomationBuilderV1({
       : "",
   );
   const [keywordMode, setKeywordMode] = useState<CommentKeywordMode>(
-    initialDefinition.trigger.type === "comment" ? initialDefinition.trigger.mode ?? "any" : "any",
+    initialDefinition.trigger.type !== "comment"
+      ? "any"
+      : initialDefinition.trigger.mode === "contains" && initialDefinition.trigger.phrase ? "phrase" : initialDefinition.trigger.mode ?? "any",
   );
   const [negativeKeywords, setNegativeKeywords] = useState(
     initialDefinition.trigger.type === "comment" ? commaSeparated(initialDefinition.trigger.negativeKeywords ?? []) : "",
@@ -492,6 +637,11 @@ function AutomationBuilderV1({
       ? commaSeparated([...new Set([...initialDefinition.trigger.mediaIds, ...initialMediaIds])])
       : "",
   );
+  // "Any post" keeps the chosen ones for when someone goes back to them.
+  const [limitPosts, setLimitPosts] = useState(mediaIds !== "");
+  // Posts picked while another account was chosen, and the word about them being gone.
+  const [otherAccounts, setOtherAccounts] = useState<Record<string, { mediaIds: string; condition: string }>>({});
+  const [postsNotice, setPostsNotice] = useState({ trigger: "", condition: "" });
   const [conditionType, setConditionType] = useState<"" | FlowCondition["type"]>(
     initialDefinition.conditions[0]?.type ?? "",
   );
@@ -505,15 +655,24 @@ function AutomationBuilderV1({
   const [actions, setActions] = useState<FlowAction[]>(() =>
     initialDefinition.actions.length > 0 ? initialDefinition.actions : [newClassicAction("private_reply")],
   );
+  // A comment starts one private reply, every other trigger up to three
+  // messages. The set not in use waits here while the other one is tried.
+  const [otherActions, setOtherActions] = useState<FlowAction[] | null>(null);
+  const [otherChannel, setOtherChannel] = useState<ChannelPart | null>(null);
   const [emailCaptureEnabled, setEmailCaptureEnabled] = useState(Boolean(initialDefinition.emailCapture));
   const [emailPrompt, setEmailPrompt] = useState(initialDefinition.emailCapture?.promptText ?? "");
   const [emailRetry, setEmailRetry] = useState(initialDefinition.emailCapture?.retryText ?? "");
   const [emailConfirmation, setEmailConfirmation] = useState(initialDefinition.emailCapture?.confirmationText ?? "");
   const [deliveryEnabled, setDeliveryEnabled] = useState(Boolean(initialDefinition.emailCapture?.delivery));
+  const canSendEmail = useCanSendEmail();
+  const canManage = useCanManage();
+  const canExport = usePlanRefusal("exports") === null && canManage;
   const [deliverySubject, setDeliverySubject] = useState(initialDefinition.emailCapture?.delivery?.subject ?? "");
   const [deliveryMessage, setDeliveryMessage] = useState(initialDefinition.emailCapture?.delivery?.message ?? "");
   const [deliveryLinkUrl, setDeliveryLinkUrl] = useState(initialDefinition.emailCapture?.delivery?.linkUrl ?? "");
   const [deliveryLinkLabel, setDeliveryLinkLabel] = useState(initialDefinition.emailCapture?.delivery?.linkLabel ?? "");
+  // An email that was saved without an address has none until somebody gives one.
+  const answerAddress = useAnswerAddress(initialDefinition.emailCapture?.delivery?.replyTo ?? (automationId && initialDefinition.emailCapture?.delivery ? "" : null));
   const [notifyUrl, setNotifyUrl] = useState(initialDefinition.emailCapture?.notifyUrl ?? "");
   const [exitText, setExitText] = useState(initialDefinition.emailCapture?.exitText ?? "");
   type BuilderField = {
@@ -542,8 +701,10 @@ function AutomationBuilderV1({
   const [scheduleEnd, setScheduleEnd] = useState(isoToLocalInput(initialDefinition.schedule?.endsAt));
   const [dailyLimit, setDailyLimit] = useState(initialDefinition.dailySendLimit ? String(initialDefinition.dailySendLimit) : "");
   const [priority, setPriority] = useState(String(initialPriority));
-  const [pendingIntent, setPendingIntent] = useState<"draft" | "activate" | null>(null);
-  const [savedIntent, setSavedIntent] = useState<"draft" | "activate" | null>(null);
+  const [status, setStatus] = useState(initialStatus);
+  const choices = saveChoices(status);
+  const [pendingIntent, setPendingIntent] = useState<SaveIntent | null>(null);
+  const [savedIntent, setSavedIntent] = useState<SaveIntent | null>(null);
   const rootRef = useRef<HTMLFormElement>(null);
   const errors = useStepErrors(rootRef);
   const { error, fieldError } = errors;
@@ -558,11 +719,17 @@ function AutomationBuilderV1({
     onEscape: () => setMobilePreviewOpen(false),
     initialFocusRef: previewCloseRef,
   });
-  const { connections, loaded: connectionsLoaded } = useInstagramConnections();
+  // Its button is only there where the preview covers the page.
+  useBackToClose(mobilePreviewOpen, () => setMobilePreviewOpen(false));
+  const { connections, loaded: connectionsLoaded, failed: connectionsFailed, retry: retryConnections } = useInstagramConnections();
   // Same rule as the campaign builder: an unpicked account defaults to the
   // first connected one, because the API requires every automation to be pinned.
   const selectedInstagramAccountId = instagramAccountId || defaultInstagramAccountId(connections);
-  const connection = connections.find((item) => item.igUserId === selectedInstagramAccountId) ?? connections[0] ?? null;
+  const connection = connections.find((item) => item.igUserId === selectedInstagramAccountId) ?? null;
+  // Disconnected since it was saved. The automation keeps the link, so connecting it again is enough.
+  const accountGone = connectionsLoaded && Boolean(instagramAccountId) && !connection;
+  const pageGone = facebookPagesLoaded && Boolean(facebookPageId) && !facebookPages.some((page) => page.pageId === facebookPageId);
+  const postsOf = selectedInstagramAccountId || (connectionsLoaded || connectionsFailed ? "" : null);
   const connectedFacebookPageIds = new Set(
     facebookPages.filter((page) => page.status === "CONNECTED").map((page) => page.pageId),
   );
@@ -575,6 +742,7 @@ function AutomationBuilderV1({
   );
 
   const usesTextTrigger = triggerType === "comment" || triggerType === "message" || triggerType === "story_reply";
+  const chosenPosts = triggerType === "comment" && limitPosts ? parseCommaSeparated(mediaIds) : [];
   const isFacebook = channel === "FACEBOOK";
   const allowedActionTypes = classicActionOptions(triggerType, isFacebook);
   const hasEmailStep = triggerType !== "comment";
@@ -617,7 +785,9 @@ function AutomationBuilderV1({
    * Page or account surfaces before the person writes the whole flow. */
   function targetError(): string | null {
     if (channel === "FACEBOOK") {
+      if (facebookOffer.waiting) return "Choose Instagram for now.";
       if (facebookPageId) return null;
+      if (facebookPagesFailed) return "Your Facebook Pages didn’t load, so none can be picked yet.";
       return facebookPagesLoaded && connectedFacebookPageIds.size === 0
         ? "Connect a Facebook Page in Settings before building a Page automation."
         : "Select a connected Facebook Page.";
@@ -636,6 +806,9 @@ function AutomationBuilderV1({
       if (usesTextTrigger && triggerMatch === "keyword" && parseKeywords(keywords).length === 0) {
         return { field: "keywords", message: "Add at least one keyword." };
       }
+      if (triggerType === "comment" && limitPosts && chosenPosts.length === 0) {
+        return { field: "posts", message: "Choose at least one post, or pick Any post." };
+      }
     }
     if (key === "condition" && conditionType !== "" && parseCommaSeparated(conditionValue).length === 0) {
       return { field: "condition", message: "Add at least one word or post, or choose No extra check." };
@@ -649,9 +822,12 @@ function AutomationBuilderV1({
       if (actions.some((action) => action.type === "quick_replies" && !action.replies.some((reply) => reply.trim()))) {
         return { field: "actions", message: "Add at least one answer button." };
       }
+      if (triggerType === "comment") return null;
       if (followUps.some((followUp) => followUp.text.trim() && followUp.buttonLabel.trim() && !followUp.url.trim())) {
         return { field: "followUps", message: "A reminder button needs a link." };
       }
+      const badDelay = followUps.findIndex((followUp) => reminderDelayProblem(followUp.delayMinutes));
+      if (badDelay !== -1) return { field: reminderDelayField(badDelay), message: reminderDelayProblem(followUps[badDelay].delayMinutes)! };
     }
     if (key === "email") {
       if (emailCaptureEnabled && (!emailPrompt.trim() || !emailConfirmation.trim())) {
@@ -660,15 +836,65 @@ function AutomationBuilderV1({
       if (emailCaptureEnabled && deliveryEnabled && (!deliverySubject.trim() || !deliveryMessage.trim())) {
         return { field: "delivery", message: "The email needs a subject and a message." };
       }
+      const badAddress = emailCaptureEnabled && deliveryEnabled ? answerAddressProblem(answerAddress.value) : null;
+      if (badAddress) return { field: "replyTo", message: badAddress };
     }
     if (key === "guardrails") {
-      const startsAt = localInputToIso(scheduleStart);
-      const endsAt = localInputToIso(scheduleEnd);
-      if (scheduleStart && !startsAt) return { field: "schedule", message: "Enter a valid start date and time." };
-      if (scheduleEnd && !endsAt) return { field: "schedule", message: "Enter a valid end date and time." };
-      if (startsAt && endsAt && startsAt > endsAt) return { field: "schedule", message: "The start must come before the end of the schedule." };
+      return limitsIssue(rootRef.current, { dailyLimit, scheduleStart, scheduleEnd, priority });
     }
-    return null;
+    return key === "action" || key === "email" ? tooLongOn(key) : null;
+  }
+
+  /** A text on this step that Instagram would refuse. The field itself says so, so this only stops the step. */
+  function tooLongOn(key: "action" | "email"): StepIssue | null {
+    const issue = isFacebook ? undefined : lengthIssues(buildDefinition()).find(({ field }) => (field === "email") === (key === "email"));
+    return issue ? { field: "length", message: issue.message } : null;
+  }
+
+  function openIssue(step: number, issue: StepIssue) {
+    setHighestUnlockedStep((current) => Math.max(current, step));
+    setActiveStep(step);
+    setPreviewView(previewViewForStep(wizardSteps[step]));
+    errors.showIssue(issue, true);
+  }
+
+  /** Opens the first of these steps with something missing, its problem shown on the field. False when all are fine. */
+  function openFirstIssue(from: number, to: number): boolean {
+    for (let i = from; i < to; i++) {
+      const issue = validateStep(wizardSteps[i]);
+      if (!issue) continue;
+      openIssue(i, issue);
+      return true;
+    }
+    return false;
+  }
+
+  /** Posts belong to the account they were picked on: another one starts without them, and going back finds them again. */
+  function changeAccount(next: string) {
+    const checksPosts = conditionType === "media_is";
+    const there = otherAccounts[next] ?? { mediaIds: "", condition: "" };
+    const notice = (before: string, now: string) => now ? "" : leftBehind(parseCommaSeparated(before), connection, connections.find((item) => item.igUserId === next));
+    setOtherAccounts({ ...otherAccounts, [selectedInstagramAccountId]: { mediaIds, condition: checksPosts ? conditionValue : "" } });
+    setPostsNotice({ trigger: notice(mediaIds, there.mediaIds), condition: checksPosts ? notice(conditionValue, there.condition) : "" });
+    setMediaIds(there.mediaIds);
+    if (checksPosts) setConditionValue(there.condition);
+    setInstagramAccountId(next);
+    errors.clear();
+  }
+
+  function pickPosts(field: "trigger" | "condition", value: string) {
+    (field === "trigger" ? setMediaIds : setConditionValue)(value);
+    setPostsNotice((current) => ({ ...current, [field]: "" }));
+    if (errors.errorField === (field === "trigger" ? "posts" : "condition")) errors.clear();
+  }
+
+  /** Posts the server found on another account come out, and the step they were on says why. */
+  function takeOutPosts({ message, mediaIds: refused }: PostsRefusedError) {
+    const without = (value: string) => commaSeparated(parseCommaSeparated(value).filter((id) => !refused.includes(id)));
+    const inTrigger = chosenPosts.some((id) => refused.includes(id));
+    setMediaIds(without);
+    if (conditionType === "media_is") setConditionValue(without);
+    openIssue(stepIndex(inTrigger ? "trigger" : "condition"), { field: inTrigger ? "posts" : "condition", message });
   }
 
   // Any step can be opened from the stepper. Jumping ahead checks the steps
@@ -677,16 +903,7 @@ function AutomationBuilderV1({
   function goToStep(next: number) {
     const clamped = Math.max(0, Math.min(wizardSteps.length - 1, next));
     if (clamped > clampedStep) {
-      for (let i = clampedStep; i < clamped; i++) {
-        const issue = validateStep(wizardSteps[i]);
-        if (issue) {
-          setHighestUnlockedStep((current) => Math.max(current, i));
-          setActiveStep(i);
-          setPreviewView(previewViewForStep(wizardSteps[i]));
-          errors.showIssue(issue, true);
-          return;
-        }
-      }
+      if (openFirstIssue(clampedStep, clamped)) return;
       setHighestUnlockedStep((current) => Math.max(current, clamped));
     }
     errors.clear();
@@ -734,36 +951,60 @@ function AutomationBuilderV1({
     }));
   }
 
-  function changeTriggerType(value: ClassicTriggerType) {
-    setTriggerType(value);
+  function startAtFirstStep(trigger: ClassicTriggerType) {
     setActiveStep(0);
     setHighestUnlockedStep(0);
-    setPreviewView(value === "comment" ? "post" : "dm");
-    if (value === "comment") {
-      setActions((current) => (current.every((action) => action.type === "private_reply") ? current : [newClassicAction("private_reply")]));
-      setTriggerMatch((current) => current);
-    }
-    if (value === "message" || value === "referral" || value === "optin" || value === "first_contact" || value === "story_mention" || value === "story_reply") {
-      setActions((current) => current.filter((action) => action.type !== "private_reply").length > 0
-        ? current.filter((action) => action.type !== "private_reply")
-        : [newClassicAction("send_text")]);
-    }
-    // Comment flows only support their channel's single immediate reply action.
-    if (value === "comment") {
-      setEmailCaptureEnabled(false);
-      setFollowUps([]);
+    setPreviewView(trigger === "comment" ? "post" : "dm");
+  }
+
+  function changeTriggerType(value: ClassicTriggerType) {
+    setTriggerType(value);
+    startAtFirstStep(value);
+    if ((value === "comment") === (triggerType === "comment")) return;
+    setOtherActions(actions);
+    setActions(otherActions ?? [newClassicAction(value === "comment" ? "private_reply" : "send_text")]);
+  }
+
+  function changeChannel(next: "INSTAGRAM" | "FACEBOOK") {
+    if (next === channel) return;
+    setOtherChannel({ triggerType, actions, otherActions, limitPosts, mediaIds, conditionType, conditionValue });
+    // The first time, only the reply's text and the words carry over: the
+    // posts are the other channel's, and so are a Page reply's versions.
+    const reply = actions[0]?.type === "private_reply" ? actions[0].text : "";
+    const part: ChannelPart = otherChannel ?? {
+      triggerType: "comment",
+      actions: [{ type: "private_reply", text: reply }],
+      otherActions: null,
+      limitPosts: false,
+      mediaIds: "",
+      ...(conditionType === "media_is" ? { conditionType: "", conditionValue: "" } : { conditionType, conditionValue }),
+    };
+    setChannel(next);
+    setTriggerType(part.triggerType);
+    setActions(part.actions);
+    setOtherActions(part.otherActions);
+    setLimitPosts(part.limitPosts);
+    setMediaIds(part.mediaIds);
+    setConditionType(part.conditionType);
+    setConditionValue(part.conditionValue);
+    startAtFirstStep(part.triggerType);
+    // One connected Page is the only possible answer - pick it.
+    if (next === "FACEBOOK" && !facebookPageId && connectedFacebookPageIds.size === 1) {
+      setFacebookPageId([...connectedFacebookPageIds][0]);
     }
   }
 
-  function buildDefinition(): FlowDefinitionV1 {
+  function buildDefinition(replyTo = answerAddress.value): FlowDefinitionV1 {
     const trigger: FlowDefinitionV1["trigger"] =
       triggerType === "comment"
         ? {
             type: "comment",
             match: triggerMatch,
             keywords: triggerMatch === "keyword" ? parseKeywords(keywords) : [],
-            mediaIds: parseCommaSeparated(mediaIds),
-            ...(triggerMatch === "keyword" && keywordMode !== "any" ? { mode: keywordMode } : {}),
+            mediaIds: chosenPosts,
+            ...(triggerMatch === "keyword" && keywordMode !== "any"
+              ? keywordMode === "phrase" ? { mode: "contains" as const, phrase: true } : { mode: keywordMode }
+              : {}),
             ...(parseKeywords(negativeKeywords).length > 0
               ? { negativeKeywords: parseKeywords(negativeKeywords) }
               : {}),
@@ -830,6 +1071,7 @@ function AutomationBuilderV1({
                       ...(deliveryLinkLabel.trim() && deliveryLinkUrl.trim()
                         ? { linkLabel: deliveryLinkLabel.trim() }
                         : {}),
+                      ...(replyTo.trim() ? { replyTo: replyTo.trim() } : {}),
                     },
                   }
                 : {}),
@@ -875,96 +1117,65 @@ function AutomationBuilderV1({
 
   /** Everything a save persists, for unsaved-changes tracking. Uses the raw
    * account pick rather than the defaulted one, so connections arriving after
-   * mount don't read as an edit. */
+   * mount don't read as an edit. The same goes for the answer address. */
   function dirtySnapshot(): string {
-    return JSON.stringify({ name, channel, instagramAccountId, facebookPageId, priority, definition: buildDefinition() });
+    return JSON.stringify({ name, channel, account: isFacebook ? facebookPageId : instagramAccountId, priority, definition: buildDefinition(answerAddress.edited) });
   }
   const [savedSnapshot, setSavedSnapshot] = useState(dirtySnapshot);
-  const dirty = dirtySnapshot() !== savedSnapshot;
-  useUnsavedChangesGuard(dirty);
+  const snapshotNow = dirtySnapshot();
+  const newestSnapshot = useNewest(snapshotNow);
+  const dirty = snapshotNow !== savedSnapshot;
+  useUnsavedChangesGuard(dirty, UNSAVED_AUTOMATION_MESSAGE);
+  useStepHistory(clampedStep, goToStep, savedAutomationId);
 
-  async function save(intent: "draft" | "activate") {
+  /** Switches a live automation off and leaves what is being edited alone. */
+  async function turnOff() {
+    if (!savedAutomationId) return;
+    setPendingIntent("off");
+    try {
+      const { data } = await sendAutomation(`/api/automations/${savedAutomationId}`, "PATCH", JSON.stringify({ status: "PAUSED" }));
+      setStatus((current) => savedStatus(data, "off", current));
+      setSavedIntent("off");
+      if (data.id) onSaved?.(data as AutomationRecord, "off");
+    } catch (caught) {
+      errors.fail(toReadableApiError(caught instanceof Error ? caught.message : caught, "Could not turn this automation off"));
+    } finally {
+      setPendingIntent(null);
+    }
+  }
+
+  async function save(intent: SaveIntent) {
     errors.clear();
     setSavedIntent(null);
-    if (!name.trim()) {
-      errors.fail("Give this automation a name first.");
-      return;
-    }
-    if (usesTextTrigger && triggerMatch === "keyword" && parseKeywords(keywords).length === 0) {
-      errors.fail("Add at least one keyword.");
-      return;
-    }
-    const startsAt = localInputToIso(scheduleStart);
-    const endsAt = localInputToIso(scheduleEnd);
-    if (scheduleStart && !startsAt) {
-      errors.fail("Enter a valid start date and time.");
-      return;
-    }
-    if (scheduleEnd && !endsAt) {
-      errors.fail("Enter a valid end date and time.");
-      return;
-    }
-    if (startsAt && endsAt && startsAt > endsAt) {
-      errors.fail("The start must come before the end of the schedule.");
-      return;
-    }
-    if (actions.some((action) => action.type !== "send_image" && !action.text.trim())) {
-      errors.fail("Every message needs text.");
-      return;
-    }
-    if (actions.some((action) => action.type === "send_image" && !action.imageUrl.trim())) {
-      errors.fail("Add a link to the photo.");
-      return;
-    }
-    if (actions.some((action) => (action.type === "send_link" || action.type === "send_button") && !action.url.trim())) {
-      errors.fail("Add the link to send.");
-      return;
-    }
-    if (actions.some((action) => action.type === "quick_replies" && !action.replies.some((reply) => reply.trim()))) {
-      errors.fail("Add at least one answer button.");
-      return;
-    }
-    if (followUps.some((followUp) => followUp.text.trim() && followUp.buttonLabel.trim() && !followUp.url.trim())) {
-      errors.fail("A reminder button needs a link.");
-      return;
-    }
-    if (emailCaptureEnabled && triggerType !== "comment" && (!emailPrompt.trim() || !emailConfirmation.trim())) {
-      errors.fail("Write the email question and the thank-you message.");
-      return;
-    }
-    if (emailCaptureEnabled && deliveryEnabled && (!deliverySubject.trim() || !deliveryMessage.trim())) {
-      errors.fail("The email needs a subject and a message.");
-      return;
-    }
+    if (intent === "off") return turnOff();
+    // Its messages can still be read; only a save needs a connected account or Page.
+    if (isFacebook ? pageGone : accountGone) return openIssue(0, isFacebook ? { field: "target", message: "Select a connected Facebook Page." } : chooseAccountFirst(connections));
+    if (openFirstIssue(0, wizardSteps.length)) return;
     setPendingIntent(intent);
     try {
       // Mutually exclusive: the API rejects dual-pinning, so the client only
       // sends the field that the user actually selected. The channel choice
       // is explicit so the saved payload never carries a pair of pins.
       const parsedPriority = Number.parseInt(priority, 10);
-      const body: { provider: "INSTAGRAM" | "FACEBOOK"; name: string; definition: FlowDefinitionV1; priority?: number; status: "DRAFT" | "ACTIVE"; instagramAccountId?: string | null; facebookPageId?: string | null } = {
+      const body: { provider: "INSTAGRAM" | "FACEBOOK"; name: string; definition: FlowDefinitionV1; priority?: number; status?: "DRAFT" | "ACTIVE"; instagramAccountId?: string | null; facebookPageId?: string | null } = {
         provider: channel,
         name,
         definition: buildDefinition(),
         priority: Number.isFinite(parsedPriority) ? parsedPriority : 0,
-        status: intent === "activate" ? "ACTIVE" : "DRAFT",
+        ...statusToSave(intent),
       };
       if (channel === "FACEBOOK") {
         if (!facebookPageId) throw new Error(targetError() ?? "Select a connected Facebook Page before saving.");
         body.facebookPageId = facebookPageId;
         body.instagramAccountId = null;
       } else {
-        // The API requires a pin; "all accounts" (null) was always a 400.
-        // A save racing the first connections load resolves the default itself.
-        const accountId = selectedInstagramAccountId
-          || defaultInstagramAccountId(await getInstagramConnections().catch(() => []));
-        if (!accountId) throw new Error("Connect an Instagram account in Settings before saving this automation.");
-        body.instagramAccountId = accountId;
+        body.instagramAccountId = await accountToSave(selectedInstagramAccountId);
         body.facebookPageId = null;
       }
       const snapshot = dirtySnapshot();
       const saved = await writeAutomation(
         savedAutomationId,
+        status,
         () => (createKeyRef.current ??= newCreateKey()),
         body,
         (id) => {
@@ -980,10 +1191,19 @@ function AutomationBuilderV1({
         setSavedAutomationId(saved.id);
       }
       setSavedSnapshot(snapshot);
-      onSaved?.(saved);
+      answerAddress.saved();
+      setStatus((current) => savedStatus(saved, intent, current));
       setSavedIntent(intent);
+      // Once it is on, the page around opens the automation; not over what somebody wrote meanwhile.
+      if (saved.id) onSaved?.(saved as AutomationRecord, intent === "activate" && newestSnapshot.current !== snapshot ? "keep" : intent);
     } catch (caught) {
-      errors.fail(toReadableApiError(caught instanceof Error ? caught.message : caught, "Could not save this automation"));
+      if (caught instanceof PostsRefusedError) takeOutPosts(caught);
+      else if (caught instanceof StatusChangedError) {
+        // The buttons and the page around follow what it does now; what was typed stays.
+        setStatus(caught.automation.status);
+        onSaved?.(caught.automation, "keep");
+        errors.fail(caught.message);
+      } else errors.fail(toReadableApiError(caught instanceof Error ? caught.message : caught, "Could not save this automation"));
     } finally {
       setPendingIntent(null);
     }
@@ -1009,14 +1229,18 @@ function AutomationBuilderV1({
   });
 
   // Covers every place a template can leave a placeholder behind: action links,
-  // image sources, the fulfillment email's link, and follow-up nudge buttons.
+  // image sources, the thank-you message, the fulfillment email's link, and
+  // follow-up nudge buttons.
   const hasPlaceholderLinks =
     actions.some((action) =>
       isPlaceholderUrl(action.type === "send_image" ? action.imageUrl : "url" in action ? action.url : undefined))
-    || (deliveryEnabled && isPlaceholderUrl(deliveryLinkUrl))
-    || followUps.some((followUp) => isPlaceholderUrl(followUp.url));
+    || (triggerType !== "comment" && (
+      (emailCaptureEnabled && mentionsPlaceholder(emailConfirmation))
+      || (emailCaptureEnabled && deliveryEnabled && isPlaceholderUrl(deliveryLinkUrl))
+      || followUps.some((followUp) => isPlaceholderUrl(followUp.url))
+    ));
 
-  const previewMediaId = triggerType === "comment" ? parseCommaSeparated(mediaIds)[0] : undefined;
+  const previewMediaId = chosenPosts[0];
   const previewThumb = previewMediaId ? mediaThumbs[previewMediaId] : undefined;
   // First non-empty reply text from the v1 action list. v2 stores replies in
   // `publicReplies`; v1 uses the `actions` array with a `private_reply` or
@@ -1028,9 +1252,9 @@ function AutomationBuilderV1({
 
   const keywordList = parseKeywords(keywords);
   const textNoun = triggerType === "comment" ? "comment" : triggerType === "story_reply" ? "Story reply" : "message";
-  const postCount = parseCommaSeparated(mediaIds).length;
-  const activeFollowUps = followUps.filter((followUp) => followUp.text.trim());
+  const postCount = chosenPosts.length;
   const multiMessage = triggerType !== "comment";
+  const activeFollowUps = multiMessage ? followUps.filter((followUp) => followUp.text.trim()) : [];
 
   function messageFields(action: FlowAction, index: number) {
     const replyLabel = isFacebook ? "Reply 1" : "Message text";
@@ -1046,7 +1270,7 @@ function AutomationBuilderV1({
           </Field>
         )}
         {action.type !== "send_image" && (
-          <Field label={replyLabel} hint={<PersonalizeButtons onInsert={(token) => updateAction(index, { text: appendToken(action.text, token) })} />}>
+          <Field label={replyLabel} limit={isFacebook ? undefined : action.type === "send_link" || action.type === "send_button" ? "withButton" : "message"} hint={<PersonalizeButtons onInsert={(token) => updateAction(index, { text: appendToken(action.text, token) })} />}>
             <textarea
               value={action.text}
               onChange={(event) => updateAction(index, { text: event.target.value })}
@@ -1069,7 +1293,7 @@ function AutomationBuilderV1({
                 inputMode="url"
               />
             </Field>
-            <Field label="Caption" optional hint="Sent as its own message right after the photo.">
+            <Field label="Caption" optional limit="message" hint="Sent as its own message right after the photo.">
               <textarea
                 value={action.caption ?? ""}
                 onChange={(event) => updateAction(index, { caption: event.target.value } as Partial<FlowAction>)}
@@ -1085,7 +1309,7 @@ function AutomationBuilderV1({
               <input value={action.url} onChange={(event) => updateAction(index, { url: event.target.value } as Partial<FlowAction>)} placeholder="https://your-site.com/guide" inputMode="url" />
             </Field>
             {action.type === "send_button" && (
-              <Field label="Button text" className="is-short">
+              <Field label="Button text" className="is-short" limit="button">
                 <input value={action.buttonLabel} onChange={(event) => updateAction(index, { buttonLabel: event.target.value } as Partial<FlowAction>)} placeholder="Open guide" />
               </Field>
             )}
@@ -1139,7 +1363,7 @@ function AutomationBuilderV1({
     let sentence = triggerType === "comment" ? "Someone comments" : classicTriggerSentence(triggerType, isFacebook);
     if (usesTextTrigger && triggerMatch === "keyword") {
       sentence += keywordList.length
-        ? `${triggerType === "comment" ? "" : " with"} ${quotedList(keywordList)}`
+        ? `${triggerType === "comment" ? "" : " with"} ${quotedList(triggerType === "comment" && keywordMode === "phrase" ? keywordPhrases(keywordList) : keywordList)}`
         : " with a keyword (add one in step 1)";
     }
     if (triggerType === "comment") {
@@ -1165,10 +1389,11 @@ function AutomationBuilderV1({
       ? "Linkar replies with:"
       : `Linkar replies with ${actions.length} messages, in order:`;
 
+  const reminderNote = reminderReachProblem(...activeFollowUps.map((followUp) => Number.parseInt(followUp.delayMinutes, 10)));
   const reminderBeat = activeFollowUps.length > 0
     ? `Then ${activeFollowUps.length} reminder message${activeFollowUps.length === 1 ? " follows" : "s follow"}, ${activeFollowUps
       .map((followUp) => describeDelay(Math.max(1, Math.min(10_080, Number.parseInt(followUp.delayMinutes, 10) || 60))))
-      .join(" and ")} later.`
+      .join(" and ")} later.${reminderNote ? ` ${reminderNote}` : ""}`
     : null;
 
   const notice = error && !errors.errorField
@@ -1177,20 +1402,22 @@ function AutomationBuilderV1({
       ? (
         <ActionNotice
           tone="success"
-          message={savedIntent === "activate" ? "Saved and turned on." : "Saved to your workspace as a draft."}
+          message={savedMessage(savedIntent, status, dirty)}
           onDismiss={() => setSavedIntent(null)}
         />
       )
       : null;
 
   return (
-    <form ref={rootRef} className="builder-layout" onSubmit={(event) => { event.preventDefault(); void save("activate"); }}>
+    // noValidate: the browser cannot show its own warning on a hidden step, so a
+    // press would do nothing. Every step checks its fields itself.
+    <form ref={rootRef} noValidate className="builder-layout" onSubmit={(event) => { event.preventDefault(); void save(choices.primary.intent); }}>
       <div className="builder-main">
-        <PageHeader
-          className="builder-header"
+        <BuilderHeader
+          embedded={embedded}
           title={savedAutomationId ? "Edit automatic reply" : "New automatic reply"}
           description={templateLede("Choose when it runs and what it says. Nothing goes live until you turn it on.", templateTitle)}
-          tabs={(
+          stepper={(
             <BuilderStepper
               steps={wizardSteps.map((key) => ({ label: CLASSIC_STEP_LABELS[key] }))}
               active={clampedStep}
@@ -1212,47 +1439,20 @@ function AutomationBuilderV1({
               facebookPageId={facebookPageId}
               instagramConnections={connections}
               instagramLoaded={connectionsLoaded}
+              instagramGone={accountGone}
               facebookPages={facebookPages}
               facebookLoaded={facebookPagesLoaded}
+              onRetry={channel === "FACEBOOK" ? facebookPagesFailed && retryFacebookPages : connectionsFailed && retryConnections}
               error={fieldError("target")}
-              onChannelChange={(next) => {
-                if (next === channel) return;
-                if (channel === "FACEBOOK") {
-                  const confirmed = window.confirm(
-                    "Changing channel will remove the selected Facebook Page and any Page-only reply settings. Continue?",
-                  );
-                  if (!confirmed) return;
-                }
-                setChannel(next);
-                if (next === "INSTAGRAM") setFacebookPageId("");
-                if (next === "FACEBOOK") {
-                  changeTriggerType("comment");
-                  setActions((current) => current[0]?.type === "private_reply" ? [current[0]] : [newClassicAction("private_reply")]);
-                  // One connected Page is the only possible answer - pick it.
-                  if (!facebookPageId && connectedFacebookPageIds.size === 1) {
-                    setFacebookPageId([...connectedFacebookPageIds][0]);
-                    setInstagramAccountId("");
-                  }
-                }
-              }}
-              onInstagramAccountChange={(accountId) => {
-                setInstagramAccountId(accountId);
-                if (accountId) setFacebookPageId("");
-              }}
-              onFacebookPageChange={(pageId) => {
-                setFacebookPageId(pageId);
-                if (pageId) {
-                  setChannel("FACEBOOK");
-                  setInstagramAccountId("");
-                  changeTriggerType("comment");
-                }
-              }}
+              onChannelChange={changeChannel}
+              onInstagramAccountChange={changeAccount}
+              onFacebookPageChange={setFacebookPageId}
             />
           </StepGroup>
 
           <StepGroup title="What starts it?">
             <div className="builder-field-row">
-              <Field label="Starts when">
+              <Field label="Starts when" hint={triggerType === "referral" ? "Someone new to you gets this after their first message. Instagram doesn’t tell Linkar sooner." : undefined}>
                 <select value={triggerType} onChange={(event) => changeTriggerType(event.target.value as ClassicTriggerType)}>
                   <option value="comment">{classicTriggerSentence("comment", isFacebook)}</option>
                   {!isFacebook && <option value="message">{classicTriggerSentence("message", false)}</option>}
@@ -1285,9 +1485,14 @@ function AutomationBuilderV1({
             )}
             {triggerType === "comment" && (
               <CommentPostsField
+                limited={limitPosts}
+                onLimitedChange={setLimitPosts}
                 mediaIds={mediaIds}
                 provider={channel}
-                onMediaIdsChange={setMediaIds}
+                accountId={postsOf}
+                notice={postsNotice.trigger}
+                error={fieldError("posts")}
+                onMediaIdsChange={(value) => pickPosts("trigger", value)}
                 onMediaIndexChange={onMediaIndexChange}
               />
             )}
@@ -1354,10 +1559,11 @@ function AutomationBuilderV1({
               <div className="builder-field">
                 <p className="builder-subfields-title">Only these posts</p>
                 <MediaPicker
+                  accountId={postsOf}
                   selectedIds={parseCommaSeparated(conditionValue)}
-                  onChange={(ids) => setConditionValue(commaSeparated(ids))}
+                  onChange={(ids) => pickPosts("condition", commaSeparated(ids))}
                 />
-                <FieldError message={fieldError("condition")} />
+                {fieldError("condition") ? <FieldError message={fieldError("condition")} /> : <PostsNotice text={postsNotice.condition} />}
               </div>
             )}
           </WizardStep>
@@ -1413,7 +1619,7 @@ function AutomationBuilderV1({
           {multiMessage && (
             <StepGroup
               title="Send a reminder later?"
-              description="For example “Still interested?” a day later. Linkar skips it if the person asked you to stop, or if Instagram no longer allows a reply."
+              description="For example “Still interested?” 20 hours later. Linkar drops it when the person replies or asks you to stop."
             >
               {followUps.map((followUp, index) => (
                 <fieldset className="message-editor" key={index}>
@@ -1429,7 +1635,8 @@ function AutomationBuilderV1({
                   <Field
                     label="Wait before sending (minutes)"
                     className="is-short"
-                    hint={describeDelay(Number.parseInt(followUp.delayMinutes, 10)) ? `Sends ${describeDelay(Number.parseInt(followUp.delayMinutes, 10))} later.` : "60 is an hour, 1440 is a day."}
+                    error={fieldError(reminderDelayField(index))}
+                    hint={describeDelay(Number.parseInt(followUp.delayMinutes, 10)) ? `Sends ${describeDelay(Number.parseInt(followUp.delayMinutes, 10))} later.` : "60 is an hour, 1200 is 20 hours."}
                   >
                     <input
                       type="number"
@@ -1440,8 +1647,15 @@ function AutomationBuilderV1({
                         setFollowUps((current) => current.map((f, i) => (i === index ? { ...f, delayMinutes: event.target.value } : f)))}
                     />
                   </Field>
+                  {reminderReachProblem(Number.parseInt(followUp.delayMinutes, 10)) && (
+                    <p className="builder-callout is-warning" role="status">
+                      <AlertTriangle size={16} aria-hidden />
+                      <span>{reminderReachProblem(Number.parseInt(followUp.delayMinutes, 10))}</span>
+                    </p>
+                  )}
                   <Field
                     label="Reminder message"
+                    limit={followUp.buttonLabel.trim() && followUp.url.trim() ? "withButton" : "message"}
                     hint={<PersonalizeButtons onInsert={(token) => setFollowUps((current) => current.map((f, i) => (i === index ? { ...f, text: appendToken(f.text, token) } : f)))} />}
                   >
                     <textarea
@@ -1454,7 +1668,7 @@ function AutomationBuilderV1({
                     />
                   </Field>
                   <div className="builder-field-row">
-                    <Field label="Reminder button text" optional>
+                    <Field label="Reminder button text" optional limit="button">
                       <input
                         value={followUp.buttonLabel}
                         onChange={(event) =>
@@ -1481,7 +1695,7 @@ function AutomationBuilderV1({
                   <button
                     type="button"
                     className="button button-secondary"
-                    onClick={() => setFollowUps((current) => [...current, { delayMinutes: "1440", text: "", buttonLabel: "", url: "" }])}
+                    onClick={() => setFollowUps((current) => [...current, { delayMinutes: String(DEFAULT_REMINDER_MINUTES), text: "", buttonLabel: "", url: "" }])}
                   >
                     <Plus size={16} /> Add a reminder message
                   </button>
@@ -1510,7 +1724,7 @@ function AutomationBuilderV1({
                   Linkar checks the reply looks like a real address and asks again up to two times. If someone already
                   sent an email in their first message, it’s saved straight away.
                 </p>
-                <Field label="Question asking for their email">
+                <Field label="Question asking for their email" limit="message">
                   <textarea
                     value={emailPrompt}
                     onChange={(event) => setEmailPrompt(event.target.value)}
@@ -1519,17 +1733,17 @@ function AutomationBuilderV1({
                     placeholder="What’s the best email to send it to?"
                   />
                 </Field>
-                <Field label="Thank-you message" hint="Emails are saved to Contacts. You can export them as a CSV from there any time.">
+                <Field label="Thank-you message" limit="message" hint={`Emails are saved to Contacts.${canExport ? " You can export them as a CSV from there any time." : ""}`}>
                   <textarea
                     value={emailConfirmation}
                     onChange={(event) => setEmailConfirmation(event.target.value)}
                     rows={2}
                     maxLength={500}
-                    placeholder="You’re in! ✅ Check your inbox."
+                    placeholder="You’re in! ✅ Here’s your guide: https://yourshop.com/guide"
                   />
                 </Field>
                 <FieldError message={fieldError("email")} />
-                <Field label="If their reply isn’t an email" optional>
+                <Field label="If their reply isn’t an email" optional limit="message">
                   <textarea
                     value={emailRetry}
                     onChange={(event) => setEmailRetry(event.target.value)}
@@ -1542,10 +1756,11 @@ function AutomationBuilderV1({
                 <StepGroup title="Email them something right away?">
                   <ToggleRow
                     label="Send an email as soon as they share their address"
-                    hint="Sent from your workspace’s support address."
+                    hint="It comes from Linkar’s email address."
                     checked={deliveryEnabled}
                     onChange={setDeliveryEnabled}
                   />
+                  {deliveryEnabled && !canSendEmail ? <EmailNotReadyNote /> : null}
                   {deliveryEnabled && (
                     <>
                       <Field label="Email subject">
@@ -1583,6 +1798,7 @@ function AutomationBuilderV1({
                           />
                         </Field>
                       </div>
+                      <AnswerAddressField value={answerAddress.value} onChange={answerAddress.set} error={fieldError("replyTo")} />
                       <FieldError message={fieldError("delivery")} />
                     </>
                   )}
@@ -1591,10 +1807,11 @@ function AutomationBuilderV1({
                 <Disclosure
                   summary="Extra questions and other apps"
                   initiallyOpen={captureFields.length > 0 || Boolean(notifyUrl.trim()) || Boolean(exitText.trim())}
+                  hasError={errors.errorField === "length"}
                 >
                   <StepGroup
                     title="Extra questions"
-                    description="Asked after their email, up to five. Answers are saved with the contact."
+                    description="Asked after their email, up to five. Answers are saved with the contact. Someone whose email you already have is asked only these."
                   >
                     {captureFields.map((field, index) => (
                       <fieldset className="message-editor" key={field.id}>
@@ -1607,7 +1824,7 @@ function AutomationBuilderV1({
                         >
                           <Trash2 size={16} />
                         </button>
-                        <Field label="Question">
+                        <Field label="Question" limit="message">
                           <input
                             value={field.question}
                             onChange={(event) =>
@@ -1652,7 +1869,7 @@ function AutomationBuilderV1({
                       </div>
                     )}
                     {captureFields.some((field) => parseKeywords(field.exitKeywords).length > 0) && (
-                      <Field label="Message when they stop" hint="The rest of the questions are skipped. Anything they already answered is kept.">
+                      <Field label="Message when they stop" limit="message" hint="The rest of the questions are skipped. Anything they already answered is kept.">
                         <textarea
                           value={exitText}
                           onChange={(event) => setExitText(event.target.value)}
@@ -1666,7 +1883,7 @@ function AutomationBuilderV1({
                   <Field
                     label="Send new leads to another app"
                     optional
-                    hint="For tools like Zapier. Linkar sends each new email, the automation name and the time to this address."
+                    hint="For tools like Zapier. Linkar sends each new email, the automation name and the time to this address. Answers to your extra questions follow in a second message."
                   >
                     <input
                       value={notifyUrl}
@@ -1687,9 +1904,10 @@ function AutomationBuilderV1({
           optional
           description="Most automations don’t need these. Leave them empty to run all the time."
         >
-          <Field label="Daily limit" optional className="is-short" hint="The most people it replies to in a day. After that it pauses until tomorrow.">
+          <Field label="Daily limit" optional className="is-short" hint="The most people it replies to in a day. After that it pauses until tomorrow." error={fieldError("dailyLimit")}>
             <input
               type="number"
+              name={DAILY_LIMIT_FIELD}
               min={1}
               max={1000}
               value={dailyLimit}
@@ -1715,14 +1933,14 @@ function AutomationBuilderV1({
           </div>
           <p className="builder-note">Anything outside these dates is ignored. Handy for launches and limited offers.</p>
           <FieldError message={fieldError("schedule")} />
-          <Disclosure summary="If another automation also matches" initiallyOpen={priority.trim() !== "" && priority.trim() !== "0"}>
-            <AutomationPriorityField value={priority} onChange={setPriority} />
+          <Disclosure summary="If another automation also matches" initiallyOpen={priority.trim() !== "" && priority.trim() !== "0"} hasError={fieldError("priority") !== null}>
+            <AutomationPriorityField value={priority} onChange={setPriority} error={fieldError("priority")} />
           </Disclosure>
         </WizardStep>
 
         <WizardStep
           hidden={isStepHidden("review")}
-          title="Review and turn on"
+          title={choices.title}
           description="Here’s what will happen. Go back to any step to change it."
           className="review-step"
         >
@@ -1738,8 +1956,9 @@ function AutomationBuilderV1({
               <ReviewBeat icon={<Mail size={17} />}>
                 <p>
                   Then it asks for their email and saves it to Contacts.
-                  {deliveryEnabled && deliverySubject.trim() ? ` It emails them “${deliverySubject.trim()}” straight away.` : ""}
+                  {deliveryEnabled && canSendEmail && deliverySubject.trim() ? ` It emails them “${deliverySubject.trim()}” straight away.` : ""}
                 </p>
+                {deliveryEnabled && !canSendEmail ? <EmailNotReadyNote /> : null}
               </ReviewBeat>
             )}
             {reminderBeat && (
@@ -1748,7 +1967,7 @@ function AutomationBuilderV1({
               </ReviewBeat>
             )}
             <ReviewBeat icon={<CalendarClock size={17} />}>
-              {limitsSentences({ dailyLimit, scheduleStart, scheduleEnd, priority, oncePerPerson: triggerType === "comment" && replyOncePerUser, noun: "replies" })
+              {limitsSentences({ dailyLimit, scheduleStart, scheduleEnd, priority, oncePerPerson: triggerType === "comment" && replyOncePerUser })
                 .map((sentence) => <p key={sentence}>{sentence}</p>)}
             </ReviewBeat>
           </ReviewStory>
@@ -1758,7 +1977,7 @@ function AutomationBuilderV1({
               <span>A link here still points at example.com. Swap in your own before this goes live, or the people who reply will get a dead link.</span>
             </p>
           )}
-          <p className="builder-note">Save draft keeps it off. Save and turn on starts replying straight away.</p>
+          <p className="builder-note">{choices.note}</p>
         </WizardStep>
 
         <BuilderFooter
@@ -1767,10 +1986,11 @@ function AutomationBuilderV1({
           isFirst={clampedStep === 0}
           isLast={clampedStep === wizardSteps.length - 1}
           pendingIntent={pendingIntent}
-          activateType="submit"
+          choices={choices}
+          submitsForm
           onBack={() => goToStep(clampedStep - 1)}
           onNext={goToNextStep}
-          onSaveDraft={() => void save("draft")}
+          onSave={(intent) => void save(intent)}
           onPreview={() => { errors.clear(); setMobilePreviewOpen(true); }}
           previewOpen={mobilePreviewOpen}
         />
@@ -1783,7 +2003,7 @@ function AutomationBuilderV1({
         closeRef={previewCloseRef}
         hint="Updates as you type. Nothing is sent."
       >
-        {facebookPageId ? (
+        {isFacebook ? (
           <FacebookPagePreview
             pageName={selectedPage?.pageName ?? "Your Page"}
             pageAvatarUrl={selectedPage?.avatarUrl}
@@ -1818,7 +2038,8 @@ const defaultDefinitionV2: FlowDefinitionV2 = {
   trigger: { type: "comment", source: "specific_media", mediaIds: [], mediaSnapshots: [], match: "keyword", keywords: [] },
   publicReplies: [""],
   openingMessage: { text: "", optInButtonLabel: "Get it" },
-  followGate: { required: true, notFollowingMessage: "", recheckButtonLabel: "I followed" },
+  // Off unless someone switches it on: Meta's spam rules speak against it.
+  followGate: { required: false, notFollowingMessage: "", recheckButtonLabel: "I followed" },
   delivery: { text: "", url: "", buttonLabel: "" },
 };
 
@@ -1841,6 +2062,9 @@ function AutomationBuilderV2({
   initialInstagramAccountId = "",
   initialMediaIds = [],
   initialPriority = 0,
+  initialStatus = "DRAFT",
+  embedded = false,
+  attachedToPost = false,
   onSaved,
 }: {
   automationId?: string;
@@ -1850,7 +2074,10 @@ function AutomationBuilderV2({
   initialInstagramAccountId?: string;
   initialMediaIds?: string[];
   initialPriority?: number;
-  onSaved?: (automation: unknown) => void;
+  initialStatus?: AutomationStatus;
+  embedded?: boolean;
+  attachedToPost?: boolean;
+  onSaved?: AutomationBuilderProps["onSaved"];
 }) {
   const [name, setName] = useState(initialName);
   const [instagramAccountId, setInstagramAccountId] = useState(initialInstagramAccountId);
@@ -1862,8 +2089,13 @@ function AutomationBuilderV2({
     [...new Set([...initialDefinition.trigger.mediaIds, ...initialMediaIds])],
   );
   const [mediaSnapshots, setMediaSnapshots] = useState<MediaSnapshot[]>(initialDefinition.trigger.mediaSnapshots);
+  // Posts picked while another account was chosen, and the word about them being gone.
+  const [otherAccounts, setOtherAccounts] = useState<Record<string, { mediaIds: string[]; mediaSnapshots: MediaSnapshot[] }>>({});
+  const [postsNotice, setPostsNotice] = useState("");
   const [match, setMatch] = useState<"keyword" | "any">(initialDefinition.trigger.match);
   const [keywords, setKeywords] = useState(commaSeparated(initialDefinition.trigger.keywords));
+  // On unless switched off, also for campaigns saved before the option existed.
+  const [oncePerPerson, setOncePerPerson] = useState(initialDefinition.trigger.replyOncePerUser !== false);
   const [publicReplies, setPublicReplies] = useState<string[]>(
     initialDefinition.publicReplies.length > 0 ? initialDefinition.publicReplies : [""],
   );
@@ -1881,8 +2113,10 @@ function AutomationBuilderV2({
   const [deliveryText, setDeliveryText] = useState(initialDefinition.delivery.text);
   const [deliveryUrl, setDeliveryUrl] = useState(initialDefinition.delivery.url);
   const [deliveryButtonLabel, setDeliveryButtonLabel] = useState(initialDefinition.delivery.buttonLabel ?? "");
-  const [pendingIntent, setPendingIntent] = useState<"draft" | "activate" | null>(null);
-  const [savedIntent, setSavedIntent] = useState<"draft" | "activate" | null>(null);
+  const [status, setStatus] = useState(initialStatus);
+  const choices = saveChoices(status);
+  const [pendingIntent, setPendingIntent] = useState<SaveIntent | null>(null);
+  const [savedIntent, setSavedIntent] = useState<SaveIntent | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const errors = useStepErrors(rootRef);
   const { error, fieldError } = errors;
@@ -1897,23 +2131,33 @@ function AutomationBuilderV2({
     onEscape: () => setMobilePreviewOpen(false),
     initialFocusRef: previewCloseRef,
   });
-  const { connections } = useInstagramConnections();
+  // Its button is only there where the preview covers the page.
+  useBackToClose(mobilePreviewOpen, () => setMobilePreviewOpen(false));
+  const { connections, loaded: connectionsLoaded, failed: connectionsFailed, retry: retryConnections } = useInstagramConnections();
   const selectedInstagramAccountId = instagramAccountId || defaultInstagramAccountId(connections);
-  const connection = connections.find((item) => item.igUserId === selectedInstagramAccountId)
-    ?? connections[0]
-    ?? null;
+  const connection = connections.find((item) => item.igUserId === selectedInstagramAccountId) ?? null;
+  const accountGone = connectionsLoaded && Boolean(instagramAccountId) && !connection;
   const [mediaIndex, setMediaIndex] = useState<Record<string, { thumbnailUrl?: string; isReel?: boolean }>>({});
   const onMediaIndexChange = useCallback(
     (index: Record<string, { thumbnailUrl?: string; isReel?: boolean }>) => setMediaIndex(index),
     [],
   );
 
-  function changeSource(value: MediaSource) {
-    setSource(value);
-    if (value !== "specific_media") {
-      setMediaIds([]);
-      setMediaSnapshots([]);
-    }
+  // Same rules for picked posts as in the classic builder.
+  function changeAccount(next: string) {
+    const there = otherAccounts[next] ?? { mediaIds: [], mediaSnapshots: [] };
+    setOtherAccounts({ ...otherAccounts, [selectedInstagramAccountId]: { mediaIds, mediaSnapshots } });
+    setPostsNotice(there.mediaIds.length > 0 ? "" : leftBehind(mediaIds, connection, connections.find((item) => item.igUserId === next)));
+    setMediaIds(there.mediaIds);
+    setMediaSnapshots(there.mediaSnapshots);
+    setInstagramAccountId(next);
+    errors.clear();
+  }
+
+  function takeOutPosts({ message, mediaIds: refused }: PostsRefusedError) {
+    setMediaIds((current) => current.filter((id) => !refused.includes(id)));
+    setMediaSnapshots((current) => current.filter(({ id }) => !refused.includes(id)));
+    openIssue(0, { field: "media", message });
   }
 
   function updateReply(index: number, value: string) {
@@ -1947,6 +2191,7 @@ function AutomationBuilderV2({
         mediaSnapshots: source === "specific_media" ? mediaSnapshots : [],
         match,
         keywords: match === "keyword" ? parseKeywords(keywords) : [],
+        ...(oncePerPerson ? {} : { replyOncePerUser: false }),
       },
       publicReplies: publicReplies.map((reply) => reply.trim()).filter(Boolean),
       openingMessage: {
@@ -1993,6 +2238,8 @@ function AutomationBuilderV2({
       if (followGateRequired && !notFollowingMessage.trim()) return { field: "notFollowing", message: "Write the message for people who don’t follow you yet, or turn off the follower check." };
       if (followGateRequired && !recheckButtonLabel.trim()) return { field: "recheck", message: "Add the text for the button they tap after following." };
       if (openingVariants.split("\n").filter((variant) => variant.trim()).length > 5) return { field: "openingVariants", message: "Use up to 5 other versions of the first message." };
+      const tooLong = lengthIssues(buildDefinition()).find((issue) => !issue.field.startsWith("delivery"));
+      if (tooLong) return tooLong;
     }
     if (step === 3) {
       if (!deliveryText.trim()) return { field: "deliveryText", message: "Write the message to send with the link." };
@@ -2004,40 +2251,11 @@ function AutomationBuilderV2({
       } catch {
         return { field: "deliveryUrl", message: "Enter a full link, starting with https://" };
       }
+      const tooLong = lengthIssues(buildDefinition()).find((issue) => issue.field.startsWith("delivery"));
+      if (tooLong) return tooLong;
     }
     if (step === 4) {
-      const startsAt = localInputToIso(scheduleStart);
-      const endsAt = localInputToIso(scheduleEnd);
-      if (scheduleStart && !startsAt) return { field: "schedule", message: "Enter a valid start date and time." };
-      if (scheduleEnd && !endsAt) return { field: "schedule", message: "Enter a valid end date and time." };
-      if (startsAt && endsAt && startsAt > endsAt) return { field: "schedule", message: "The start must come before the end of the schedule." };
-    }
-    return null;
-  }
-
-  function validate(): string | null {
-    if (source === "specific_media" && mediaIds.length === 0) return "Select at least one post or Reel to watch.";
-    if (!name.trim()) return "Give this automation a name first.";
-    if (match === "keyword" && parseKeywords(keywords).length === 0) return "Add at least one keyword.";
-    if (publicReplies.map((reply) => reply.trim()).filter(Boolean).length > MAX_PUBLIC_REPLIES) {
-      return `Use up to ${MAX_PUBLIC_REPLIES} replies.`;
-    }
-    if (optInButtonLabel.trim().length > QUICK_REPLY_LABEL_MAX_LENGTH) return "Button text must be 20 characters or fewer.";
-    if (recheckButtonLabel.trim().length > QUICK_REPLY_LABEL_MAX_LENGTH) return "Button text must be 20 characters or fewer.";
-    if (followGateRequired && !notFollowingMessage.trim()) return "Write the message for people who don’t follow you yet, or turn off the follower check.";
-    if (!deliveryUrl.trim()) return "Add the link to send.";
-    const startsAt = localInputToIso(scheduleStart);
-    const endsAt = localInputToIso(scheduleEnd);
-    if (scheduleStart && !startsAt) return "Enter a valid start date and time.";
-    if (scheduleEnd && !endsAt) return "Enter a valid end date and time.";
-    if (startsAt && endsAt && startsAt > endsAt) return "The start must come before the end of the schedule.";
-    if (openingVariants.split("\n").filter((variant) => variant.trim()).length > 5) return "Use up to 5 other versions of the first message.";
-    if (deliveryVariants.split("\n").filter((variant) => variant.trim()).length > 5) return "Use up to 5 other versions of this message.";
-    try {
-      const url = new URL(deliveryUrl.trim());
-      if (url.protocol !== "https:" && !isLocalDeliveryUrl(url)) return "The link must start with https://";
-    } catch {
-      return "Enter a full link, starting with https://";
+      return limitsIssue(rootRef.current, { dailyLimit: campaignDailyLimit, scheduleStart, scheduleEnd, priority });
     }
     return null;
   }
@@ -2055,30 +2273,49 @@ function AutomationBuilderV2({
     });
   }
   const [savedSnapshot, setSavedSnapshot] = useState(dirtySnapshot);
-  const dirty = dirtySnapshot() !== savedSnapshot;
-  useUnsavedChangesGuard(dirty);
+  const snapshotNow = dirtySnapshot();
+  const newestSnapshot = useNewest(snapshotNow);
+  const dirty = snapshotNow !== savedSnapshot;
+  useUnsavedChangesGuard(dirty, UNSAVED_AUTOMATION_MESSAGE);
+  useStepHistory(activeStep, goToStep, savedAutomationId);
 
-  async function save(intent: "draft" | "activate") {
-    errors.clear();
-    const validationError = validate();
-    if (validationError) {
-      errors.fail(validationError);
-      return;
+  /** Switches a live automation off and leaves what is being edited alone. */
+  async function turnOff() {
+    if (!savedAutomationId) return;
+    setPendingIntent("off");
+    try {
+      const { data } = await sendAutomation(`/api/automations/${savedAutomationId}`, "PATCH", JSON.stringify({ status: "PAUSED" }));
+      setStatus((current) => savedStatus(data, "off", current));
+      setSavedIntent("off");
+      if (data.id) onSaved?.(data as AutomationRecord, "off");
+    } catch (caught) {
+      errors.fail(toReadableApiError(caught instanceof Error ? caught.message : caught, "Could not turn this automation off"));
+    } finally {
+      setPendingIntent(null);
     }
+  }
+
+  async function save(intent: SaveIntent) {
+    errors.clear();
+    setSavedIntent(null);
+    if (intent === "off") return turnOff();
+    if (accountGone) return openIssue(0, chooseAccountFirst(connections));
+    if (openFirstIssue(0, WIZARD_STEPS.length)) return;
     setPendingIntent(intent);
     try {
       const parsedPriority = Number.parseInt(priority, 10);
       const snapshot = dirtySnapshot();
       const saved = await writeAutomation(
         savedAutomationId,
+        status,
         () => (createKeyRef.current ??= newCreateKey()),
         {
           provider: "INSTAGRAM",
           name,
-          status: intent === "activate" ? "ACTIVE" : "DRAFT",
+          ...statusToSave(intent),
           definition: buildDefinition(),
           priority: Number.isFinite(parsedPriority) ? parsedPriority : 0,
-          instagramAccountId: selectedInstagramAccountId || null,
+          instagramAccountId: await accountToSave(selectedInstagramAccountId),
         },
         (id) => {
           adoptEditUrl(id);
@@ -2093,11 +2330,18 @@ function AutomationBuilderV2({
         setSavedAutomationId(saved.id);
       }
       setSavedSnapshot(snapshot);
-
-      onSaved?.(saved);
+      setStatus((current) => savedStatus(saved, intent, current));
       setSavedIntent(intent);
+      // Once it is on, the page around opens the automation; not over what somebody wrote meanwhile.
+      if (saved.id) onSaved?.(saved as AutomationRecord, intent === "activate" && newestSnapshot.current !== snapshot ? "keep" : intent);
     } catch (caught) {
-      errors.fail(toReadableApiError(caught instanceof Error ? caught.message : caught, "Could not save this automation"));
+      if (caught instanceof PostsRefusedError) takeOutPosts(caught);
+      else if (caught instanceof StatusChangedError) {
+        // The buttons and the page around follow what it does now; what was typed stays.
+        setStatus(caught.automation.status);
+        onSaved?.(caught.automation, "keep");
+        errors.fail(caught.message);
+      } else errors.fail(toReadableApiError(caught instanceof Error ? caught.message : caught, "Could not save this automation"));
     } finally {
       setPendingIntent(null);
     }
@@ -2105,6 +2349,10 @@ function AutomationBuilderV2({
 
   const keywordList = parseKeywords(keywords);
   const nonEmptyReplies = publicReplies.map((reply) => reply.trim()).filter(Boolean);
+  // The chosen posts are kept while another source is tried, but only count for their own.
+  const previewPost = source === "specific_media" ? mediaSnapshots[0] : undefined;
+  // Another account means another "next post", so the server lets the old one go.
+  const keepsPost = attachedToPost && (!initialInstagramAccountId || selectedInstagramAccountId === initialInstagramAccountId);
   const sourceSummary =
     source === "specific_media"
       ? mediaIds.length > 0
@@ -2112,23 +2360,31 @@ function AutomationBuilderV2({
         : "no post selected yet"
       : source === "all_media"
         ? "all of your posts"
-        : "the next post you publish";
+        : keepsPost ? "the post it’s on now" : "the next post you publish";
+
+  function openIssue(step: number, issue: StepIssue) {
+    setHighestUnlockedStep((current) => Math.max(current, step));
+    setActiveStep(step);
+    setPreviewView(STEP_PREVIEW_VIEW[step]);
+    errors.showIssue(issue, true);
+  }
+
+  function openFirstIssue(from: number, to: number): boolean {
+    for (let i = from; i < to; i++) {
+      const issue = validateStep(i);
+      if (!issue) continue;
+      openIssue(i, issue);
+      return true;
+    }
+    return false;
+  }
 
   // Same rule as the classic builder: every step is reachable, and a jump
   // ahead stops at the first unfinished step with its problem shown inline.
   function goToStep(next: number) {
     const clamped = Math.max(0, Math.min(WIZARD_STEPS.length - 1, next));
     if (clamped > activeStep) {
-      for (let i = activeStep; i < clamped; i++) {
-        const issue = validateStep(i);
-        if (issue) {
-          setHighestUnlockedStep((current) => Math.max(current, i));
-          setActiveStep(i);
-          setPreviewView(STEP_PREVIEW_VIEW[i]);
-          errors.showIssue(issue, true);
-          return;
-        }
-      }
+      if (openFirstIssue(activeStep, clamped)) return;
       setHighestUnlockedStep((current) => Math.max(current, clamped));
     }
     errors.clear();
@@ -2154,22 +2410,23 @@ function AutomationBuilderV2({
     keyword: match === "keyword" ? keywordList[0] : undefined,
     hasPost: true,
   });
+  const optInButton = renderTemplate(optInButtonLabel.trim(), previewVars) || "Get it";
   const dmMessages: DmBubble[] = [];
   if (openingText.trim()) {
     dmMessages.push({
       id: "opening",
       from: "bot",
       text: renderTemplate(openingText, previewVars),
-      actions: [optInButtonLabel.trim() || "Get it"],
+      actions: [optInButton],
     });
-    dmMessages.push({ id: "opt-in", from: "tap", button: optInButtonLabel.trim() || "Get it" });
+    dmMessages.push({ id: "opt-in", from: "tap", button: optInButton });
   }
   if (followGateRequired && notFollowingMessage.trim()) {
     dmMessages.push({
       id: "not-following",
       from: "bot",
       text: renderTemplate(notFollowingMessage, previewVars),
-      actions: ["Visit Profile", recheckButtonLabel.trim() || "I followed"],
+      actions: ["Visit Profile", renderTemplate(recheckButtonLabel.trim(), previewVars) || "I followed"],
     });
   }
   if (deliveryText.trim()) {
@@ -2177,7 +2434,7 @@ function AutomationBuilderV2({
       id: "delivery",
       from: "bot",
       text: renderTemplate(deliveryText, previewVars),
-      ...(deliveryButtonLabel.trim() ? { actions: [deliveryButtonLabel.trim()] } : {}),
+      ...(deliveryButtonLabel.trim() ? { actions: [renderTemplate(deliveryButtonLabel.trim(), previewVars)] } : {}),
     });
   }
 
@@ -2187,7 +2444,7 @@ function AutomationBuilderV2({
       ? (
         <ActionNotice
           tone="success"
-          message={savedIntent === "activate" ? "Saved and turned on." : "Saved to your workspace."}
+          message={savedMessage(savedIntent, status, dirty)}
           onDismiss={() => setSavedIntent(null)}
         />
       )
@@ -2196,8 +2453,8 @@ function AutomationBuilderV2({
   return (
     <div ref={rootRef} className="builder-layout">
       <div className="builder-main">
-        <PageHeader
-          className="builder-header"
+        <BuilderHeader
+          embedded={embedded}
           title={savedAutomationId
             ? "Edit comment reply"
             : followGateRequired ? "Send a link after someone follows you" : "Send a link when someone comments"}
@@ -2207,7 +2464,7 @@ function AutomationBuilderV2({
               : "Reply privately with a button, then send your link after they tap it.",
             templateTitle,
           )}
-          tabs={<BuilderStepper steps={WIZARD_STEPS.map((label) => ({ label }))} active={activeStep} unlocked={highestUnlockedStep} onSelect={goToStep} />}
+          stepper={<BuilderStepper steps={WIZARD_STEPS.map((label) => ({ label }))} active={activeStep} unlocked={highestUnlockedStep} onSelect={goToStep} />}
         />
 
         <WizardStep
@@ -2215,43 +2472,39 @@ function AutomationBuilderV2({
           title="Which posts should it watch?"
           description="Linkar watches the comments on these posts."
         >
+          <InstagramAccountField accounts={connections} accountId={selectedInstagramAccountId} gone={accountGone} onChange={changeAccount} />
+          <FieldError message={fieldError("target")} />
+          {connectionsFailed && <AccountsFailed what="Instagram accounts" onRetry={retryConnections} />}
           <ChoiceCards
             legend="Posts to watch"
             name="campaign-source"
             value={source}
-            onChange={changeSource}
+            onChange={setSource}
             options={[
               { value: "specific_media", label: "Posts I choose", description: "Pick posts or Reels below" },
               { value: "all_media", label: "All my posts", description: "Every post, old and new" },
               { value: "next_media", label: "My next post", description: "Whatever you publish next" },
             ]}
           />
+          {source === "next_media" && keepsPost && (
+            <p className="builder-note">It’s already on the post you published after turning it on, and saving keeps it there. To move on to a newer post, use “Wait for my next post” on its Overview.</p>
+          )}
           {source === "specific_media" && (
             <div className="builder-field">
               <MediaPicker
+                accountId={selectedInstagramAccountId || (connectionsLoaded || connectionsFailed ? "" : null)}
                 selectedIds={mediaIds}
                 initialSnapshots={mediaSnapshots}
                 onIndexChange={onMediaIndexChange}
                 onChange={(ids, snapshots) => {
                   setMediaIds(ids);
                   setMediaSnapshots(snapshots);
+                  setPostsNotice("");
+                  if (errors.errorField === "media") errors.clear();
                 }}
               />
-              <FieldError message={fieldError("media")} />
+              {fieldError("media") ? <FieldError message={fieldError("media")} /> : <PostsNotice text={postsNotice} />}
             </div>
-          )}
-          {connections.length > 1 && (
-            <Field label="Instagram account">
-              <select
-                value={selectedInstagramAccountId}
-                onChange={(event) => setInstagramAccountId(event.target.value)}
-              >
-                <option value="" disabled>Select a connected account</option>
-                {connections.map((item) => (
-                  <option key={item.igUserId || item.username} value={item.igUserId}>@{item.username}</option>
-                ))}
-              </select>
-            </Field>
           )}
           <StepGroup title="Name it">
             <Field label="Automation name" hint="Only you see this. It helps you find it later." error={fieldError("name")}>
@@ -2333,7 +2586,7 @@ function AutomationBuilderV2({
           title="What should the first DM say?"
           description="Instagram only lets you send a link after they tap a button, so this message asks them to."
         >
-          <Field label="First message" error={fieldError("opening")}>
+          <Field label="First message" error={fieldError("opening")} limit="withButton">
             <textarea
               value={openingText}
               onChange={(event) => setOpeningText(event.target.value)}
@@ -2355,7 +2608,7 @@ function AutomationBuilderV2({
               placeholder="Get it"
             />
           </Field>
-          <Disclosure summary="Other ways to say the first message" initiallyOpen={Boolean(openingVariants.trim())}>
+          <Disclosure summary="Other ways to say the first message" initiallyOpen={Boolean(openingVariants.trim())} hasError={fieldError("openingVariants") !== null}>
             <Field
               label="Other versions of the first message"
               optional
@@ -2398,7 +2651,7 @@ function AutomationBuilderV2({
           title="What link should it send?"
           description={followGateRequired ? "Sent once they tap the button and follow you." : "Sent as soon as they tap the button."}
         >
-          <Field label="Message to send with the link" error={fieldError("deliveryText")}>
+          <Field label="Message to send with the link" error={fieldError("deliveryText")} limit="withButton">
             <textarea
               value={deliveryText}
               onChange={(event) => setDeliveryText(event.target.value)}
@@ -2416,7 +2669,7 @@ function AutomationBuilderV2({
                 inputMode="url"
               />
             </Field>
-            <Field label="Link button text" optional className="is-short">
+            <Field label="Link button text" optional className="is-short" error={fieldError("deliveryButton")} limit="button">
               <input
                 value={deliveryButtonLabel}
                 onChange={(event) => setDeliveryButtonLabel(event.target.value)}
@@ -2431,7 +2684,7 @@ function AutomationBuilderV2({
               <span>This looks like two links pasted together. Double-check it before saving.</span>
             </p>
           )}
-          <Disclosure summary="Other ways to say this message" initiallyOpen={Boolean(deliveryVariants.trim())}>
+          <Disclosure summary="Other ways to say this message" initiallyOpen={Boolean(deliveryVariants.trim())} hasError={fieldError("deliveryVariants") !== null}>
             <Field
               label="Other versions of the link message"
               optional
@@ -2453,9 +2706,11 @@ function AutomationBuilderV2({
           optional
           description="Most automations don’t need these. Leave them empty to run all the time."
         >
-          <Field label="Daily limit" optional className="is-short" hint="The most links it sends in a day. After that it pauses until tomorrow.">
+          <ReplyOncePerPersonToggle role="switch" checked={oncePerPerson} onChange={setOncePerPerson} />
+          <Field label="Daily limit" optional className="is-short" hint="The most people it replies to in a day. After that it pauses until tomorrow." error={fieldError("dailyLimit")}>
             <input
               type="number"
+              name={DAILY_LIMIT_FIELD}
               min={1}
               max={1000}
               value={campaignDailyLimit}
@@ -2481,14 +2736,14 @@ function AutomationBuilderV2({
           </div>
           <p className="builder-note">Comments outside these dates are ignored. Handy for launches and limited drops.</p>
           <FieldError message={fieldError("schedule")} />
-          <Disclosure summary="If another automation also matches" initiallyOpen={priority.trim() !== "" && priority.trim() !== "0"}>
-            <AutomationPriorityField value={priority} onChange={setPriority} />
+          <Disclosure summary="If another automation also matches" initiallyOpen={priority.trim() !== "" && priority.trim() !== "0"} hasError={fieldError("priority") !== null}>
+            <AutomationPriorityField value={priority} onChange={setPriority} error={fieldError("priority")} />
           </Disclosure>
         </WizardStep>
 
         <WizardStep
           hidden={activeStep !== 5}
-          title="Review and turn on"
+          title={choices.title}
           description="Here’s what will happen. Go back to any step to change it."
           className="review-step"
         >
@@ -2530,11 +2785,11 @@ function AutomationBuilderV2({
               </div>
             </ReviewBeat>
             <ReviewBeat icon={<CalendarClock size={17} />}>
-              {limitsSentences({ dailyLimit: campaignDailyLimit, scheduleStart, scheduleEnd, priority, noun: "links" })
+              {limitsSentences({ dailyLimit: campaignDailyLimit, scheduleStart, scheduleEnd, priority, oncePerPerson })
                 .map((sentence) => <p key={sentence}>{sentence}</p>)}
             </ReviewBeat>
           </ReviewStory>
-          <p className="builder-note">Save draft keeps it off. Save and turn on starts replying straight away.</p>
+          <p className="builder-note">{choices.note}</p>
         </WizardStep>
 
         <BuilderFooter
@@ -2543,11 +2798,10 @@ function AutomationBuilderV2({
           isFirst={activeStep === 0}
           isLast={activeStep === WIZARD_STEPS.length - 1}
           pendingIntent={pendingIntent}
-          activateType="button"
+          choices={choices}
           onBack={() => goToStep(activeStep - 1)}
           onNext={goToNextStep}
-          onSaveDraft={() => void save("draft")}
-          onActivate={() => void save("activate")}
+          onSave={(intent) => void save(intent)}
           onPreview={() => { errors.clear(); setMobilePreviewOpen(true); }}
           previewOpen={mobilePreviewOpen}
         />
@@ -2565,9 +2819,9 @@ function AutomationBuilderV2({
           onViewChange={setPreviewView}
           username={connection?.username ?? "yourbrand"}
           avatarUrl={connection?.avatarUrl}
-          postCaption={mediaSnapshots[0]?.caption}
-          postImageUrl={mediaSnapshots[0] ? mediaIndex[mediaSnapshots[0].id]?.thumbnailUrl : undefined}
-          postIsReel={mediaSnapshots[0]?.mediaProductType === "REELS"}
+          postCaption={previewPost?.caption}
+          postImageUrl={previewPost ? mediaIndex[previewPost.id]?.thumbnailUrl : undefined}
+          postIsReel={previewPost?.mediaProductType === "REELS"}
           commenter={PREVIEW_HANDLE}
           triggerComment={match === "keyword" ? (keywordList[0] ? `“${keywordList[0]}”` : undefined) : "any comment"}
           commentReply={nonEmptyReplies[0] ? renderTemplate(nonEmptyReplies[0], previewVars) : undefined}
@@ -2587,6 +2841,9 @@ export function AutomationBuilder({
   initialFacebookPageId,
   initialMediaIds,
   initialPriority,
+  initialStatus,
+  embedded,
+  attachedToPost,
   onSaved,
   variant,
 }: AutomationBuilderProps & { variant?: "campaign" | "classic" }) {
@@ -2601,6 +2858,8 @@ export function AutomationBuilder({
         initialFacebookPageId={initialFacebookPageId}
         initialMediaIds={initialMediaIds}
         initialPriority={initialPriority}
+        initialStatus={initialStatus}
+        embedded={embedded}
         onSaved={onSaved}
       />
     );
@@ -2615,6 +2874,8 @@ export function AutomationBuilder({
         initialFacebookPageId={initialFacebookPageId}
         initialMediaIds={initialMediaIds}
         initialPriority={initialPriority}
+        initialStatus={initialStatus}
+        embedded={embedded}
         onSaved={onSaved}
       />
     );
@@ -2628,6 +2889,9 @@ export function AutomationBuilder({
       initialInstagramAccountId={initialInstagramAccountId}
       initialMediaIds={initialMediaIds}
       initialPriority={initialPriority}
+      initialStatus={initialStatus}
+      embedded={embedded}
+      attachedToPost={attachedToPost}
       onSaved={onSaved}
     />
   );

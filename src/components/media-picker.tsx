@@ -4,6 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Check, Film, ImageOff, Layers } from "lucide-react";
 import { InstagramGlyph } from "./instagram-glyph";
+import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
+import { keptMedia, loadMedia, mediaPageUrl } from "@/src/lib/client/media-pages";
 import type { MediaSnapshot } from "@/src/lib/automation/types";
 
 type PickerMedia = {
@@ -17,6 +19,8 @@ type PickerMedia = {
   timestamp: string;
 };
 
+type MediaPage = { data?: PickerMedia[]; paging?: { after?: string }; error?: string };
+
 const NOT_CONNECTED = "not_connected";
 class NotConnectedError extends Error {
   constructor() {
@@ -25,6 +29,8 @@ class NotConnectedError extends Error {
 }
 
 export type MediaPickerProps = {
+  /** Whose posts to offer: null until that is known, "" when the accounts did not load. */
+  accountId: string | null;
   selectedIds: string[];
   onChange: (ids: string[], snapshots: MediaSnapshot[]) => void;
   /**
@@ -63,10 +69,29 @@ function toSnapshot(media: PickerMedia): MediaSnapshot {
   };
 }
 
-export function MediaPicker({ selectedIds, onChange, initialSnapshots = [], onIndexChange }: MediaPickerProps) {
-  const [items, setItems] = useState<PickerMedia[]>([]);
-  const [cursor, setCursor] = useState<string | undefined>(undefined);
-  const [loading, setLoading] = useState(true);
+export function MediaPicker(props: MediaPickerProps) {
+  if (props.accountId === null) return <LoadingPosts />;
+  // Another account's posts are another list: nothing of the first one stays.
+  return <AccountPosts key={props.accountId} {...props} accountId={props.accountId} />;
+}
+
+function LoadingPosts() {
+  return (
+    <div className="media-picker" data-testid="media-picker-loading">
+      <div className="media-grid">
+        {[0, 1, 2, 3].map((key) => (
+          <div className="media-skeleton" key={key} aria-hidden="true" />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function AccountPosts({ accountId, selectedIds, onChange, initialSnapshots = [], onIndexChange }: MediaPickerProps & { accountId: string }) {
+  const [kept] = useState(() => keptMedia<MediaPage>(mediaPageUrl(accountId)));
+  const [items, setItems] = useState<PickerMedia[]>(kept?.data ?? []);
+  const [cursor, setCursor] = useState<string | undefined>(kept?.paging?.after);
+  const [loading, setLoading] = useState(!kept);
   const [loadingMore, setLoadingMore] = useState(false);
   const [reachedEnd, setReachedEnd] = useState(false);
   const [error, setError] = useState("");
@@ -78,23 +103,22 @@ export function MediaPicker({ selectedIds, onChange, initialSnapshots = [], onIn
   const reportedSnapshotIds = useRef(new Set(initialSnapshots.map((snapshot) => snapshot.id)));
   const mountedRef = useRef(true);
 
-  async function loadPage(after?: string, isActive: () => boolean = () => true): Promise<number> {
-    const url = after ? `/api/meta/media?after=${encodeURIComponent(after)}` : "/api/meta/media";
-    const response = await fetch(url);
-    const payload = (await response.json().catch(() => ({}))) as {
-      data?: PickerMedia[];
-      paging?: { after?: string };
-      error?: string;
-    };
-    // 409 means no Instagram account is connected: retrying cannot help, so it
-    // becomes a "connect one" state instead of an error.
-    if (response.status === 409) throw new NotConnectedError();
-    if (!response.ok) throw new Error(payload.error ?? "Could not load your Instagram media");
-    if (!isActive()) return 0;
-    for (const media of payload.data ?? []) {
-      itemsById.current.set(media.id, media);
-      knownSnapshots.current.set(media.id, toSnapshot(media));
-    }
+  function loadPage(after?: string, isActive: () => boolean = () => true): Promise<void> {
+    return loadMedia<MediaPage>(mediaPageUrl(accountId, after), ({ ok, status, payload }) => {
+      // 409 means that the account is not connected: retrying cannot help, so it
+      // becomes a "connect one" state instead of an error.
+      if (status === 409) throw new NotConnectedError();
+      if (!ok) throw new Error(toReadableApiError(payload.error, "Could not load your Instagram media"));
+      if (isActive()) takePage(payload, after);
+    });
+  }
+
+  function takePage(payload: MediaPage, after?: string) {
+    const page = new Map((payload.data ?? []).map((media) => [media.id, media]));
+    for (const media of page.values()) knownSnapshots.current.set(media.id, toSnapshot(media));
+    // The first page can come a second time, with posts published since: those go in front.
+    const others = [...itemsById.current].filter(([id]) => !page.has(id));
+    itemsById.current = new Map(after ? [...itemsById.current, ...page] : [...page, ...others]);
     // A Reel chosen on the Quick Automation screen reaches this component as
     // an id in the URL, before the builder knows its durable media snapshot.
     // Hydrate that snapshot as soon as its page arrives so saving immediately
@@ -110,8 +134,7 @@ export function MediaPicker({ selectedIds, onChange, initialSnapshots = [], onIn
     setItems([...itemsById.current.values()]);
     setCursor(payload.paging?.after);
     // Instagram returns a cursor even when the next page is empty.
-    if (after && (payload.data ?? []).length === 0) setReachedEnd(true);
-    return (payload.data ?? []).length;
+    if (after && page.size === 0) setReachedEnd(true);
   }
 
   useEffect(() => {
@@ -119,7 +142,7 @@ export function MediaPicker({ selectedIds, onChange, initialSnapshots = [], onIn
     mountedRef.current = true;
     loadPage(undefined, () => active && mountedRef.current)
       .catch((caught: unknown) => {
-        if (active) setError(caught instanceof NotConnectedError ? NOT_CONNECTED : caught instanceof Error ? caught.message : "Could not load your Instagram media");
+        if (active) setError(caught instanceof NotConnectedError ? NOT_CONNECTED : requestErrorMessage(caught, "Could not load your Instagram media"));
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -157,7 +180,7 @@ export function MediaPicker({ selectedIds, onChange, initialSnapshots = [], onIn
     try {
       await loadPage(cursor, () => mountedRef.current);
     } catch (caught) {
-      if (mountedRef.current) setError(caught instanceof NotConnectedError ? NOT_CONNECTED : caught instanceof Error ? caught.message : "Could not load more media");
+      if (mountedRef.current) setError(caught instanceof NotConnectedError ? NOT_CONNECTED : requestErrorMessage(caught, "Could not load more media"));
     } finally {
       if (mountedRef.current) setLoadingMore(false);
     }
@@ -169,7 +192,7 @@ export function MediaPicker({ selectedIds, onChange, initialSnapshots = [], onIn
     try {
       await loadPage(undefined, () => mountedRef.current);
     } catch (caught) {
-      if (mountedRef.current) setError(caught instanceof NotConnectedError ? NOT_CONNECTED : caught instanceof Error ? caught.message : "Could not load your Instagram media");
+      if (mountedRef.current) setError(caught instanceof NotConnectedError ? NOT_CONNECTED : requestErrorMessage(caught, "Could not load your Instagram media"));
     } finally {
       if (mountedRef.current) setLoading(false);
     }
@@ -188,24 +211,14 @@ export function MediaPicker({ selectedIds, onChange, initialSnapshots = [], onIn
     onChange(nextIds, snapshots);
   }
 
-  if (loading) {
-    return (
-      <div className="media-picker" data-testid="media-picker-loading">
-        <div className="media-grid">
-          {[0, 1, 2, 3].map((key) => (
-            <div className="media-skeleton" key={key} aria-hidden="true" />
-          ))}
-        </div>
-      </div>
-    );
-  }
+  if (loading) return <LoadingPosts />;
 
   if (error === NOT_CONNECTED) {
     return (
       <div className="media-picker media-picker-empty">
         <InstagramGlyph size={20} />
-        <p>Connect an Instagram account to pick posts and Reels here.</p>
-        <Link className="button button-secondary button-small" href="/settings">Connect Instagram</Link>
+        <p>{accountId ? "This Instagram account isn’t connected right now, so its posts can’t be shown." : "Connect an Instagram account to pick posts and Reels here."}</p>
+        <Link className="button button-secondary button-small" href="/settings">{accountId ? "Open Settings" : "Connect Instagram"}</Link>
       </div>
     );
   }

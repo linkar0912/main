@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { sendRequestsThroughFetch } from "@/src/test/outbound-requests";
 import type { FlowDefinitionV1, NormalizedEvent } from "./types";
 import { evaluateFlow } from "./engine";
 import { extractEmailAddress, processNormalizedEvent, type AutomationRunnerClient } from "./runner";
@@ -239,7 +240,7 @@ describe("runner: conversation triggers end to end", () => {
     expect(contact?.state).toBe("AWAITING_EMAIL");
     expect(contact?.emailRequestedBy).toBe("automation_0");
     const since = "2000-01-01T00:00:00.000Z";
-    expect(await repository.countEmailCaptureFunnel("workspace_a", "automation_0", since)).toEqual({ messaged: 1, asked: 1, captured: 0 });
+    expect(await repository.countEmailCaptureFunnel("workspace_a", "automation_0", since)).toEqual({ asked: 1, captured: 0 });
 
     const reply = await processNormalizedEvent(messageEvent({ id: "c2", text: "me@Example.COM" }), repository, { client, tokenEncryptionKey: TOKEN_KEY });
     expect(reply).toEqual({ matched: 1, sent: 1, skipped: 0, failed: 0 });
@@ -251,9 +252,9 @@ describe("runner: conversation triggers end to end", () => {
     // Countable per automation, after the wait (awaitingAutomationId) is cleared.
     expect(stored?.awaitingAutomationId).toBeUndefined();
     expect(stored?.emailCapturedBy).toBe("automation_0");
-    expect(await repository.countEmailCaptureFunnel("workspace_a", "automation_0", since)).toEqual({ messaged: 1, asked: 1, captured: 1 });
-    expect(await repository.countEmailCaptureFunnel("workspace_a", "automation_other", since)).toEqual({ messaged: 0, asked: 0, captured: 0 });
-    expect(await repository.countEmailCaptureFunnel("workspace_a", "automation_0", new Date(Date.now() + 60_000).toISOString())).toEqual({ messaged: 0, asked: 0, captured: 0 });
+    expect(await repository.countEmailCaptureFunnel("workspace_a", "automation_0", since)).toEqual({ asked: 1, captured: 1 });
+    expect(await repository.countEmailCaptureFunnel("workspace_a", "automation_other", since)).toEqual({ asked: 0, captured: 0 });
+    expect(await repository.countEmailCaptureFunnel("workspace_a", "automation_0", new Date(Date.now() + 60_000).toISOString())).toEqual({ asked: 0, captured: 0 });
   });
 
   it("retries the confirmation without replaying the original automation", async () => {
@@ -345,7 +346,7 @@ describe("runner: conversation triggers end to end", () => {
     expect(stored?.state).toBe("CAPTURED");
     expect(stored?.email).toBe("me@example.com");
     // Sent before being asked: counts as asked and answered at once.
-    expect(await repository.countEmailCaptureFunnel("workspace_a", "automation_0", "2000-01-01T00:00:00.000Z")).toEqual({ messaged: 1, asked: 1, captured: 1 });
+    expect(await repository.countEmailCaptureFunnel("workspace_a", "automation_0", "2000-01-01T00:00:00.000Z")).toEqual({ asked: 1, captured: 1 });
   });
 
   it("retries contact finalization without resending already delivered actions", async () => {
@@ -394,12 +395,22 @@ describe("validation: email delivery configuration", () => {
   it("accepts a complete delivery block and normalizes it", () => {
     const normalized = validateFlowDefinition({
       ...base,
-      emailCapture: { ...base.emailCapture, delivery: { ...base.emailCapture.delivery, linkUrl: "https://x.dev/g" } },
+      emailCapture: { ...base.emailCapture, delivery: { ...base.emailCapture.delivery, linkUrl: "https://x.dev/g", replyTo: " hello@acme.test " } },
     });
     if (normalized.version !== 1 || !normalized.emailCapture?.delivery) throw new Error("expected V1 delivery");
     expect(normalized.emailCapture.delivery.linkUrl).toBe("https://x.dev/g");
     expect(normalized.emailCapture.delivery.linkLabel).toBe("Download");
+    expect(normalized.emailCapture.delivery.replyTo).toBe("hello@acme.test");
   });
+
+  it.each(["acme.test", "hello@acme", "hello@acme.test, second@acme.test", "Acme <hello@acme.test>", "hello@acme.test\nBcc: other@acme.test"])(
+    "refuses %j as the address for answers", (replyTo) => {
+      expect(() => validateFlowDefinition({
+        ...base,
+        emailCapture: { ...base.emailCapture, delivery: { subject: "Guide", message: "Here.", replyTo } },
+      })).toThrow(/full email address/);
+    },
+  );
 });
 
 describe("conversational fields", () => {
@@ -449,6 +460,7 @@ describe("conversational fields", () => {
     mockedSendEmail.mockClear();
     const fetchMock = vi.fn().mockResolvedValue(new Response("ok", { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
+    sendRequestsThroughFetch();
     try {
       const repository = await seed([
         {
@@ -470,11 +482,12 @@ describe("conversational fields", () => {
       await processNormalizedEvent(messageEvent({ id: "w2", text: "Grace Hopper" }), repository, { client, tokenEncryptionKey: TOKEN_KEY });
 
       const webhookCalls = fetchMock.mock.calls.filter(([url]) => String(url).includes("hooks.example.com"));
-      expect(webhookCalls).toHaveLength(1);
-      expect(JSON.parse(webhookCalls[0][1].body as string)).toMatchObject({
-        email: "lead@example.com",
-        fields: { name: "Grace Hopper" },
-      });
+      // The lead goes out with the address, and the answers follow as an update.
+      const [captured, updated] = webhookCalls.map(([, init]) => JSON.parse(init.body as string));
+      expect(webhookCalls).toHaveLength(2);
+      expect(captured).toMatchObject({ event: "lead.captured", email: "lead@example.com" });
+      expect(captured).not.toHaveProperty("fields");
+      expect(updated).toMatchObject({ event: "lead.updated", email: "lead@example.com", fields: { name: "Grace Hopper" } });
     } finally {
       vi.unstubAllGlobals();
     }
@@ -568,6 +581,7 @@ describe("lead fulfillment emails", () => {
   it("posts the lead to the configured webhook URL", async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response("ok", { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
+    sendRequestsThroughFetch();
     try {
       const repository = await seed([
         {

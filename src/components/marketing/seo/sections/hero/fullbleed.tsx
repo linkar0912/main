@@ -7,7 +7,7 @@ import { triggerLabel } from "../../seo-example";
 import { topicVisuals } from "../../seo-theme";
 import styles from "./fullbleed.module.css";
 import base from "./hero.module.css";
-import { HeroActions, HeroBreadcrumb, HeroTitle, HeroWidgets } from "./shared";
+import { HeroActions, HeroBreadcrumb, HeroTitle, HeroWaiting, HeroWidgets } from "./shared";
 
 /**
  * The page photo edge to edge, a scrim for the copy, and the example floating over the photo.
@@ -30,6 +30,7 @@ export function HeroFullbleed({ page }: { page: SeoPage }) {
           <HeroBreadcrumb crumbs={seoBreadcrumbs(page)} parentsOnly />
           <HeroTitle text={page.headline} kicker={page.label} className={styles.title} kickerClassName={base.kickerFullbleed} />
           <p className={base.description}>{page.description}</p>
+          <HeroWaiting page={page} />
           <HeroActions secondaryHref="#how-it-works" secondaryLabel="See how it works" />
         </div>
         <div className={styles.foot}>

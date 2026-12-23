@@ -53,4 +53,27 @@ describe("delivery claim reconciliation", () => {
     await reconcileExpiredDeliveryClaims(repository, "2026-08-23T10:00:00.000Z", 100);
     expect(await repository.getBroadcast("workspace_a", broadcast.id)).toMatchObject({ status: "COMPLETED", failed: 1 });
   });
+
+  it("gives a lead back to its job, but not for ever and never to a message", async () => {
+    const repository = createMemoryRepository();
+    const expired = "2026-08-23T10:00:00.000Z";
+    const ledger = (deliveryKey: string) => repository.getOutboundDelivery(deliveryKey);
+    const interrupted = async (deliveryKey: string, kind: "LEAD_EMAIL" | "LEAD_WEBHOOK" | "CLASSIC_ACTION", times: number) => {
+      await repository.ensureOutboundDelivery({ deliveryKey, workspaceId: "workspace_a", kind, payload: {} });
+      for (let time = 1; time <= times; time += 1) {
+        await repository.claimOutboundDelivery(deliveryKey, `worker_${time}`, expired);
+        if (time < times) await repository.failOutboundDelivery(deliveryKey, `worker_${time}`, "HTTP 503", true, "RETRYABLE_REJECTION");
+      }
+    };
+    await interrupted("lead:webhook", "LEAD_WEBHOOK", 1);
+    await interrupted("lead:email", "LEAD_EMAIL", 9);
+    await interrupted("lead:webhook:often", "LEAD_WEBHOOK", 3);
+    await interrupted("reply", "CLASSIC_ACTION", 1);
+
+    expect(await reconcileExpiredDeliveryClaims(repository, new Date().toISOString(), 100)).toEqual({ unknown: 2 });
+    expect(await ledger("lead:webhook")).toMatchObject({ state: "FAILED", retryable: true });
+    expect(await ledger("lead:email")).toMatchObject({ state: "FAILED", retryable: true });
+    expect(await ledger("lead:webhook:often")).toMatchObject({ state: "UNKNOWN" });
+    expect(await ledger("reply")).toMatchObject({ state: "UNKNOWN" });
+  });
 });

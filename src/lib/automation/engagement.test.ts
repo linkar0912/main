@@ -164,13 +164,16 @@ describe("contact engagement: tags, score, timeline", () => {
       await repository.createParticipant({
         ...base,
         sourceCommentId: `comment_${index}`,
+        openingStatus: "SENT",
         variantLabel: label,
         state: label === "A" ? "LINK_SENT" : undefined,
         finalDeliveryStatus: label === "A" ? "SENT" : undefined,
         deliveryClickedAt: label === "A" ? new Date().toISOString() : undefined,
       });
     }
-    expect(await repository.countParticipantsByVariant("workspace_a", automationId)).toEqual([
+    // Got nothing yet: not somebody the first version failed to win over.
+    await repository.createParticipant({ ...base, sourceCommentId: "comment_waiting" });
+    expect(await repository.countParticipantsByVariant("workspace_a", automationId, "opening")).toEqual([
       { variant: "A", participants: 1, delivered: 1, clicked: 1 },
       { variant: "B", participants: 1, delivered: 0, clicked: 0 },
     ]);

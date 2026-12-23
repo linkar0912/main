@@ -26,6 +26,7 @@ import { seoHeroAsset } from "./seo-hero-assets";
 import { DEFAULT_SOCIAL_IMAGE } from "./social-image";
 
 // The page bodies are not under test here, only their head metadata and JSON-LD.
+vi.mock("@/src/lib/facebook/availability", () => import("@/src/test/facebook-waiting"));
 vi.mock("@/src/components/marketing/marketing-page", () => ({ MarketingPage: () => null }));
 vi.mock("@/src/components/marketing/pricing-page", () => ({ PricingPage: () => null }));
 vi.mock("@/src/components/public-page", () => ({ PublicPage: () => null }));
@@ -110,7 +111,7 @@ describe("structured data", () => {
     const organization = nodeOfType(homeStructuredData("Home", "Description"), "Organization");
     expect(organization.description).toBe(ORGANIZATION_DESCRIPTION);
     expect(ORGANIZATION_DESCRIPTION).toBe("Linkar is Instagram comment and DM automation for creators and businesses in India.");
-    expect(organization.disambiguatingDescription).toBe("Instagram and Facebook Page automation software for creators and businesses in India, at linkar.in.");
+    expect(organization.disambiguatingDescription).toBe("Instagram automation software for creators and businesses in India, at linkar.in.");
     expect(ORGANIZATION_DISAMBIGUATION).toBe(organization.disambiguatingDescription);
     expect(organization.address).toEqual({ "@type": "PostalAddress", addressCountry: "IN" });
     for (const key of ["sameAs", "founder", "alternateName"]) expect(organization, key).not.toHaveProperty(key);
@@ -122,7 +123,8 @@ describe("structured data", () => {
     expect(softwareId(ORIGIN)).toBe(SOFTWARE_ID);
     expect(software["@id"]).toBe(SOFTWARE_ID);
     expect(software.image).toBe(`${ORIGIN}/opengraph-image`);
-    expect(software.featureList).toEqual(getSeoPages("features").map((page) => page.label));
+    // Facebook Page features are listed once Meta has approved them (facebook-availability.test.tsx).
+    expect(software.featureList).toEqual(getSeoPages("features").filter((page) => page.topic !== "facebook").map((page) => page.label));
     const monthlyPlans = [FREE_BILLING_PLAN, ...Object.values(BILLING_PLANS)];
     const paidPlans = Object.values(BILLING_PLANS);
     const offers = software.offers as Node[];
@@ -277,7 +279,7 @@ describe("head metadata", () => {
     expect(metadata.title).toBe("Instagram Automation for Comments, DMs & Stories · Linkar");
     expect(String(metadata.title)).toHaveLength(57);
     const description = String(metadata.description);
-    expect(description).toBe(`Instagram automation for Indian creators and brands: auto-reply to comments, DMs, Stories and Facebook Pages. Free plan: ${freeQuota}, paid from ₹${lowestPaid}.`);
+    expect(description).toBe(`Instagram automation for Indian creators and brands: auto-reply to comments, DMs and Stories in your words. Free plan: ${freeQuota}, paid from ₹${lowestPaid}.`);
     expect(description.length).toBeGreaterThanOrEqual(150);
     expect(description.length).toBeLessThanOrEqual(160);
     expect(description).not.toMatch(/\u2014|UPI/);

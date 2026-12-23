@@ -5,7 +5,6 @@ import { getServerEnv } from "@/src/lib/env";
 import { createId } from "@/src/lib/id";
 import { prisma } from "@/src/lib/prisma";
 import { decodeAdminCursor, encodeAdminCursor } from "../cursor";
-import type { AdminWriteContext } from "../request-guard";
 import type { DeletionPreview, DeletionTarget } from "./types";
 
 const STAGES: AdminDeletionStageKind[] = ["VALIDATE", "CANCEL_WORK", "DISCONNECT_PROVIDERS", "MARK_IRREVERSIBLE", "DELETE_TENANT_DATA", "DELETE_AUTH_USER", "FINALIZE"];
@@ -31,7 +30,10 @@ export async function findActiveDeletionJob(target: Pick<DeletionTarget, "kind" 
   });
 }
 
-export async function createDeletionJob(input: { target: DeletionTarget; preview: DeletionPreview; includeAuthUsers: boolean; context: AdminWriteContext }) {
+/** An operator's request, or a workspace its owner closed (closed-workspaces.ts). */
+type DeletionRequest = { owner: { userId: string; email: string }; reason: string; idempotencyKey: string };
+
+export async function createDeletionJob(input: { target: DeletionTarget; preview: DeletionPreview; includeAuthUsers: boolean; context: DeletionRequest }) {
   return prisma.adminDeletionJob.create({
     data: {
       id: createId("del"), targetKind: input.target.kind, targetId: input.target.id,

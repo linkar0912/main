@@ -1,4 +1,5 @@
 import type { FlowDefinition, FlowDefinitionV1 } from "./types";
+import { DEFAULT_REMINDER_MINUTES } from "./reminder";
 import { facebookPageAutomationTemplates } from "./templates/facebook-page";
 
 export type TemplateTriggerType = FlowDefinitionV1["trigger"]["type"];
@@ -49,7 +50,7 @@ const PLAIN_COPY_OVERRIDES: Record<string, { title?: string; description?: strin
   },
   "email-capture": {
     title: "Collect email addresses in messages",
-    description: "Linkar asks for an email address, saves it, and sends the person what you promised.",
+    description: "Linkar asks for an email address, saves it, and sends your link in the chat.",
   },
   "welcome-new-followers": {
     title: "Welcome someone’s first message",
@@ -156,7 +157,7 @@ function naturalSteps(template: LegacyInstagramTemplate): string[] {
           : trigger.type === "referral" ? "Someone opens your chat from an ad or referral link."
             : "Someone agrees to receive your message.";
   if (definition.emailCapture) {
-    return [first, "Linkar asks for their email and any details you need.", "Linkar confirms their details and sends what you promised."];
+    return [first, "Linkar asks for their email and any details you need.", "Linkar saves their answers and sends your thank-you message."];
   }
   return [first, "Linkar sends the reply you saved."];
 }
@@ -222,7 +223,7 @@ const legacyInstagramTemplates: LegacyInstagramTemplate[] = [
   {
     id: "email-capture",
     title: "Email Capture",
-    description: "Collect emails without lifting a finger. Someone texts your keyword, gets asked for their email, and Linkar validates it, stores it, confirms in the DM, and emails them your deliverable automatically.",
+    description: "Collect emails without lifting a finger. Someone texts your keyword, gets asked for their email, and Linkar checks it, saves it to Contacts, and sends your link in the chat.",
     icon: "mail",
     popular: true,
     setup: {
@@ -234,19 +235,14 @@ const legacyInstagramTemplates: LegacyInstagramTemplate[] = [
         actions: [
           {
             type: "send_text",
-            text: "Awesome - here’s your free guide! 📬 Drop your email address in the chat and I’ll send it straight over.",
+            text: "Awesome! 📬 The free guide is just one message away.",
           },
         ],
         emailCapture: {
-          promptText: "What’s the best email address to send it to?",
+          promptText: "What’s your email address? I’ll send the guide right here in the chat.",
           retryText: "Hmm, that doesn’t look like an email address. Mind typing it again? (e.g. you@example.com)",
-          confirmationText: "You’re in! ✅ Check your inbox - the guide is on its way. Talk soon!",
-          delivery: {
-            subject: "Your guide, as promised 🎁",
-            message: "Thanks for subscribing! Here’s the guide you asked about on Instagram.",
-            linkUrl: "https://example.com/your-guide-link",
-            linkLabel: "Download the guide",
-          },
+          // The link goes here and not in an email: this message always reaches them.
+          confirmationText: "You’re in! ✅ Here’s your guide: https://example.com/your-guide-link",
         },
       },
     },
@@ -555,7 +551,7 @@ const legacyInstagramTemplates: LegacyInstagramTemplate[] = [
   {
     id: "event-registration",
     title: "Event & webinar registration",
-    description: "DM your event keyword and Linkar collects their name, email, and phone in chat, confirms the seat, and files the lead - ready for reminders.",
+    description: "Someone texts your event keyword. Linkar collects their email, name, and phone number in the chat, saves them to Contacts, and sends the joining link.",
     icon: "mail",
     setup: {
       name: "Event & webinar registration",
@@ -566,24 +562,18 @@ const legacyInstagramTemplates: LegacyInstagramTemplate[] = [
         actions: [
           {
             type: "send_text",
-            text: "You’re in the queue for our next live session! 🎟️ Let me grab your details for the confirmation.",
+            text: "Great, let’s get you registered for our next live session! 🎟️ I just need a few details.",
           },
         ],
         emailCapture: {
-          promptText: "What email should your seat confirmation go to?",
+          promptText: "What’s your email address?",
           retryText: "Hmm, that email doesn’t look right - mind typing it again?",
-          confirmationText: "Seat confirmed! ✅ Calendar invite and joining link are on their way.",
+          confirmationText: "You’re registered! ✅ Here’s your joining link: https://example.com/join",
           exitText: "No problem - the invite stays open if you change your mind!",
           fields: [
             { id: "name", question: "And what’s your name?", kind: "text" },
-            { id: "phone", question: "Best phone number for a reminder an hour before we go live?", kind: "phone" },
+            { id: "phone", question: "And your phone number, in case something changes?", kind: "phone" },
           ],
-          delivery: {
-            subject: "Your seat is confirmed 🎟️",
-            message: "Thanks for registering! Your joining link is below - we start sharp.",
-            linkUrl: "https://example.com/join",
-            linkLabel: "Joining link",
-          },
         },
       },
     },
@@ -642,7 +632,7 @@ const legacyInstagramTemplates: LegacyInstagramTemplate[] = [
   {
     id: "offer-followup",
     title: "Offer with follow-up nudge",
-    description: "Send your offer DM, then automatically nudge “Still interested?” a day later if they haven’t replied - scheduled follow-ups recover drifting leads.",
+    description: "Send your offer DM, then automatically nudge “Still interested?” 20 hours later if they haven’t replied - scheduled follow-ups recover drifting leads.",
     icon: "megaphone",
     setup: {
       name: "Offer with follow-up nudge",
@@ -660,7 +650,7 @@ const legacyInstagramTemplates: LegacyInstagramTemplate[] = [
         ],
         followUps: [
           {
-            delayMinutes: 24 * 60,
+            delayMinutes: DEFAULT_REMINDER_MINUTES,
             text: "Quick nudge 👋 Your 20% off code expires tonight - still want in?",
             buttonLabel: "Use my code",
             url: "https://example.com/offer",

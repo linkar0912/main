@@ -19,27 +19,34 @@ Reference numbers from a local production build: static marketing pages render
 in 2-10ms TTFB. Anything slower than that has a data or network cause, not a
 rendering cause.
 
-## Region co-location (the single biggest infrastructure lever)
+## The server and the database are far apart
 
-The Postgres database lives behind the Supabase pooler in
-`ap-southeast-1` (Singapore). Every query pays one network round trip, roughly
-60-160ms from outside that region, and a single API request can need several
-queries (session snapshot + the route's own reads).
+This is the biggest delay left. The web app and the worker run in Germany, the
+Postgres database in Singapore (`ap-southeast-1`). Every query crosses that
+distance and back, about 165 ms, and one reply or one screen needs several in a
+row. On 22 December 2026 half of all first replies took more than 3.8 seconds
+and one in ten more than 4.7, about 85% of it spent waiting for the database. No
+code change removes this. Next to each other, a round trip takes 1 to 2 ms.
 
-**The application server must run in the same region as the database.**
-Deploy the Next.js container (Dokploy) and the worker in `ap-southeast-1`.
-If the server sits in another region, every screen pays hundreds of
-milliseconds of pure network latency that no code change can remove.
-
-Check it after every infrastructure change:
+Measure it from the server, never from a laptop:
 
 ```sh
-# Run from the app server, not your laptop:
 time node -e "require('net').connect(6543, 'aws-0-ap-southeast-1.pooler.supabase.com').on('connect', function(){ this.end(); })"
 ```
 
-Anything consistently above ~20ms from server to pooler means the regions
-drifted apart.
+There are two ways to bring them together. **Move the server** unless something
+speaks against Singapore: it leaves the data alone, it can be undone, and people
+in India are nearer to Singapore too, so every page gets faster for them.
+
+| | Move the server to Singapore | Move the database to Europe |
+|---|---|---|
+| How | Set up a second server there with the same Dokploy setup and settings, and try the web app on it while its worker is off. Then, at a quiet hour: stop the old web app and worker, copy Valkey's data (it holds the reminders still to be sent), start everything on the new server and point the Cloudflare Tunnel at it. | A new Supabase project in Frankfurt, because a project cannot change its region. Stop Linkar, copy the data and the accounts, set up sign-in again (Google, Facebook, SMTP, redirect addresses), change the address and every key in both environments and in the image build, start Linkar. |
+| Downtime | Minutes, for the change-over. Meta sends missed events again for up to 36 hours. | As long as the copy and the checks take: plan an evening. Meta sends missed events again here too. Everyone has to sign in again. |
+| Risk | Low. The data stays where it is, and the old server is still there to go back to. Never run two workers at once. | High. Accounts and data move, and once customers use the new database there is no way back without losing what they did since. Practise the copy first. |
+| Cost | A server in Singapore, and the old one until you are sure. TrackParcel shares the present server and needs its own decision. | A second Supabase project while both exist. |
+
+With either move, `/privacy`, `/service-providers` and `/data-processing` must
+name the new country on the same day.
 
 ## Architecture: where the time used to go, and what fixed it
 

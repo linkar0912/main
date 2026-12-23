@@ -52,8 +52,8 @@ export function relativeTimeLabel(input: string | Date, now: number = Date.now()
 }
 
 /** Relative time with the full local date and time on hover (shared component). */
-export function LocalRelativeTime({ value, className }: { value: string | Date; className?: string }) {
-  return <RelativeTime value={value} className={className} />;
+export function LocalRelativeTime({ value, className, inline }: { value: string | Date; className?: string; inline?: boolean }) {
+  return <RelativeTime value={value} className={className} inline={inline} />;
 }
 
 export type StatusTone = "success" | "warning" | "danger" | "neutral";

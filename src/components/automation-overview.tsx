@@ -6,9 +6,14 @@ import { Check, RefreshCw } from "lucide-react";
 import { AutomationSummary } from "./automation-summary";
 import { AutomationFunnel } from "./automation-funnel";
 import { useDeliveryProblems, useWorkspaceConnections } from "./automation-signals";
-import { attemptsLabel, DeliveryIssueRow, deliveryKindLabel } from "./delivery-issue-row";
+import { DeliveryProblemsFailed } from "./delivery-diagnostics";
+import { attemptsLabel, DeliveryIssueRow, deliveryKindLabel, deliveryStateLabel } from "./delivery-issue-row";
 import { hasActivityLog } from "./automation-detail-frame";
-import { PerformanceFigure, PeriodChangeNote } from "./performance-figures";
+import { BILLING_HREF } from "./error-text";
+import { LoadFailed } from "./load-failed";
+import { useSharedAutomation } from "./automation-record";
+import { NextPostBeat } from "./next-post-beat";
+import { FiguresNote, PerformanceFigure, PeriodChangeNote } from "./performance-figures";
 import { RangeSwitch } from "./range-switch";
 import { SectionCard } from "./page-header";
 import { Skeleton } from "./skeleton";
@@ -19,19 +24,22 @@ import { useRangePreference } from "./ui/use-range-preference";
 import { relativeTimeLabel } from "./workspace-primitives";
 import { StatusBadge, type StatusTone } from "./ui/status-badge";
 import type { AutomationRecord, ParticipantState } from "@/src/lib/repository";
-import { automationAttention, isFacebookAutomation, recentFailureCount } from "@/src/lib/automation-attention";
+import { automationAttention, isFacebookAutomation, isRecentFailure, pauseNote } from "@/src/lib/automation-attention";
 import {
   automationFigures,
   campaignFunnel,
   captureFunnel,
   collectsEmail,
   isCampaign,
+  leftOutSentence,
   normalizeAutomationAnalytics,
   type AutomationAnalytics,
   type AutomationAnalyticsPayload,
   type AutomationFigures,
 } from "@/src/lib/automation-analytics";
+import { isNextPostCampaign } from "@/src/lib/automation/next-post";
 import type { AnalyticsRange } from "@/src/lib/analytics-range";
+import { timeLimit } from "@/src/lib/client/time-limit";
 import { formatDateTime } from "@/src/lib/format-date";
 
 const RECENT_COUNT = 5;
@@ -140,7 +148,7 @@ function useAutomationAnalytics(automationId: string, range: AnalyticsRange, rea
         setState({ shown: { days: range, data: cached.value }, failed: null });
         if (Date.now() - cached.fetchedAt < ANALYTICS_FRESH_FOR_MS) return;
       }
-      fetch(automationAnalyticsUrl(automationId, range), { signal: controller.signal })
+      fetch(automationAnalyticsUrl(automationId, range), { signal: timeLimit(controller.signal) })
         .then(async (response) => {
           if (!response.ok) throw new Error("Numbers unavailable");
           const data = normalizeAutomationAnalytics((await response.json()) as AutomationAnalyticsPayload, range);
@@ -159,23 +167,32 @@ function useAutomationAnalytics(automationId: string, range: AnalyticsRange, rea
   return { ...state, retry: () => setAttempt((value) => value + 1) };
 }
 
-function useRecentActivity(automation: AutomationRecord, enabled: boolean): ActivityRow[] | null {
+function useRecentActivity(automation: AutomationRecord, enabled: boolean) {
   const [rows, setRows] = useState<ActivityRow[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const facebook = isFacebookAutomation(automation);
   useEffect(() => {
     if (!enabled) return;
     const controller = new AbortController();
-    fetch(`/api/automations/${encodeURIComponent(automation.id)}/activity`, { signal: controller.signal })
+    fetch(`/api/automations/${encodeURIComponent(automation.id)}/activity`, { signal: timeLimit(controller.signal) })
       .then(async (response) => {
         if (!response.ok) throw new Error("Activity unavailable");
         setRows(recentActivityRows((await response.json()) as ActivityPayload, facebook));
       })
       .catch(() => {
-        if (!controller.signal.aborted) setRows([]);
+        if (!controller.signal.aborted) setFailed(true);
       });
     return () => controller.abort();
-  }, [automation.id, enabled, facebook]);
-  return rows;
+  }, [automation.id, enabled, facebook, attempt]);
+  return {
+    rows,
+    failed,
+    retry: () => {
+      setFailed(false);
+      setAttempt((value) => value + 1);
+    },
+  };
 }
 
 /** What this view will show once there is something to count, in this automation's terms. */
@@ -194,12 +211,12 @@ function emptyExplanation(automation: AutomationRecord, campaign: boolean, days:
   return { title: `Nothing in the last ${days} days yet`, text: `This shows ${what}, starting a minute or so after the first matching comment or message.` };
 }
 
-function FiguresRow({ figures, facebook }: { figures: AutomationFigures; facebook: boolean }) {
+function FiguresRow({ figures }: { figures: AutomationFigures }) {
   const { days, previous } = figures;
   return (
     <div className="perf-figures auto-figures" role="list" aria-label="Key numbers">
       <PerformanceFigure value={figures.sent} label="Replies sent" tone="primary" change={<PeriodChangeNote current={figures.sent} previous={previous.sent} days={days} />} />
-      <PerformanceFigure value={figures.reached} label={facebook ? "Comments answered" : "People reached"} tone="secondary" change={<PeriodChangeNote current={figures.reached} previous={previous.reached} days={days} />} />
+      <PerformanceFigure value={figures.reached} label="People reached" tone="secondary" change={<PeriodChangeNote current={figures.reached} previous={previous.reached} days={days} />} />
       {figures.clicks !== null ? (
         <PerformanceFigure value={figures.clicks} label="Link clicks" tone="plain" change={<PeriodChangeNote current={figures.clicks} previous={previous.clicks} days={days} />} />
       ) : null}
@@ -231,16 +248,19 @@ function FiguresRow({ figures, facebook }: { figures: AutomationFigures; faceboo
  * the app already has: /api/insights?include=automation, the deliveries list
  * and the Activity feed.
  */
-export function AutomationOverview({ automation, basePath = "/automations", initialRange }: {
+export function AutomationOverview({ automation, basePath = "/automations", initialRange, onChanged = () => undefined }: {
   automation: AutomationRecord;
   basePath?: string;
+  /** Hands back the automation after a change made here. */
+  onChanged?: (automation: AutomationRecord) => void;
   /** `?range=` as the server read it. */
   initialRange?: AnalyticsRange | null;
 }) {
   const { range, setRange, ready } = useRangePreference(AUTOMATION_RANGE_KEY, initialRange);
   const analytics = useAutomationAnalytics(automation.id, range, ready);
   const connections = useWorkspaceConnections();
-  const problems = useDeliveryProblems();
+  const deliveries = useDeliveryProblems(true, automation.id);
+  const { problems } = deliveries;
   const facebook = isFacebookAutomation(automation);
   const campaign = isCampaign(automation);
   const withActivity = hasActivityLog(automation);
@@ -250,10 +270,12 @@ export function AutomationOverview({ automation, basePath = "/automations", init
   const attention = automationAttention(automation, {
     instagram: connections?.instagram ?? null,
     facebook: connections?.facebook ?? null,
-    failures: problems,
+    failures: deliveries.failedLastWeek,
   });
+  const paused = pauseNote(automation);
+  const overPlan = automation.pausedReason === "plan_limit";
   const failures = (problems ?? []).filter((problem) => problem.automationId === automation.id);
-  const recentFailures = recentFailureCount(automation.id, problems);
+  const olderOnly = !failures.some((problem) => isRecentFailure(problem));
   const accountName = connections?.instagram.find((account) => account.igUserId === automation.instagramAccountId)?.username
     ?? (connections?.instagram.length === 1 && !automation.instagramAccountId ? connections.instagram[0].username : undefined);
   const pageName = connections?.facebook.find((page) => page.pageId === automation.facebookPageId)?.pageName;
@@ -267,8 +289,10 @@ export function AutomationOverview({ automation, basePath = "/automations", init
   const emailFunnel = shown && figures && !figures.empty ? captureFunnel(shown.data.capture) : null;
   const posts = shown && campaign && figures && !figures.empty ? shown.data.mediaPerformance : [];
   const ownAutomation = useMemo(() => [automation], [automation]);
-  const media = usePostMedia(ownAutomation, posts.length > 0);
+  const attachedPost = isNextPostCampaign(automation.definition) ? automation.boundMediaId : undefined;
+  const media = usePostMedia(ownAutomation, posts.length > 0 || Boolean(attachedPost));
   const empty = figures?.empty ? emptyExplanation(automation, campaign, shownDays) : null;
+  const leftOut = shown ? leftOutSentence(shown.data.outcome, shownDays) : null;
 
   return (
     <div className="auto-overview">
@@ -281,6 +305,11 @@ export function AutomationOverview({ automation, basePath = "/automations", init
           ) : (
             <Link className="button button-secondary button-small" href="/settings">{attention.actionLabel}</Link>
           )}
+        </div>
+      ) : paused ? (
+        <div className={`auto-attention${overPlan ? " is-warning" : ""}`} role="status">
+          <p>{paused}</p>
+          {overPlan ? <Link className="button button-secondary button-small" href={BILLING_HREF}>See plan</Link> : null}
         </div>
       ) : null}
 
@@ -304,7 +333,7 @@ export function AutomationOverview({ automation, basePath = "/automations", init
           <>
             <div className="perf-figures auto-figures" role="list" aria-label="Loading key numbers">
               <div className="perf-figure" role="listitem"><Skeleton className="perf-figure-skeleton" /><span className="perf-figure-label">Replies sent</span></div>
-              <div className="perf-figure" role="listitem"><Skeleton className="perf-figure-skeleton" /><span className="perf-figure-label">{facebook ? "Comments answered" : "People reached"}</span></div>
+              <div className="perf-figure" role="listitem"><Skeleton className="perf-figure-skeleton" /><span className="perf-figure-label">People reached</span></div>
               {collectsEmail(automation) ? <div className="perf-figure" role="listitem"><Skeleton className="perf-figure-skeleton" /><span className="perf-figure-label">Emails collected</span></div> : null}
             </div>
             <Skeleton className="home-chart-skeleton" />
@@ -317,19 +346,19 @@ export function AutomationOverview({ automation, basePath = "/automations", init
           </div>
         ) : (
           <>
-            <FiguresRow figures={figures} facebook={facebook} />
+            <FiguresRow figures={figures} />
             {figures.sent > 0 || figures.reached > 0 ? (
               <WindowTrendChart
                 days={shownDays}
                 sentPerDay={shown.data.timeseries.sentPerDay}
                 reachedPerDay={shown.data.timeseries.participantsPerDay}
-                reachedLabel={facebook ? "comments answered" : "people reached"}
               />
             ) : (
               <div className="chart-state auto-analytics-state">
                 <p>No replies in the last {shownDays} days. The daily line starts again with the next one.</p>
               </div>
             )}
+            <FiguresNote timeZone={shown.data.timeseries.timeZone} clicks={figures.clicks !== null} />
           </>
         )}
       </section>
@@ -381,15 +410,17 @@ export function AutomationOverview({ automation, basePath = "/automations", init
                 <div className="surface-head-action"><Link className="text-link" href={`${href}/activity`}>View all activity</Link></div>
               </div>
               <div className="surface-body">
-                {recent === null ? (
+                {recent.failed ? (
+                  <LoadFailed onRetry={recent.retry}>The latest activity didn’t load.</LoadFailed>
+                ) : recent.rows === null ? (
                   <ul className="auto-recent-list" aria-busy="true" aria-label="Loading recent activity">
                     {[0, 1, 2].map((index) => <li key={index}><span className="skeleton-block auto-recent-skeleton" /></li>)}
                   </ul>
-                ) : recent.length === 0 ? (
+                ) : recent.rows.length === 0 ? (
                   <p className="auto-quiet">Nobody has triggered it yet. The people it answers show up here, newest first.</p>
                 ) : (
                   <ul className="auto-recent-list">
-                    {recent.map((row) => (
+                    {recent.rows.map((row) => (
                       <li key={row.id}>
                         <p className="auto-recent-who"><strong>{row.who}</strong> <span>{row.what}</span></p>
                         <p className="auto-recent-meta">
@@ -409,13 +440,15 @@ export function AutomationOverview({ automation, basePath = "/automations", init
               <div className="surface-head-copy"><h2 id="automation-problems-title">Delivery issues</h2></div>
             </div>
             <div className="surface-body">
-              {problems === null ? (
+              {deliveries.failed ? (
+                <DeliveryProblemsFailed onRetry={deliveries.retry} />
+              ) : problems === null ? (
                 <span className="skeleton-block auto-recent-skeleton" aria-label="Loading delivery issues" />
               ) : failures.length === 0 ? (
                 <p className="auto-quiet is-ok"><Check size={15} aria-hidden /> No messages waiting on a retry.</p>
               ) : (
                 <>
-                  {recentFailures === 0 ? <p className="auto-quiet">None in the last 7 days. Older ones are below.</p> : null}
+                  {olderOnly ? <p className="auto-quiet">None in the last 7 days. Older ones are below.</p> : null}
                   <ul className="failure-list">
                     {failures.slice(0, RECENT_COUNT).map((problem, index) => (
                       <DeliveryIssueRow
@@ -427,12 +460,13 @@ export function AutomationOverview({ automation, basePath = "/automations", init
                         timeLabel={relativeTimeLabel(problem.updatedAt)}
                         timeTitle={formatDateTime(problem.updatedAt)}
                         state={problem.state}
-                        stateLabel={problem.state === "UNKNOWN" ? "Needs review" : "Retry pending"}
+                        stateLabel={deliveryStateLabel(problem)}
                       />
                     ))}
                   </ul>
                 </>
               )}
+              {leftOut ? <p className="auto-quiet auto-left-out">{leftOut}</p> : null}
             </div>
           </section>
         </div>
@@ -447,7 +481,12 @@ export function AutomationOverview({ automation, basePath = "/automations", init
             </div>
           </div>
           <div className="surface-body">
-            <AutomationSummary automation={automation} accountName={accountName} pageName={pageName} />
+            <AutomationSummary
+              automation={automation}
+              accountName={accountName}
+              pageName={pageName}
+              nextPost={<NextPostBeat automation={automation} post={attachedPost ? media.get(attachedPost) : undefined} onChanged={onChanged} />}
+            />
           </div>
         </section>
       </div>
@@ -465,13 +504,16 @@ export function AutomationOverviewScreen({ automationId, initialAutomation, base
   basePath?: string;
   initialRange?: AnalyticsRange | null;
 }) {
-  const [automation, setAutomation] = useState<AutomationRecord | null>(initialAutomation ?? null);
+  const shared = useSharedAutomation();
+  const adopt = shared?.adopt;
+  const [loaded, setLoaded] = useState<AutomationRecord | null>(initialAutomation ?? null);
+  const automation = shared?.automation ?? loaded;
   const [failed, setFailed] = useState<"missing" | "failed" | null>(null);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (initialAutomation) return;
     const controller = new AbortController();
-    fetch(`/api/automations/${encodeURIComponent(automationId)}`, { signal: controller.signal })
+    fetch(`/api/automations/${encodeURIComponent(automationId)}`, { signal: timeLimit(controller.signal) })
       .then(async (response) => {
         if (response.status === 404) {
           setFailed("missing");
@@ -479,15 +521,25 @@ export function AutomationOverviewScreen({ automationId, initialAutomation, base
         }
         const payload = (await response.json().catch(() => ({}))) as { data?: AutomationRecord };
         if (!response.ok || !payload.data) throw new Error("Could not load this automation");
-        setAutomation(payload.data);
+        setLoaded(payload.data);
+        adopt?.(payload.data);
       })
       .catch(() => {
         if (!controller.signal.aborted) setFailed("failed");
       });
     return () => controller.abort();
-  }, [automationId, initialAutomation, attempt]);
+  }, [automationId, initialAutomation, attempt, adopt]);
 
-  if (automation) return <AutomationOverview automation={automation} basePath={basePath} initialRange={initialRange} />;
+  if (automation) {
+    return (
+      <AutomationOverview
+        automation={automation}
+        basePath={basePath}
+        initialRange={initialRange}
+        onChanged={(next) => { setLoaded(next); adopt?.(next); }}
+      />
+    );
+  }
   if (failed === "missing") {
     return (
       <section className="surface auto-load-error" role="alert">

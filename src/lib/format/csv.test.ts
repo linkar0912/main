@@ -11,6 +11,13 @@ describe("csvCell", () => {
     expect(csvCell("\r=1")).toBe("\"'\r=1\"");
   });
 
+  it("neutralizes the forms some spreadsheets read as the same characters", () => {
+    expect(csvCell("\n=1+1")).toBe("\"'\n=1+1\"");
+    expect(csvCell("  =1+1")).toBe("'  =1+1");
+    expect(csvCell("\u00a0@SUM(A1)")).toBe("'\u00a0@SUM(A1)");
+    for (const wide of ["＝1+1", "＋1", "－1", "＠SUM(A1)"]) expect(csvCell(wide)).toBe(`'${wide}`);
+  });
+
   it("quotes values with separators, quotes or line breaks", () => {
     expect(csvCell("a,b")).toBe("\"a,b\"");
     expect(csvCell("say \"hi\"")).toBe("\"say \"\"hi\"\"\"");
@@ -23,5 +30,7 @@ describe("csvCell", () => {
     expect(csvCell(undefined)).toBe("");
     expect(csvCell(null)).toBe("");
     expect(csvCell(4)).toBe("4");
+    expect(csvCell("आशा वर्मा")).toBe("आशा वर्मा");
+    expect(csvCell(" hello")).toBe(" hello");
   });
 });

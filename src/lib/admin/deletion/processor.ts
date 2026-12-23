@@ -1,21 +1,25 @@
 import "server-only";
 
 import type { AdminDeletionStageKind } from "@prisma/client";
+import { releaseContactsOfUser } from "@/src/lib/contact-owners";
 import { getServerEnv } from "@/src/lib/env";
 import { prisma } from "@/src/lib/prisma";
 import { deleteQueuedWorkspaceEventsBatch } from "@/src/lib/queue";
 import { getRepository } from "@/src/lib/repository-provider";
 import { createSupabaseAdminClient } from "@/src/lib/supabase/admin";
+import { CANCEL_BILLING_FAILURES, cancelBillingBeforeDeletion } from "./cancel-billing";
+import { disconnectProvidersAtMeta } from "./disconnect-providers";
 import { deletionImpactMatches, previewDeletion } from "./impact";
 import type { DeletionImpact } from "./types";
 import { loadSyntheticAccountInventory } from "./synthetic-inventory";
 import { assertSyntheticCleanupInventory, canDeleteSyntheticAuthUser } from "./synthetic-cleanup-safety";
+import { deleteAccountData, deletePeopleData, deleteUnlinkedWorkspaceData } from "./unlinked-data";
 
 const STAGES: AdminDeletionStageKind[] = ["VALIDATE", "CANCEL_WORK", "DISCONNECT_PROVIDERS", "MARK_IRREVERSIBLE", "DELETE_TENANT_DATA", "DELETE_AUTH_USER", "FINALIZE"];
 
 function safeCode(error: unknown): string {
   const message = error instanceof Error ? error.message : "";
-  const codes = ["deletion_job_not_found", "synthetic_inventory_missing", "impact_changed", "workspace_not_found", "deletion_in_progress", "workspace_not_deletable", "protected_target", "owner_transfer_required", "synthetic_identity_missing", "auth_user_lookup_failed", "auth_identity_changed", "auth_user_delete_failed", "synthetic_inventory_changed", "shared_test_workspace_requires_review"];
+  const codes = ["deletion_job_not_found", "synthetic_inventory_missing", "impact_changed", "workspace_not_found", "deletion_in_progress", "workspace_not_deletable", "protected_target", "owner_transfer_required", "synthetic_identity_missing", "auth_user_lookup_failed", "auth_identity_changed", "auth_user_delete_failed", "synthetic_inventory_changed", "shared_test_workspace_requires_review", ...CANCEL_BILLING_FAILURES];
   return codes.includes(message) ? message.toUpperCase() : "DELETION_STAGE_FAILED";
 }
 
@@ -40,9 +44,10 @@ function syntheticWorkspaceIds(impact: DeletionImpact): string[] {
 
 async function markCancelled(jobId: string, targetKind: "USER" | "WORKSPACE" | "SYNTHETIC_ACCOUNTS", targetId: string, impact: DeletionImpact) {
   if (targetKind === "WORKSPACE") {
-    // A workspace that was already suspended when deletion was requested stays suspended.
+    // A workspace that was already suspended when deletion was requested stays
+    // suspended. One that its owner had closed opens again.
     const status = impact.structure?.workspaceStatus === "SUSPENDED" ? "SUSPENDED" : "ACTIVE";
-    await prisma.workspace.updateMany({ where: { id: targetId, deletionScheduledAt: { not: null } }, data: { status, deletionScheduledAt: null, version: { increment: 1 } } });
+    await prisma.workspace.updateMany({ where: { id: targetId, deletionScheduledAt: { not: null } }, data: { status, deletionScheduledAt: null, closedAt: null, closedByUserId: null, version: { increment: 1 } } });
   } else if (targetKind === "SYNTHETIC_ACCOUNTS") {
     await prisma.workspace.updateMany({
       where: { id: { in: syntheticWorkspaceIds(impact) }, deletionScheduledAt: { not: null } },
@@ -97,12 +102,19 @@ export async function processAdminDeletion(jobId: string): Promise<{ state: "COM
               : { id: { in: workspaceIds }, status: "ACTIVE" },
             data: { status: "SUSPENDED", deletionScheduledAt: new Date(), version: { increment: 1 } },
           });
+          // One that its owner closed is locked already. Its day has now come, so that can't be undone any more.
+          await prisma.workspace.updateMany({
+            where: { id: { in: workspaceIds }, status: "DELETION_PENDING", closedAt: { not: null } },
+            data: { deletionScheduledAt: new Date(), version: { increment: 1 } },
+          });
           await deleteQueuedWorkspaceEventsBatch([...workspaceIds, ...providerIds]);
         } else if (stage === "DISCONNECT_PROVIDERS" && current.targetKind === "WORKSPACE") {
           // The suspended workspace cannot dispatch. Provider credentials remain
           // intact until the irreversible boundary so cancellation is honest.
           await prisma.workspace.findUniqueOrThrow({ where: { id: current.targetId }, select: { id: true } });
         } else if (stage === "DELETE_TENANT_DATA") {
+          if (current.targetKind !== "USER") await disconnectProvidersAtMeta(current.targetKind === "WORKSPACE" ? [current.targetId] : syntheticWorkspaceIds(impact));
+          if (current.targetKind === "USER") await deleteAccountData(createSupabaseAdminClient(), current.targetId);
           if (current.targetKind === "WORKSPACE") await prisma.workspace.deleteMany({ where: { id: current.targetId } });
           else if (current.targetKind === "SYNTHETIC_ACCOUNTS") {
             const userIds = impact.syntheticAccounts?.map((account) => account.userId) ?? [];
@@ -115,9 +127,12 @@ export async function processAdminDeletion(jobId: string): Promise<{ state: "COM
             ]);
           }
           else await prisma.$transaction([
+            releaseContactsOfUser(prisma, current.targetId),
             prisma.workspaceMember.deleteMany({ where: { userId: current.targetId } }),
             prisma.platformUserControl.deleteMany({ where: { userId: current.targetId } }),
           ]);
+          if (current.targetKind === "SYNTHETIC_ACCOUNTS") await deletePeopleData(impact.syntheticAccounts ?? []);
+          if (current.targetKind !== "USER") await deleteUnlinkedWorkspaceData(current.targetKind === "WORKSPACE" ? [current.targetId] : syntheticWorkspaceIds(impact));
         } else if (stage === "MARK_IRREVERSIBLE") {
           if (current.targetKind === "SYNTHETIC_ACCOUNTS") {
             assertSyntheticCleanupInventory(current.impactDigest, await loadSyntheticAccountInventory());
@@ -125,8 +140,10 @@ export async function processAdminDeletion(jobId: string): Promise<{ state: "COM
             if (getServerEnv().platformOwnerUserIds.includes(current.targetId.toLowerCase())) throw new Error("protected_target");
             if (await prisma.workspaceMember.count({ where: { userId: current.targetId, role: "OWNER" } })) throw new Error("owner_transfer_required");
           } else {
-            if (await prisma.workspaceMember.count({ where: { workspaceId: current.targetId, userId: { in: getServerEnv().platformOwnerUserIds } } })) throw new Error("protected_target");
+            if (await prisma.workspaceMember.count({ where: { workspaceId: current.targetId, userId: { in: getServerEnv().platformOwnerUserIds }, workspace: { closedAt: null } } })) throw new Error("protected_target");
           }
+          // Before the point of no return: if the payments can't be stopped, nothing is deleted.
+          if (current.targetKind !== "USER") await cancelBillingBeforeDeletion(jobId, impact, current.targetKind === "WORKSPACE" ? [current.targetId] : syntheticWorkspaceIds(impact));
           if (!current.irreversibleAt) {
             // Cancellation and the irreversible boundary compete on the same row.
             // Once cancellation wins, no destructive stage may start.
@@ -144,6 +161,8 @@ export async function processAdminDeletion(jobId: string): Promise<{ state: "COM
           const storedAccounts = current.targetKind === "SYNTHETIC_ACCOUNTS" ? impact.syntheticAccounts ?? [] : [];
           const userIds = current.targetKind === "USER" ? [current.targetId] : current.includeAuthUsers ? impact.memberUserIds : [];
           for (const userId of userIds) {
+            // Linkar's own team can be in a workspace that its owner closed.
+            if (getServerEnv().platformOwnerUserIds.includes(userId.toLowerCase())) continue;
             if (current.targetKind === "WORKSPACE" && await prisma.workspaceMember.count({ where: { userId } }) > 0) continue;
             const supabase = createSupabaseAdminClient();
             if (current.targetKind === "SYNTHETIC_ACCOUNTS") {
@@ -156,6 +175,7 @@ export async function processAdminDeletion(jobId: string): Promise<{ state: "COM
                 throw new Error("auth_identity_changed");
               }
             }
+            if (current.targetKind === "WORKSPACE") await deleteAccountData(supabase, userId);
             const result = await supabase.auth.admin.deleteUser(userId, false);
             if (result.error && result.error.status !== 404) throw new Error("auth_user_delete_failed");
           }

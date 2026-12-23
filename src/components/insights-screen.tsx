@@ -1,23 +1,28 @@
 "use client";
 
-import { ArrowDown, ArrowUp, ArrowUpDown, Download, Plus, RefreshCw } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, Plus, RefreshCw } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { CSSProperties } from "react";
 import { useAutomations } from "./automation-list";
 import { slidingThumbRef } from "./ui/use-sliding-thumb";
 import { CreateAutomationButton } from "./create-automation-button";
+import { ExportCsvButton } from "./export-csv-button";
 import { FacebookGlyph } from "./facebook-glyph";
 import { InstagramGlyph } from "./instagram-glyph";
 import { PageHeader, SectionCard } from "./page-header";
-import { PerformanceFigure, PeriodChangeNote } from "./performance-figures";
+import { FiguresNote, PerformanceFigure, PeriodChangeNote } from "./performance-figures";
+import { LoadFailed } from "./load-failed";
 import { InsightsContentSkeleton } from "./skeleton";
 import { TrackedLinksPanel } from "./tracked-links-panel";
+import { useHashSection } from "./use-hash-section";
 import { TrendChart } from "./trend-chart";
 import { TopPosts, usePostMedia } from "./top-posts";
 import { LocalStatusBadge, lifecycleStatus } from "./workspace-primitives";
+import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
 import { chartLabelCount } from "@/src/lib/analytics-range";
 import type { MediaPerformance } from "@/src/lib/automation-analytics";
+import { timeLimit } from "@/src/lib/client/time-limit";
 import {
   biggestDrop,
   journeySteps,
@@ -29,11 +34,15 @@ import {
   type JourneyCounts,
 } from "@/src/lib/insights-summary";
 
-type AutomationOutcome = { automationId: string; sent: number; failed: number; skipped: number };
+type AutomationOutcome = { automationId: string; sent: number; failed: number };
 type InsightsPayload = {
   journey: JourneyCounts;
-  timeseries: { days: number; participantsPerDay: DayPoint[]; sentPerDay: DayPoint[] };
-  previous?: { sent: number; reached: number };
+  timeseries: { days: number; timeZone?: string; participantsPerDay: DayPoint[]; sentPerDay: DayPoint[] };
+  /** Different people over the whole window. */
+  reached: number;
+  /** People who commented in the window and opened the link they were sent; null when not known. */
+  clicks: number | null;
+  previous?: { sent: number; reached: number; clicks?: number };
   automations: AutomationOutcome[];
   mediaPerformance: MediaPerformance[];
   capturedEmails: number;
@@ -89,7 +98,8 @@ type SortKey = "name" | "sent" | "failed" | "rate";
 type AutomationRow = {
   id: string;
   name: string;
-  status: string;
+  /** null for the row that adds up automations deleted since. */
+  status: string | null;
   facebook: boolean;
   sent: number;
   failed: number;
@@ -149,6 +159,7 @@ function AutomationTable({ rows, days }: { rows: AutomationRow[]; days: number }
           {sorted.map((row) => (
             <tr key={row.id}>
               <th scope="row">
+                {row.status === null ? <div className="ins-automation-cell"><span className="ins-automation-name">{row.name}</span></div> : (
                 <div className="ins-automation-cell">
                   <Link href={`/automations/${row.id}/activity`} className="ins-automation-link">
                     <span className="ins-automation-channel" aria-hidden>{row.facebook ? <FacebookGlyph size={15} brand /> : <InstagramGlyph size={15} brand />}</span>
@@ -156,6 +167,7 @@ function AutomationTable({ rows, days }: { rows: AutomationRow[]; days: number }
                   </Link>
                   <LocalStatusBadge {...lifecycleStatus(row.status)} />
                 </div>
+                )}
               </th>
               <td className="is-number" data-label="Replies sent">
                 <span className="ins-share">
@@ -207,22 +219,28 @@ export function InsightsScreen() {
   const [shownKey, setShownKey] = useState<string | null>(() => readCache(cacheKey(14, "")) ? cacheKey(14, "") : null);
   const [error, setError] = useState("");
   const [drawn, setDrawn] = useState(false);
-  const { automations } = useAutomations();
+  const { automations, loading: automationsLoading, error: automationsError, reload: reloadAutomations } = useAutomations();
+  // Without them, "no automations" would be a guess.
+  const automationsUnknown = automations.length === 0 && (automationsLoading || automationsError !== "");
 
   const load = useCallback(async (nextRange: Range, nextAutomation: string, signal?: AbortSignal) => {
     const nextKey = cacheKey(nextRange, nextAutomation);
     setError("");
     try {
-      const response = await fetch(insightsUrl(nextRange, nextAutomation), { signal });
-      const payload = (await response.json().catch(() => ({}))) as Partial<InsightsPayload> & { funnel?: Record<string, number>; error?: string };
-      if (!response.ok) throw new Error(payload.error ?? "Could not load insights");
+      const response = await fetch(insightsUrl(nextRange, nextAutomation), { signal: timeLimit(signal) });
+      // An answer that breaks off is a failure, not a workspace without numbers.
+      const payload = (response.ok ? await response.json() : await response.json().catch(() => ({}))) as Partial<InsightsPayload> & { funnel?: Record<string, number>; error?: string };
+      if (!response.ok) throw new Error(toReadableApiError(payload.error, "Could not load insights"));
       const next: InsightsPayload = {
         journey: payload.journey ?? journeyFromStates(payload.funnel),
         timeseries: {
           days: payload.timeseries?.days ?? nextRange,
+          timeZone: payload.timeseries?.timeZone,
           participantsPerDay: payload.timeseries?.participantsPerDay ?? [],
           sentPerDay: payload.timeseries?.sentPerDay ?? [],
         },
+        reached: payload.reached ?? sumPoints(payload.timeseries?.participantsPerDay ?? []),
+        clicks: payload.clicks ?? null,
         previous: payload.previous,
         automations: payload.automations ?? [],
         mediaPerformance: payload.mediaPerformance ?? [],
@@ -234,7 +252,7 @@ export function InsightsScreen() {
       setShownKey(nextKey);
     } catch (caught: unknown) {
       if (signal?.aborted) return;
-      setError(caught instanceof Error ? caught.message : "Could not load insights");
+      setError(requestErrorMessage(caught, "Could not load insights"));
       setShownKey(nextKey);
     }
   }, []);
@@ -263,12 +281,13 @@ export function InsightsScreen() {
   const mediaInfo = usePostMedia(automations, hasPosts);
 
   const loading = data === null && !error;
+  useHashSection(!loading);
   const refreshing = data !== null && shownKey !== key;
   const days = data?.timeseries.days ?? range;
   const sent = sumPoints(data?.timeseries.sentPerDay ?? []);
-  const reached = sumPoints(data?.timeseries.participantsPerDay ?? []);
+  const reached = data?.reached ?? 0;
   const change = periodChange(sent, data?.previous?.sent ?? 0);
-  const clicks = (data?.mediaPerformance ?? []).reduce((total, row) => total + row.clicked, 0);
+  const clicks = data?.clicks ?? null;
 
   const rows: AutomationRow[] = useMemo(() => {
     if (!data) return [];
@@ -289,10 +308,20 @@ export function InsightsScreen() {
       };
     });
     // Drafts that never ran add nothing to a results table.
-    return listed.filter((row) => row.sent > 0 || row.failed > 0 || row.status === "ACTIVE");
-  }, [data, automations, automationId]);
+    const shown: AutomationRow[] = listed.filter((row) => row.sent > 0 || row.failed > 0 || row.status === "ACTIVE");
+    // What a deleted automation sent stays in the totals above, so the table says where it went.
+    if (!automationsLoading && !automationsError) {
+      const gone = data.automations.filter((row) => !automations.some((automation) => automation.id === row.automationId));
+      const total = (figure: "sent" | "failed") => gone.reduce((sum, row) => sum + row[figure], 0);
+      const [sent, failed] = [total("sent"), total("failed")];
+      if (sent + failed > 0) {
+        shown.push({ id: "deleted", name: "Deleted automations", status: null, facebook: false, sent, failed, rate: Math.round((sent / (sent + failed)) * 100) });
+      }
+    }
+    return shown;
+  }, [data, automations, automationId, automationsLoading, automationsError]);
 
-  const top = rows.reduce<AutomationRow | null>((best, row) => (!best || row.sent > best.sent ? row : best), null);
+  const top = rows.reduce<AutomationRow | null>((best, row) => (row.status !== null && (!best || row.sent > best.sent) ? row : best), null);
   const nothingYet = data !== null && sent === 0 && reached === 0 && (data.previous?.sent ?? 0) === 0
     && data.journey.commented === 0 && data.mediaPerformance.length === 0 && data.automations.length === 0;
   const selectedName = automations.find((automation) => automation.id === automationId)?.name;
@@ -304,7 +333,7 @@ export function InsightsScreen() {
         className="insights-page-header home-enter"
         title="Insights"
         description="What your automations did, and where people drop off."
-        actions={<a className="button button-secondary" href={exportHref} download><Download size={16} aria-hidden /> Export CSV</a>}
+        actions={<ExportCsvButton href={exportHref} />}
       />
 
       <div className="ins-toolbar home-enter" style={enterStyle(45)}>
@@ -337,7 +366,7 @@ export function InsightsScreen() {
       {error && !refreshing ? (
         <section className="surface insights-error" role="alert">
           <h2>Insights didn’t load</h2>
-          <p>{error}. Check your connection and try again.</p>
+          <p>{error}</p>
           <button className="button button-secondary" type="button" onClick={() => void load(range, automationId)}><RefreshCw size={15} aria-hidden /> Try again</button>
         </section>
       ) : null}
@@ -351,7 +380,7 @@ export function InsightsScreen() {
                 Once your automations start replying, this page shows replies per day, how far people get from comment to link,
                 and which posts bring in the most comments.
               </p>
-              {automations.length > 0 ? (
+              {automations.length > 0 || automationsUnknown ? (
                 <Link className="button button-secondary" href="/automations">Check your automations</Link>
               ) : (
                 <CreateAutomationButton className="button button-primary"><Plus size={16} aria-hidden /> Create an automation</CreateAutomationButton>
@@ -371,7 +400,7 @@ export function InsightsScreen() {
                 <div className="perf-figures" role="list" aria-label="Performance summary">
                   <PerformanceFigure value={sent} label="Replies sent" tone="primary" delay={25} change={<PeriodChangeNote current={sent} previous={data.previous?.sent} days={days} />} />
                   <PerformanceFigure value={reached} label="People reached" tone="secondary" delay={25} change={<PeriodChangeNote current={reached} previous={data.previous?.reached} days={days} />} />
-                  <PerformanceFigure value={clicks} label="Link clicks" delay={25} note="All time, on links sent in DMs" />
+                  <PerformanceFigure value={clicks} label="Link clicks" delay={25} change={clicks === null ? undefined : <PeriodChangeNote current={clicks} previous={data.previous?.clicks} days={days} />} />
                 </div>
                 <div className="perf-chart" onAnimationEnd={(event) => { if ((event.target as Element).classList.contains("trend-svg")) setDrawn(true); }}>
                   <TrendChart
@@ -384,6 +413,7 @@ export function InsightsScreen() {
                     ]}
                   />
                 </div>
+                <FiguresNote timeZone={data.timeseries.timeZone} clicks />
               </section>
 
               <div className="ins-grid">
@@ -392,7 +422,7 @@ export function InsightsScreen() {
                   style={enterStyle(180)}
                   aria-label="From comment to link"
                   title="From comment to link"
-                  description="How far people get in your comment-to-link flows. All time."
+                  description="How far people got in your comment-to-link flows in the last 90 days."
                 >
                   <Journey journey={data.journey} />
                 </SectionCard>
@@ -401,7 +431,7 @@ export function InsightsScreen() {
                   style={enterStyle(225)}
                   aria-label="Top posts"
                   title="Top posts"
-                  description="Posts with the most matched comments. All time."
+                  description="Posts with the most matched comments in the last 90 days."
                 >
                   <TopPosts posts={data.mediaPerformance} media={mediaInfo} />
                 </SectionCard>
@@ -418,6 +448,8 @@ export function InsightsScreen() {
                 >
                   <AutomationTable rows={rows} days={days} />
                 </SectionCard>
+              ) : automationsUnknown && !automationsLoading ? (
+                <LoadFailed onRetry={() => void reloadAutomations()}>Your automations didn’t load, so what each one sent is missing here.</LoadFailed>
               ) : null}
             </>
           )}

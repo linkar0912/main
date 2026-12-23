@@ -1,12 +1,18 @@
 "use client";
 
 import { Collapse } from "@/src/components/ui/collapse";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AlertCircle, X } from "lucide-react";
 import { InlineContentSkeleton } from "./skeleton";
 import { SocialAvatar } from "./social-avatar";
-import { loadTeamMembers, type TeamMember } from "@/src/lib/client/team-members";
+import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
+import { timeLimit } from "@/src/lib/client/time-limit";
+import type { ContactPause } from "@/src/lib/automation/contact-pause";
+import { useBackToClose, useNarrowScreen } from "@/src/lib/client/back-to-close";
+import { contactEdits, parseTags, sameEntry, withEntry, type ContactField } from "@/src/lib/client/contact-edits";
+import { useTeam } from "@/src/lib/client/team-members";
+import { PauseNote } from "./inbox/pause-note";
 import { RelativeTime } from "./ui/relative-time";
 import { presenceProps, usePresenceState } from "./ui/use-presence";
 
@@ -22,16 +28,36 @@ type ContactDetail = {
   leadStatus: LeadStatus;
   assigneeUserId?: string;
   notes?: string;
+  /** What they answered to an automation's questions. */
+  answers?: { question: string; answer: string; at?: string }[];
   sourceAutomationId?: string;
   suppressedAt?: string;
   lastSeenAt: string;
   createdAt: string;
-  /** True while a handoff has automated messages paused for this person. */
+  /** True while automated messages are paused for this person; `pause` says why. */
   automationsPaused?: boolean;
+  pause?: ContactPause;
 };
 
+const MAX_NOTES_LENGTH = 4_000;
+
+/** The fields "Save profile" saves together, and the ones a handoff saves. */
+const PROFILE_FIELDS = ["leadStatus", "assigneeUserId", "notes"] as const;
+const HANDOFF_FIELDS = ["assigneeUserId", "notes"] as const;
+type ProfileField = (typeof PROFILE_FIELDS)[number];
+
+function fieldsOf(contact: ContactDetail): Record<ContactField, string> {
+  return {
+    leadStatus: contact.leadStatus,
+    assigneeUserId: contact.assigneeUserId ?? "",
+    notes: contact.notes ?? "",
+    tags: contact.tags.join(", "),
+    handoffReason: "",
+  };
+}
+
 /** Fields the Contacts table mirrors after an edit in the drawer. */
-export type ContactUpdate = Partial<Pick<ContactDetail, "leadStatus" | "assigneeUserId" | "tags" | "score">>;
+export type ContactUpdate = Partial<Pick<ContactDetail, "leadStatus" | "assigneeUserId" | "tags" | "score" | "pause">>;
 
 const LEAD_STATUS_LABELS: Record<LeadStatus, string> = {
   NEW: "New",
@@ -76,17 +102,25 @@ function timelineDetail(detail: string): string {
 /** What the Contacts table already knows, so the drawer paints instantly. */
 export type ContactPreview = Pick<ContactDetail, "id" | "instagramUsername" | "email" | "tags" | "score" | "leadStatus" | "assigneeUserId" | "lastSeenAt" | "createdAt" | "suppressedAt" | "state">;
 
-export function ContactDetailModal({ contactId, initial, onClose, onUpdated }: {
+type ContactDetailModalProps = {
   contactId: string;
   initial?: ContactPreview;
   onClose: () => void;
   /** Lets the Contacts table reflect stage, owner and tag edits without a refetch. */
   onUpdated?: (update: ContactUpdate) => void;
-}) {
+};
+
+/** One window per person: what was loaded or typed for one can never show, or be saved, under another. */
+export function ContactDetailModal(props: ContactDetailModalProps) {
+  return <ContactDetailWindow key={props.contactId} {...props} />;
+}
+
+function ContactDetailWindow({ contactId, initial, onClose, onUpdated }: ContactDetailModalProps) {
   const [contact, setContact] = useState<ContactDetail | null>(initial ?? null);
   const presence = usePresenceState();
-  // Notes, timeline and the pause flag only exist in the full record; editing
-  // waits for it so a save can never blank notes that had not loaded yet.
+  useBackToClose(useNarrowScreen() && presence === "open", onClose);
+  // Notes, timeline and the pause only exist in the full record; saving waits
+  // for it so nothing is decided on values that had not loaded yet.
   const [detailLoaded, setDetailLoaded] = useState(false);
   const [timeline, setTimeline] = useState<TimelineEntry[]>([]);
   const [error, setError] = useState("");
@@ -94,44 +128,105 @@ export function ContactDetailModal({ contactId, initial, onClose, onUpdated }: {
   // so the panel can offer Retry instead of a skeleton that never resolves.
   const [loadError, setLoadError] = useState("");
   const [loadAttempt, setLoadAttempt] = useState(0);
-  const [tagDraft, setTagDraft] = useState(initial?.tags.join(", ") ?? "");
   const [saving, setSaving] = useState<"" | "profile" | "tags" | "handoff" | "resume">("");
   const [notice, setNotice] = useState("");
-  const [members, setMembers] = useState<TeamMember[]>([]);
-  const [statusDraft, setStatusDraft] = useState<LeadStatus>(initial?.leadStatus ?? "NEW");
-  const [assigneeDraft, setAssigneeDraft] = useState(initial?.assigneeUserId ?? "");
-  const [notesDraft, setNotesDraft] = useState("");
-  const [profileDirty, setProfileDirty] = useState(false);
+  const { members, loaded: membersLoaded } = useTeam();
+  // Only what this person changed, on top of the saved record: a record that
+  // arrives later, or a teammate's save, never overwrites what they picked.
+  const edits = contactEdits.use(contactId);
+  /** What a teammate saved meanwhile in fields this person is changing too. */
+  const [theirs, setTheirs] = useState<Partial<Record<ProfileField, string>>>({});
   const [showHandoffForm, setShowHandoffForm] = useState(false);
-  const [handoffReason, setHandoffReason] = useState("");
   const [handoffPause, setHandoffPause] = useState(true);
+  const saved = contact ? fieldsOf(contact) : null;
+  const shown = (field: ContactField) => edits[field]?.value ?? saved?.[field] ?? "";
+  const isChanged = (field: ContactField) => Boolean(saved && edits[field] && !sameEntry(field, edits[field].value, saved[field]));
+  const profileDirty = PROFILE_FIELDS.some(isChanged);
   const contactLabel = contact?.instagramUsername
     ? `@${contact.instagramUsername.replace(/^@+/, "")}`
     : contact?.email ?? "Instagram contact";
 
+  function edit(field: ContactField, value: string) {
+    if (!saved) return;
+    contactEdits.change(contactId, (current) =>
+      withEntry(current, field, value === saved[field] ? undefined : { value, base: current[field]?.base ?? saved[field] }));
+  }
+
+  /**
+   * Shows a newer record. A field this person is changing keeps their entry;
+   * if somebody else changed it meanwhile, the window says what it holds now.
+   * Returns whether there is any such field.
+   */
+  function showRecord(next: ContactDetail): boolean {
+    const now = fieldsOf(next);
+    const changed: typeof theirs = {};
+    contactEdits.change(contactId, (current) => PROFILE_FIELDS.reduce((kept, field) => {
+      const mine = kept[field];
+      if (!mine || mine.base === now[field]) return kept;
+      if (sameEntry(field, mine.value, now[field])) return withEntry(kept, field, undefined);
+      changed[field] = now[field];
+      return withEntry(kept, field, { value: mine.value, base: now[field] });
+    }, current));
+    setContact(next);
+    setTheirs((current) => ({ ...current, ...changed }));
+    return Object.keys(changed).length > 0;
+  }
+
+  /** What this person changed as a request, with what those fields held when they began. */
+  function changesIn(among: readonly ProfileField[]) {
+    const mine = contactEdits.get(contactId);
+    const fields = among.filter(isChanged);
+    return {
+      body: {
+        ...Object.fromEntries(fields.map((field) => [field, mine[field]!.value.trim() || null])),
+        base: Object.fromEntries(fields.map((field) => [field, mine[field]!.base])),
+      },
+      /** Once saved: forgets those changes, except what was typed since. */
+      saved(next: ContactDetail) {
+        const now = fieldsOf(next);
+        contactEdits.change(contactId, (current) => fields.reduce((kept, field) => withEntry(kept, field, !kept[field] || kept[field].value === mine[field]!.value
+          ? undefined
+          : { value: kept[field].value, base: now[field] }), current));
+        setTheirs((current) => fields.reduce((left, field) => ({ ...left, [field]: undefined }), current));
+        showRecord(next);
+      },
+    };
+  }
+
+  function takeTheirs() {
+    contactEdits.change(contactId, (current) => PROFILE_FIELDS.reduce((kept, field) => (theirs[field] === undefined ? kept : withEntry(kept, field, undefined)), current));
+    setTheirs({});
+  }
+
+  const bothNotes = theirs.notes?.trim() && shown("notes").trim() ? `${theirs.notes.trim()}\n${shown("notes").trim()}` : "";
+
+  function keepBothNotes() {
+    edit("notes", bothNotes);
+    setTheirs((current) => ({ ...current, notes: undefined }));
+  }
+
+  const showLoaded = useEffectEvent((next: ContactDetail) => {
+    // Keep the table's handle when the drawer skipped the lookup.
+    showRecord({ ...next, instagramUsername: next.instagramUsername ?? initial?.instagramUsername });
+  });
+
   useEffect(() => {
     let active = true;
-    fetch(`/api/contacts/${contactId}${initial?.instagramUsername ? "?profile=0" : ""}`)
+    fetch(`/api/contacts/${contactId}${initial?.instagramUsername ? "?profile=0" : ""}`, { signal: timeLimit() })
       .then(async (response) => {
         const payload = (await response.json().catch(() => ({}))) as {
           data?: { contact: ContactDetail; timeline: TimelineEntry[] };
           error?: string;
         };
-        if (!response.ok || !payload.data) throw new Error(payload.error ?? "Could not load this contact");
+        if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload.error, "Could not load this contact"));
         if (!active) return;
-        // Keep the table's handle when the drawer skipped the lookup.
-        setContact({ ...payload.data.contact, instagramUsername: payload.data.contact.instagramUsername ?? initial?.instagramUsername });
+        showLoaded(payload.data.contact);
         setDetailLoaded(true);
         setTimeline(payload.data.timeline);
-        setTagDraft(payload.data.contact.tags.join(", "));
-        setStatusDraft(payload.data.contact.leadStatus);
-        setAssigneeDraft(payload.data.contact.assigneeUserId ?? "");
-        setNotesDraft(payload.data.contact.notes ?? "");
-        setProfileDirty(false);
         setLoadError("");
       })
       .catch((caught: unknown) => {
-        if (active) setLoadError(caught instanceof Error ? caught.message : "Could not load this contact");
+        if (active) setLoadError(requestErrorMessage(caught, "Could not load this contact"));
       });
     return () => {
       active = false;
@@ -145,15 +240,10 @@ export function ContactDetailModal({ contactId, initial, onClose, onUpdated }: {
     setLoadAttempt((attempt) => attempt + 1);
   }
 
-  useEffect(() => {
-    let active = true;
-    void loadTeamMembers().then((list) => { if (active) setMembers(list); });
-    return () => { active = false; };
-  }, []);
-
+  // Long enough to read: a handoff has more to say than "Tags saved".
   useEffect(() => {
     if (!notice) return;
-    const timer = window.setTimeout(() => setNotice(""), 2500);
+    const timer = window.setTimeout(() => setNotice(""), Math.max(2_500, notice.length * 70));
     return () => window.clearTimeout(timer);
   }, [notice]);
 
@@ -182,24 +272,28 @@ export function ContactDetailModal({ contactId, initial, onClose, onUpdated }: {
   }, [onClose]);
 
   async function saveTags() {
-    if (!contact) return;
-    const tags = tagDraft.split(",").map((tag) => tag.trim().toLowerCase().replace(/\s+/g, "-")).filter(Boolean);
+    const mine = edits.tags;
+    if (!contact || !mine) return;
     setSaving("tags");
     setError("");
     try {
       const response = await fetch(`/api/contacts/${contact.id}`, {
         method: "PATCH",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ tags }),
+        // With the tags as they were, so one a teammate added meanwhile stays.
+        body: JSON.stringify({ tags: parseTags(mine.value), base: { tags: parseTags(mine.base) } }),
       });
       const payload = (await response.json().catch(() => ({}))) as { data?: ContactDetail; error?: string };
-      if (!response.ok || !payload.data) throw new Error(payload.error ?? "Could not save tags");
-      setContact((current) => (current ? { ...current, tags: payload.data!.tags } : current));
-      setTagDraft(payload.data.tags.join(", "));
-      onUpdated?.({ tags: payload.data.tags });
+      if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload.error, "Could not save tags"));
+      const tags = payload.data.tags;
+      setContact((current) => (current ? { ...current, tags } : current));
+      contactEdits.change(contactId, (current) => withEntry(current, "tags", !current.tags || current.tags.value === mine.value
+        ? undefined
+        : { value: current.tags.value, base: tags.join(", ") }));
+      onUpdated?.({ tags });
       setNotice("Tags saved");
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not save tags");
+      setError(requestErrorMessage(caught, "Could not save tags"));
     } finally {
       setSaving("");
     }
@@ -207,43 +301,31 @@ export function ContactDetailModal({ contactId, initial, onClose, onUpdated }: {
 
   async function saveProfile() {
     if (!contact) return;
-    const trimmedAssignee = assigneeDraft.trim();
-    const trimmedNotes = notesDraft.trim();
+    const changes = changesIn(PROFILE_FIELDS);
     setSaving("profile");
     setError("");
     try {
-      const body: Record<string, unknown> = { leadStatus: statusDraft };
-      body.assigneeUserId = trimmedAssignee || null;
-      body.notes = trimmedNotes || null;
       const response = await fetch(`/api/contacts/${contact.id}`, {
         method: "PATCH",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(body),
+        body: JSON.stringify(changes.body),
       });
       const payload = (await response.json().catch(() => ({}))) as {
         data?: { leadStatus: LeadStatus; assigneeUserId?: string; notes?: string; score: number };
         error?: string;
       };
-      if (!response.ok || !payload.data) throw new Error(payload.error ?? "Could not save profile");
-      setContact((current) => (
-        current
-          ? {
-              ...current,
-              leadStatus: payload.data!.leadStatus,
-              assigneeUserId: payload.data!.assigneeUserId,
-              notes: payload.data!.notes,
-              score: payload.data!.score,
-            }
-          : current
-      ));
-      setStatusDraft(payload.data!.leadStatus);
-      setAssigneeDraft(payload.data!.assigneeUserId ?? "");
-      setNotesDraft(payload.data!.notes ?? "");
-      setProfileDirty(false);
-      onUpdated?.({ leadStatus: payload.data.leadStatus, assigneeUserId: payload.data.assigneeUserId, score: payload.data.score });
-      setNotice("Profile saved");
+      // 409: a teammate changed the same field. Nothing was saved, and the
+      // answer holds what the contact looks like now.
+      const conflict = response.status === 409 && Boolean(payload.data);
+      if ((!response.ok && !conflict) || !payload.data) throw new Error(toReadableApiError(payload.error, "Could not save profile"));
+      const { leadStatus, assigneeUserId, notes, score } = payload.data;
+      const next = { ...contact, leadStatus, assigneeUserId, notes, score };
+      if (!conflict) changes.saved(next);
+      else if (!showRecord(next)) setError(toReadableApiError(payload.error, "Could not save profile"));
+      onUpdated?.({ leadStatus, assigneeUserId, score });
+      if (!conflict) setNotice("Profile saved");
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not save profile");
+      setError(requestErrorMessage(caught, "Could not save profile"));
     } finally {
       setSaving("");
     }
@@ -251,38 +333,40 @@ export function ContactDetailModal({ contactId, initial, onClose, onUpdated }: {
 
   async function handoff() {
     if (!contact) return;
-    const reason = handoffReason.trim();
+    const reason = shown("handoffReason").trim();
     if (!reason) {
       setError("Add a short reason before handing this off.");
       return;
     }
+    const changes = changesIn(HANDOFF_FIELDS);
     setSaving("handoff");
     setError("");
     try {
       const response = await fetch(`/api/contacts/${contact.id}/handoff`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          reason,
-          pauseAutomations: handoffPause,
-          assigneeUserId: assigneeDraft.trim() || null,
-          notes: notesDraft.trim() || null,
-        }),
+        body: JSON.stringify({ reason, pauseAutomations: handoffPause, ...changes.body }),
       });
       const payload = (await response.json().catch(() => ({}))) as {
-        data?: { pausedCount: number; contact: ContactDetail };
+        data?: { contact: ContactDetail; automationsPaused: boolean; pause?: ContactPause; noteAdded: boolean; told?: string; notSaved?: boolean };
         error?: string;
       };
-      if (!response.ok || !payload.data) throw new Error(payload.error ?? "Could not hand off this contact");
-      const paused = handoffPause || Boolean(contact.automationsPaused);
-      setContact((current) => (current ? { ...current, ...payload.data!.contact, automationsPaused: paused } : current));
-      onUpdated?.({ assigneeUserId: payload.data.contact.assigneeUserId });
+      if (!response.ok || !payload.data) throw new Error(toReadableApiError(payload.error, "Could not hand off this contact"));
+      const { contact: record, automationsPaused, pause, noteAdded, told, notSaved } = payload.data;
+      const next = { ...contact, assigneeUserId: record.assigneeUserId, notes: record.notes, automationsPaused, pause };
+      if (notSaved) showRecord(next);
+      else changes.saved(next);
+      edit("handoffReason", "");
+      onUpdated?.({ assigneeUserId: record.assigneeUserId, pause });
       setShowHandoffForm(false);
-      setHandoffReason("");
-      setProfileDirty(false);
-      setNotice(handoffPause ? "Handed off - automations paused" : "Handed off");
+      const owner = members.find((member) => member.userId === record.assigneeUserId)?.email;
+      setNotice([
+        told ? `Handed off. ${told} is told in Linkar.` : owner ? `Handed off. The owner is ${owner}.` : "Handed off. Nobody owns this chat yet, so nobody was told.",
+        automationsPaused ? "Automations are paused." : "",
+        noteAdded ? "" : "The notes are full, so your reason is not in them.",
+      ].filter(Boolean).join(" "));
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not hand off this contact");
+      setError(requestErrorMessage(caught, "Could not hand off this contact"));
     } finally {
       setSaving("");
     }
@@ -295,16 +379,18 @@ export function ContactDetailModal({ contactId, initial, onClose, onUpdated }: {
     try {
       const response = await fetch(`/api/contacts/${contact.id}/handoff`, { method: "DELETE" });
       const payload = (await response.json().catch(() => ({}))) as { error?: string };
-      if (!response.ok) throw new Error(payload.error ?? "Could not resume automations");
-      setContact((current) => (current ? { ...current, automationsPaused: false } : current));
+      if (!response.ok) throw new Error(toReadableApiError(payload.error, "Could not resume automations"));
+      setContact((current) => (current ? { ...current, automationsPaused: false, pause: undefined } : current));
+      onUpdated?.({ pause: undefined });
       setNotice("Automations resumed");
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not resume automations");
+      setError(requestErrorMessage(caught, "Could not resume automations"));
     } finally {
       setSaving("");
     }
   }
 
+  const assigneeDraft = shown("assigneeUserId");
   const knownAssignee = !assigneeDraft || members.some((member) => member.userId === assigneeDraft);
 
   return portal(
@@ -328,7 +414,7 @@ export function ContactDetailModal({ contactId, initial, onClose, onUpdated }: {
               <p className="muted contact-detail-meta">
                 <span>Last seen <RelativeTime value={contact.lastSeenAt} inline /></span>
                 <span>First seen <RelativeTime value={contact.createdAt} inline /></span>
-                {contact.suppressedAt ? <span>Opted out</span> : null}
+                {contact.suppressedAt ? <span>Opted out <RelativeTime value={contact.suppressedAt} inline /></span> : null}
               </p>
             ) : null}
           </div>
@@ -354,6 +440,7 @@ export function ContactDetailModal({ contactId, initial, onClose, onUpdated }: {
                 <span className="tag-chip" key={tag}>{tag}</span>
               ))}
             </div>
+            {contact.suppressedAt ? <p className="muted">They opted out, so automations stay off. If they send START, automations answer them again.</p> : null}
 
             <section className="contact-detail-section" aria-labelledby="contact-profile-title">
               <h3 id="contact-profile-title">Profile</h3>
@@ -362,11 +449,8 @@ export function ContactDetailModal({ contactId, initial, onClose, onUpdated }: {
                 <span>Pipeline stage</span>
                 <select
                   aria-label="Lead status"
-                  value={statusDraft}
-                  onChange={(event) => {
-                    setStatusDraft(event.target.value as LeadStatus);
-                    setProfileDirty(true);
-                  }}
+                  value={shown("leadStatus")}
+                  onChange={(event) => edit("leadStatus", event.target.value)}
                 >
                   {LEAD_STATUS_ORDER.map((value) => (
                     <option key={value} value={value}>{LEAD_STATUS_LABELS[value]}</option>
@@ -378,16 +462,13 @@ export function ContactDetailModal({ contactId, initial, onClose, onUpdated }: {
                 <select
                   aria-label="Assignee"
                   value={assigneeDraft}
-                  onChange={(event) => {
-                    setAssigneeDraft(event.target.value);
-                    setProfileDirty(true);
-                  }}
+                  onChange={(event) => edit("assigneeUserId", event.target.value)}
                 >
                   <option value="">Unassigned</option>
                   {members.map((member) => (
                     <option key={member.userId} value={member.userId}>{member.email}</option>
                   ))}
-                  {!knownAssignee ? <option value={assigneeDraft}>Former member</option> : null}
+                  {!knownAssignee ? <option value={assigneeDraft}>{membersLoaded ? "Former member" : "Loading…"}</option> : null}
                 </select>
               </label>
             </div>
@@ -395,17 +476,29 @@ export function ContactDetailModal({ contactId, initial, onClose, onUpdated }: {
               <span>Internal notes</span>
               <textarea
                 aria-label="Internal notes"
-                value={notesDraft}
-                onChange={(event) => {
-                  setNotesDraft(event.target.value);
-                  setProfileDirty(true);
-                }}
+                value={shown("notes")}
+                onChange={(event) => edit("notes", event.target.value)}
                 rows={3}
-                maxLength={4000}
+                maxLength={MAX_NOTES_LENGTH}
                 disabled={!detailLoaded}
                 placeholder="Follow up next week, prefers SMS, ..."
               />
             </label>
+            {PROFILE_FIELDS.some((field) => theirs[field] !== undefined && isChanged(field)) ? (
+              <div className="contact-theirs" role="alert">
+                <p>Not saved yet: someone else changed this contact meanwhile.</p>
+                <ul>
+                  {theirs.leadStatus !== undefined ? <li>The stage is now {LEAD_STATUS_LABELS[theirs.leadStatus as LeadStatus]}.</li> : null}
+                  {theirs.assigneeUserId !== undefined ? <li>{theirs.assigneeUserId ? `The owner is now ${members.find((member) => member.userId === theirs.assigneeUserId)?.email ?? "someone else"}.` : "It has no owner now."}</li> : null}
+                  {theirs.notes !== undefined ? <li>{theirs.notes ? <>The notes now say: <q>{theirs.notes}</q></> : "The notes are empty now."}</li> : null}
+                </ul>
+                <p>“Save profile” puts yours in their place.</p>
+                <div className="button-row">
+                  <button className="button button-secondary button-small" type="button" onClick={takeTheirs} disabled={Boolean(saving)}>Use theirs</button>
+                  {bothNotes && bothNotes.length <= MAX_NOTES_LENGTH ? <button className="button button-secondary button-small" type="button" onClick={keepBothNotes} disabled={Boolean(saving)}>Keep both notes</button> : null}
+                </div>
+              </div>
+            ) : null}
             <div className="button-row">
               <button
                 className="button button-primary button-small"
@@ -419,7 +512,7 @@ export function ContactDetailModal({ contactId, initial, onClose, onUpdated }: {
                 className="button button-secondary button-small"
                 type="button"
                 onClick={() => setShowHandoffForm((value) => !value)}
-                disabled={Boolean(saving) || Boolean(contact.suppressedAt) || !detailLoaded}
+                disabled={Boolean(saving) || !detailLoaded}
                 aria-expanded={showHandoffForm}
               >
                 {showHandoffForm ? "Cancel handoff" : "Hand off to team"}
@@ -427,7 +520,9 @@ export function ContactDetailModal({ contactId, initial, onClose, onUpdated }: {
             </div>
             {contact.automationsPaused ? (
               <div className="contact-paused-note" role="status">
-                <span>Automated messages are paused for this person while your team handles the conversation.</span>
+                {contact.pause
+                  ? <PauseNote pause={contact.pause} name={contactLabel} members={members} membersLoaded={membersLoaded} />
+                  : <span>Automated messages are paused for this person while your team handles the conversation.</span>}
                 <button className="button button-secondary button-small" type="button" onClick={resumeAutomations} disabled={Boolean(saving)}>
                   {saving === "resume" ? "Resuming…" : "Resume automations"}
                 </button>
@@ -445,8 +540,8 @@ export function ContactDetailModal({ contactId, initial, onClose, onUpdated }: {
                   <span>Why are you taking this conversation?</span>
                   <textarea
                     aria-label="Handoff reason"
-                    value={handoffReason}
-                    onChange={(event) => setHandoffReason(event.target.value)}
+                    value={shown("handoffReason")}
+                    onChange={(event) => edit("handoffReason", event.target.value)}
                     rows={2}
                     maxLength={500}
                     required
@@ -464,13 +559,27 @@ export function ContactDetailModal({ contactId, initial, onClose, onUpdated }: {
                 <button
                   className="button button-primary button-small"
                   type="submit"
-                  disabled={Boolean(saving) || !handoffReason.trim()}
+                  disabled={Boolean(saving) || !shown("handoffReason").trim()}
                 >
                   {saving === "handoff" ? "Saving…" : "Confirm handoff"}
                 </button>
               </form>
             )}</Collapse>
             </section>
+
+            {contact.answers?.length ? (
+              <section className="contact-detail-section" aria-labelledby="contact-answers-title">
+                <h3 id="contact-answers-title">Answers</h3>
+                <dl className="contact-answers">
+                  {contact.answers.map(({ question, answer, at }, index) => (
+                    <div key={index}>
+                      <dt>{question}</dt>
+                      <dd>{answer}{at ? <RelativeTime value={at} className="muted" /> : null}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </section>
+            ) : null}
 
             <section className="contact-detail-section" aria-labelledby="contact-tags-title">
             <h3 id="contact-tags-title">Tags</h3>
@@ -479,14 +588,14 @@ export function ContactDetailModal({ contactId, initial, onClose, onUpdated }: {
               <input
                 aria-label="Contact tags"
                 aria-describedby="contact-tags-hint"
-                value={tagDraft}
-                onChange={(event) => setTagDraft(event.target.value)}
+                value={shown("tags")}
+                onChange={(event) => edit("tags", event.target.value)}
                 placeholder="vip, webinar-lead"
                 maxLength={300}
               />
               <small id="contact-tags-hint" className="field-hint">Separate tags with commas. Use letters, numbers and dashes. Automatic tags stay.</small>
             </label>
-            <button className="button button-secondary button-small" type="button" onClick={saveTags} disabled={Boolean(saving) || !detailLoaded}>
+            <button className="button button-secondary button-small" type="button" onClick={saveTags} disabled={Boolean(saving) || !detailLoaded || !isChanged("tags")}>
               {saving === "tags" ? "Saving…" : "Save tags"}
             </button>
             </section>

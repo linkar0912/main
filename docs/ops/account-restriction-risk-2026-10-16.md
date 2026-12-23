@@ -31,7 +31,7 @@ How to read this report:
 
 What stays open after the deploy:
 
-- the follow-gate decision;
+- the follow-gate decision (made on 23 December 2026, see section 4, item 13);
 - a separate domain for tracked links;
 - admin monitoring of which workspaces cause Meta errors;
 - a daily cap on public replies (up to 250 an hour is still allowed);
@@ -94,7 +94,7 @@ Status key:
 |---|---|---|---|
 | A | Viral post with automatic public comment replies | Partly protected (weak) | Partly protected (much stronger) |
 | B | The same text sent many times | Partly protected | Partly protected (hints added) |
-| C | Follow gates (a follow required before the reward) | Not protected (policy risk, not a bug) | Unchanged, decision open |
+| C | Follow gates (a follow required before the reward) | Not protected (policy risk, not a bug) | Off in new campaigns since 23 December 2026, with a warning |
 | D | Many blocks and reports from recipients | Partly protected | Partly protected (opt-out fixed, monitoring open) |
 | E | Linkar keeps sending after Meta blocks the account | Not protected | Protected on Instagram; Facebook Page replies not yet |
 | F | Meta asks Linkar to slow down | Partly protected | Protected on Instagram; Facebook Page replies not yet |
@@ -149,10 +149,10 @@ Status key:
 - **Linkar today.**
   - The gate checks follow status only after the person taps the opt-in button, with a 10-second recheck cooldown and no polling (`src/lib/automation/campaign-runner.ts:1449-1475`).
   - The production env template turns the feature on (`.env.production.example:110`), and the production health check fails if it is off (`scripts/check-production-health.mjs:3-9`). The live value is set in Dokploy, outside the repo.
-  - A new blank campaign starts with the follow gate switched on (`src/components/automation-builder.tsx:1761`).
+  - A new blank campaign started with the follow gate switched on until 23 December 2026 (`defaultDefinitionV2` in `src/components/automation-builder.tsx`).
   - The code is fine. The risk is that the feature, as designed, matches wording Meta prohibits.
 - **Branch.** No change to the gate. The branch does add a non-gated two-step template, "Send a link when someone comments" (see I).
-- **Still open: the follow-gate decision** (section 4, item 13). One caution: the `FOLLOW_GATED_CAMPAIGNS_ENABLED` flag switches off **all** campaigns, including the new two-step link templates. So the decision should change the default per campaign, not turn the flag off.
+- **The follow-gate decision was made on 23 December 2026** (section 4, item 13). One caution: the `FOLLOW_GATED_CAMPAIGNS_ENABLED` flag switches off **all** campaigns, including the new two-step link templates. So the decision changed the default per campaign and left the flag on.
 
 ### D. Many blocks and reports from recipients: **Partly protected**
 
@@ -329,8 +329,8 @@ Status of each change: **Fixed on the ban-risk-fixes branch, ships with the next
     - Block known public URL shorteners: Fixed on the ban-risk-fixes branch, ships with the next deploy, at save time for automations. **Open:** `/r/` tracked links, broadcast text and automations already running.
     - Move tracked links to a dedicated link domain, separate from the dashboard and login domain: **Open.**
     - Watch the link domain's reputation: **Open.**
-13. **Follow gate decision.** Open. This is a business trade-off, because competitors sell the feature and no enforcement case was found. Two lower-risk options:
-    - turn it off by default for new campaigns (today a blank campaign starts with it on), with a clear warning when switched on; or
+13. **Follow gate decision.** Decided on 23 December 2026: the first option below. A new campaign starts with the check off, the builder shows Meta's rule where it is switched on, and the pages that describe it say the same. Saved campaigns keep their setting. This was a business trade-off, because competitors sell the feature and no enforcement case was found. The two lower-risk options were:
+    - turn it off by default for new campaigns (until then a blank campaign started with it on), with a clear warning when switched on; or
     - offer a "soft gate" that always delivers the link and simply asks for a follow.
     Do this per campaign. Turning off `FOLLOW_GATED_CAMPAIGNS_ENABLED` would also stop the new two-step link templates.
 14. **Per-workspace health monitoring in the admin panel.** Open. Track Meta block errors, window rejections and opt-out rates, so one bad workspace can be paused before it hurts the shared app. The new block pause records the data this needs.
