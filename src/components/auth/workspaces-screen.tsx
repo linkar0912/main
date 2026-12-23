@@ -12,6 +12,7 @@ import { formatDateParts } from "@/src/lib/format-date";
 const ROLE = { OWNER: "Owner", ADMIN: "Admin", MEMBER: "Member" } as const;
 
 const ERRORS: Record<string, string> = {
+  disconnecting: "Its accounts are still being disconnected from Instagram and Facebook. Try again in a minute.",
   full: "This team has no free place right now. Ask its owner to make room, then try again.",
   locked: "You have started several workspaces today. Try again tomorrow.",
   "not-reopened": "This workspace can no longer be reopened, because its data is being deleted.",

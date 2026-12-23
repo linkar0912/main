@@ -169,6 +169,15 @@ describe("reopening a workspace", () => {
     expect(await repository.getWorkspaceStatus("ws_own")).toBe("ACTIVE");
   });
 
+  it("waits until its accounts are disconnected", async () => {
+    const account = await repository.upsertConnection({ workspaceId: "ws_own", igUserId: "ig_own", username: "shop", accessTokenEncrypted: "sealed", status: "CONNECTED" });
+    await closeFor(7);
+    const early = await reopen(post({ workspaceId: "ws_own" }));
+    expect([location(early), chosen(early)]).toEqual(["/workspaces?error=disconnecting", undefined]);
+    await repository.deleteConnection("ws_own", account.id);
+    expect(location(await reopen(post({ workspaceId: "ws_own" })))).toBe("/settings");
+  });
+
   it("opens nothing for anybody else, nor once its day has come", async () => {
     await closeFor(7);
     signedInAs("user-founder", "founder@example.com");

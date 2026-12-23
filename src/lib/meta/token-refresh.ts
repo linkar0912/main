@@ -32,6 +32,7 @@ export async function refreshExpiringInstagramTokens(
         connection.id,
         sealSecret(result.accessToken, encryptionKey),
         tokenExpiresAt,
+        connection.accessTokenEncrypted,
       );
       refreshed += 1;
     } catch (error) {
@@ -54,8 +55,7 @@ export async function refreshExpiringInstagramTokens(
         error: error instanceof Error ? error.message : String(error),
         errorType: error instanceof Error ? error.name : typeof error,
       });
-      if (expired) {
-        await repository.updateConnectionStatus(connection.id, "EXPIRED");
+      if (expired && await repository.updateConnectionStatus(connection.id, "EXPIRED", connection.accessTokenEncrypted)) {
         void notifyWorkspaceManagers(
           connection.workspaceId,
           `token-expired:${connection.id}`,

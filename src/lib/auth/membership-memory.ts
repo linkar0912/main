@@ -1,5 +1,5 @@
 import { createId } from "@/src/lib/id";
-import type { InstagramConnectionRecord, MemberRecord, WorkspaceStatus } from "@/src/lib/repository";
+import type { FacebookPageConnectionRecord, InstagramConnectionRecord, MemberRecord, WorkspaceStatus } from "@/src/lib/repository";
 import { DEFAULT_WORKSPACE_NAME, workspaceLabel, type WorkspaceMembershipStore } from "./membership";
 
 export type MemoryWorkspace = {
@@ -18,10 +18,11 @@ type Tables = {
   members: Map<string, MemberRecord>;
   workspaces: Map<string, MemoryWorkspace>;
   connections: Map<string, InstagramConnectionRecord>;
+  facebookPages: Map<string, FacebookPageConnectionRecord>;
 };
 
 /** The in-memory twin of membership-prisma.ts. */
-export function memoryMembershipStore({ members, workspaces, connections }: Tables): WorkspaceMembershipStore {
+export function memoryMembershipStore({ members, workspaces, connections, facebookPages }: Tables): WorkspaceMembershipStore {
   const inWorkspace = (workspaceId: string) => [...members.values()].filter((member) => member.workspaceId === workspaceId);
   const labelOf = (workspaceId: string) => workspaceLabel({
     name: workspaces.get(workspaceId)?.name ?? DEFAULT_WORKSPACE_NAME,
@@ -103,10 +104,11 @@ export function memoryMembershipStore({ members, workspaces, connections }: Tabl
 
     async reopenWorkspace({ workspaceId, ownerUserId, at }) {
       const workspace = workspaces.get(workspaceId);
-      if (workspace?.status !== "DELETION_PENDING" || !workspace.closedAt || !isOwner(workspaceId, ownerUserId)) return false;
-      if (!workspace.deletionScheduledAt || workspace.deletionScheduledAt <= at) return false;
+      if (workspace?.status !== "DELETION_PENDING" || !workspace.closedAt || !isOwner(workspaceId, ownerUserId)) return "refused";
+      if (!workspace.deletionScheduledAt || workspace.deletionScheduledAt <= at) return "refused";
+      if ([...connections.values(), ...facebookPages.values()].some((account) => account.workspaceId === workspaceId)) return "disconnecting";
       workspaces.set(workspaceId, { name: workspace.name, status: "ACTIVE" });
-      return true;
+      return "reopened";
     },
   };
 }

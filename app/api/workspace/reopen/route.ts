@@ -23,9 +23,8 @@ export async function POST(request: Request) {
     const { person, access, authUnavailable } = await checkSignedInPerson();
     if (!person) return authUnavailable ? back(WORKSPACES_PATH, "unavailable") : back("/login");
     if (access.denied === "person-suspended") return back(WORKSPACES_PATH);
-    if (!await getRepository().reopenWorkspace({ workspaceId, ownerUserId: person.userId, at: new Date().toISOString() })) {
-      return back(WORKSPACES_PATH, "not-reopened");
-    }
+    const outcome = await getRepository().reopenWorkspace({ workspaceId, ownerUserId: person.userId, at: new Date().toISOString() });
+    if (outcome !== "reopened") return back(WORKSPACES_PATH, outcome === "disconnecting" ? "disconnecting" : "not-reopened");
     logger.info("Workspace reopened by its owner", { workspaceId, userId: person.userId });
     // Its accounts were disconnected, so that comes first.
     const response = NextResponse.redirect(new URL("/settings", env.appUrl), 303);

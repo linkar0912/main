@@ -190,7 +190,9 @@ export function normalizeWebhook(payload: unknown): NormalizedEvent[] {
         inbound &&
         message.is_echo !== true &&
         message.is_self !== true &&
-        message.is_deleted !== true
+        message.is_deleted !== true &&
+        // A notice of Meta's own Business Agent; nobody wrote it.
+        message.admin_text === undefined
       ) {
         const messageId = stringValue(message.mid) ?? messagingEventId(accountId, timestamp, item);
         const storyAttachment = storyMentionAttachment(message);

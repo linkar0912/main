@@ -328,7 +328,7 @@ describe("normalizeWebhook", () => {
     ]);
   });
 
-  it("ignores outbound echoes and self messages", () => {
+  it("ignores outbound echoes, self messages and the notices of Meta's Business Agent", () => {
     expect(normalizeWebhook({
       object: "instagram",
       entry: [{
@@ -337,6 +337,7 @@ describe("normalizeWebhook", () => {
         messaging: [
           { sender: { id: "ig_business_1" }, recipient: { id: "person_1" }, message: { mid: "outbound", text: "sent by business", quick_reply: { payload: "signed-value" }, is_echo: true } },
           { sender: { id: "ig_business_1" }, recipient: { id: "ig_business_1" }, message: { mid: "self", text: "self", is_self: true } },
+          { sender: { id: "person_1" }, recipient: { id: "ig_business_1" }, message: { admin_text: "The agent left" } },
           { sender: { id: "person_1" }, recipient: { id: "ig_business_1" }, message: { mid: "inbound", text: "price" } },
         ],
       }],

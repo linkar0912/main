@@ -308,7 +308,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
   }
 
   return {
-    ...memoryMembershipStore({ members: membersByEmail, workspaces: workspaceLifecycle, connections }),
+    ...memoryMembershipStore({ members: membersByEmail, workspaces: workspaceLifecycle, connections, facebookPages }),
 
     async ensureWorkspace(workspaceId, ownerEmail, ownerUserId) {
       if (!ownerEmail) return;
@@ -898,15 +898,18 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       ));
     },
 
-    async updateConnectionToken(id, accessTokenEncrypted, tokenExpiresAt) {
+    async updateConnectionToken(id, accessTokenEncrypted, tokenExpiresAt, holding) {
       const connection = connections.get(id);
-      if (!connection) return;
+      if (!connection || (holding && connection.accessTokenEncrypted !== holding)) return false;
       connections.set(id, { ...connection, accessTokenEncrypted, tokenExpiresAt });
+      return true;
     },
 
-    async updateConnectionStatus(id, status) {
+    async updateConnectionStatus(id, status, holding) {
       const connection = connections.get(id);
-      if (connection) connections.set(id, { ...connection, status });
+      if (!connection || (holding && connection.accessTokenEncrypted !== holding)) return false;
+      connections.set(id, { ...connection, status });
+      return true;
     },
 
     async findWorkspaceByInstagramAccount(igUserId) {
@@ -968,10 +971,11 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       if (!page) return;
       facebookPages.set(id, { ...page, accessTokenEncrypted, ...(tokenExpiresAt ? { tokenExpiresAt } : {}) });
     },
-    async updateFacebookPageStatus(id, status) {
+    async updateFacebookPageStatus(id, status, holding) {
       const page = facebookPages.get(id);
-      if (!page) return;
+      if (!page || (holding && page.accessTokenEncrypted !== holding)) return false;
       facebookPages.set(id, { ...page, status });
+      return true;
     },
     async claimFacebookReplyRecipient(input) {
       const key = `${input.automationId}\0${input.pageId}\0${input.senderId}`;
@@ -2374,9 +2378,14 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       if (!workspaceId) return;
       const stored = webhookEvents.get(`${workspaceId}:${message.messageId}`);
       if (stored) stored.payload = payload;
-      else await this.recordWebhookEvent(workspaceId, {
-        providerEventId: message.messageId, eventType: "message.received", receivedAt: new Date(message.timestamp).toISOString(), payload,
-      });
+      else {
+        // Taking back a message Linkar does not have is not writing: it stays before their last one.
+        const { records: [last] } = await this.listInboundEventsForRecipient(workspaceId, message.accountId, message.personId, { limit: 1 });
+        await this.recordWebhookEvent(workspaceId, {
+          providerEventId: message.messageId, eventType: "message.received", payload,
+          receivedAt: new Date(Math.min(message.timestamp, last ? Date.parse(last.receivedAt) - 1 : Infinity)).toISOString(),
+        });
+      }
     },
 
     async markWebhookEventProcessed(workspaceId, providerEventId, atIso) {

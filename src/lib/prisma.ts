@@ -1562,15 +1562,20 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       return records.map(mapConnection);
     },
 
-    async updateConnectionToken(id, accessTokenEncrypted, tokenExpiresAt) {
-      await client.instagramConnection.update({
-        where: { id },
+    async updateConnectionToken(id, accessTokenEncrypted, tokenExpiresAt, holding) {
+      const { count } = await client.instagramConnection.updateMany({
+        where: { id, ...(holding ? { accessTokenEncrypted: holding } : {}) },
         data: { accessTokenEncrypted, tokenExpiresAt: tokenExpiresAt ? new Date(tokenExpiresAt) : null },
       });
+      return count === 1;
     },
 
-    async updateConnectionStatus(id, status) {
-      await client.instagramConnection.update({ where: { id }, data: { status } });
+    async updateConnectionStatus(id, status, holding) {
+      const { count } = await client.instagramConnection.updateMany({
+        where: { id, ...(holding ? { accessTokenEncrypted: holding } : {}) },
+        data: { status },
+      });
+      return count === 1;
     },
 
     async findWorkspaceByInstagramAccount(igUserId) {
@@ -1675,8 +1680,12 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
         data: { accessTokenEncrypted, tokenExpiresAt: tokenExpiresAt ? new Date(tokenExpiresAt) : null },
       });
     },
-    async updateFacebookPageStatus(id, status) {
-      await client.facebookPageConnection.update({ where: { id }, data: { status } });
+    async updateFacebookPageStatus(id, status, holding) {
+      const { count } = await client.facebookPageConnection.updateMany({
+        where: { id, ...(holding ? { accessTokenEncrypted: holding } : {}) },
+        data: { status },
+      });
+      return count === 1;
     },
     async claimFacebookReplyRecipient(input) {
       const claimed = await client.$executeRaw(Prisma.sql`

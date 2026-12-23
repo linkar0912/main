@@ -57,8 +57,12 @@ export interface WorkspaceMembershipStore {
   transferOwnership(workspaceId: string, fromUserId: string, toMemberId: string): Promise<boolean>;
   /** Closes an open workspace for its owner: nothing in it runs any more, and from `deleteAt` on its data goes. */
   closeWorkspace(input: { workspaceId: string; ownerUserId: string; at: string; deleteAt: string }): Promise<boolean>;
-  /** Undoes closeWorkspace for its owner, as long as its deletion has not begun. */
-  reopenWorkspace(input: { workspaceId: string; ownerUserId: string; at: string }): Promise<boolean>;
+  /**
+   * Undoes closeWorkspace for its owner, as long as its deletion has not begun.
+   * Not while its accounts are still being taken off ("disconnecting"): one
+   * that is connected again meanwhile would go with them.
+   */
+  reopenWorkspace(input: { workspaceId: string; ownerUserId: string; at: string }): Promise<"reopened" | "disconnecting" | "refused">;
 }
 
 /**

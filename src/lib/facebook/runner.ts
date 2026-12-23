@@ -267,7 +267,8 @@ async function expireFacebookPage(
   page: FacebookPageConnectionRecord,
 ): Promise<void> {
   try {
-    await repository.updateFacebookPageStatus(page.id, "EXPIRED");
+    // Connected again while this reply was on its way: the new access is fine.
+    if (!await repository.updateFacebookPageStatus(page.id, "EXPIRED", page.accessTokenEncrypted)) return;
     await notifyWorkspaceManagers(
       workspaceId,
       `facebook-token-expired:${page.id}`,

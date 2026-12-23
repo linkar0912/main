@@ -205,9 +205,9 @@ describe.each(stores)("workspace membership %s", (_name, createStore) => {
       // Meanwhile the same person can start the next one.
       expect(await store.startWorkspace({ workspaceId: `ws_next_${run}`, email: email("owner"), userId: owner, unless: "owner" })).toMatchObject({ created: true });
 
-      expect(await reopen()).toBe(true);
+      expect(await reopen()).toBe("reopened");
       expect(await access("owner")).toMatchObject({ status: "ACTIVE", role: "OWNER", closedAt: null, deletionScheduledAt: null });
-      expect(await reopen()).toBe(false);
+      expect(await reopen()).toBe("refused");
     });
 
     it("listens to nobody but its owner", async () => {
@@ -216,7 +216,7 @@ describe.each(stores)("workspace membership %s", (_name, createStore) => {
       for (const name of ["sam", "other", "nobody"]) expect(await close(inAWeek(), user(name)), name).toBe(false);
       expect(await store.getWorkspaceStatus(ws)).toBe("ACTIVE");
       expect(await close()).toBe(true);
-      for (const name of ["sam", "other", "nobody"]) expect(await reopen(user(name)), name).toBe(false);
+      for (const name of ["sam", "other", "nobody"]) expect(await reopen(user(name)), name).toBe("refused");
       expect(await store.getWorkspaceStatus(ws)).toBe("DELETION_PENDING");
     });
 
@@ -232,10 +232,23 @@ describe.each(stores)("workspace membership %s", (_name, createStore) => {
 
     it("cannot be undone once the day has come, and undoes nothing its owner did not do", async () => {
       expect(await close(new Date(Date.now() - 1_000).toISOString())).toBe(true);
-      expect(await reopen()).toBe(false);
+      expect(await reopen()).toBe("refused");
       await store.ensureWorkspace(`ws_b_${run}`, email("other"), user("other"));
       await store.setWorkspaceLifecycle(`ws_b_${run}`, { status: "DELETION_PENDING", reason: "test", actorUserId: "admin", at: new Date().toISOString(), deletionScheduledAt: inAWeek() });
-      expect(await store.reopenWorkspace({ workspaceId: `ws_b_${run}`, ownerUserId: user("other"), at: new Date().toISOString() })).toBe(false);
+      expect(await store.reopenWorkspace({ workspaceId: `ws_b_${run}`, ownerUserId: user("other"), at: new Date().toISOString() })).toBe("refused");
+    });
+
+    it("stays closed until its accounts are off, so that none of them is connected again and then lost", async () => {
+      const account = await store.upsertConnection({ workspaceId: ws, igUserId: `ig_${run}`, username: "shop", accessTokenEncrypted: "sealed", status: "CONNECTED" });
+      const page = await store.upsertFacebookPage({ workspaceId: ws, pageId: `page_${run}`, pageName: "Shop", accessTokenEncrypted: "sealed", status: "CONNECTED" });
+      expect(await close()).toBe(true);
+      expect(await reopen(user("nobody"))).toBe("refused");
+      expect(await reopen()).toBe("disconnecting");
+      await store.deleteConnection(ws, account.id);
+      expect(await reopen()).toBe("disconnecting");
+      expect(await store.getWorkspaceStatus(ws)).toBe("DELETION_PENDING");
+      await store.deleteFacebookPage(ws, page.id);
+      expect(await reopen()).toBe("reopened");
     });
   });
 

@@ -1141,8 +1141,13 @@ export interface AutomationRepository extends WorkspaceMembershipStore, Broadcas
   ): Promise<AutomationRecord | null>;
   listConnections(workspaceId: string): Promise<InstagramConnectionRecord[]>;
   listConnectionsExpiringBefore(before: string): Promise<InstagramConnectionRecord[]>;
-  updateConnectionToken(id: string, accessTokenEncrypted: string, tokenExpiresAt?: string): Promise<void>;
-  updateConnectionStatus(id: string, status: ConnectionStatus): Promise<void>;
+  /**
+   * Both: with `holding`, the sealed token that was read before Meta was asked,
+   * only while the account still has it. False when it was connected again or
+   * disconnected since.
+   */
+  updateConnectionToken(id: string, accessTokenEncrypted: string, tokenExpiresAt?: string, holding?: string): Promise<boolean>;
+  updateConnectionStatus(id: string, status: ConnectionStatus, holding?: string): Promise<boolean>;
   findWorkspaceByInstagramAccount(igUserId: string): Promise<{
     workspaceId: string;
     connection: InstagramConnectionRecord;
@@ -1171,7 +1176,8 @@ export interface AutomationRepository extends WorkspaceMembershipStore, Broadcas
   } | null>;
   upsertFacebookPage(input: Omit<FacebookPageConnectionRecord, "id" | "connectedAt" | "planLimitedAt">, options?: PlanRoom): Promise<FacebookPageConnectionRecord>;
   updateFacebookPageToken(id: string, accessTokenEncrypted: string, tokenExpiresAt?: string): Promise<void>;
-  updateFacebookPageStatus(id: string, status: ConnectionStatus): Promise<void>;
+  /** With `holding` as in updateConnectionStatus. */
+  updateFacebookPageStatus(id: string, status: ConnectionStatus, holding?: string): Promise<boolean>;
   deleteFacebookPageByPageId(pageId: string): Promise<void>;
   deleteFacebookPagesByUserId(facebookUserId: string): Promise<void>;
   deleteFacebookPage(workspaceId: string, id: string): Promise<boolean>;

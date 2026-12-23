@@ -91,7 +91,7 @@ describe.skipIf(!url)("a workspace its owner closed, on Postgres", async () => {
 
   it("stays when its owner undoes it in time, and cannot be undone once the deletion has begun", async () => {
     await close(6);
-    expect(await reopen()).toBe(true);
+    expect(await reopen()).toBe("reopened");
     await sweepClosedWorkspaces(new Date(Date.now() + 30 * DAY));
     expect(await jobs()).toEqual([]);
     expect(await workspace()).toMatchObject({ status: "ACTIVE", closedAt: null });
@@ -102,7 +102,7 @@ describe.skipIf(!url)("a workspace its owner closed, on Postgres", async () => {
     const { createDeletionJob } = await import("./repository");
     const target = { kind: "WORKSPACE" as const, id: ws };
     const early = await createDeletionJob({ target, preview: await previewDeletion(target), includeAuthUsers: false, context: { owner: { userId: "admin", email: "admin@example.com" }, reason: "The customer asked", idempotencyKey: randomUUID() } });
-    expect(await reopen()).toBe(false);
+    expect(await reopen()).toBe("refused");
     await expect(processAdminDeletion(early.id)).resolves.toEqual({ state: "COMPLETED" });
     expect(await workspace()).toBeNull();
   });

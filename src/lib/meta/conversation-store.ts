@@ -127,7 +127,12 @@ export function createConversationStore(
         client.$executeRaw(Prisma.sql`
           INSERT INTO "WebhookEvent" ("id", "workspaceId", "providerEventId", "eventType", "accountId", "recipientId", "receivedAt", "payload")
           SELECT ${createId("wevent")}, connection."workspaceId", ${message.messageId}, 'message.received', ${message.accountId}, ${message.personId},
-                 ${utc(new Date(message.timestamp).toISOString())}, CAST(${JSON.stringify(payload)} AS jsonb)
+                 -- Taking back a message Linkar does not have is not writing: it stays before their last one.
+                 LEAST(${utc(new Date(message.timestamp).toISOString())}, (
+                   SELECT person."lastInboundAt" - INTERVAL '1 millisecond' FROM "AutomationContact" person
+                   WHERE person."workspaceId" = connection."workspaceId"
+                     AND person."instagramAccountId" = ${message.accountId} AND person."igScopedUserId" = ${message.personId}
+                 )), CAST(${JSON.stringify(payload)} AS jsonb)
           FROM "InstagramConnection" connection
           WHERE connection."igUserId" = ${message.accountId}
           ON CONFLICT ("workspaceId", "providerEventId") DO UPDATE SET "payload" = EXCLUDED."payload"

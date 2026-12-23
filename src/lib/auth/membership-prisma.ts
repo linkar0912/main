@@ -224,17 +224,21 @@ export function prismaMembershipStore(client: PrismaClient): WorkspaceMembership
 
     async reopenWorkspace({ workspaceId, ownerUserId, at }) {
       return client.$transaction(async (transaction) => {
-        if (await lockWorkspace(transaction, workspaceId) !== "DELETION_PENDING") return false;
+        if (await lockWorkspace(transaction, workspaceId) !== "DELETION_PENDING") return "refused";
         // Linkar's own team can begin the deletion before the day has come.
         const begun = await transaction.adminDeletionJob.count({
           where: { targetKind: "WORKSPACE", targetId: workspaceId, state: { in: ["QUEUED", "RUNNING", "CANCELLING"] } },
         });
-        if (begun) return false;
+        if (begun) return "refused";
+        const theirs: Prisma.WorkspaceWhereInput = {
+          id: workspaceId, closedAt: { not: null }, deletionScheduledAt: { gt: new Date(at) }, members: { some: { userId: ownerUserId, role: "OWNER" } },
+        };
         const reopened = await transaction.workspace.updateMany({
-          where: { id: workspaceId, closedAt: { not: null }, deletionScheduledAt: { gt: new Date(at) }, members: { some: { userId: ownerUserId, role: "OWNER" } } },
+          where: { ...theirs, connections: { none: {} }, facebookPages: { none: {} } },
           data: { status: "ACTIVE", closedAt: null, closedByUserId: null, deletionScheduledAt: null, version: { increment: 1 } },
         });
-        return reopened.count === 1;
+        if (reopened.count === 1) return "reopened";
+        return await transaction.workspace.count({ where: theirs }) === 1 ? "disconnecting" : "refused";
       });
     },
   };

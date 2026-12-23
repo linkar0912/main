@@ -283,6 +283,15 @@ export function describeConversationStore(name: string, open: () => AutomationRe
         expect(await received()).toMatchObject([{ payload: { text: "Message deleted" } }]);
       });
 
+      it("does not bring an old chat back when Linkar never had the message", async () => {
+        await repository.recordInboundEvent(message("mid_1", 5, "Thanks"));
+
+        await takeBack("mid_from_before_linkar", 9);
+
+        expect(await inbox()).toMatchObject([{ preview: "Thanks", latestInboundAt: at(5) }]);
+        expect((await received())[0].receivedAt).toBe(at(5));
+      });
+
       it("is no trouble for an account nobody has", async () => {
         await expect(repository.forgetMessage({ accountId: `ig_${randomUUID()}`, messageId: "mid_1", personId: "person", byAccount: false, timestamp: 0 })).resolves.toBeUndefined();
       });

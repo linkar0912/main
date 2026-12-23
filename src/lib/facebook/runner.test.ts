@@ -468,6 +468,21 @@ describe("processNormalizedFacebookEvent", () => {
     expect((await repository.listFacebookPages("workspace_a"))[0]?.status).toBe("EXPIRED");
   });
 
+  it("leaves the Page alone when it was connected again while the reply was on its way", async () => {
+    const repository = createMemoryRepository();
+    await seedConnection(repository, "page_1");
+    await seedActiveAutomation(repository, "Guide", { match: "any", keywords: [] });
+    const { client } = fakeClient({
+      postCommentReply: vi.fn(async () => {
+        await seedConnection(repository, "page_1");
+        throw new FacebookApiError("Error validating access token", 400, true, false, 190);
+      }),
+    });
+
+    await processNormalizedFacebookEvent(commentEvent(), repository, { client, tokenEncryptionKey: TOKEN_KEY });
+    expect((await repository.listFacebookPages("workspace_a"))[0]?.status).toBe("CONNECTED");
+  });
+
   it("replyOncePerUser sends the first reply and skips later comments from that sender", async () => {
     const repository = createMemoryRepository();
     await seedConnection(repository, "page_1");
