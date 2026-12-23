@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useRef, useState, type KeyboardEvent } from "react";
+import Link from "next/link";
 import { RefreshCw, Search } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { AutomationList, useAutomations } from "./automation-list";
@@ -260,6 +261,7 @@ export function AutomationsScreen({ initialAutomations, basePath = "/automations
         {body}
       </section>
       {hasAutomations && <DeliveryDiagnostics {...deliveries} />}
+      {hasAutomations && <p className="auto-claude-line">Need the same automation on more posts? Claude can make them for you. <Link href="/settings?section=claude">Connect Claude</Link></p>}
     </div>
   );
 }

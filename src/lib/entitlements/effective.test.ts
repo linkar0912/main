@@ -7,6 +7,7 @@ const free: PlanEntitlements = {
   key: "free", name: "Free", memberLimit: 1, automationLimit: 5, instagramConnectionLimit: 1,
   facebookConnectionLimit: 1, sequenceLimit: 0, monthlyBroadcastLimit: 0, monthlyDeliveryLimit: 1_000,
   sequencesEnabled: false, broadcastsEnabled: false, trackedLinksEnabled: false, teamEnabled: false, facebookEnabled: true, exportsEnabled: false,
+  linkarLineEnabled: true,
 };
 const growth: PlanEntitlements = {
   ...free, key: "growth", name: "Growth", memberLimit: 5, automationLimit: 50, instagramConnectionLimit: 5, sequenceLimit: 25,
@@ -21,6 +22,16 @@ describe("several plans at once", () => {
     expect(bestOfPlans(free, [growth])).toEqual(growth);
     expect(bestOfPlans(growth, [free])).toEqual(growth);
     expect(bestOfPlans(growth, [{ ...custom, memberLimit: null }]).memberLimit).toBeNull();
+  });
+
+  it("puts Linkar's line under messages only while none of them is without it", () => {
+    const without = (plan: PlanEntitlements) => ({ ...plan, linkarLineEnabled: false });
+    expect(bestOfPlans(free, [growth, custom]).linkarLineEnabled).toBe(true);
+    // Whichever plan it is: the one they pay for, a gift, or the smaller of the two.
+    expect(bestOfPlans(without(growth), [custom, null]).linkarLineEnabled).toBe(false);
+    expect(bestOfPlans(free, [without(growth), custom]).linkarLineEnabled).toBe(false);
+    expect(bestOfPlans(growth, [without(free)])).toEqual(without(growth));
+    expect(bestOfPlans(without(growth), [null, undefined])).toEqual(without(growth));
   });
 });
 
@@ -45,6 +56,13 @@ describe("custom limits", () => {
 
   it("keep replacing the plan's value on rows saved before extras were marked", () => {
     expect(withCustomLimits(growth, gift, null)).toMatchObject({ monthlyDeliveryLimit: 2_000, automationLimit: 8 });
+  });
+
+  it("leave Linkar's line under messages to the plan", () => {
+    const plan = { ...free, linkarLineEnabled: false };
+    expect(withCustomLimits(plan, gift, customExtras(plan, gift)).linkarLineEnabled).toBe(false);
+    expect(withCustomLimits(plan, gift, null).linkarLineEnabled).toBe(false);
+    expect(withCustomLimits(free, gift, null).linkarLineEnabled).toBe(true);
   });
 
   it("are named as holding a customer back only when the customer really gets less", () => {

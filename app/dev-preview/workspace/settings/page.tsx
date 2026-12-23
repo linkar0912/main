@@ -7,9 +7,10 @@ import { SettingsPreviewVariants } from "./settings-preview-variants";
 export const metadata = { title: "Settings · Linkar (preview)" };
 
 // Same Suspense boundary as the real page: SettingsScreen reads ?section=
-// (connections | delivery | team | billing | policies | security) with
-// useSearchParams. Review states: ?state=empty | error | slow from the shared
-// fixtures, and ?variant=attention | long for Settings-only cases.
+// (connections | delivery | team | claude | general | billing | policies |
+// security) with useSearchParams. Review states: ?state=empty | error | slow
+// from the shared fixtures, and ?variant=attention | long | claude-made for
+// Settings-only cases.
 export default function SettingsPreviewPage() {
   if (process.env.NODE_ENV !== "development") notFound();
   return (

@@ -2,6 +2,8 @@
 
 import { phoneFitRef } from "@/src/components/ui/phone-fit";
 import { slidingThumbRef } from "@/src/components/ui/use-sliding-thumb";
+import { LINKAR_LINE, withLinkarLine } from "@/src/lib/automation/linkar-line";
+import type { TextKind } from "@/src/lib/meta/message-limits";
 import { useEffect, useRef } from "react";
 import {
   BatteryFull,
@@ -19,6 +21,7 @@ import {
   Video,
   Wifi,
 } from "lucide-react";
+import { useLinkarLine } from "./linkar-line";
 
 export type PreviewView = "post" | "comments" | "dm";
 
@@ -49,6 +52,8 @@ export type DmBubble = {
    * another account. "tap" = the person's reply after selecting a quick reply or postback. */
   from: "bot" | "tap";
   text?: string;
+  /** How much text fits (a plain message when left out), and so whether Linkar's line does. */
+  limit?: TextKind;
   button?: string;
   /** Persistent button-template actions rendered inside the incoming message card. */
   actions?: string[];
@@ -194,6 +199,10 @@ function DmView({ username, avatarUrl, messages }: { username: string; avatarUrl
   const threadRef = useStickToEnd<HTMLDivElement>(
     messages.map((bubble) => `${bubble.id}:${bubble.text ?? ""}:${bubble.button ?? ""}`).join("|"),
   );
+  const lineOn = useLinkarLine();
+  // By the same rule as the message that goes out: none when there is no room, or when the text ends with it already.
+  const line = ({ from, text = "", limit }: DmBubble) => lineOn && from === "bot" && withLinkarLine(text, limit) !== text
+    ? <div className="ig-dm-line">{LINKAR_LINE}</div> : null;
   return (
     <div className="ig-screen ig-screen-dm">
       <div className="ig-topbar">
@@ -209,7 +218,7 @@ function DmView({ username, avatarUrl, messages }: { username: string; avatarUrl
         {messages.map((bubble) =>
           bubble.actions?.length ? (
             <div className="ig-dm-template" data-testid="instagram-button-template" key={bubble.id}>
-              <div className="ig-dm-template-copy">{bubble.text}</div>
+              <div className="ig-dm-template-copy">{bubble.text}{line(bubble)}</div>
               {bubble.actions.map((action, index) => (
                 <div className="ig-dm-template-action" key={`${bubble.id}-${index}`}>{action}</div>
               ))}
@@ -222,7 +231,7 @@ function DmView({ username, avatarUrl, messages }: { username: string; avatarUrl
               <span>Your photo from {photoAddress(bubble.imageUrl)}</span>
             </div>
           ) : (
-            <div className={`ig-dm-bubble ${bubble.from === "tap" ? "is-tap" : "is-bot"}`} key={bubble.id}>{bubble.text}</div>
+            <div className={`ig-dm-bubble ${bubble.from === "tap" ? "is-tap" : "is-bot"}`} key={bubble.id}>{bubble.text}{line(bubble)}</div>
           ),
         )}
       </div>

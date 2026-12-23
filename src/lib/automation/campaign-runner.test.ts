@@ -38,6 +38,7 @@ import {
   META_ERROR_REASONS,
   parseAccountPauseReason,
 } from "../meta/errors";
+import { withLine } from "@/src/test/linkar-line";
 
 // The real hourly ceiling, wrapped so a test can make it hold one send
 // (without Redis it never holds a realtime DM on its own).
@@ -351,7 +352,7 @@ describe("follow-gated campaign runner", () => {
     const opening = vi.mocked(client.sendPrivateReply).mock.calls[0]?.[2];
     expect(definition.publicReplies).toContain(publicText);
     expect(opening).toMatchObject({
-      text: definition.openingMessage.text,
+      text: withLine(definition.openingMessage.text),
       buttons: [{ type: "postback", title: definition.openingMessage.optInButtonLabel }],
     });
     expect(readInteractionPayload(openingPostbackPayload(client), INTERACTION_SECRET)).toEqual({
@@ -506,7 +507,7 @@ describe("follow-gated campaign runner", () => {
       "scoped_user_1",
       {
         type: "button",
-        text: definition.delivery.text,
+        text: withLine(definition.delivery.text),
         buttonLabel: definition.delivery.buttonLabel,
         // The delivered link points at the click-tracking redirect for this
         // participant; the redirect forwards to the real delivery URL.
@@ -597,7 +598,7 @@ describe("follow-gated campaign runner", () => {
       "scoped_user_1",
       {
         type: "button_template",
-        text: definition.followGate.notFollowingMessage,
+        text: withLine(definition.followGate.notFollowingMessage),
         buttons: [
           { type: "web_url", title: "Visit Profile", url: "https://www.instagram.com/creator/" },
           { type: "postback", title: definition.followGate.recheckButtonLabel, payload: expect.any(String) },

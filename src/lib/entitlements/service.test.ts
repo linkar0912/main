@@ -61,6 +61,22 @@ describe("EntitlementService", () => {
     expect(read).toHaveBeenCalledTimes(1);
   });
 
+  it("says whether messages end with Linkar's line in the same read as the monthly limit", async () => {
+    const lineOf = async (plan: { linkarLineEnabled?: boolean }) => {
+      const repository = createMemoryEntitlementRepository({ plan });
+      const read = vi.spyOn(repository, "getWorkspaceEntitlement");
+      const service = createEntitlementService(repository);
+      const [, line] = await Promise.all([service.getMonthlyDeliveryLimit("w1"), service.getLinkarLineEnabled("w1")]);
+      expect(await service.getLinkarLineEnabled("w1")).toBe(line);
+      expect(read).toHaveBeenCalledTimes(1);
+      return line;
+    };
+    expect(await lineOf({})).toBe(true);
+    expect(await lineOf({ linkarLineEnabled: false })).toBe(false);
+    // Only a plain no switches it off.
+    expect(await lineOf({ linkarLineEnabled: undefined })).toBe(true);
+  });
+
   it("never caches a read that was in flight when the plan changed", async () => {
     let monthlyDeliveryLimit = 100;
     const inner = createMemoryEntitlementRepository({ plan: { monthlyDeliveryLimit: 100 } });
@@ -164,7 +180,7 @@ describe("EntitlementService", () => {
         instagramConnectionLimit: 2, facebookConnectionLimit: 2, sequenceLimit: 10,
         monthlyBroadcastLimit: 0, monthlyDeliveryLimit: 5_000, sequencesEnabled: true,
         broadcastsEnabled: false, trackedLinksEnabled: true, teamEnabled: true,
-        facebookEnabled: true, exportsEnabled: false,
+        facebookEnabled: true, exportsEnabled: false, linkarLineEnabled: true,
       },
       overrides: {},
     });

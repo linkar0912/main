@@ -339,6 +339,7 @@ model PlanDefinition {
   teamEnabled              Boolean                   @default(false)
   facebookEnabled          Boolean                   @default(false)
   exportsEnabled           Boolean                   @default(false)
+  linkarLineEnabled        Boolean                   @default(true)
   createdAt                DateTime                  @default(now())
   updatedAt                DateTime                  @updatedAt
   workspaceEntitlements    WorkspaceEntitlement[]
@@ -513,6 +514,7 @@ model WorkspaceMember {
   role        String
   userId      String?
   workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  mcpKeys     WorkspaceMcpKey[]
 
   @@unique([workspaceId, email])
   @@unique([workspaceId, userId])
@@ -1199,6 +1201,27 @@ model AdminDeletionStage {
 
   @@id([jobId, stage])
   @@index([state, updatedAt])
+}
+
+/// A member's bearer key for the workspace's Claude connection (app/api/mcp).
+/// It acts as that member and goes with their seat. Only the SHA-256 digest
+/// of the key is stored; the key itself is shown once at creation.
+model WorkspaceMcpKey {
+  id          String          @id
+  workspaceId String
+  memberId    String
+  label       String
+  canWrite    Boolean
+  tokenHash   String          @unique
+  tokenPrefix String
+  createdAt   DateTime        @default(now())
+  expiresAt   DateTime
+  lastUsedAt  DateTime?
+  revokedAt   DateTime?
+  member      WorkspaceMember @relation(fields: [memberId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, createdAt])
+  @@index([memberId])
 }
 
 /// Owner-minted bearer key for the admin MCP endpoint. Only the SHA-256

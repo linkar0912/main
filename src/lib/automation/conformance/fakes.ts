@@ -303,7 +303,10 @@ export type MetaCall = {
   body?: Record<string, unknown>;
   /** Convenience views of a messaging send. */
   recipient?: { id?: string; comment_id?: string };
+  /** The words of the message, without the line that ends every automatic one. */
   text?: string;
+  /** That line was there. */
+  hasLinkarLine?: true;
   buttons?: Array<Record<string, unknown>>;
   quickReplies?: Array<Record<string, unknown>>;
   attachmentType?: string;
@@ -317,6 +320,13 @@ export type MetaFailure = {
   network?: boolean;
   times: number;
 };
+
+const LINKAR_LINE = "\n\nPowered by Linkar · linkar.in";
+
+function readText(sent: unknown): Pick<MetaCall, "text" | "hasLinkarLine"> {
+  if (typeof sent !== "string") return {};
+  return sent.endsWith(LINKAR_LINE) ? { text: sent.slice(0, -LINKAR_LINE.length), hasLinkarLine: true } : { text: sent };
+}
 
 function classify(method: string, host: string, path: string, query: Record<string, string>, body?: Record<string, unknown>): MetaCallKind {
   if (host === "graph.facebook.com") {
@@ -383,11 +393,7 @@ export class FakeMeta {
       query,
       body,
       ...(body?.recipient ? { recipient: body.recipient as MetaCall["recipient"] } : {}),
-      ...(typeof message?.text === "string"
-        ? { text: message.text }
-        : typeof attachment?.payload?.text === "string"
-          ? { text: attachment.payload.text as string }
-          : typeof body?.message === "string" ? { text: body.message } : {}),
+      ...readText(message?.text ?? attachment?.payload?.text ?? body?.message),
       ...(Array.isArray(attachment?.payload?.buttons) ? { buttons: attachment!.payload!.buttons as Array<Record<string, unknown>> } : {}),
       ...(Array.isArray(message?.quick_replies) ? { quickReplies: message!.quick_replies as Array<Record<string, unknown>> } : {}),
       ...(attachment?.type ? { attachmentType: attachment.type } : {}),
@@ -472,8 +478,8 @@ export function conformanceEnv<T extends object>(base: T): T {
   };
 }
 
-/** The workspace plan's monthly delivery allowance (null = unlimited). */
-export const planStore = { monthlyDeliveryLimit: null as number | null };
+/** The workspace plan's monthly delivery allowance (null = unlimited), and its switch for Linkar's line. */
+export const planStore = { monthlyDeliveryLimit: null as number | null, linkarLineEnabled: true };
 
 /** The signed-in teammate for routes that need a session. */
 export const sessionStore = {

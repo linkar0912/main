@@ -28,6 +28,8 @@ export const PlanValuesSchema = z.object({
   teamEnabled: z.boolean(),
   facebookEnabled: z.boolean(),
   exportsEnabled: z.boolean(),
+  // A console page opened before this switch existed sends the rest without it.
+  linkarLineEnabled: z.boolean().optional().describe("Whether automatic messages on this plan end with \"Powered by Linkar\". Left out, a plan keeps what it has and a new plan has it on."),
 }).strict();
 
 const planSelect = {
@@ -35,7 +37,7 @@ const planSelect = {
   memberLimit: true, automationLimit: true, instagramConnectionLimit: true,
   facebookConnectionLimit: true, sequenceLimit: true, monthlyBroadcastLimit: true,
   monthlyDeliveryLimit: true, sequencesEnabled: true, broadcastsEnabled: true,
-  trackedLinksEnabled: true, teamEnabled: true, facebookEnabled: true, exportsEnabled: true,
+  trackedLinksEnabled: true, teamEnabled: true, facebookEnabled: true, exportsEnabled: true, linkarLineEnabled: true,
   createdAt: true, updatedAt: true, _count: { select: { workspaceEntitlements: true, entitlementGrants: true } },
 } as const;
 
@@ -140,7 +142,7 @@ export async function updateAdminWorkspaceEntitlement(workspaceId: string, input
   return loadAdminWorkspaceEntitlement(workspaceId);
 }
 
-const valueKeys = [...limitKeys, ...featureKeys];
+const valueKeys = [...limitKeys, ...featureKeys, "linkarLineEnabled"] as const;
 
 function valuesOf(plan: PlanEntitlements | EffectiveEntitlements) {
   return Object.fromEntries(valueKeys.map((key) => [key, plan[key]])) as Record<(typeof valueKeys)[number], number | boolean | null>;

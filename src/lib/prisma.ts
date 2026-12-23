@@ -1,4 +1,5 @@
 import { pauseColumnsFor, toPauseReason } from "./automation/pause-reason";
+import { AutomationChangedMeanwhileError } from "./automation/changed-meanwhile";
 import { AutomationStatusChangedError, meantForAnotherStatus } from "./automation/status-changed";
 import { Prisma, PrismaClient, type WebhookEvent } from "@prisma/client";
 import { createId } from "./id";
@@ -64,6 +65,7 @@ import { LEAD_FORM_CLOSINGS } from "./automation/lead-form-keys";
 import { cutText } from "./automation/cut-text";
 import { containsPattern, inboxSearchTerms, type ContactSearch } from "./repository";
 import { addTagsSql, bumpScoreSql, contactBaseSql, contactChangesSql, contactKeySql } from "./contact-changes-sql";
+import { contactFilterSql } from "./contact-filter-sql";
 import { answeredQuestion, rememberAnswer, type CaptureQuestion, type ContactAnswer } from "./contact-answers";
 import { answerShapesSql, captureQuestionsSql, readAnswerShapes, type AnswerShapeRow } from "./contact-answers-sql";
 import type { EmailCaptureField } from "./automation/types";
@@ -1512,6 +1514,7 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
         const existing = await transaction.automation.findFirst({ where: { workspaceId, id } });
         if (!existing) return null;
         if (meantForAnotherStatus(existing.status, patch.status, options?.expectedStatus)) throw new AutomationStatusChangedError(mapAutomation(existing));
+        if (options?.expectedVersion !== undefined && options.expectedVersion !== existing.version) throw new AutomationChangedMeanwhileError(mapAutomation(existing));
         if (activeLimit !== undefined) {
           const pins = {
             instagramAccountId: "instagramAccountId" in data ? data.instagramAccountId as string | null : existing.instagramAccountId,
@@ -3018,12 +3021,13 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       return updated ? mapContact(updated) : null;
     },
 
-    async countContactsByLeadStatus(workspaceId, search) {
-      if (search?.text.trim()) {
+    async countContactsByLeadStatus(workspaceId, search, filter) {
+      const only = [...(search?.text.trim() ? [contactSearchSql(search)] : []), ...contactFilterSql(filter)];
+      if (only.length) {
         const matched = await client.$queryRaw<{ leadStatus: LeadStatus; count: bigint | number }[]>(Prisma.sql`
           SELECT c."leadStatus" AS "leadStatus", COUNT(*) AS "count"
           FROM "AutomationContact" c
-          WHERE c."workspaceId" = ${workspaceId} AND ${contactSearchSql(search)}
+          WHERE c."workspaceId" = ${workspaceId} AND ${Prisma.join(only, " AND ")}
           GROUP BY c."leadStatus"
         `);
         const counts: Record<LeadStatus, number> = { NEW: 0, ENGAGED: 0, QUALIFIED: 0, CUSTOMER: 0 };
@@ -3042,14 +3046,16 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
 
     async listContactsByLeadStatus(workspaceId, options) {
       const after = options.after;
-      if (options.search?.text.trim()) {
+      const only = [...(options.search?.text.trim() ? [contactSearchSql(options.search)] : []), ...contactFilterSql(options.filter)];
+      if (only.length) {
         // Tags are a text[] and need a substring match per element, which
         // Prisma's filters cannot express - so the search is one raw query,
         // workspace-scoped and with every value bound as a parameter.
-        const conditions: Prisma.Sql[] = [Prisma.sql`c."workspaceId" = ${workspaceId}`, contactSearchSql(options.search)];
+        const conditions: Prisma.Sql[] = [Prisma.sql`c."workspaceId" = ${workspaceId}`, ...only];
         if (options.leadStatus) conditions.push(Prisma.sql`c."leadStatus" = CAST(${options.leadStatus} AS "LeadStatus")`);
         if (after) {
-          const at = new Date(after.lastSeenAt);
+          // In UTC like the column, whatever the database's own time zone is.
+          const at = Prisma.sql`(${new Date(after.lastSeenAt).toISOString()}::timestamptz AT TIME ZONE 'UTC')`;
           conditions.push(Prisma.sql`(c."lastSeenAt" < ${at} OR (c."lastSeenAt" = ${at} AND c."id" > ${after.id}))`);
         }
         const rows = await client.$queryRaw<Parameters<typeof mapContact>[0][]>(Prisma.sql`
@@ -4139,6 +4145,16 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
         client.trackedLink.count({ where: { workspaceId, ...DELETED_LINK } }),
       ]);
       return { inUse: all - deleted, deleted };
+    },
+
+    async countTrackedLinkClicks(workspaceId, linkIds) {
+      const rows = await client.trackedLinkClick.groupBy({
+        by: ["linkId"],
+        where: { workspaceId, linkId: { in: linkIds } },
+        _count: { _all: true },
+      });
+      const clicks = new Map(rows.map((row) => [row.linkId, row._count._all]));
+      return Object.fromEntries(linkIds.map((id) => [id, clicks.get(id) ?? 0]));
     },
 
     async deleteTrackedLink(workspaceId, id) {

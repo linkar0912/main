@@ -140,11 +140,19 @@ describe("recent picks", () => {
 describe("palette contents", () => {
   it("lists every workspace destination and Settings section, and the owner console only for owners", () => {
     const hrefs = workspacePages().map((page) => page.href);
-    for (const href of ["/dashboard", "/activity", "/contacts", "/automations", "/quick-automation", "/insights", "/settings", "/settings?section=billing", "/help"]) {
+    for (const href of ["/dashboard", "/activity", "/contacts", "/automations", "/quick-automation", "/insights", "/settings", "/settings?section=claude", "/settings?section=billing", "/help"]) {
       expect(hrefs).toContain(href);
     }
     expect(hrefs).not.toContain("/admin");
     expect(workspacePages({ platformOwner: true }).map((page) => page.href)).toContain("/admin");
+  });
+
+  it("finds Claude by its name and by what people call it", () => {
+    for (const query of ["claude", "ai assistant", "connect claude", "key"]) {
+      expect(filterItems(workspacePages(), query)[0], query).toMatchObject({ label: "Claude", href: "/settings?section=claude" });
+    }
+    // The connected accounts stay the first answer to this one.
+    expect(filterItems(workspacePages(), "connect")[0]?.label).toBe("Connections");
   });
 
   it("crosses between the workspace and the owner console with a full page load", () => {

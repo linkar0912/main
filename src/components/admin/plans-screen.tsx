@@ -8,6 +8,7 @@ import { Archive, Ban, Check, Copy, Plus, RotateCcw, Save } from "lucide-react";
 import { PageHeader } from "@/src/components/page-header";
 import { IdChip } from "@/src/components/ui/id-chip";
 import { RelativeTime } from "@/src/components/ui/relative-time";
+import { LINKAR_LINE } from "@/src/lib/automation/linkar-line";
 import { BILLING_PLANS } from "@/src/lib/billing/catalog";
 import { MAX_PLAN_LIMIT } from "@/src/lib/entitlements/types";
 import { ActionNotice } from "../action-notice";
@@ -21,6 +22,7 @@ type Plan = {
   memberLimit: number | null; automationLimit: number | null; instagramConnectionLimit: number | null;
   facebookConnectionLimit: number | null; sequenceLimit: number | null; monthlyBroadcastLimit: number | null; monthlyDeliveryLimit: number | null;
   sequencesEnabled: boolean; broadcastsEnabled: boolean; trackedLinksEnabled: boolean; teamEnabled: boolean; facebookEnabled: boolean; exportsEnabled: boolean;
+  linkarLineEnabled: boolean;
 };
 type Values = Omit<Plan, "id" | "key" | "isActive" | "version" | "workspaceCount">;
 type InviteCode = {
@@ -53,7 +55,7 @@ const featureFields = [
 const defaults: Values = {
   name: "", memberLimit: 2, automationLimit: 3, instagramConnectionLimit: 1, facebookConnectionLimit: 0, sequenceLimit: 0,
   monthlyBroadcastLimit: 0, monthlyDeliveryLimit: 100, sequencesEnabled: false, broadcastsEnabled: false, trackedLinksEnabled: false,
-  teamEnabled: false, facebookEnabled: false, exportsEnabled: false,
+  teamEnabled: false, facebookEnabled: false, exportsEnabled: false, linkarLineEnabled: true,
 };
 
 function editableValues(plan: Plan): Values {
@@ -122,6 +124,12 @@ function PlanFields({ value, onChange }: { value: Values; onChange: (value: Valu
             </label>
           ))}
         </div>
+      </fieldset>
+      <fieldset className="admin-fieldset">
+        <legend>Automatic messages</legend>
+        <label className="admin-check">
+          <input type="checkbox" checked={value.linkarLineEnabled !== false} onChange={(event) => onChange({ ...value, linkarLineEnabled: event.target.checked })} /> End with “{LINKAR_LINE}”
+        </label>
       </fieldset>
     </>
   );

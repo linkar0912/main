@@ -123,7 +123,8 @@ describe("BroadcastsScreen", () => {
 
   describe("what it says before the send is confirmed", () => {
     const preview: BroadcastPreview = {
-      startsLater: false, startsAt: "2099-01-05T04:30:00.000Z", people: 64, maximum: 500, willMessage: 64, outOfTime: 0,
+      startsLater: false, startsAt: "2099-01-05T04:30:00.000Z", people: 64, maximum: 500, willMessage: 64,
+      accounts: [{ instagramAccountId: "ig_1", people: 64 }], outOfTime: 0,
       endsAt: "2099-01-05T04:31:00.000Z", heldByQuietHours: false, messagesLeft: 930, messagesLimit: 1_000, broadcastsLeft: 9, broadcastsLimit: 10,
     };
     /** Answers the check with `answer`, everything else with an empty list. */

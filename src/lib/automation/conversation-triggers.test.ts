@@ -9,6 +9,7 @@ import { normalizeWebhook } from "../meta/webhooks";
 import { validateFlowDefinition } from "./definition";
 import { sendEmail } from "../mailer";
 import { MetaApiError } from "../meta/client";
+import { withLine } from "@/src/test/linkar-line";
 
 vi.mock("../mailer", () => ({ sendEmail: vi.fn().mockResolvedValue({ delivered: true }) }));
 vi.mock("node:dns/promises", () => ({
@@ -222,7 +223,7 @@ describe("runner: conversation triggers end to end", () => {
     expect(client.sendDirectMessage).toHaveBeenCalledWith(
       { igUserId: "ig_1", accessToken: "access-token" },
       "person_7",
-      { type: "text", text: "Thanks for the mention! 🧡" },
+      { type: "text", text: withLine("Thanks for the mention! 🧡") },
     );
     expect(client.sendDirectMessage).toHaveBeenCalledTimes(2); // text + button
   });
@@ -284,7 +285,7 @@ describe("runner: conversation triggers end to end", () => {
 
     expect(vi.mocked(client.sendDirectMessage).mock.calls.map(
       (call) => (call[2] as { text: string }).text,
-    )).toEqual(["You are in! ✅", "You are in! ✅"]);
+    )).toEqual([withLine("You are in! ✅"), withLine("You are in! ✅")]);
     expect((await repository.getContact("workspace_a", "ig_1", "person_1"))?.state)
       .toBe("CAPTURED");
   });
@@ -303,7 +304,7 @@ describe("runner: conversation triggers end to end", () => {
     // The capture flow handled it alone: one confirmation DM, no default reply.
     expect(result).toEqual({ matched: 1, sent: 1, skipped: 0, failed: 0 });
     expect(vi.mocked(client.sendDirectMessage).mock.calls.map((call) => (call[2] as { text: string }).text))
-      .toEqual(["You are in! ✅"]);
+      .toEqual([withLine("You are in! ✅")]);
   });
 
   it("retries once per invalid reply and gives up after two", async () => {
@@ -341,7 +342,7 @@ describe("runner: conversation triggers end to end", () => {
 
     expect(result.sent).toBe(1);
     const texts = vi.mocked(client.sendDirectMessage).mock.calls.map((call) => (call[2] as { text: string }).text);
-    expect(texts).toEqual(["Here comes the guide!", "You are in! ✅"]);
+    expect(texts).toEqual([withLine("Here comes the guide!"), withLine("You are in! ✅")]);
     const stored = await repository.getContact("workspace_a", "ig_1", "person_1");
     expect(stored?.state).toBe("CAPTURED");
     expect(stored?.email).toBe("me@example.com");
@@ -369,7 +370,7 @@ describe("runner: conversation triggers end to end", () => {
 
     expect(vi.mocked(client.sendDirectMessage).mock.calls.map(
       (call) => (call[2] as { text: string }).text,
-    )).toEqual(["Here comes the guide!", "You are in! ✅"]);
+    )).toEqual([withLine("Here comes the guide!"), withLine("You are in! ✅")]);
     expect(await repository.getContact("workspace_a", "ig_1", "person_1"))
       .toMatchObject({ state: "CAPTURED", email: "saved@example.com" });
   });
@@ -440,15 +441,15 @@ describe("conversational fields", () => {
 
     // Question 1 asked right after the email lands.
     let texts = vi.mocked(client.sendDirectMessage).mock.calls.map((call) => (call[2] as { text: string }).text);
-    expect(texts.at(-1)).toBe("What is your name?");
+    expect(texts.at(-1)).toBe(withLine("What is your name?"));
 
     await processNormalizedEvent(messageEvent({ id: "c2", text: "Ada Lovelace" }), repository, { client, tokenEncryptionKey: TOKEN_KEY });
     texts = vi.mocked(client.sendDirectMessage).mock.calls.map((call) => (call[2] as { text: string }).text);
-    expect(texts.at(-1)).toBe("Which city?");
+    expect(texts.at(-1)).toBe(withLine("Which city?"));
 
     await processNormalizedEvent(messageEvent({ id: "c3", text: "London" }), repository, { client, tokenEncryptionKey: TOKEN_KEY });
     texts = vi.mocked(client.sendDirectMessage).mock.calls.map((call) => (call[2] as { text: string }).text);
-    expect(texts.at(-1)).toBe("All set ✅");
+    expect(texts.at(-1)).toBe(withLine("All set ✅"));
 
     const stored = await repository.getContact("workspace_a", "ig_1", "person_1");
     expect(stored?.state).toBe("CAPTURED");

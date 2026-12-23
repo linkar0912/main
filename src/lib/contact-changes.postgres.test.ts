@@ -4,6 +4,7 @@ import { describeContactStore } from "@/src/test/contact-store-cases";
 import { testDatabaseUrl } from "@/src/test/postgres";
 import { Prisma } from "@prisma/client";
 import { loadAnswerColumns } from "./contact-answers";
+import type { ContactFilter } from "./contact-filter";
 import { releaseContactsOfUser } from "./contact-owners";
 
 vi.mock("server-only", () => ({}));
@@ -87,6 +88,29 @@ describe.skipIf(!url)("contacts on Postgres", async () => {
     expect(answers.columns).toEqual(["Best phone number?", "Gone"]);
     expect(answers.cells((await repository.getContact(workspaceId, "ig_1", "a"))!)).toEqual(["+919876543210", undefined]);
     expect(answers.cells((await repository.getContact(workspaceId, "ig_1", "c"))!)).toEqual([undefined, undefined]);
+  });
+
+  it("filters by moments in UTC whatever the database's own time zone is", async () => {
+    const workspaceId = `workspace_${randomUUID()}`;
+    await repository.ensureWorkspace(workspaceId, "owner@example.test", randomUUID());
+    await repository.touchContact(workspaceId, "ig_1", "early", "2026-12-20T06:00:00.000Z");
+    await repository.touchContact(workspaceId, "ig_1", "late", "2026-12-20T08:00:00.000Z");
+    const found = await prisma.$transaction(async (transaction) => {
+      await transaction.$executeRawUnsafe(`SET LOCAL TIME ZONE 'Asia/Kolkata'`);
+      const there = createPrismaRepository(transaction as never);
+      const people = async (filter: ContactFilter, after?: { lastSeenAt: string; id: string }) => (await there.listContactsByLeadStatus(workspaceId, { limit: 5, filter, ...(after ? { after } : {}) }));
+      const [latest] = await people({ firstSeenFrom: "2026-12-20T00:00:00.000Z" });
+      return {
+        after: await people({ lastSeenFrom: "2026-12-20T07:00:00.000Z" }),
+        before: await people({ lastSeenBefore: "2026-12-20T07:00:00.000Z", firstSeenBefore: "2026-12-20T07:00:00.000Z" }),
+        nextPage: await people({ firstSeenFrom: "2026-12-20T00:00:00.000Z" }, { lastSeenAt: latest.lastSeenAt, id: latest.id }),
+        counts: await there.countContactsByLeadStatus(workspaceId, undefined, { lastSeenFrom: "2026-12-20T07:00:00.000Z" }),
+      };
+    });
+    expect(found.after.map((one) => one.igScopedUserId)).toEqual(["late"]);
+    expect(found.before.map((one) => one.igScopedUserId)).toEqual(["early"]);
+    expect(found.nextPage.map((one) => one.igScopedUserId)).toEqual(["early"]);
+    expect(found.counts.NEW).toBe(1);
   });
 
   it("stamps changes in UTC whatever the database's own time zone is", async () => {

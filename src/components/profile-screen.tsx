@@ -290,7 +290,7 @@ function ProfileBody({
               {confirmingSignOut ? (
                 <InlineConfirm
                   label="Confirm signing out everywhere"
-                  message="Sign out on every device, including this one? You will have to sign in again."
+                  message="Sign out on every device, including this one? You will have to sign in again, and the keys you made for Claude end too."
                   confirmLabel="Sign out everywhere"
                   confirmType="submit"
                   onCancel={() => setConfirmingSignOut(false)}

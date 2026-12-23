@@ -97,6 +97,7 @@ describe("Instagram comment -> private reply", () => {
       path: `/v25.0/${IG_ACCOUNT}/messages`,
       recipient: { comment_id: "c_1" },
       text: "Here you go, asha - guide",
+      hasLinkarLine: true,
     });
     expect(await repository.listOutboundDeliveriesForRecipient(WORKSPACE_ID, IG_ACCOUNT, commenter, 10))
       .toEqual([expect.objectContaining({ state: "SENT", kind: "CLASSIC_ACTION", providerMessageId: "mid_1" })]);

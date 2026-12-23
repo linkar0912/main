@@ -3,6 +3,7 @@ import { createMemoryRepository } from "../memory-repository";
 import type { FlowDefinitionV1 } from "./types";
 import { processNormalizedEvent, type AutomationRunnerClient } from "./runner";
 import { sealSecret } from "../security/secrets";
+import { withLine } from "@/src/test/linkar-line";
 
 vi.mock("../mailer", () => ({ sendEmail: vi.fn().mockResolvedValue({ delivered: true }) }));
 vi.mock("node:dns/promises", () => ({
@@ -82,7 +83,7 @@ describe("quick replies flow action", () => {
     const quickRepliesMock = client.sendQuickReplies as unknown as ReturnType<typeof vi.fn>;
     const [recipientId, text, replies] = quickRepliesMock.mock.calls[0]!.slice(1);
     expect(recipientId).toBe("person_1");
-    expect(text).toBe("Hey maya! Interested?");
+    expect(text).toBe(withLine("Hey maya! Interested?"));
     expect(replies).toEqual(["Yes", "Not now"]);
   });
 

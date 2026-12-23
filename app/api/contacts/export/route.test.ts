@@ -158,6 +158,35 @@ describe("GET /api/contacts/export", () => {
     expect(new Set(people).size).toBe(total);
   });
 
+  it("holds only the contacts asked for, in the same words as the list", async () => {
+    mocks.getValidatedSession.mockResolvedValue({ userId: "u_only", workspaceId: "w_only" });
+    const repository = createMemoryRepository();
+    for (const [person, day] of [["one", 1], ["two", 2], ["three", 3]] as const) {
+      const { record } = await repository.touchContact("w_only", "ig_1", person, `2026-09-0${day}T06:00:00.000Z`);
+      await repository.updateContactProfile("w_only", record.id, { tags: { add: [person === "two" ? "pune" : "delhi"], remove: [] }, ...(person === "three" ? { leadStatus: "CUSTOMER" as const } : {}) });
+    }
+    mocks.listContactsByLeadStatus.mockImplementation(repository.listContactsByLeadStatus);
+    const people = async (query: string) => (await (await GET(new Request(`https://app.linkar.in/api/contacts/export?${query}`))).text()).trimEnd().split("\n").slice(1).map((line) => line.split(",")[3]);
+    expect(await people("")).toEqual(["three", "two", "one"]);
+    expect(await people("tag=delhi")).toEqual(["three", "one"]);
+    expect(await people("tag=delhi&leadStatus=NEW")).toEqual(["one"]);
+    expect(await people("q=pun")).toEqual(["two"]);
+    expect(await people("lastSeenBefore=2026-09-03T06:00:00Z")).toEqual(["two", "one"]);
+  });
+
+  it("refuses a wrong filter before it counts as an export, and a member before that", async () => {
+    mocks.getValidatedSession.mockResolvedValue({ userId: "u_wrong", workspaceId: "w_wrong" });
+    mocks.listContactsByLeadStatus.mockResolvedValue([]);
+    for (let i = 0; i < 25; i++) {
+      const query = i % 2 ? "lastSeenBefore=tomorrow" : "leadStatus=FRIEND";
+      expect((await GET(new Request(`https://app.linkar.in/api/contacts/export?${query}`))).status).toBe(400);
+    }
+    expect(mocks.assertEntitled).not.toHaveBeenCalled();
+    expect((await GET(new Request("https://app.linkar.in/api/contacts/export"))).status).toBe(200);
+    mocks.getMemberRole.mockResolvedValue("MEMBER");
+    expect((await GET(new Request("https://app.linkar.in/api/contacts/export?lastSeenBefore=tomorrow"))).status).toBe(403);
+  });
+
   it("opens correctly in Excel: ids stay whole, and Hindi is readable", async () => {
     const contact = {
       id: "contact_1", instagramAccountId: "17841400000000001", igScopedUserId: "1789569566800455", leadStatus: "NEW", score: 0, tags: ["दिवाली"],

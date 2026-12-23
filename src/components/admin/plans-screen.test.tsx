@@ -33,6 +33,7 @@ const growthPlan = {
   teamEnabled: true,
   facebookEnabled: true,
   exportsEnabled: true,
+  linkarLineEnabled: true,
 };
 
 const creatorPlan = {
@@ -177,6 +178,54 @@ it("saves a plan without sending serialized timestamps or other response metadat
   const body = JSON.parse(String(fetchMock.mock.calls[0][1].body));
   expect(body.version).toBe(2);
   expect(body).not.toHaveProperty("createdAt"); expect(body).not.toHaveProperty("updatedAt");
+});
+
+describe("Linkar's line under automatic messages", () => {
+  const LINE = "End with “Powered by Linkar · linkar.in”";
+  const saves = () => {
+    const fetchMock = vi.fn(async (_path: string, init: RequestInit) => Response.json({ data: JSON.parse(String(init.body)) }));
+    vi.stubGlobal("fetch", fetchMock);
+    return async () => {
+      await waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+      return JSON.parse(String(fetchMock.mock.calls[0][1].body));
+    };
+  };
+  const because = (dialog: HTMLElement) => fireEvent.change(within(dialog).getByLabelText(/^Reason/), { target: { value: "Paid plans go without" } });
+
+  it("can be switched off for a plan", async () => {
+    const saved = saves();
+    render(<PlansScreen plans={[{ ...growthPlan, workspaceCount: 0 }]} />);
+    const dialog = openPlan("Edit Growth");
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: LINE, checked: true }));
+    expect(within(dialog).getByRole("checkbox", { name: LINE, checked: false })).toBeTruthy();
+    because(dialog);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save plan" }));
+    expect(await saved()).toMatchObject({ name: "Growth", exportsEnabled: true, linkarLineEnabled: false });
+  });
+
+  it("stays off when something else about the plan is changed", async () => {
+    const saved = saves();
+    render(<PlansScreen plans={[{ ...growthPlan, workspaceCount: 0, linkarLineEnabled: false }]} />);
+    const dialog = openPlan("Edit Growth");
+    expect(within(dialog).getByRole("checkbox", { name: LINE, checked: false })).toBeTruthy();
+    fireEvent.change(within(dialog).getByLabelText("Members"), { target: { value: "6" } });
+    because(dialog);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save plan" }));
+    expect(await saved()).toMatchObject({ memberLimit: 6, linkarLineEnabled: false });
+  });
+
+  it("is on for a new plan", async () => {
+    const saved = saves();
+    render(<PlansScreen plans={[growthPlan]} />);
+    fireEvent.click(screen.getByRole("button", { name: "Create plan" }));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByRole("checkbox", { name: LINE, checked: true })).toBeTruthy();
+    fireEvent.change(within(dialog).getByLabelText(/^Plan key/), { target: { value: "scale" } });
+    fireEvent.change(within(dialog).getByLabelText("Plan name"), { target: { value: "Scale" } });
+    because(dialog);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create plan" }));
+    expect(await saved()).toMatchObject({ key: "scale", linkarLineEnabled: true });
+  });
 });
 
 describe("PlansScreen retirement", () => {

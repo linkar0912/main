@@ -41,6 +41,14 @@ const ADMIN_KEY_ROUTES: Record<string, string> = {
 };
 
 /**
+ * The workspace MCP endpoint: a member's key instead of a browser session,
+ * checked by the session's own rules on every request (workspace-mcp/keys.ts).
+ */
+const WORKSPACE_KEY_ROUTES: Record<string, string> = {
+  "app/api/mcp/route.ts": "member's key; seat, suspension, sign-out and the workspace's state are checked on every request",
+};
+
+/**
  * Owner console routes allowed to use the AAL1 owner guard: enrolling the
  * second factor has to work before the owner has one.
  */
@@ -170,7 +178,7 @@ describe("route handler guard coverage", () => {
   it("guards every workspace route with a validated session", () => {
     const failures = routes
       .filter((route) => !route.path.startsWith("app/api/admin/") && !(route.path in PUBLIC_ROUTES) && !(route.path in PERSON_ROUTES))
-      .flatMap((route) => unguardedHandlers(route.source, SESSION_GUARDS).map((method) => `${method} ${route.path}`));
+      .flatMap((route) => unguardedHandlers(route.source, route.path in WORKSPACE_KEY_ROUTES ? ["authenticateWorkspaceKey"] : SESSION_GUARDS).map((method) => `${method} ${route.path}`));
     expect(failures, "Add a session guard, or list the route in PUBLIC_ROUTES with a reason").toEqual([]);
   });
 
@@ -200,7 +208,7 @@ describe("route handler guard coverage", () => {
 
   it("only allow-lists routes that exist and gives each a reason", () => {
     const paths = new Set(routes.map((route) => route.path));
-    for (const [path, reason] of [PUBLIC_ROUTES, ADMIN_AAL1_ROUTES, PERSON_ROUTES, WORKSPACE_FROM_REQUEST].flatMap((list) => Object.entries(list))) {
+    for (const [path, reason] of [PUBLIC_ROUTES, ADMIN_AAL1_ROUTES, PERSON_ROUTES, WORKSPACE_FROM_REQUEST, WORKSPACE_KEY_ROUTES].flatMap((list) => Object.entries(list))) {
       expect(paths.has(path), `${path} is allow-listed but no longer exists`).toBe(true);
       expect(reason.trim().length).toBeGreaterThan(10);
     }

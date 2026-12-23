@@ -5,6 +5,7 @@ import { sealSecret } from "../security/secrets";
 import { inboundEvent } from "./incoming-event";
 import { isRetryableAutomationError, processNormalizedEvent, type AutomationRunnerClient } from "./runner";
 import type { NormalizedEvent } from "./types";
+import { withLine } from "@/src/test/linkar-line";
 
 vi.mock("server-only", () => ({}));
 
@@ -78,7 +79,7 @@ describe("storing what comes in", () => {
     await run(first);
     await run(message("mid_2", "hi again"));
 
-    expect(sent.map(({ text }) => text)).toEqual(["Welcome!"]);
+    expect(sent.map(({ text }) => text)).toEqual([withLine("Welcome!")]);
   });
 
   it("keeps a message with characters the database refuses: half an emoji, a zero character", () => {

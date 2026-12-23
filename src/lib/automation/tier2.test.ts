@@ -4,6 +4,7 @@ import { processBroadcastSend } from "./broadcast-runner";
 import { createMemoryRepository } from "../memory-repository";
 import { sealSecret } from "../security/secrets";
 import { sequencePatchSchema } from "./sequence";
+import { withLine } from "@/src/test/linkar-line";
 
 const TOKEN_KEY = "a".repeat(64);
 
@@ -112,7 +113,7 @@ describe("sequences repository + scheduler", () => {
     const client = dmClient();
     const firstPass = await processDueSequenceSends(repository, client);
     expect(firstPass).toMatchObject({ sent: 1, failed: 0, cancelled: 0 });
-    expect(client.sendDirectMessage.mock.calls[0][2].text).toBe("Day zero tip");
+    expect(client.sendDirectMessage.mock.calls[0][2].text).toBe(withLine("Day zero tip"));
 
     // Step two is 48h out - nothing due right now.
     const idlePass = await processDueSequenceSends(repository, client);
@@ -169,7 +170,7 @@ describe("sequences repository + scheduler", () => {
       });
       const finalPass = await processDueSequenceSends(repository, client);
       expect(finalPass).toMatchObject({ sent: 1, cancelled: 0 });
-      expect(client.sendDirectMessage.mock.calls[1][2].text).toBe("Two days later");
+      expect(client.sendDirectMessage.mock.calls[1][2].text).toBe(withLine("Two days later"));
     } finally {
       vi.useRealTimers();
     }

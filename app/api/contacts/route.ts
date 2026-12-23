@@ -1,17 +1,16 @@
 import { NextResponse } from "next/server";
 import { getRepository } from "@/src/lib/repository-provider";
 import { getValidatedSession } from "@/src/lib/auth/session";
-import { cutText } from "@/src/lib/automation/cut-text";
+import { readContactFilter, readContactSearch } from "@/src/lib/contact-filter";
 import { getServerEnv } from "@/src/lib/env";
 import { MetaClient } from "@/src/lib/meta/client";
 import { hasCachedInstagramAvatar, instagramIdentityKey, resolveInstagramUsernames } from "@/src/lib/meta/username-resolver";
-import { LEAD_STATUSES, type ContactReconcileCandidate, type ContactSearch, type LeadStatus } from "@/src/lib/repository";
+import { LEAD_STATUSES, type ContactReconcileCandidate, type LeadStatus } from "@/src/lib/repository";
 import { decodeInboxCursor, encodeInboxCursor } from "@/src/lib/inbox-cursor";
 
 export const runtime = "nodejs";
 
 const CONTACT_RECONCILIATION_LIMIT = 500;
-const MAX_QUERY_LENGTH = 100;
 
 // The backfill reads 1,000 rows and writes up to 1,000 contacts, and every
 // teammate's browser asks for it. The web app runs as a single replica, so an
@@ -108,22 +107,19 @@ export async function GET(request: Request) {
         return NextResponse.json({ error: "Invalid cursor" }, { status: 400 });
       }
     }
+    const { filter, error } = readContactFilter(url.searchParams);
+    if (error) return NextResponse.json({ error }, { status: 400 });
     // `q` searches the whole workspace on the server (handle, email, tag, or
     // the owner's email) - the Contacts page and the palette used to filter
-    // only the newest 200 rows in the browser. Counts follow the search.
-    const text = cutText((url.searchParams.get("q") ?? "").trim().replace(/^@+/, ""), MAX_QUERY_LENGTH);
-    let search: ContactSearch | undefined;
-    if (text) {
-      const needle = text.toLowerCase();
-      const owners = (await repository.listMembers(session.workspaceId))
-        .flatMap((member) => (member.userId && member.email.toLowerCase().includes(needle) ? [member.userId] : []));
-      search = { text, ...(owners.length ? { assigneeUserIds: owners } : {}) };
-    }
+    // only the newest 200 rows in the browser. Counts follow the search and
+    // the filter.
+    const search = await readContactSearch(repository, session.workspaceId, url.searchParams.get("q"));
     const [counts, page] = await Promise.all([
-      repository.countContactsByLeadStatus(session.workspaceId, search),
+      repository.countContactsByLeadStatus(session.workspaceId, search, filter),
       repository.listContactsByLeadStatus(session.workspaceId, {
         ...(leadStatus ? { leadStatus } : {}),
         ...(search ? { search } : {}),
+        ...(filter ? { filter } : {}),
         // One extra row says whether another page exists without trusting a
         // count that may have moved since.
         limit: limit + 1,

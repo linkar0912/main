@@ -15,7 +15,7 @@ export async function planAuditSnapshot(planId: string) {
       memberLimit: true, automationLimit: true, instagramConnectionLimit: true,
       facebookConnectionLimit: true, sequenceLimit: true, monthlyBroadcastLimit: true,
       monthlyDeliveryLimit: true, sequencesEnabled: true, broadcastsEnabled: true,
-      trackedLinksEnabled: true, teamEnabled: true, facebookEnabled: true, exportsEnabled: true,
+      trackedLinksEnabled: true, teamEnabled: true, facebookEnabled: true, exportsEnabled: true, linkarLineEnabled: true,
     },
   });
 }

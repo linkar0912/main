@@ -106,6 +106,43 @@ describe("GET /api/contacts", () => {
     expect(invalid.status).toBe(400);
   });
 
+  describe("filters", () => {
+    const list = async (query: string) => {
+      const response = await GET(new Request(`https://app.linkar.in/api/contacts?scope=all&${query}`));
+      return { status: response.status, body: await response.json() };
+    };
+    const people = async (query: string) => (await list(query)).body.data.contacts.map((c: { igScopedUserId: string }) => c.igScopedUserId);
+
+    beforeEach(async () => {
+      await repository.touchContact("workspace_1", "ig_1", "person_2", "2026-09-02T06:00:00.000Z");
+      await repository.setContactTags("workspace_1", "ig_1", "person_2", ["pune"]);
+      await repository.touchContact("workspace_1", "ig_1", "person_3", "2026-09-03T06:00:00.000Z");
+      await repository.setContactTags("workspace_1", "ig_1", "person_3", ["pune"]);
+      await repository.suppressContact("workspace_1", "ig_1", "person_3", "2026-09-03T07:00:00.000Z");
+    });
+
+    it("narrow the list and the counts, together with the stage, the search and the pages", async () => {
+      expect(await people("tag=Pune")).toEqual(["person_3", "person_2"]);
+      expect((await list("tag=pune")).body.data).toMatchObject({ count: 2, counts: { NEW: 2, QUALIFIED: 0 } });
+      expect(await people("tag=pune&optedOut=false")).toEqual(["person_2"]);
+      expect(await people("hasEmail=true&leadStatus=QUALIFIED")).toEqual(["person_1"]);
+      expect(await people(`lastSeenFrom=${encodeURIComponent("2026-09-02T11:30:00+05:30")}&lastSeenBefore=2026-09-03T06:00:00Z`)).toEqual(["person_2"]);
+      expect(await people("q=pune&optedOut=true")).toEqual(["person_3"]);
+      const first = await list("tag=pune&limit=1");
+      expect(await people(`tag=pune&limit=1&cursor=${first.body.data.nextCursor}`)).toEqual(["person_2"]);
+    });
+
+    it("refuses a value that makes no sense instead of leaving it out", async () => {
+      for (const query of ["optedOut=yes", "hasEmail=1", "lastSeenFrom=yesterday", "lastSeenBefore=2026-09-03", "firstSeenFrom=2026-09-03T06:00:00", "firstSeenBefore=0000-01-01T00:00:00Z", "firstSeenBefore=9999-12-31T23:59:59-12:00", `tag=${"x".repeat(200)}`]) {
+        const { status, body } = await list(query);
+        expect(status, query).toBe(400);
+        expect(body.error, query).toContain(query.split("=")[0]);
+      }
+      // Left empty is not given.
+      expect(await people("optedOut=&tag=&lastSeenFrom=")).toHaveLength(3);
+    });
+  });
+
   describe("server-side search (?q=)", () => {
     beforeEach(async () => {
       await repository.touchContact("workspace_1", "ig_1", "person_meera", "2026-09-01T07:00:00.000Z");

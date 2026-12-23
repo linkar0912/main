@@ -7,6 +7,7 @@ import type { ReplyCounts, ReplyOutcome } from "./reply-counts";
 import type { FlowDefinition, MediaSnapshot } from "./automation/types";
 import type { AnswerSource, CaptureQuestion, ContactAnswer } from "./contact-answers";
 import type { ContactProfileBase, ContactProfilePatch } from "./contact-changes";
+import type { ContactFilter } from "./contact-filter";
 
 export type AutomationStatus = "DRAFT" | "ACTIVE" | "PAUSED";
 export type AutomationProvider = "INSTAGRAM" | "FACEBOOK";
@@ -1137,8 +1138,11 @@ export interface AutomationRepository extends WorkspaceMembershipStore, Broadcas
     workspaceId: string,
     id: string,
     patch: UpdateAutomationInput,
-    /** `expectedStatus` is what the editor shows; see ./automation/status-changed. */
-    options?: { snapshotBy?: string; expectedStatus?: AutomationStatus } & ActivePlanRoom,
+    /**
+     * `expectedStatus` is what the editor shows; see ./automation/status-changed.
+     * `expectedVersion` is the `version` the change was worked out from; see ./automation/changed-meanwhile.
+     */
+    options?: { snapshotBy?: string; expectedStatus?: AutomationStatus; expectedVersion?: number } & ActivePlanRoom,
   ): Promise<AutomationRecord | null>;
   listConnections(workspaceId: string): Promise<InstagramConnectionRecord[]>;
   listConnectionsExpiringBefore(before: string): Promise<InstagramConnectionRecord[]>;
@@ -1550,15 +1554,16 @@ export interface AutomationRepository extends WorkspaceMembershipStore, Broadcas
   ): Promise<AutomationContactRecord | null>;
   /**
    * Workspace-wide count of contacts grouped by lead status (for the dashboard).
-   * With `search`, only contacts matching it are counted.
+   * With `search` or `filter`, only contacts matching them are counted.
    */
-  countContactsByLeadStatus(workspaceId: string, search?: ContactSearch): Promise<Record<LeadStatus, number>>;
-  /** Returns contacts matching an optional lead-status filter and search, newest first. */
+  countContactsByLeadStatus(workspaceId: string, search?: ContactSearch, filter?: ContactFilter): Promise<Record<LeadStatus, number>>;
+  /** Returns contacts matching an optional lead status, search and filter, newest first. */
   listContactsByLeadStatus(
     workspaceId: string,
     options: {
       leadStatus?: LeadStatus;
       search?: ContactSearch;
+      filter?: ContactFilter;
       limit: number;
       offset?: number;
       /**
@@ -1593,6 +1598,8 @@ export interface AutomationRepository extends WorkspaceMembershipStore, Broadcas
   /** Newest first: the links in use, or with `deleted` the deleted ones. */
   listTrackedLinks(workspaceId: string, limit: number, options?: { offset?: number; deleted?: boolean }): Promise<TrackedLinkRecord[]>;
   countTrackedLinks(workspaceId: string): Promise<{ inUse: number; deleted: number }>;
+  /** Clicks on each of these links, by link id; 0 for one that nobody opened or that is not this workspace's. */
+  countTrackedLinkClicks(workspaceId: string, linkIds: string[]): Promise<Record<string, number>>;
   /** Takes the link offline for good; the row, its clicks and its name stay. */
   deleteTrackedLink(workspaceId: string, id: string): Promise<boolean>;
   /** Records a single click. Returns the inserted row. */

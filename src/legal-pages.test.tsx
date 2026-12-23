@@ -170,6 +170,27 @@ describe("public legal and support pages", () => {
     expect(text).toMatch(/within thirty days/);
   });
 
+  it("the privacy policy, the addendum and the terms say what a connected assistant means for data and for responsibility", () => {
+    render(<PrivacyPage />);
+    expect(headings()).toContain("Claude and other assistants");
+    let text = article().textContent ?? "";
+    expect(text).toMatch(/goes to the company behind that assistant, under the member\u2019s own agreement with it, because they chose to connect it/);
+    expect(text).toMatch(/Linkar itself does not send workspace data to an AI provider for this/);
+    expect(text).toMatch(/Linkar does not use AI to write replies/);
+    cleanup();
+
+    render(<DataProcessingPage />);
+    text = article().textContent ?? "";
+    expect(text).toMatch(/That provider works for you and is not our sub-processor/);
+    expect(text).toMatch(/counts as your instruction/);
+    cleanup();
+
+    render(<TermsPage />);
+    text = article().textContent ?? "";
+    expect(text).toMatch(/Whoever makes a key for Claude or another assistant is responsible for everything done with it/);
+    expect(text).toMatch(/end it in Settings under Claude/);
+  });
+
   it("the addendum gives the business the same days to ask for its data back", () => {
     render(<DataProcessingPage />);
     expect(article().textContent).toContain(`we delete its data ${CLOSED_WORKSPACE_DAYS} days later`);

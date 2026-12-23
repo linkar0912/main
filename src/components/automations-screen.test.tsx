@@ -206,6 +206,21 @@ describe("AutomationsScreen", () => {
     expect(screen.getByRole("tab", { name: "All 1" }).getAttribute("aria-selected")).toBe("true");
   });
 
+  it("points to Claude for more of the same, once there is something to make more of", async () => {
+    stubApi();
+    render(<AutomationsScreen />);
+    const link = await screen.findByRole("link", { name: "Connect Claude" });
+    expect(link.getAttribute("href")).toBe("/settings?section=claude");
+    expect(link.closest("p")!.textContent).toBe("Need the same automation on more posts? Claude can make them for you. Connect Claude");
+    cleanup();
+    clearAutomationsCache();
+
+    stubApi({ automations: [] });
+    render(<AutomationsScreen />);
+    await waitFor(() => expect(screen.getByRole("region", { name: "Your automations" }).textContent).not.toBe(""));
+    expect(screen.queryByRole("link", { name: "Connect Claude" })).toBeNull();
+  });
+
   it("shows a useful message when the automations endpoint returns an empty error response", async () => {
     stubApi({ automations: [], automationsStatus: 502 });
     render(<AutomationSectionsShell><AutomationsScreen /></AutomationSectionsShell>);

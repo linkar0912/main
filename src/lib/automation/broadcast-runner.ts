@@ -12,6 +12,8 @@ import { lastInboundDmAt } from "./last-inbound-dm";
 import { contactAutomationsPaused } from "./manual-reply";
 import { tooLong } from "../meta/message-limits";
 import { fullBroadcastText, withBroadcastOptOutLine } from "./broadcast-opt-out";
+import { withLinkarLine } from "./linkar-line";
+import { linkarLineOn } from "./linkar-line-switch";
 import { personalize } from "./personalize";
 import { ACCOUNT_OVER_LIMIT } from "../entitlements/error";
 
@@ -222,11 +224,14 @@ async function deliverBroadcastRecipient(
     accessToken: unsealSecret(mapping.connection.accessTokenEncrypted, options.tokenEncryptionKey),
   };
   // The row was stored with the text as written, before anyone's name was
-  // known. It takes the text this person gets: the inbox shows it, and the
-  // echo check has to recognise it as Linkar's own.
+  // known. It takes the whole message this person gets: the inbox shows it,
+  // the echo check has to recognise it as Linkar's own, and a retry sends it
+  // again. So one that was tried already stays as it is.
   let { payload } = persisted;
-  if (typeof payload.text === "string") {
-    const text = personalize(payload.text, { username: contact.instagramUsername ?? "there" }, (filled) => tooLong(fullBroadcastText(filled)));
+  if (typeof payload.text === "string" && persisted.attemptCount === 0) {
+    const filled = personalize(payload.text, { username: contact.instagramUsername ?? "there" }, (candidate) => tooLong(fullBroadcastText(candidate)));
+    const complete = withBroadcastOptOutLine(filled);
+    const text = await linkarLineOn(persisted.workspaceId) ? withLinkarLine(complete) : complete;
     if (text !== payload.text) {
       payload = { ...payload, text };
       await repository.setUnsentDeliveryPayload(persisted.deliveryKey, payload);
@@ -243,8 +248,8 @@ async function deliverBroadcastRecipient(
     claimLeaseMs: options.claimLeaseMs ?? 30_000,
     repository,
   }, async (payload) => {
-    // The ledger keeps the text as composed; the opt-out line is added here,
-    // deterministically, so a retry sends exactly the same message.
+    // A row first tried before the opt-out line was stored with the text gets
+    // it here, as it did then.
     const message = payload as { type: "text"; text: string };
     const response = await options.client!.sendDirectMessage(
       connection,

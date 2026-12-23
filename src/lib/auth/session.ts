@@ -6,6 +6,7 @@ import { supabaseAuthCookieOptions } from "@/src/lib/auth/cookie-domain";
 import { requestSessionCookies } from "@/src/lib/auth/request-session-cookies";
 import { readWorkspaceChoice } from "@/src/lib/auth/workspace-choice";
 import { getServerEnv } from "@/src/lib/env";
+import { currentWorkspaceKey } from "@/src/lib/workspace-mcp/principal";
 import { SessionCheckDeadlineError, createSessionCheck } from "@/src/lib/supabase/session-check";
 import { visitorCredentials } from "@/src/lib/supabase/visitor-credentials";
 import { cache } from "react";
@@ -133,6 +134,11 @@ export async function checkValidatedSession(
   _request: Request,
   options: GetValidatedSessionOptions = {},
 ): Promise<RequestSessionCheck> {
+  // A route that the Claude connection calls in-process: its key was checked
+  // for this very request (workspace-mcp/keys.ts), and there is no cookie.
+  const key = currentWorkspaceKey();
+  if (key) return { session: { userId: key.userId, email: key.email, workspaceId: key.workspaceId }, authUnavailable: false };
+
   const check = await checkSessionClaims();
   if (!check.claims) return { session: null, authUnavailable: check.authUnavailable };
 

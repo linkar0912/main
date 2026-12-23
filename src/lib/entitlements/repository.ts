@@ -43,6 +43,7 @@ function mapPlan(plan: {
   teamEnabled: boolean;
   facebookEnabled: boolean;
   exportsEnabled: boolean;
+  linkarLineEnabled: boolean;
 }): PlanEntitlements {
   return plan;
 }

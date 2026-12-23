@@ -1,6 +1,6 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 
 /**
  * Dev-only review states for Settings, layered over the workspace fixtures:
@@ -11,6 +11,8 @@ import type { ReactNode } from "react";
  *            plan-ending | plan-unconfirmed | plan-room | own-plan
  *                       (with ?section=billing; plan-room also shows an
  *                       account over the plan under connections)
+ *   ?variant=claude-made  a key right after it was made, the one time it is
+ *                       shown (with ?section=claude)
  * Anything not listed here falls through to the shared fixture shim.
  */
 const INSTALLED = Symbol.for("linkar.devPreview.settingsVariants");
@@ -79,6 +81,10 @@ function variantBody(variant: string, path: string, body: unknown): unknown {
       const team = body as { members: unknown[]; invitations: unknown[] };
       return { ...team, invitations: [{ id: "inv_long", email: "operations.and.partnerships.team.lead@studiokavyahandloom.co.in", role: "MEMBER", expiresAt: ahead(6 * DAY) }] };
     }
+    if (path === "/api/workspace/mcp-keys") {
+      const list = data as { keys: object[] };
+      return { data: { ...list, keys: list.keys.map((key) => ({ ...key, label: "Claude on the computer at the front desk of the new studio", owner: { email: "operations.and.partnerships.team.lead@studiokavyahandloom.co.in", you: false } })) } };
+    }
   }
   return body;
 }
@@ -107,5 +113,16 @@ function install(): void {
 /** Installs after the shared fixture shim (which the layout renders first). */
 export function SettingsPreviewVariants({ children }: { children: ReactNode }) {
   install();
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("variant") !== "claude-made") return;
+    // Only making a key shows one, so this presses the button as soon as it is there.
+    const timer = window.setInterval(() => {
+      const button = document.querySelector<HTMLButtonElement>(".claude-form button[type=submit]");
+      if (!button) return;
+      window.clearInterval(timer);
+      button.click();
+    }, 50);
+    return () => window.clearInterval(timer);
+  }, []);
   return <>{children}</>;
 }

@@ -140,7 +140,7 @@ export const userDetail: AdminUserDetail = {
 };
 
 const planBase = {
-  sequencesEnabled: true, broadcastsEnabled: true, trackedLinksEnabled: true, teamEnabled: true, facebookEnabled: true, exportsEnabled: true,
+  sequencesEnabled: true, broadcastsEnabled: true, trackedLinksEnabled: true, teamEnabled: true, facebookEnabled: true, exportsEnabled: true, linkarLineEnabled: true,
 };
 export const plans = [
   { id: "plan_free", key: "free", name: "Free", isActive: true, version: 4, workspaceCount: 61, memberLimit: 1, automationLimit: 3, instagramConnectionLimit: 1, facebookConnectionLimit: 0, sequenceLimit: 0, monthlyBroadcastLimit: 0, monthlyDeliveryLimit: 1000, ...planBase, sequencesEnabled: false, broadcastsEnabled: false, trackedLinksEnabled: false, teamEnabled: false, facebookEnabled: false, exportsEnabled: false },

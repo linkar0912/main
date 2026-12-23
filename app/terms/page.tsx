@@ -26,6 +26,7 @@ export default function TermsPage() {
       <LegalEntityDetails supportEmail={supportEmail} />
       <h2>Using {PRODUCT_NAME}</h2>
       <p>You may use {PRODUCT_NAME} only if you can legally enter this agreement and you have the right to connect each Instagram account or Facebook Page and its content. You are responsible for your workspace, saved automations, and the replies those automations send.</p>
+      <p>Whoever makes a key for Claude or another assistant is responsible for everything done with it, including what the assistant does. Keep the key as secret as a password, and end it in Settings under Claude when you no longer need it.</p>
       <h2>Rules and compliance</h2>
       <p>You must follow Meta’s terms, Instagram’s and Facebook’s rules, applicable privacy and marketing laws, and any consent requirements that apply to your audience. Do not use {PRODUCT_NAME} for spam, harassment, impersonation, unlawful content, scraping, credential collection, or automated actions outside the official APIs. The <Link href="/acceptable-use">acceptable use policy</Link> forms part of these terms.</p>
       <h2>Automations</h2>

@@ -82,9 +82,9 @@ function isAhead(value: string | null | undefined, now: Date): value is string {
 }
 
 /** "Paid features stay on until 9 Nov 2026." - or that they have ended. */
-function paidFeatures(until: string | null | undefined, now: Date): string {
-  if (isAhead(until, now)) return `Paid features stay on until ${formatBillingDate(until)}.`;
-  return until && new Date(until).getTime() > 0 ? `Paid features ended on ${formatBillingDate(until)}.` : "Paid features have ended.";
+function paidFeatures(until: string | null | undefined, now: Date, timeZone?: string): string {
+  if (isAhead(until, now)) return `Paid features stay on until ${formatBillingDate(until, timeZone)}.`;
+  return until && new Date(until).getTime() > 0 ? `Paid features ended on ${formatBillingDate(until, timeZone)}.` : "Paid features have ended.";
 }
 
 /** Price of what is paid now, "₹499 a month"; null when nothing is charged any more or the price is not known. */
@@ -94,8 +94,8 @@ export function billedPrice(subscription: BillingSubscriptionView): string | nul
   return priceText(paise, subscription.interval);
 }
 
-/** The line under the subscription's status: what happens next, and when. */
-export function subscriptionLine(subscription: BillingSubscriptionView, now: Date): string | null {
+/** The line under the subscription's status: what happens next, and when (dates as in formatBillingDate). */
+export function subscriptionLine(subscription: BillingSubscriptionView, now: Date, timeZone?: string): string | null {
   const { currentPeriodEnd, paidThroughAt, accessEndsAt } = subscription;
   const paidThrough = paidThroughAt ?? currentPeriodEnd;
   switch (subscriptionStanding(subscription)) {
@@ -104,34 +104,34 @@ export function subscriptionLine(subscription: BillingSubscriptionView, now: Dat
       const next = planKey(subscription.pendingPlanId);
       const later = next && subscription.unconfirmedAction !== "change_now";
       const paise = later ? catalogPrice(next, subscription.pendingInterval ?? "MONTHLY") : pricePaise(subscription);
-      return paise === null ? `Renews on ${formatBillingDate(currentPeriodEnd)}` : `Next payment ${formatRupees(paise)} on ${formatBillingDate(currentPeriodEnd)}`;
+      return paise === null ? `Renews on ${formatBillingDate(currentPeriodEnd, timeZone)}` : `Next payment ${formatRupees(paise)} on ${formatBillingDate(currentPeriodEnd, timeZone)}`;
     }
-    case "ending": return paidThrough ? `Ends on ${formatBillingDate(paidThrough)}` : "Ends with the current billing period";
+    case "ending": return paidThrough ? `Ends on ${formatBillingDate(paidThrough, timeZone)}` : "Ends with the current billing period";
     case "starting": return "Starts with your first payment";
-    case "ended": return paidFeatures(accessEndsAt ?? paidThrough, now);
+    case "ended": return paidFeatures(accessEndsAt ?? paidThrough, now, timeZone);
     default: return null;
   }
 }
 
 /** What went wrong with a payment, what it means, and what helps. Null when nothing is wrong. */
-export function paymentProblem(subscription: BillingSubscriptionView, now: Date): string | null {
+export function paymentProblem(subscription: BillingSubscriptionView, now: Date, timeZone?: string): string | null {
   const standing = subscriptionStanding(subscription);
   if (standing !== "payment_failed" && standing !== "paused") return null;
-  const access = paidFeatures(subscription.accessEndsAt ?? subscription.currentPeriodEnd, now);
+  const access = paidFeatures(subscription.accessEndsAt ?? subscription.currentPeriodEnd, now, timeZone);
   return standing === "paused"
     ? `Your subscription is paused at Razorpay, so nothing is charged. ${access} To go on, choose a plan below.`
     : `Your last payment did not go through. ${access} You can try it again or pay another way on Razorpay’s page, or choose a plan below to start again.`;
 }
 
 /** A plan change that is on its way, with whether it can still be taken back. */
-export function pendingChange(subscription: BillingSubscriptionView): { message: string; canUndo: boolean } | null {
+export function pendingChange(subscription: BillingSubscriptionView, timeZone?: string): { message: string; canUndo: boolean } | null {
   const next = planKey(subscription.pendingPlanId);
   if (!next || subscriptionStanding(subscription) !== "running") return null;
   const name = `${BILLING_PLANS[next].name} (${intervalLabel(subscription.pendingInterval ?? undefined)})`;
   if (subscription.unconfirmedAction) {
     return { message: `Razorpay has not confirmed your switch to ${name} yet. It may have worked already, so please don’t repeat it. This page shows it as soon as it is confirmed.`, canUndo: false };
   }
-  const starts = subscription.currentPeriodEnd ? `on ${formatBillingDate(subscription.currentPeriodEnd)}` : "when your current billing cycle ends";
+  const starts = subscription.currentPeriodEnd ? `on ${formatBillingDate(subscription.currentPeriodEnd, timeZone)}` : "when your current billing cycle ends";
   return { message: `${name} starts ${starts}. You keep ${planName(subscription)} until then.`, canUndo: true };
 }
 

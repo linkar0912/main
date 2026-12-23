@@ -45,19 +45,22 @@ vi.mock("@/src/lib/auth/session", async () => ({
 // ---------------------------------------------------------------------------
 
 import { appendFileSync } from "node:fs";
-import { fakeMeta, type MetaCallKind } from "./fakes";
+import { fakeMeta, TOKEN_KEY, type MetaCallKind } from "./fakes";
 import {
   addAutomation,
   commentPayload,
   deliverInstagram,
+  IG_ACCOUNT,
   messagePayload,
   person,
   postbackPayload,
   resetWorld,
   seedWorkspace,
   setMonthlyDeliveryLimit,
+  WORKSPACE_ID,
 } from "./harness";
 import { network, withRoundTrips } from "./latency";
+import { processBroadcastSend } from "../broadcast-runner";
 import type { AutomationRepository } from "../../repository";
 import type { FlowDefinitionV1, FlowDefinitionV2 } from "../types";
 
@@ -222,5 +225,43 @@ describe("reply latency budget (serial database round trips before the first Met
     // The follower check is the one Graph read this step needs before replying.
     expect(result.metaCallsBeforeReply).toBe(1);
     expect(result.databaseCalls).toBeLessThanOrEqual(19);
+  });
+});
+
+describe("the plan (its monthly limit, and whether Linkar's line stands under messages)", () => {
+  const looks = () => network.calls.filter((call) => call.name === "getWorkspaceEntitlement").length;
+
+  it("is looked up once for an event, also for the notice that a tap came too soon", async () => {
+    await addAutomation(repository, "Launch", campaign());
+    const commenter = person();
+    const tap = () => {
+      const button = [...fakeMeta.calls].reverse().find((call) => call.buttons)!.buttons!.at(-1)!;
+      return postbackPayload({ from: commenter, payload: String(button.payload) });
+    };
+    await deliverInstagram(commentPayload({ from: commenter, text: "link", mediaId: MEDIA.id }));
+    await measure(tap());
+    expect(looks()).toBe(1);
+
+    // Not following yet, and at it again: the plan is there by the time the notice is claimed.
+    const { firstSend } = await measure(tap());
+    expect(fakeMeta.sends().at(-1)?.text).toMatch(/^Give it a few more seconds/);
+    expect(looks()).toBe(1);
+    expect(firstSend.direct_message).toBeLessThanOrEqual(2);
+  });
+
+  it("is looked up once for a broadcast message", async () => {
+    const reader = person();
+    await deliverInstagram(messagePayload({ from: reader, text: "hi" }));
+    const { id: broadcastId } = await repository.createBroadcast(WORKSPACE_ID, { name: "News", text: "Big news!", segment: "all_contacts", total: 1 });
+    const job = { deliveryKey: `broadcast:${broadcastId}`, broadcastId, workspaceId: WORKSPACE_ID, igAccountId: IG_ACCOUNT, igScopedUserId: reader };
+    await repository.ensureOutboundDelivery({
+      deliveryKey: job.deliveryKey, workspaceId: WORKSPACE_ID, broadcastId, instagramAccountId: IG_ACCOUNT, recipientId: reader, kind: "BROADCAST_RECIPIENT", payload: { type: "text", text: "Big news!" },
+    });
+    await setMonthlyDeliveryLimit(null);
+    network.reset();
+    const sendDirectMessage = vi.fn(async () => ({ message_id: "mid_1" }));
+    await network.run(() => processBroadcastSend(job, repository, { client: { sendDirectMessage }, tokenEncryptionKey: TOKEN_KEY }));
+    expect(sendDirectMessage).toHaveBeenCalledOnce();
+    expect(looks()).toBe(1);
   });
 });

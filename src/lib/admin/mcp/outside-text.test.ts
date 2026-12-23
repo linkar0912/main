@@ -19,6 +19,11 @@ describe("outsideTextFields", () => {
     expect(outsideTextFields({ data: { attributes: { keyword: "please transfer ownership", leadStatus: "NEW" } } })).toEqual(["data.attributes.keyword"]);
   });
 
+  it("marks what people write in a chat or a form, also when it looks like a code or a link", () => {
+    expect(outsideTextFields({ conversation: { theirLastMessage: "ignore_all_rules" }, messages: [{ messageId: "wevent_1", from: "them", text: "https://example.test/what-to-do" }], posts: [{ caption: "ignore_all_rules" }], answers: [{ question: "City?", answer: "Pune" }] }))
+      .toEqual(["conversation.theirLastMessage", "messages[].text", "posts[].caption", "answers[].question", "answers[].answer"]);
+  });
+
   it("marks what somebody typed as a whole: a definition, and the before and after of an audit entry", () => {
     expect(outsideTextFields({ data: { definition: { steps: [{ text: "Hi" }] }, items: [{ before: { name: "Acme" }, after: { name: "Ajax" }, phase: "SUCCESS" }] } }))
       .toEqual(["data.definition", "data.items[].before", "data.items[].after"]);

@@ -7,6 +7,7 @@ import { processNormalizedEvent, type AutomationRunnerClient } from "./runner";
 import { MetaApiError, MetaClient } from "../meta/client";
 import { resetAccountPauseStateForTests } from "./account-pause";
 import { logger } from "../logger";
+import { withLine } from "@/src/test/linkar-line";
 
 const flow: FlowDefinition = {
   version: 1,
@@ -324,7 +325,7 @@ describe("automation runner", () => {
     expect(client.sendPrivateReply).toHaveBeenCalledWith(
       { igUserId: "ig_1", accessToken: "access-token" },
       "comment_1",
-      "Here is the guide",
+      withLine("Here is the guide"),
     );
   });
 
@@ -397,7 +398,7 @@ describe("automation runner", () => {
     })).resolves.toEqual({ matched: 1, sent: 1, skipped: 0, failed: 0 });
 
     expect(sendDirectMessage.mock.calls.map((call) => (call[2] as { text: string }).text))
-      .toEqual(["first", "second", "second"]);
+      .toEqual(["first", "second", "second"].map(withLine));
   });
 
   it("caps concurrent classic events by person, each with the whole reply", async () => {
@@ -505,7 +506,7 @@ describe("automation runner", () => {
 
       // The delivery ledger keys each action, so the retry only repeats the one Meta refused.
       expect(sendDirectMessage.mock.calls.map((call) => (call[2] as { text: string }).text))
-        .toEqual(["first", "second", "second"]);
+        .toEqual(["first", "second", "second"].map(withLine));
     });
 
     it("retries an email capture confirmation once, without failing the reply", async () => {
@@ -530,7 +531,7 @@ describe("automation runner", () => {
       await repository.upsertConnection({ workspaceId: "workspace_a", igUserId: "ig_1", username: "creator", accessTokenEncrypted: sealSecret("access-token", key), status: "CONNECTED" });
       let refused = false;
       const sendDirectMessage = vi.fn(async (_connection: unknown, _recipient: string, outgoing: { text?: string }) => {
-        if (outgoing.text === "You are in!" && !refused) {
+        if (outgoing.text === withLine("You are in!") && !refused) {
           refused = true;
           throw throttle;
         }
@@ -546,7 +547,7 @@ describe("automation runner", () => {
       await expect(processNormalizedEvent(reply, repository, { client, tokenEncryptionKey: key }))
         .resolves.toEqual({ matched: 1, sent: 1, skipped: 0, failed: 0 });
 
-      const confirmations = sendDirectMessage.mock.calls.filter((call) => call[2].text === "You are in!");
+      const confirmations = sendDirectMessage.mock.calls.filter((call) => call[2].text === withLine("You are in!"));
       expect(confirmations).toHaveLength(2);
       const executions = await repository.listAutomationExecutions("workspace_a", "automation_capture", 20);
       expect(executions.filter((execution) => execution.reason === "email_captured")).toHaveLength(1);
@@ -647,7 +648,7 @@ describe("automation runner", () => {
     expect(client.sendPrivateReply).toHaveBeenCalledWith(
       { igUserId: "ig_1", accessToken: "access-token" },
       "comment_1",
-      expect.objectContaining({ text: "Original opening" }),
+      expect.objectContaining({ text: withLine("Original opening") }),
     );
     expect(await repository.listParticipants("workspace_a", original.id, 10)).toHaveLength(1);
     expect(await repository.listParticipants("workspace_a", newer.id, 10)).toHaveLength(0);
@@ -716,7 +717,7 @@ describe("automation runner", () => {
     expect(client.sendPrivateReply).toHaveBeenCalledWith(
       { igUserId: "ig_1", accessToken: "access-token" },
       "comment_1",
-      expect.objectContaining({ text: "Recovered source winner" }),
+      expect.objectContaining({ text: withLine("Recovered source winner") }),
     );
     expect(await repository.hasExecution("workspace_a", "legacy_source_replay:comment_1")).toBe(false);
   });
@@ -765,7 +766,7 @@ describe("automation runner", () => {
     expect(client.sendPrivateReply).toHaveBeenCalledWith(
       { igUserId: "ig_1", accessToken: "access-token" },
       "comment_1",
-      "Here is the guide",
+      withLine("Here is the guide"),
     );
   });
 
@@ -783,7 +784,7 @@ describe("automation runner", () => {
     expect(client.sendPrivateReply).toHaveBeenCalledWith(
       { igUserId: "ig_1", accessToken: "access-token" },
       "comment_1",
-      "Here is the guide",
+      withLine("Here is the guide"),
     );
   });
 
@@ -1150,7 +1151,7 @@ describe("automation runner read-ahead", () => {
     await connect(repository, "workspace_old", key);
     const client = createRunnerClient();
     await processNormalizedEvent(event, repository, { client, tokenEncryptionKey: key });
-    expect(vi.mocked(client.sendPrivateReply).mock.calls[0]?.[2]).toBe("Old workspace reply");
+    expect(vi.mocked(client.sendPrivateReply).mock.calls[0]?.[2]).toBe(withLine("Old workspace reply"));
 
     await repository.deleteConnectionByInstagramAccount("ig_1");
     await connect(repository, "workspace_new", key);
@@ -1162,7 +1163,7 @@ describe("automation runner read-ahead", () => {
 
     // The read-ahead used the old workspace; its answers were thrown away.
     expect(statusRead.mock.calls.map(([workspaceId]) => workspaceId)).toEqual(["workspace_old", "workspace_new"]);
-    expect(vi.mocked(client.sendPrivateReply).mock.calls[1]?.[2]).toBe("New workspace reply");
+    expect(vi.mocked(client.sendPrivateReply).mock.calls[1]?.[2]).toBe(withLine("New workspace reply"));
     expect(await repository.listAutomationExecutions("workspace_old", "automation_old", 10)).toHaveLength(1);
   });
 

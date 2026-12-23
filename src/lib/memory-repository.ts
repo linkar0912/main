@@ -1,4 +1,5 @@
 import { pauseColumnsFor } from "./automation/pause-reason";
+import { AutomationChangedMeanwhileError } from "./automation/changed-meanwhile";
 import { AutomationStatusChangedError, meantForAnotherStatus } from "./automation/status-changed";
 import { createId } from "./id";
 import { describeInboundWithoutText } from "./inbox";
@@ -69,6 +70,7 @@ import { computeFunnelSummary } from "./automation/activity-summary";
 import { isRetryComing, REPLY_KINDS, skipReason, type ReplyOutcome } from "./reply-counts";
 import { contactMatchesSearch, inboxSearchTerms } from "./repository";
 import { applyContactPatch, baseStillHolds } from "./contact-changes";
+import { contactMatchesFilter } from "./contact-filter";
 import { answeredQuestion, answerShapes, rememberAnswer } from "./contact-answers";
 import { NO_MATCH_REASON } from "./automation/engine";
 import type { EmailCaptureField } from "./automation/types";
@@ -842,6 +844,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       const current = automations.get(id);
       if (!current || current.workspaceId !== workspaceId) return null;
       if (meantForAnotherStatus(current.status, patch.status, options?.expectedStatus)) throw new AutomationStatusChangedError(copy(current));
+      if (options?.expectedVersion !== undefined && options.expectedVersion !== current.version) throw new AutomationChangedMeanwhileError(copy(current));
       const { boundMediaId, instagramAccountId, facebookPageId, provider, pausedReason, ...rest } = patch;
       if (options?.activeLimit !== undefined) {
         assertMayRun(workspaceId, current, {
@@ -850,9 +853,9 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
           facebookPageId: (facebookPageId === undefined && !instagramAccountId ? current.facebookPageId : facebookPageId) ?? undefined,
         }, options.activeLimit);
       }
-      if (options?.snapshotBy) {
-        await this.snapshotAutomation(workspaceId, id, options.snapshotBy);
-      }
+      // Awaited only after the save: like in the transaction of prisma.ts,
+      // nobody else's save comes between the checks above and this one.
+      const snapshot = options?.snapshotBy ? this.snapshotAutomation(workspaceId, id, options.snapshotBy) : undefined;
       // Saving a paused one again says nothing new about why it is paused.
       const stillPaused = current.status === "PAUSED" && patch.status === "PAUSED" && pausedReason === undefined;
       const pause = stillPaused ? {} : pauseColumnsFor(patch.status, pausedReason, new Date());
@@ -885,6 +888,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
         updatedAt: now(),
       };
       automations.set(id, updated);
+      await snapshot;
       return copy(updated);
     },
 
@@ -2139,11 +2143,12 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return copy(updated);
     },
 
-    async countContactsByLeadStatus(workspaceId, search) {
+    async countContactsByLeadStatus(workspaceId, search, filter) {
       const counts: Record<LeadStatus, number> = { NEW: 0, ENGAGED: 0, QUALIFIED: 0, CUSTOMER: 0 };
       for (const contact of contacts.values()) {
         if (contact.workspaceId !== workspaceId) continue;
         if (search && !contactMatchesSearch(contact, search)) continue;
+        if (filter && !contactMatchesFilter(contact, filter)) continue;
         counts[contact.leadStatus] += 1;
       }
       return counts;
@@ -2155,6 +2160,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
         if (contact.workspaceId !== workspaceId) return false;
         if (options.leadStatus && contact.leadStatus !== options.leadStatus) return false;
         if (options.search && !contactMatchesSearch(contact, options.search)) return false;
+        if (options.filter && !contactMatchesFilter(contact, options.filter)) return false;
         if (after && !(contact.lastSeenAt < after.lastSeenAt
           || (contact.lastSeenAt === after.lastSeenAt && contact.id.localeCompare(after.id) > 0))) return false;
         return true;
@@ -3091,6 +3097,10 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       const own = [...trackedLinks.values()].filter((record) => record.workspaceId === workspaceId);
       const deleted = own.filter((record) => record.deletedAt).length;
       return { inUse: own.length - deleted, deleted };
+    },
+
+    async countTrackedLinkClicks(workspaceId, linkIds) {
+      return Object.fromEntries(linkIds.map((id) => [id, (trackedLinkClicks.get(id) ?? []).filter((click) => click.workspaceId === workspaceId).length]));
     },
 
     async deleteTrackedLink(workspaceId, id) {

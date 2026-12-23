@@ -3,6 +3,7 @@ import Link from "next/link";
 import { ArrowUpRight, Check } from "lucide-react";
 import type { CSSProperties } from "react";
 
+import { LINKAR_LINE } from "@/src/lib/automation/linkar-line";
 import { BILLING_PLANS, FREE_BILLING_PLAN } from "@/src/lib/billing/catalog";
 import { FacebookGlyph } from "../facebook-glyph";
 import { InstagramGlyph } from "../instagram-glyph";
@@ -166,6 +167,11 @@ const pricingFaq = [
     question: "Do I need a card to start?",
     answer: "No. Free needs no card and no billing details. You add them when you move to a paid plan.",
   },
+  {
+    id: "claude",
+    question: "What is the Claude connection, and does it cost extra?",
+    answer: "Claude is an AI assistant made by Anthropic. Once it is connected, you tell it in your own words what you want, for example the same automation for each of your reels, and it sets that up in your workspace. Linkar charges nothing extra for this, on any plan. Claude itself is paid for separately, to Anthropic. The connection works in Claude Code and in other apps that can use a key from Linkar, but not on the claude.ai website or in Claude's phone app.",
+  },
 ] as const;
 
 function DeliveryExplainer() {
@@ -299,6 +305,7 @@ const comparisonRows = [
   { label: "Team seats", values: plans.map((plan) => formatLimit(plan.memberLimit)) },
   { label: "Sequences", values: plans.map((plan) => formatLimit(plan.sequenceLimit)) },
   { label: "Broadcasts per month", values: plans.map((plan) => formatLimit(plan.monthlyBroadcastLimit)) },
+  { label: "Claude connection", values: plans.map(() => "Included") },
 ] as const;
 
 export function PricingPage() {
@@ -379,7 +386,7 @@ export function PricingPage() {
                   );
                 })}
               </div>
-              {facebookPagesWaiting ? <p className={styles.facebookNote}>{facebookPagesWaiting}</p> : null}
+              {facebookPagesWaiting ? <p className={styles.note}>{facebookPagesWaiting}</p> : null}
 
               <PlanFinder />
 
@@ -434,6 +441,11 @@ export function PricingPage() {
                     </tbody>
                   </table>
                 </Reveal>
+                {/* The owner can switch the line off for a plan. This page does
+                    not ask the database, so that plan's card then has to say so. */}
+                <p className={styles.note}>
+                  Unless a plan says otherwise, automatic direct messages end with the line &#8220;{LINKAR_LINE}&#8221;.
+                </p>
                 {/* The table compares limits. This link leads on to the
                     feature guides that explain what each feature does. */}
                 <p className={featuresLinkStyles.more}>

@@ -87,6 +87,11 @@ export function createEntitlementService(
     return (await getEffectiveEntitlements(workspaceId)).monthlyDeliveryLimit;
   }
 
+  /** Whether automatic messages end with Linkar's line. Asked together with the monthly limit, it is the same lookup. */
+  async function getLinkarLineEnabled(workspaceId: string): Promise<boolean> {
+    return (await getEffectiveEntitlements(workspaceId)).linkarLineEnabled !== false;
+  }
+
   /**
    * Refuses what the plan does not include or has no room for. Answers with the
    * limit, so that whoever creates something can check it again while counting.
@@ -137,6 +142,7 @@ export function createEntitlementService(
   return {
     getEffectiveEntitlements,
     getMonthlyDeliveryLimit,
+    getLinkarLineEnabled,
     assertEntitled,
     reserveMonthlyDelivery,
     releaseMonthlyDelivery,

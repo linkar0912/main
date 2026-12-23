@@ -4,6 +4,7 @@ import { MetaApiError } from "../meta/client";
 import type { SequenceStep } from "../repository";
 import { sealSecret } from "../security/secrets";
 import { processDueSequences, type SequenceRunnerClient } from "./sequence-runner";
+import { withoutLinkarLine } from "./linkar-line";
 
 const TOKEN_KEY = "c".repeat(64);
 const HOUR = 3_600_000;
@@ -19,7 +20,7 @@ async function world() {
   const repository = createMemoryRepository();
   const texts: string[] = [];
   const send = vi.fn(async (_connection: unknown, _recipient: string, message: { text: string }) => {
-    texts.push(message.text);
+    texts.push(withoutLinkarLine(message.text));
     return { message_id: `mid_${texts.length}` };
   });
   const sweep = (batchSize?: number) =>
@@ -157,7 +158,7 @@ describe("somebody whose turn comes later in the same round", () => {
     await enroll("shop", "asha", [step("to asha", 0)]);
     await enroll("shop", "ravi", [step("to ravi", 0)]);
     send.mockImplementationOnce(async (_connection, _recipient, message) => {
-      texts.push(message.text);
+      texts.push(withoutLinkarLine(message.text));
       await before(repository, "ig_shop", "ravi");
       return { message_id: "mid_first" };
     });

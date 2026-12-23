@@ -175,8 +175,8 @@
   margin-block-start: 54px;
 }
 
-/* Under the plan cards, which all count Facebook Pages. */
-.facebookNote {
+/* Under the plan cards and under the comparison: what holds for all of them. */
+.note {
   margin: 28px 0 0;
   font-size: .9375rem;
   font-weight: 600;

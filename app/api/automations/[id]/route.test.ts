@@ -189,6 +189,45 @@ describe("a save from an editor that was opened before somebody changed the stat
   });
 });
 
+describe("a save that says which state of the automation it was worked out from", () => {
+  const corrected: FlowDefinition = { ...definition, actions: [{ type: "send_text", text: "Here you go, with the new prices" }] };
+
+  beforeEach(async () => {
+    repository = createMemoryRepository();
+    await repository.ensureWorkspace("workspace_1", "owner@linkar.in");
+    mocks.getValidatedSession.mockReset().mockResolvedValue({ userId: "user_1", email: "owner@linkar.in", workspaceId: "workspace_1" });
+    await seedConnection();
+  });
+
+  it("is saved while nothing changed, and refused with the present state after somebody else saved", async () => {
+    const { id, version } = await repository.createAutomation("workspace_1", { name: "Flow", definition, instagramAccountId: "ig_1" });
+    const first = await patch(id, { name: "Prices", expectedVersion: version });
+    expect(first.status).toBe(200);
+    const now = (await first.json()).data;
+
+    const refused = await patch(id, { definition: corrected, expectedVersion: version });
+
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toEqual({
+      error: "Not saved: this automation was changed in the meantime. Look at how it is now, then make your change again.",
+      code: "changed_meanwhile",
+      data: now,
+    });
+    expect(await repository.getAutomation("workspace_1", id)).toEqual(now);
+    expect((await patch(id, { definition: corrected, expectedVersion: now.version })).status).toBe(200);
+  });
+
+  it("is not taken for one that asks for nothing when the number makes no sense", async () => {
+    const { id } = await repository.createAutomation("workspace_1", { name: "Flow", definition, instagramAccountId: "ig_1" });
+    for (const expectedVersion of [null, "1", 0, 1.5, {}]) {
+      const response = await patch(id, { name: "Prices", expectedVersion });
+      expect(response.status).toBe(400);
+      expect((await response.json()).error).toMatch(/whole number/);
+    }
+    expect((await repository.getAutomation("workspace_1", id))?.name).toBe("Flow");
+  });
+});
+
 describe("DELETE /api/automations/[id]", () => {
   beforeEach(async () => {
     repository = createMemoryRepository();

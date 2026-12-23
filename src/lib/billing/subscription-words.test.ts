@@ -42,6 +42,17 @@ describe("what a customer is told about a subscription", () => {
     expect(subscriptionLine(ended, new Date("2026-12-01T00:00:00.000Z"))).toBe("Paid features ended on 4 Nov 2026.");
   });
 
+  it("names the day it is where the reader is, for a server that knows their time zone", () => {
+    const midnight = "2026-11-03T18:30:00.000Z";
+    const renewing = { ...creator, currentPeriodEnd: midnight, paidThroughAt: midnight, accessEndsAt: midnight };
+    const day = (subscription: BillingSubscriptionView, timeZone: string) => [subscriptionLine(subscription, NOW, timeZone), paymentProblem(subscription, NOW, timeZone), pendingChange(subscription, timeZone)?.message].join(" ");
+    for (const change of [{}, { pendingPlanId: "plan_growth" }, { cancelAtPeriodEnd: true }, { status: "CANCELLED" }, { status: "HALTED" }]) {
+      expect(day({ ...renewing, ...change }, "Asia/Kolkata")).toContain(" 4 Nov 2026");
+      expect(day({ ...renewing, ...change }, "UTC")).toContain(" 3 Nov 2026");
+      expect(day({ ...renewing, ...change }, "UTC")).not.toContain(" 4 Nov 2026");
+    }
+  });
+
   it("ends a subscription without a paid period at once, and says what that costs", () => {
     expect(cancelWords(creator, NOW)).toMatchObject({ button: "Cancel at period end" });
     expect(cancelWords(failed, NOW)).toMatchObject({ button: "Cancel now", question: "End the subscription now? Nothing more is charged. The time you paid for is over, so paid features end now." });

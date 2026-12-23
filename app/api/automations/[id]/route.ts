@@ -12,6 +12,7 @@ import { toReadableValidationError } from "@/src/lib/validation-error";
 import { parseAutomationTarget } from "@/src/lib/automation/channel-target";
 import { deriveAutomationSurface, validateDefinitionForTarget } from "@/src/lib/automation/channels/registry";
 import { checkActivationReadiness } from "@/src/lib/automation/activation-readiness";
+import { AutomationChangedMeanwhileError } from "@/src/lib/automation/changed-meanwhile";
 import { AutomationStatusChangedError } from "@/src/lib/automation/status-changed";
 import { entitlementErrorResponse } from "@/src/lib/entitlements/http";
 import { getEntitlementService } from "@/src/lib/entitlements/service";
@@ -35,7 +36,7 @@ export async function PATCH(request: Request, context: RouteContext) {
   const session = await getValidatedSession(request);
   if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const { id } = await context.params;
-  let body: { provider?: unknown; name?: unknown; status?: unknown; expectedStatus?: unknown; definition?: unknown; priority?: unknown; instagramAccountId?: unknown; facebookPageId?: unknown; waitForNextPost?: unknown };
+  let body: { provider?: unknown; name?: unknown; status?: unknown; expectedStatus?: unknown; expectedVersion?: unknown; definition?: unknown; priority?: unknown; instagramAccountId?: unknown; facebookPageId?: unknown; waitForNextPost?: unknown };
   try {
     body = (await readJson(request)) as typeof body;
   } catch {
@@ -98,6 +99,10 @@ export async function PATCH(request: Request, context: RouteContext) {
       return NextResponse.json({ error: "Priority must be a whole number from -100 to 100" }, { status: 400 });
     }
     patch.priority = body.priority;
+  }
+  const { expectedVersion } = body;
+  if (expectedVersion !== undefined && (typeof expectedVersion !== "number" || !Number.isInteger(expectedVersion) || expectedVersion < 1)) {
+    return NextResponse.json({ error: "The expected version must be a whole number" }, { status: 400 });
   }
   if (body.definition !== undefined) {
     try {
@@ -178,11 +183,12 @@ export async function PATCH(request: Request, context: RouteContext) {
       {
         ...(patch.definition !== undefined || patch.name !== undefined || waitForNextPost ? { snapshotBy: session.userId } : {}),
         ...(body.expectedStatus === "DRAFT" || body.expectedStatus === "ACTIVE" || body.expectedStatus === "PAUSED" ? { expectedStatus: body.expectedStatus } : {}),
+        ...(expectedVersion !== undefined ? { expectedVersion } : {}),
         ...(goesLive ? { activeLimit: await getEntitlementService().assertEntitled(session.workspaceId, "automations", 0) } : {}),
       },
     );
   } catch (error) {
-    if (error instanceof AutomationStatusChangedError) {
+    if (error instanceof AutomationStatusChangedError || error instanceof AutomationChangedMeanwhileError) {
       return NextResponse.json({ error: error.message, code: error.code, data: error.automation }, { status: 409 });
     }
     const refusal = entitlementErrorResponse(error);

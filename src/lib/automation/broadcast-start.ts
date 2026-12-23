@@ -1,7 +1,7 @@
 import type { BroadcastRecipient } from "../broadcast-store";
 import { getEntitlementService } from "../entitlements/service";
 import { logger } from "../logger";
-import { isQuietNow, msUntilQuietEnd } from "../messaging-window";
+import { isQuietNow, isWithinMessagingWindow, msUntilQuietEnd } from "../messaging-window";
 import { enqueueBroadcastSends, type BroadcastEnqueueResult, type BroadcastSendJob } from "../queue";
 import type { AutomationRepository, BroadcastRecord, BroadcastSegment, MessagingWindow } from "../repository";
 import { isOverdue, planBroadcastSends } from "./broadcast-plan";
@@ -213,6 +213,8 @@ export type BroadcastPreview = {
   maximum: number;
   /** How many of them it would message. */
   willMessage: number;
+  /** The same people by the Instagram account they wrote to and hear from, the most first. */
+  accounts: { instagramAccountId: string; people: number }[];
   /** Chosen, but their 24 hours end before their turn. */
   outOfTime: number;
   endsAt: string;
@@ -238,17 +240,20 @@ export async function previewBroadcast(
   // measured against next month's.
   const { recipients, eligible, messages } = await chooseBroadcastPeople(repository, workspaceId, input.segment, startsAt);
   const waitMs = startsAt.getTime() - now.getTime();
-  const plan = planBroadcastSends(
-    // The people who will be there then are not known; assume they are as many
-    // and as recent as today's.
-    startsLater
-      ? recipients.map((person) => ({
-        ...person,
-        lastInboundAt: person.lastInboundAt && new Date(Date.parse(person.lastInboundAt) + waitMs).toISOString(),
-      }))
-      : recipients,
-    { startAtMs: startsAt.getTime(), intervalMs: bulkSendIntervalMs(), quietHours },
-  );
+  // The people who will be there then are not known; assume they are as many
+  // and as recent as today's.
+  const people = startsLater
+    ? recipients.map((person) => ({
+      ...person,
+      lastInboundAt: person.lastInboundAt && new Date(Date.parse(person.lastInboundAt) + waitMs).toISOString(),
+    }))
+    : recipients;
+  const plan = planBroadcastSends(people, { startAtMs: startsAt.getTime(), intervalMs: bulkSendIntervalMs(), quietHours });
+  const perAccount = new Map<string, number>();
+  people.forEach(({ instagramAccountId, lastInboundAt }, index) => {
+    if (lastInboundAt && !isWithinMessagingWindow(lastInboundAt, plan.sendAtMs[index])) return;
+    perAccount.set(instagramAccountId, (perAccount.get(instagramAccountId) ?? 0) + 1);
+  });
   // The broadcast itself counts in the month it is saved in.
   const usage = await repository.getWorkspaceUsage(workspaceId, currentPeriodStart(now));
   return {
@@ -257,6 +262,9 @@ export async function previewBroadcast(
     people: eligible,
     maximum: MAX_BROADCAST_PEOPLE,
     willMessage: recipients.length - plan.outOfTime,
+    accounts: [...perAccount]
+      .map(([instagramAccountId, count]) => ({ instagramAccountId, people: count }))
+      .sort((a, b) => b.people - a.people || a.instagramAccountId.localeCompare(b.instagramAccountId)),
     outOfTime: plan.outOfTime,
     endsAt: new Date(plan.endsAtMs).toISOString(),
     heldByQuietHours: plan.heldByQuietHours,

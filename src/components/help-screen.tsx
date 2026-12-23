@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   BookOpen,
+  Bot,
   ChevronDown,
   CreditCard,
   Inbox,
@@ -27,6 +28,7 @@ import { FacebookGlyph } from "./facebook-glyph";
 import { facebookPagesWaiting } from "./marketing/facebook-availability";
 import { InstagramGlyph } from "./instagram-glyph";
 import { CLOSED_WORKSPACE_DAYS } from "@/src/lib/auth/membership";
+import { LINKAR_LINE } from "@/src/lib/automation/linkar-line";
 import { helpArticleMatchesQuery, normalizeHelpQuery } from "@/src/lib/help-search";
 import { PageHeader } from "./page-header";
 
@@ -42,6 +44,16 @@ type Topic = {
 function UntilEmailIsReady() {
   if (useCanSendEmail()) return null;
   return <>Linkar can’t send emails yet, so for now put the link in your thank-you message.</>;
+}
+
+/** A plan can leave the line out; as long as nothing says so, it is there. */
+function WhenYourPlanLeavesItOut() {
+  return useAccountIdentity().limits?.linkarLineEnabled === false ? <>Your plan leaves it out, so your messages go out without it.</> : null;
+}
+
+/** Something to paste into the terminal. It wraps, so that a phone shows all of it. */
+function Command({ children }: { children: string }) {
+  return <p><code translate="no" style={{ overflowWrap: "anywhere" }}>{children}</code></p>;
 }
 
 const TOPICS: Topic[] = [
@@ -338,6 +350,24 @@ const TOPICS: Topic[] = [
           </>
         ),
       },
+      {
+        q: "What is the “Powered by Linkar” line under my messages?",
+        a: (
+          <>
+            <p>
+              Direct messages that Linkar sends for you on Instagram end with an empty line and
+              &ldquo;{LINKAR_LINE}&rdquo;: replies to comments and messages, links, follow-ups, sequences and
+              broadcasts. <WhenYourPlanLeavesItOut />
+            </p>
+            <p>
+              It is not under public replies to comments, what you type in the Inbox, the answers to STOP and
+              START, or a picture without words. On Facebook, Linkar only sends public replies, so there is no
+              line there. A message with no room left for the line goes out without it: your own words are never
+              cut. There is no switch for the line in the app.
+            </p>
+          </>
+        ),
+      },
     ],
   },
   {
@@ -582,6 +612,197 @@ const TOPICS: Topic[] = [
     ],
   },
   {
+    id: "claude",
+    title: "Connect Claude",
+    blurb: "Tell Claude what you want and it does it here: what you need, making a key, and ending one.",
+    icon: Bot,
+    articles: [
+      {
+        q: "What is the Claude connection for?",
+        a: (
+          <>
+            <p>
+              Claude is an AI assistant made by Anthropic. Once it is connected, you tell it what you want in your
+              own words, and it does it in this workspace. For example: &ldquo;Take the automation of my latest reel
+              and make the same one for each of my other reels, each with its own link.&rdquo;
+            </p>
+            <p>
+              What it makes are ordinary automations. You find them under{" "}
+              <Link href="/automations">Automations</Link> and can change, pause or delete them there. Claude only
+              acts when you ask it to: your automatic replies still follow the rules you saved, and it answers
+              nobody by itself.
+            </p>
+          </>
+        ),
+      },
+      {
+        q: "What do I need for it?",
+        a: (
+          <>
+            <p>
+              <a href="https://claude.com/claude-code" target="_blank" rel="noreferrer">Claude Code</a> on your
+              computer, and a Claude plan that includes it. The free Claude plan doesn&apos;t. You pay Anthropic for
+              Claude; the connection is part of every Linkar plan and costs nothing extra.
+            </p>
+            <p>
+              Another AI app works too, if it asks for an address and a key. You find both next to your new key,
+              under <strong>Using another app than Claude Code?</strong> The claude.ai website and Claude&apos;s
+              phone app can&apos;t be connected this way.
+            </p>
+          </>
+        ),
+      },
+      {
+        q: "How do I connect Claude?",
+        a: (
+          <>
+            <ol>
+              <li>
+                On the computer where you use Claude Code, open{" "}
+                <Link href="/settings?section=claude">Settings, under Claude</Link>.
+              </li>
+              <li>
+                Keep the suggested name or write your own. Choose <strong>Look and make changes</strong> or{" "}
+                <strong>Look only</strong>, and whether the key works for 30, 90 or 365 days. Press{" "}
+                <strong>Make a key</strong>.
+              </li>
+              <li>Copy the command that appears. Your key is in it, and Linkar shows it only this once.</li>
+              <li>
+                Paste it into the terminal, not into a chat with Claude, and press Enter. Then press{" "}
+                <strong>Done</strong> in Linkar.
+              </li>
+              <li>
+                Type <code>claude</code> and press Enter to start Claude Code. Then tell it what you want. If it asks
+                whether it may use linkar, allow it.
+              </li>
+            </ol>
+            <p>The command looks like this, with your own key at the end:</p>
+            <Command>{'claude mcp add --transport http --scope user linkar https://app.linkar.in/api/mcp --header "Authorization: Bearer <key>"'}</Command>
+            <p>
+              To check it, type <code>/mcp</code> in Claude Code: linkar should be listed as connected. If you have
+              never used a terminal, follow{" "}
+              <a href="https://code.claude.com/docs/en/terminal-guide" target="_blank" rel="noreferrer">Anthropic&apos;s guide for beginners</a>{" "}
+              first.
+            </p>
+          </>
+        ),
+      },
+      {
+        q: "What can I ask Claude?",
+        a: (
+          <>
+            <p>Say it as you would to a colleague. A few to start with:</p>
+            <ul>
+              <li>&ldquo;Make an automation for my next post: whoever comments PRICE gets the link to my price list.&rdquo;</li>
+              <li>&ldquo;My shop has a new address. Change it in every automation that still sends the old one.&rdquo;</li>
+              <li>&ldquo;Who wrote to me today and is still waiting for an answer? Draft a reply to each and show me before you send.&rdquo;</li>
+              <li>&ldquo;Which automations sent the most replies in the last 30 days, and which sent none?&rdquo;</li>
+              <li>&ldquo;Write a broadcast about my sale on Friday, and tell me how many people would get it.&rdquo;</li>
+            </ul>
+            <p>If more than one account is connected, say which one you mean.</p>
+          </>
+        ),
+      },
+      {
+        q: "What can Claude do, and what can't it?",
+        a: (
+          <>
+            <p>
+              It can do most of what you can do here: make and change automations, answer people in the Inbox, look
+              after contacts, sequences, broadcasts and tracked links, read your numbers, and change the
+              workspace&apos;s settings and team. Your role, your plan&apos;s limits and Instagram&apos;s rules count
+              for Claude too, and one key can make up to 300 changes an hour.
+            </p>
+            <p>
+              Four things are only possible here in the app: paying or changing the plan, connecting an account,
+              closing the workspace, and making keys.
+            </p>
+            <p>
+              Before it sends a broadcast, deletes something or changes the team, Claude is told to show you what
+              would happen and to wait for your yes. It can still get something wrong, and a message that went out
+              can&apos;t be taken back, so look at what it made before you rely on it.
+            </p>
+          </>
+        ),
+      },
+      {
+        q: "What does “Look only” mean?",
+        a: (
+          <>
+            <p>
+              With a <strong>Look only</strong> key, Claude can look things up and answer your questions, but it
+              can&apos;t change or send anything. That is enough for numbers and overviews. The choice stays with
+              the key: if Claude should make changes after all, replace it with one for{" "}
+              <strong>Look and make changes</strong>.
+            </p>
+          </>
+        ),
+      },
+      {
+        q: "How do I end a key, and what else ends it?",
+        a: (
+          <>
+            <p>
+              Press <strong>End</strong> next to it in <Link href="/settings?section=claude">Settings, under Claude</Link>,
+              and confirm. It stops working at once, and what Claude made with it stays. Owners and admins can end
+              anyone&apos;s key.
+            </p>
+            <p>
+              A key also ends on its last day, when you set a new password, when you sign out everywhere, and when
+              you leave the workspace.
+            </p>
+          </>
+        ),
+      },
+      {
+        q: "How do I replace a key?",
+        a: (
+          <>
+            <p>
+              Claude Code keeps one key for Linkar. When that key has ended, linkar shows as failed under{" "}
+              <code>/mcp</code>. Make a new key, then take out the old one in the terminal:
+            </p>
+            <Command>claude mcp remove linkar --scope user</Command>
+            <p>
+              After that, paste the new command and start Claude Code again. If the terminal says that linkar
+              already exists, the old key is still in there. And if the old key still works, end it in{" "}
+              <Link href="/settings?section=claude">Settings, under Claude</Link>.
+            </p>
+          </>
+        ),
+      },
+      {
+        q: "How careful do I have to be with a key?",
+        a: (
+          <>
+            <p>
+              As careful as with your password. Whoever has the key can do in this workspace what you can do, or
+              see what you can see if it is a <strong>Look only</strong> key. Give it to nobody: everyone on your
+              team can make their own, up to 10 working keys each.
+            </p>
+            <p>
+              Claude Code keeps the key on your computer, and the terminal remembers the command. End the key when
+              the computer is lost or gets a new owner, or when you are not sure who has seen it.
+            </p>
+          </>
+        ),
+      },
+      {
+        q: "Where does the data go that Claude reads?",
+        a: (
+          <>
+            <p>
+              To Anthropic, the company that makes Claude, under your own agreement with it. That can include the
+              names and messages of people who wrote to you. With another app, it goes to the company behind that
+              app. Linkar itself doesn&apos;t send your data to an AI company for this: it only answers the app you
+              connected. More about it is in the <a href="/privacy">privacy policy</a>.
+            </p>
+          </>
+        ),
+      },
+    ],
+  },
+  {
     id: "team-plan",
     title: "Team, plan & limits",
     blurb: "Invitations, roles, what your plan allows, and what happens when a limit is reached.",
@@ -708,8 +929,9 @@ const TOPICS: Topic[] = [
           <>
             <Link href="/profile">My profile</Link> → Password. Updating your password signs out your
             other devices within an hour; &ldquo;Sign out all&rdquo; ends every session at once,
-            including the one you&apos;re using. If you forgot your password, or only ever signed in
-            with Google or Facebook, the same page emails you a link to choose one.
+            including the one you&apos;re using. Both also end the keys you made for Claude. If you forgot
+            your password, or only ever signed in with Google or Facebook, the same page emails you a link to
+            choose one.
           </>
         ),
       },
@@ -946,7 +1168,9 @@ function HelpBody({ supportEmail: supportEmailProp }: { supportEmail?: string })
                           </button>
                           <Collapse open={open}>{open && (
                             <div className="faq-answer">
-                              {article.a}
+                              {/* In one box: the answer sits in a column, where each bold word
+                                  and link would otherwise get a row of its own. */}
+                              <div>{article.a}</div>
                               <div className="help-feedback" aria-label="Article feedback">
                                 {feedbackState[key] === "sent" ? (
                                   <p role="status">Thanks for the feedback.</p>

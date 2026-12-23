@@ -24,9 +24,9 @@ describe("workspace bootstrap plan", () => { beforeEach(() => { mocks.session.mo
   });
 
   it("carries what the plan allows, so a screen can say no before any work is done", async () => {
-    mocks.entitlements.mockResolvedValue({ planKey: "partner", planName: "Partner", automationLimit: null, exportsEnabled: true });
+    mocks.entitlements.mockResolvedValue({ planKey: "partner", planName: "Partner", automationLimit: null, exportsEnabled: true, linkarLineEnabled: false });
     const response = await GET(new Request("https://app.linkar.in/api/workspace/bootstrap"));
-    expect((await response.json()).data).toMatchObject({ plan: "partner", planName: "Partner", limits: { automationLimit: null, exportsEnabled: true } });
+    expect((await response.json()).data).toMatchObject({ plan: "partner", planName: "Partner", limits: { automationLimit: null, exportsEnabled: true, linkarLineEnabled: false } });
   });
 
   it("tells the screens whether to offer Facebook Pages, and nothing when that cannot be read", async () => {

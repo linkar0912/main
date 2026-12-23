@@ -20,6 +20,8 @@ vi.mock("@/src/lib/supabase/server", () => ({
   createSupabaseServerClient: async () => ({ auth: { getUser: mocks.getUser, signOut: mocks.signOut } }),
 }));
 
+vi.mock("@/src/lib/workspace-mcp/keys", () => ({ endKeysOfPerson: vi.fn() }));
+
 let repository = createMemoryRepository();
 
 vi.mock("@/src/lib/repository-provider", () => ({

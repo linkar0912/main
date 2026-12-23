@@ -29,6 +29,8 @@ export type McpTool = {
 export type McpServer = {
   tools: readonly McpTool[];
   name: string;
+  /** What a client shows people; the owner console's when left out. */
+  title?: string;
   version: string;
   instructions: string;
 };
@@ -97,7 +99,7 @@ export async function handleMcpMessage(message: unknown, server: McpServer): Pro
       return result(id, {
         protocolVersion,
         capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: server.name, title: "Linkar owner console", version: server.version },
+        serverInfo: { name: server.name, title: server.title ?? "Linkar owner console", version: server.version },
         instructions: server.instructions,
       });
     }

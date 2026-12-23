@@ -215,6 +215,7 @@ export function workspacePages({ platformOwner = false }: { platformOwner?: bool
     page("/settings?section=connections", "Connections", "instagram facebook accounts channels", "Settings"),
     page("/settings?section=delivery", "Delivery", "messaging hours quiet", "Settings"),
     page("/settings?section=team", "Team", "members invite seats remove", "Settings"),
+    page("/settings?section=claude", "Claude", "connect ai assistant key mcp anthropic", "Settings"),
     page("/settings?section=general", "General", "workspace name rename leave close delete", "Settings"),
     page("/settings?section=billing", "Billing", "plan upgrade payment invoice", "Settings"),
     page("/settings?section=policies", "Policies", "privacy terms legal", "Settings"),

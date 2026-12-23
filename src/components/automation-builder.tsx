@@ -1220,7 +1220,8 @@ function AutomationBuilderV1({
       bubbles.push({ id: `action-${index}`, from: "bot", imageUrl: action.imageUrl });
     } else if (action.type !== "send_image" && action.text.trim()) {
       const answers = action.type === "quick_replies" ? action.replies.map((reply) => renderTemplate(reply.trim(), previewVars)).filter(Boolean) : [];
-      bubbles.push({ id: `action-${index}`, from: "bot", text: renderTemplate(action.text, previewVars), ...(answers.length > 0 ? { actions: answers } : {}) });
+      const limit = action.type === "send_link" || action.type === "send_button" ? "withButton" : "message";
+      bubbles.push({ id: `action-${index}`, from: "bot", text: renderTemplate(action.text, previewVars), limit, ...(answers.length > 0 ? { actions: answers } : {}) });
     }
     if (action.type === "send_button" && action.buttonLabel.trim()) {
       bubbles.push({ id: `action-${index}-button`, from: "tap", button: renderTemplate(action.buttonLabel, previewVars) });
@@ -2417,6 +2418,7 @@ function AutomationBuilderV2({
       id: "opening",
       from: "bot",
       text: renderTemplate(openingText, previewVars),
+      limit: "withButton",
       actions: [optInButton],
     });
     dmMessages.push({ id: "opt-in", from: "tap", button: optInButton });
@@ -2426,6 +2428,7 @@ function AutomationBuilderV2({
       id: "not-following",
       from: "bot",
       text: renderTemplate(notFollowingMessage, previewVars),
+      limit: "withButton",
       actions: ["Visit Profile", renderTemplate(recheckButtonLabel.trim(), previewVars) || "I followed"],
     });
   }
@@ -2434,6 +2437,7 @@ function AutomationBuilderV2({
       id: "delivery",
       from: "bot",
       text: renderTemplate(deliveryText, previewVars),
+      limit: "withButton",
       ...(deliveryButtonLabel.trim() ? { actions: [renderTemplate(deliveryButtonLabel.trim(), previewVars)] } : {}),
     });
   }

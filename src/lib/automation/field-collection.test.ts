@@ -4,6 +4,7 @@ import { processNormalizedEvent, type AutomationRunnerClient } from "./runner";
 import { createMemoryRepository } from "../memory-repository";
 import { sealSecret } from "../security/secrets";
 import { MetaApiError } from "../meta/client";
+import { withLine } from "@/src/test/linkar-line";
 
 vi.mock("../mailer", () => ({ sendEmail: vi.fn().mockResolvedValue({ delivered: true }) }));
 
@@ -177,7 +178,7 @@ describe("conversational fields when the email arrives up front", () => {
     });
     expect(vi.mocked(client.sendDirectMessage).mock.calls.map(
       (call) => (call[2] as { text: string }).text,
-    )).toEqual(["Where do you work?", "Where do you work?"]);
+    )).toEqual([withLine("Where do you work?"), withLine("Where do you work?")]);
     expect(await repository.getContact("workspace_a", "ig_1", "person_1"))
       .toMatchObject({
         state: "AWAITING_FIELD",
@@ -214,7 +215,7 @@ describe("conversational fields when the email arrives up front", () => {
 
     expect(vi.mocked(client.sendDirectMessage).mock.calls.map(
       (call) => (call[2] as { text: string }).text,
-    )).toEqual(["What's your name?"]);
+    )).toEqual([withLine("What's your name?")]);
     expect(await repository.getContact("workspace_a", "ig_1", "person_1"))
       .toMatchObject({
         state: "AWAITING_FIELD",
@@ -252,7 +253,7 @@ describe("conversational fields when the email arrives up front", () => {
 
     expect(vi.mocked(client.sendDirectMessage).mock.calls.map(
       (call) => (call[2] as { text: string }).text,
-    )).toEqual(["Where do you work?"]);
+    )).toEqual([withLine("Where do you work?")]);
     expect(await repository.getContact("workspace_a", "ig_1", "person_1"))
       .toMatchObject({
         fields: { name: "Grace Hopper" },

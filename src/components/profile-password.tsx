@@ -14,7 +14,7 @@ export function ProfilePassword({ hasPassword, authenticator }: { hasPassword: b
           <p>
             {hasPassword === false
               ? "You sign in with Google or Facebook, so this account has no password yet."
-              : "Use at least 12 characters. Changing it signs out your other devices within an hour."}
+              : "Use at least 12 characters. Changing it signs out your other devices within an hour and ends the keys you made for Claude."}
           </p>
         </div>
       </div>

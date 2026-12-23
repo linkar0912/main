@@ -24,7 +24,7 @@ describe("checking a broadcast before it is confirmed", () => {
     mocks.getValidatedSession.mockReset().mockResolvedValue({ userId: "user_1", email: "owner@example.test", workspaceId: "workspace_1" });
   });
 
-  it("says how many people, messages and broadcasts, and changes nothing", async () => {
+  it("says how many people, from which account, and what is left, and changes nothing", async () => {
     const at = new Date(Date.now() - 60_000).toISOString();
     await repository.upsertConnection({ workspaceId: "workspace_1", igUserId: "ig_1", username: "shop", accessTokenEncrypted: "sealed", status: "CONNECTED" });
     await repository.touchContact("workspace_1", "ig_1", "person_1", at);
@@ -33,7 +33,9 @@ describe("checking a broadcast before it is confirmed", () => {
     const response = await ask("segment=all_contacts");
 
     expect(response.status).toBe(200);
-    expect((await response.json()).data).toMatchObject({ startsLater: false, people: 1, willMessage: 1, messagesLeft: 1_000, broadcastsLeft: 10 });
+    expect((await response.json()).data).toMatchObject({
+      startsLater: false, people: 1, willMessage: 1, accounts: [{ instagramAccountId: "ig_1", people: 1 }], messagesLeft: 1_000, broadcastsLeft: 10,
+    });
     expect(await repository.listBroadcasts("workspace_1", 10)).toEqual([]);
     expect((await repository.getWorkspaceUsage("workspace_1", `${new Date().toISOString().slice(0, 7)}-01`)).broadcastsCreated).toBe(0);
   });

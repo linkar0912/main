@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { Megaphone } from "lucide-react";
 import { InlineConfirm } from "./inline-confirm";
 import { ErrorText } from "./error-text";
+import { LinkarLineNote } from "./linkar-line";
 import { PlanNotice, RoleNotice, useCanManage, usePlanRefusal } from "./plan-notice";
 import { MessageRoom } from "./message-room";
 import { InlineContentSkeleton } from "./skeleton";
@@ -635,6 +636,7 @@ export function BroadcastsScreen() {
                 <textarea disabled={sending} value={text} onChange={(e) => { setText(e.target.value); edited(); }} rows={3} maxLength={1000} placeholder="Write the message everyone will get" />
                 <MessageRoom text={fullBroadcastText(text)} />
                 <small className="muted">Linkar adds “{BROADCAST_OPT_OUT_LINE}” at the end, unless your message already says so.</small>
+                <LinkarLineNote />
                 {/* Non-blocking: a broadcast is one text for many people, so nudge toward fewer, more useful ones. */}
                 <small className="muted" role="note">
                   Sending the same text to many people can look repetitive. Keep broadcasts relevant to the
