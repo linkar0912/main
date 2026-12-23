@@ -643,7 +643,7 @@ export function DashboardScreen({ initialAutomations, initialInsights, initialHa
   }
 
   const attention = deriveAttentionItems({ connections, automations, automationsKnown, failures, usage });
-  const everythingKnown = connections !== null && automationsKnown && failures !== null;
+  const everythingKnown = connections !== null && automationsKnown && failures !== null && usage !== null;
   const allClear = everythingKnown && attention.length === 0 && !isNewWorkspace;
   const showInvite = Boolean(onboarding?.invite) && role === "OWNER" && !inviteHidden;
   // "Your plan" stands in for the generic guided start until the first
