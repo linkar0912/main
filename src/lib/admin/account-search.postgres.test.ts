@@ -43,7 +43,7 @@ describe.skipIf(!url)("searching accounts on Postgres", async () => {
   });
 
   it("finds them by a part of the address and reads only the page shown", async () => {
-    const [first, second] = ["00000000-0000-4000-8000-00000000000a", "00000000-0000-4000-8000-00000000000b"];
+    const [first, second] = [randomUUID(), randomUUID()].sort();
     const shop = `${randomUUID().slice(0, 8)}.test`;
     await signUps([
       { email: `old.asha@${shop}`, at: "2026-10-01T00:00:00Z" },
