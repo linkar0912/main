@@ -13,7 +13,7 @@ import type { AutomationRecord } from "@/src/lib/repository";
 import type { FlowAction, FlowDefinitionV1, FlowDefinitionV2 } from "@/src/lib/automation/types";
 import { keywordPhrases } from "@/src/lib/automation/keyword-phrases";
 import { reminderReachProblem } from "@/src/lib/automation/reminder";
-import { formatDateTime } from "@/src/lib/format-date";
+import { LocalTime } from "./ui/local-time";
 
 /**
  * "What it does", read back from a saved automation the way the builder's
@@ -91,9 +91,14 @@ function quote(action: FlowAction, index: number): ReactNode {
   );
 }
 
-function scheduleSentence(schedule: { startsAt?: string; endsAt?: string } | undefined): string | null {
+function scheduleSentence(schedule: { startsAt?: string; endsAt?: string } | undefined): ReactNode {
   if (!schedule?.startsAt && !schedule?.endsAt) return null;
-  return `It runs${schedule.startsAt ? ` from ${formatDateTime(schedule.startsAt)}` : ""}${schedule.endsAt ? ` until ${formatDateTime(schedule.endsAt)}` : ""}.`;
+  return (
+    <>
+      It runs{schedule.startsAt ? <> from <LocalTime value={schedule.startsAt} /></> : null}
+      {schedule.endsAt ? <> until <LocalTime value={schedule.endsAt} /></> : null}.
+    </>
+  );
 }
 
 /** The "how often and when" beat, as the Review step words it. */
@@ -102,8 +107,8 @@ export function limitsSentences({ dailyLimit, schedule, priority, oncePerPerson 
   schedule?: { startsAt?: string; endsAt?: string };
   priority: number;
   oncePerPerson?: boolean;
-}): string[] {
-  const sentences: string[] = [];
+}): ReactNode[] {
+  const sentences: ReactNode[] = [];
   if (oncePerPerson) sentences.push("Each person gets one reply, even if they comment again.");
   if (dailyLimit) sentences.push(`It stops for the day after ${dailyLimit.toLocaleString("en-IN")} ${dailyLimit === 1 ? "person" : "people"}.`);
   const when = scheduleSentence(schedule);
@@ -165,7 +170,7 @@ function ClassicStory({ automation, definition, facebook, place }: {
           schedule: definition.schedule,
           priority: automation.priority,
           oncePerPerson: trigger.type === "comment" && trigger.replyOncePerUser,
-        }).map((sentence) => <p key={sentence}>{sentence}</p>)}
+        }).map((sentence, index) => <p key={index}>{sentence}</p>)}
       </ReviewBeat>
     </ReviewStory>
   );
@@ -226,7 +231,7 @@ function CampaignStory({ automation, definition, place, nextPost }: { automation
           schedule: definition.schedule,
           priority: automation.priority,
           oncePerPerson: trigger.replyOncePerUser !== false,
-        }).map((sentence) => <p key={sentence}>{sentence}</p>)}
+        }).map((sentence, index) => <p key={index}>{sentence}</p>)}
       </ReviewBeat>
     </ReviewStory>
   );

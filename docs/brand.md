@@ -106,7 +106,10 @@ Rules:
 - **Time** (`src/components/ui/relative-time.tsx`, `<RelativeTime value />`):
   relative and local ("2 hours ago", "Yesterday 21:19", "3 Oct, 21:19") with
   the full local date-time in the tooltip. Pass `inline` mid-sentence
-  ("created just now"). Never print "UTC" in primary UI.
+  ("created just now"). An exact time, such as a schedule or an expiry, is
+  `<LocalTime value />` (`src/components/ui/local-time.tsx`), because a page
+  written by the server does not know the reader's time zone. Never print
+  "UTC" in primary UI.
 - **Tables** (`.data-table`, add `.is-stackable` to turn rows into cards on
   phones): five columns at most, the first is a human name, IDs move to a
   muted second line, the row action is a ghost "Open" button, rows are 56px.
