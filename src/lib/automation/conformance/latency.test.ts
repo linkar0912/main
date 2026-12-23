@@ -216,9 +216,9 @@ describe("reply latency budget (serial database round trips before the first Met
 
     const result = await measure(postbackPayload({ from: commenter, payload: payload as string }));
 
-    // Was 29. Two participant transitions (OPTED_IN, FOLLOW_VERIFIED) are
-    // most of what is left.
-    expect(result.firstSend.direct_message).toBeLessThanOrEqual(11);
+    // Was 29, then 11 while the person's record had a round of its own. Two
+    // participant transitions (OPTED_IN, FOLLOW_VERIFIED) are most of what is left.
+    expect(result.firstSend.direct_message).toBeLessThanOrEqual(10);
     // The follower check is the one Graph read this step needs before replying.
     expect(result.metaCallsBeforeReply).toBe(1);
     expect(result.databaseCalls).toBeLessThanOrEqual(19);

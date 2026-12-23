@@ -162,6 +162,8 @@ export type CampaignRunnerOptions = {
   runAlongside?: (work: Promise<unknown>) => void;
   /** The commenter's participants whose first message went out, newest first, when the caller has read them. */
   reachedBefore?: AutomationParticipantRecord[];
+  /** The record that the button of this tap names (tappedParticipantId), when the caller has read it. */
+  tapped?: AutomationParticipantRecord | null;
   /** The owner asked for this person's step again: no daily limit, no pause between two taps. */
   ownerRetry?: boolean;
 };
@@ -479,6 +481,12 @@ function looksLikeCampaignInteractionPayload(value: string): boolean {
   const separator = value.indexOf(".");
   if (separator <= 0) return false;
   return decodeInteractionPayloadShape(value.slice(0, separator)) !== null;
+}
+
+/** The record that a tap on a campaign's button is about, before anybody checked the button's signature. */
+export function tappedParticipantId(event: NormalizedEvent): string | undefined {
+  if (!INTERACTION_EVENT_TYPES.has(event.type) || !event.interactionPayload) return undefined;
+  return decodeInteractionPayloadShape(event.interactionPayload.split(".")[0])?.participantId;
 }
 
 async function currentParticipant(
@@ -1845,11 +1853,9 @@ export async function processPendingCampaignInteraction(
       : { handled: false };
   }
 
-  let participant = await repository.getParticipant(
-    mapping.workspaceId,
-    event.accountId,
-    payload.participantId,
-  );
+  let participant = options.tapped?.id === payload.participantId
+    ? options.tapped
+    : await repository.getParticipant(mapping.workspaceId, event.accountId, payload.participantId);
   // Until the first message is written down, only its button says who has it.
   if (!participant || (participant.igScopedUserId !== event.recipientId && !(payload.action === "opt_in" && isWithoutFirstMessage(participant)))) {
     return { handled: true, result: handledResult(undefined, { failed: 1 }) };
@@ -1871,6 +1877,9 @@ export async function processPendingCampaignInteraction(
     return { handled: true, result: handledResult(participant.id, { failed: 1 }) };
   }
   if (!options.ownerRetry) participant = await catchUpWithTap(participant, payload, definition, event, repository);
+  if (participant.igScopedUserId !== event.recipientId) {
+    return { handled: true, result: handledResult(participant.id, { failed: 1 }) };
+  }
   // Someone in the middle of a campaign may finish after the owner switches it
   // off. One who comes back days later finds it off.
   if (tappedLate(participant, event.timestamp) && !automationIsLive(automation)) {

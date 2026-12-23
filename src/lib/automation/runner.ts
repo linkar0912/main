@@ -36,6 +36,7 @@ import {
   processCampaignEvent,
   processExistingCampaignParticipant,
   processPendingCampaignInteraction,
+  tappedParticipantId,
   type CampaignRunnerClient,
   type CampaignRunnerOptions,
   type CampaignRunnerResult,
@@ -1474,6 +1475,8 @@ type EventGatekeeping = {
   sourceParticipant?: AutomationParticipantRecord | null;
   /** The commenter's other participants whose first message went out (same events). */
   reachedBefore?: AutomationParticipantRecord[];
+  /** The campaign participant that the button of a tap names. */
+  tapped?: AutomationParticipantRecord | null;
 };
 
 /**
@@ -1485,9 +1488,10 @@ async function readEventGatekeeping(
   repository: AutomationRepository,
   workspaceId: string,
   event: NormalizedEvent,
-  readSourceParticipant: boolean,
+  campaignsEnabled: boolean,
 ): Promise<EventGatekeeping> {
-  const [workspaceStatus, automations, contact, holds, participants] = await Promise.all([
+  const tappedId = campaignsEnabled ? tappedParticipantId(event) : undefined;
+  const [workspaceStatus, automations, contact, holds, participants, tapped] = await Promise.all([
     repository.getWorkspaceStatus(workspaceId),
     repository.listActiveAutomationsForInstagramAccount(workspaceId, event.accountId),
     event.recipientId
@@ -1496,9 +1500,10 @@ async function readEventGatekeeping(
     event.recipientId
       ? repository.getPersonHolds(workspaceId, event.accountId, event.recipientId)
       : Promise.resolve(null),
-    readSourceParticipant && event.commentId
+    campaignsEnabled && event.type === "comment.created" && event.commentId
       ? repository.listCommenterParticipants(workspaceId, event.accountId, event.commentId, event.recipientId)
       : Promise.resolve(undefined),
+    tappedId ? repository.getParticipant(workspaceId, event.accountId, tappedId) : Promise.resolve(undefined),
   ]);
   return {
     workspaceStatus,
@@ -1512,6 +1517,7 @@ async function readEventGatekeeping(
           reachedBefore: participants.filter(({ openingStatus }) => openingStatus === "SENT"),
         }
       : {}),
+    tapped,
   };
 }
 
@@ -1560,9 +1566,7 @@ async function processEvent(
   // alongside the lookup using the last workspace seen for this account; they
   // are only used when the fresh lookup confirms it (otherwise discarded and
   // read again), so nothing below ever acts on stale data.
-  const readSourceParticipant = options.campaignsEnabled === true
-    && event.type === "comment.created"
-    && Boolean(event.commentId);
+  const campaignsEnabled = options.campaignsEnabled === true;
   const workspaceHints = workspaceHintsFor(repository);
   const hint = workspaceHints.get(event.accountId);
   if (hint) void prefetchDeliveryEntitlements(hint);
@@ -1573,7 +1577,7 @@ async function processEvent(
     repository.recordInboundEvent(inboundEvent(event, options.receivedAt ?? Date.now()))
       .catch((error: unknown) => { throw retryableAutomationError(error); }),
     repository.findWorkspaceByInstagramAccount(event.accountId),
-    hint ? settle(readEventGatekeeping(repository, hint, event, readSourceParticipant)) : undefined,
+    hint ? settle(readEventGatekeeping(repository, hint, event, campaignsEnabled)) : undefined,
   ]);
   if (incoming) options.onEventStored?.(incoming.workspaceId, Promise.resolve());
   if (!mapping || !incoming) {
@@ -1588,8 +1592,8 @@ async function processEvent(
   if (hint !== mapping.workspaceId) void prefetchDeliveryEntitlements(mapping.workspaceId);
   const gatekeeping = speculative && hint === mapping.workspaceId
     ? unwrap(speculative)
-    : await readEventGatekeeping(repository, mapping.workspaceId, event, readSourceParticipant);
-  const { workspaceStatus, automations, isPaused, optedOut, sourceParticipant, reachedBefore } = gatekeeping;
+    : await readEventGatekeeping(repository, mapping.workspaceId, event, campaignsEnabled);
+  const { workspaceStatus, automations, isPaused, optedOut, sourceParticipant, reachedBefore, tapped } = gatekeeping;
   let { contact } = gatekeeping;
   if (workspaceStatus !== "ACTIVE") {
     await keepTheirWord(mapping.workspaceId, event, repository);
@@ -1670,7 +1674,7 @@ async function processEvent(
   }
 
   if (options.campaignsEnabled === true) {
-    const campaignOptions = { ...options, activeAutomations: automations, reachedBefore };
+    const campaignOptions = { ...options, activeAutomations: automations, reachedBefore, tapped };
     const interaction = await processPendingCampaignInteraction(
       event,
       mapping,
