@@ -594,6 +594,18 @@ describe.skipIf(!url)("billing on Postgres", async () => {
       expect(await row()).toMatchObject({ planId: "plan_growth", providerPlanId: "plan_gm", pendingPlanId: null, unconfirmedAction: null });
     });
 
+    it.each(["MONTHLY", "ANNUAL"] as const)("keeps the bigger plan, billed %s, when the news of its payment comes late and still names the plan before", async (interval) => {
+      const id = await subscribed("creator");
+      later(9);
+      // Razorpay charges the difference first and switches the plan after that.
+      const charged = razorpay.webhook("subscription.charged", id, { captured: true });
+      await expect(changePlan("growth", interval)).resolves.toEqual({ status: "changed" });
+      const { paidThroughAt, currentPeriodStart, currentPeriodEnd } = (await row())!;
+      await expect(processor().process(charged)).resolves.toEqual({ outcome: "applied" });
+      expect(await plan()).toBe("plan_growth");
+      expect(await row()).toMatchObject({ planId: "plan_growth", interval, paidThroughAt, currentPeriodStart, currentPeriodEnd });
+    });
+
     it("lets a smaller plan wait for the end of the paid period, shows it, and can take it back", async () => {
       const id = await subscribed("growth");
       await expect(changePlan("creator", "MONTHLY")).resolves.toEqual({ status: "scheduled", startsAt: "2027-01-01T10:00:00.000Z" });

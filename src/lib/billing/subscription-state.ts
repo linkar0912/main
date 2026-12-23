@@ -168,14 +168,17 @@ export function planInForce(
   if (!linkarPlanId || !interval) return current;
   const reported = { planId: linkarPlanId, interval, providerPlanId: observation.providerPlanId };
   if (linkarPlanId === current.planId && interval === current.interval) return reported;
-  if (observation.eventType === "subscription.charged") return reported;
+  const provenUntil = paidUntil(observation);
+  const bigger = billedPlanRank(linkarPlanId) > billedPlanRank(current.planId);
+  // The charge for a step up can still name the plan before it. That one only counts again for time beyond what is paid.
+  const paysOn = !current.paidThroughAt || (provenUntil !== undefined && provenUntil > current.paidThroughAt);
+  if (observation.eventType === "subscription.charged" && (bigger || paysOn)) return reported;
   if (observation.status !== BillingSubscriptionStatus.ACTIVE || observation.hasScheduledChanges) return current;
   const asked = current.pendingPlanId === linkarPlanId && current.pendingInterval === interval;
   // Razorpay only shows a change that was to start at once after it was paid.
   if (asked && current.unconfirmedAction === "change_now") return reported;
   const paidThrough = current.paidThroughAt ?? current.currentPeriodEnd;
-  const provenUntil = paidUntil(observation);
   if (!paidThrough || paidThrough <= now || (observation.currentPeriodStart && observation.currentPeriodStart >= paidThrough)
     || (provenUntil && provenUntil > paidThrough)) return reported;
-  return billedPlanRank(linkarPlanId) > billedPlanRank(current.planId) && !asked ? reported : current;
+  return bigger && !asked ? reported : current;
 }

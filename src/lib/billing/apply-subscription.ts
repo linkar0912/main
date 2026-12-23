@@ -147,8 +147,11 @@ async function applyToStored(
     const inForce = planInForce(seen, current, now);
     const changeArrived = inForce.planId === current.pendingPlanId && inForce.interval === current.pendingInterval;
     const changeOver = Boolean(current.pendingPlanId) && (changeArrived || paidAnotherCycle || !live);
+    // The charge for a step up can come late, with the plan and the cycle from before it.
+    const earlierPlan = (inForce.planId !== seen.linkarPlanId || inForce.interval !== seen.interval)
+      && Boolean(seen.currentPeriodEnd && current.currentPeriodEnd && seen.currentPeriodEnd < current.currentPeriodEnd);
     // A failed renewal already names the new cycle; only a paid one is stored.
-    const cycleCounts = seen.currentPeriodEnd && (status === BillingSubscriptionStatus.ACTIVE || (proven && proven >= seen.currentPeriodEnd));
+    const cycleCounts = seen.currentPeriodEnd && !earlierPlan && (status === BillingSubscriptionStatus.ACTIVE || (proven && proven >= seen.currentPeriodEnd));
     Object.assign(next, {
       status,
       providerStatus: seen.providerStatus,

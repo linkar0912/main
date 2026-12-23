@@ -100,7 +100,14 @@ describe("the plan a subscription is on", () => {
 
   it("follows a charge at once, up or down", () => {
     expect(planInForce(seen(growth), row, START)).toMatchObject({ planId: "plan_growth", providerPlanId: "plan_gm" });
-    expect(planInForce(seen(), { ...row, planId: "plan_agency" }, START)).toMatchObject({ planId: "plan_creator" });
+    const renewal = seen({ currentPeriodStart: END, currentPeriodEnd: NEXT_END });
+    expect(planInForce(renewal, { ...row, planId: "plan_agency" }, END)).toMatchObject({ planId: "plan_creator" });
+    expect(planInForce(seen(), { ...row, planId: "plan_agency", paidThroughAt: null }, START)).toMatchObject({ planId: "plan_creator" });
+  });
+
+  it("does not go back to the plan before a step up because the charge for it still names that one", () => {
+    expect(planInForce(seen(), { ...row, planId: "plan_agency", providerPlanId: "plan_am" }, after(START, 10))).toMatchObject({ planId: "plan_agency", providerPlanId: "plan_am" });
+    expect(planInForce(seen(), { ...row, interval: "ANNUAL", paidThroughAt: after(END, 330) }, after(START, 10))).toMatchObject({ interval: "ANNUAL" });
   });
 
   it("gives a paid step up at once, but never takes a plan away inside the paid period", () => {
