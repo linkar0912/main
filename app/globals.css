@@ -3886,7 +3886,7 @@ a.section-nav-link.is-active:hover { background: transparent; color: var(--ink);
   margin-top: 14px;
   padding: 12px 14px;
 }
-.contact-paused-note span { flex: 1 1 240px; }
+.contact-paused-note span { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
 /* A teammate changed what is being edited: their values, and the choice. */
 .contact-theirs { border: 1px solid var(--line-strong); border-radius: 12px; font-size: .84rem; margin-top: 14px; padding: 12px 14px; }
 .contact-theirs p { margin: 0; }
@@ -4770,7 +4770,7 @@ select:where(:not([multiple]):not([size])):disabled { cursor: not-allowed; opaci
   padding: 12px 14px;
 }
 .ibx-window-note svg { flex: 0 0 auto; margin-top: 1px; }
-.ibx-window-note p { font-size: .8rem; line-height: 1.45; margin: 0; }
+.ibx-window-note p { font-size: .8rem; line-height: 1.45; margin: 0; min-width: 0; overflow-wrap: anywhere; }
 
 /* Facebook comments */
 .ibx-fb { background: var(--panel); border: 1px solid var(--line); border-radius: 18px; display: flex; flex: 1; flex-direction: column; min-height: 0; overflow-y: auto; }
@@ -6473,9 +6473,15 @@ select:where(:not([multiple]):not([size])):disabled { cursor: not-allowed; opaci
 /* Banners: icon, sentence, action on one line; the action never wraps alone. */
 .ibx-banner { align-items: flex-start; flex-wrap: nowrap; font-size: .8125rem; }
 .ibx-banner > svg { flex: 0 0 auto; margin-top: 1px; }
-.ibx-banner > span { flex: 1 1 auto; min-width: 0; }
+.ibx-banner > span { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .ibx-banner button { flex: 0 0 auto; white-space: nowrap; }
 .ibx-banner.is-paused button { color: var(--accent-text); }
+/* In a narrow conversation the action goes under the sentence instead of squeezing it. */
+@container (max-width: 480px) {
+  .ibx-banner.is-paused { flex-wrap: wrap; }
+  .ibx-banner.is-paused > span { flex-basis: calc(100% - 23px); }
+  .ibx-banner.is-paused button { margin-left: 23px; min-height: 28px; }
+}
 /* Above the desk, so it is also there while a conversation covers the list. */
 .ibx-notice { flex: 0 0 auto; margin: 0 0 12px; }
 @media (max-width: 640px) { .ibx-notice { margin: 12px 12px 8px; } }
