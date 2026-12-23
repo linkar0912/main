@@ -140,7 +140,7 @@ export async function startAccountsFixture() {
         account.confirmedAt = now();
       }
       Object.assign(account, { confirmationToken: null, recoveryToken: null });
-      return [200, openSession(account, byMethod(recovery ? "recovery" : "otp"))];
+      return [200, openSession(account, byMethod("otp"))];
     }
     if (method === "POST" && path === "/token" && url.searchParams.get("grant_type") === "password") {
       if (!found || found.password === null || found.password !== body.password) return refuse(400, "invalid_credentials", "Invalid login credentials");
@@ -172,6 +172,12 @@ export async function startAccountsFixture() {
       if (scope === "local") sessions.delete(bearer);
       else if (me) endSessions(me.id, scope === "others" ? bearer : undefined);
       return [204, null];
+    }
+    if (method === "POST" && path === "/factors") {
+      if (!me || !session) return refuse(403, "session_not_found", "Session from session_id claim in JWT does not exist");
+      if (me.authenticator?.status === "verified" && session.aal !== "aal2") return refuse(403, "insufficient_aal", "AAL2 required to enroll a new factor");
+      me.authenticator = { id: randomUUID(), code: FAKE_AUTHENTICATOR_CODE, status: "unverified" };
+      return [200, { id: me.authenticator.id, type: "totp", friendly_name: body.friendly_name as string, totp: { qr_code: "<svg/>", secret: "SECRET", uri: "otpauth://totp/Linkar" } }];
     }
     const factor = /^\/factors\/([^/]+)\/(challenge|verify)$/.exec(path);
     if (method === "POST" && factor && me && session && me.authenticator?.id === factor[1]) {

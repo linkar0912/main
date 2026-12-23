@@ -24,6 +24,7 @@ const {
   authorizePlatformOwner,
   getPlatformOwnerIdentity,
   getPlatformOwnerSession,
+  openedEmailLinkLately,
 } = await import("./authorization");
 
 const ownerClaims = {
@@ -143,5 +144,21 @@ describe("owner lookup inside an MCP key principal", () => {
     expect(seen).toEqual({ session: owner, identity: owner });
     expect(mocks.getClaims).not.toHaveBeenCalled();
     expect(currentAdminKeyPrincipal()).toBeUndefined();
+  });
+});
+
+describe("openedEmailLinkLately", () => {
+  const now = new Date("2026-12-23T10:00:00.000Z");
+  const ago = (minutes: number) => Math.floor(now.getTime() / 1_000) - minutes * 60;
+  it.each<[string, unknown, boolean]>([
+    ["a link opened ten minutes ago", [{ method: "otp", timestamp: ago(10) }], true],
+    ["a link opened before the password was typed again", [{ method: "password", timestamp: ago(1) }, { method: "otp", timestamp: ago(29) }], true],
+    ["a link opened yesterday, in a session that is still in use", [{ method: "otp", timestamp: ago(24 * 60) }], false],
+    ["a password typed just now", [{ method: "password", timestamp: ago(0) }], false],
+    ["methods without a time", ["otp"], false],
+    ["nothing", undefined, false],
+  ])("reads %s", async (_case, amr, expected) => {
+    mocks.getClaims.mockResolvedValue({ data: { claims: { ...ownerClaims, aal: "aal1", amr } }, error: null });
+    expect(await openedEmailLinkLately(now)).toBe(expected);
   });
 });
