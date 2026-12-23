@@ -844,6 +844,11 @@
     gap: 8px;
   }
 
+  /* The first step has nothing to go back to: the button takes the whole row. */
+  .footerRow > span:empty {
+    display: none;
+  }
+
   .footerRow > .primary,
   .footerRow > .later {
     flex: 1;
