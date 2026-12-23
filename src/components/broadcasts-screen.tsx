@@ -291,7 +291,7 @@ export function BroadcastsScreen() {
     checkRequest.current = controller;
     setCheck("checking");
     const query = new URLSearchParams({ segment, ...(startAt ? { startAt: startAt.toISOString() } : {}) });
-    const answer = await fetch(`/api/broadcasts/audience?${query}`, { signal: controller.signal })
+    const answer = await fetch(`/api/broadcasts/audience?${query}`, { signal: timeLimit(controller.signal) })
       .then(async (response) => (response.ok ? (await response.json() as { data?: BroadcastCheck }).data : null))
       .catch(() => null);
     if (controller.signal.aborted) return;

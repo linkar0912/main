@@ -47,6 +47,7 @@ import { formatDate } from "@/src/lib/format-date";
 import { DEFAULT_TIME_ZONE, workspaceTimeZone } from "@/src/lib/workspace-day";
 import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
 import { forgetTeamMembers } from "@/src/lib/client/team-members";
+import { timeLimit } from "@/src/lib/client/time-limit";
 import { connectResultQuery, describeFacebookReturn, describeInstagramReturn, readConnectResult, type ConnectResult } from "@/src/lib/meta/connect-result";
 import { Skeleton } from "./skeleton";
 import { PageHeader } from "./page-header";
@@ -376,7 +377,7 @@ export function SettingsScreen() {
     try {
       const [fbPages, fbHealthResponse] = await Promise.all([
         getFacebookPages(),
-        fetch("/api/facebook/connection/health"),
+        fetch("/api/facebook/connection/health", { signal: timeLimit() }),
       ]);
       const fbHealthPayload = (await fbHealthResponse.json().catch(() => ({ data: [] }))) as { data?: FacebookHealth[] };
       setFacebookPages(fbPages);
@@ -492,8 +493,8 @@ export function SettingsScreen() {
   async function checkHealth(signal?: AbortSignal) {
     setHealthChecked(false);
     const [instagramHealth, facebookPageHealth] = await Promise.allSettled([
-      fetch("/api/meta/connection/health", { signal }).then((response) => response.json() as Promise<{ data?: ConnectionHealth[] }>),
-      fetch("/api/facebook/connection/health", { signal }).then((response) => response.json() as Promise<{ data?: FacebookHealth[] }>),
+      fetch("/api/meta/connection/health", { signal: timeLimit(signal) }).then((response) => response.json() as Promise<{ data?: ConnectionHealth[] }>),
+      fetch("/api/facebook/connection/health", { signal: timeLimit(signal) }).then((response) => response.json() as Promise<{ data?: FacebookHealth[] }>),
     ]);
     if (signal?.aborted) return;
     if (instagramHealth.status === "fulfilled") setHealth(instagramHealth.value.data ?? []);

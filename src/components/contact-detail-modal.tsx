@@ -7,6 +7,7 @@ import { AlertCircle, X } from "lucide-react";
 import { InlineContentSkeleton } from "./skeleton";
 import { SocialAvatar } from "./social-avatar";
 import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
+import { timeLimit } from "@/src/lib/client/time-limit";
 import type { ContactPause } from "@/src/lib/automation/contact-pause";
 import { useBackToClose, useNarrowScreen } from "@/src/lib/client/back-to-close";
 import { contactEdits, parseTags, sameEntry, withEntry, type ContactField } from "@/src/lib/client/contact-edits";
@@ -211,7 +212,7 @@ function ContactDetailWindow({ contactId, initial, onClose, onUpdated }: Contact
 
   useEffect(() => {
     let active = true;
-    fetch(`/api/contacts/${contactId}${initial?.instagramUsername ? "?profile=0" : ""}`)
+    fetch(`/api/contacts/${contactId}${initial?.instagramUsername ? "?profile=0" : ""}`, { signal: timeLimit() })
       .then(async (response) => {
         const payload = (await response.json().catch(() => ({}))) as {
           data?: { contact: ContactDetail; timeline: TimelineEntry[] };

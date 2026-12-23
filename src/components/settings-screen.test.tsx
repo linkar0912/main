@@ -559,6 +559,7 @@ const creator = { id: "connection_1", igUserId: "ig_1", username: "creator", sta
 describe("SettingsScreen confirmations and team feedback", () => {
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
     window.history.replaceState({}, "", "/settings");
@@ -936,6 +937,22 @@ describe("SettingsScreen confirmations and team feedback", () => {
     pages = healthy("fb_1");
     await act(async () => { fireEvent.click(within(status).getByRole("button", { name: "Check again" })); });
     expect(status.textContent).toBe("Incoming messages healthy");
+  });
+
+  it("does not keep checking incoming messages for ever when no answer comes", async () => {
+    vi.useFakeTimers();
+    stubSettingsFetch(() => undefined, { connections: [creator] });
+    const answered = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation((input, init) => String(input).includes("/connection/health")
+      ? new Promise((_resolve, reject) => { init?.signal?.addEventListener("abort", () => reject(init.signal!.reason)); })
+      : answered(input, init));
+
+    await act(async () => { render(<SettingsScreen />); });
+    const status = screen.getByRole("group", { name: "Incoming messages status" });
+    expect(status.textContent).toContain("Checking incoming messages");
+    await act(() => vi.advanceTimersByTimeAsync(16_000));
+    expect(status.textContent).toContain("Incoming messages couldn’t be checked");
+    expect(within(status).getByRole("button", { name: "Check again" })).toBeTruthy();
   });
 
   it("never offers placeholder quiet hours when the stored ones did not load", async () => {
