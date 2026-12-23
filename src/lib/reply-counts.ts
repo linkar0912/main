@@ -1,3 +1,4 @@
+import { LEAD_RETRY_SPAN_MS } from "./automation/lead-retry";
 import { MONTHLY_LIMIT_ERROR } from "./home-attention";
 import type { OutboundDeliveryRecord } from "./repository";
 
@@ -46,12 +47,13 @@ export function skipReason(record: Pick<OutboundDeliveryRecord, "state" | "resul
   return "notNeeded";
 }
 
-/** The longest pause between two tries of the same message. */
+/** The longest pause between two tries of the same message. A lead has its own (automation/lead-retry.ts). */
 export const RETRY_GAP_MS = 20 * 60_000;
 
 /** True while the queue is still going to try this message again. */
-export function isRetryComing(record: Pick<OutboundDeliveryRecord, "state" | "retryable" | "kind" | "updatedAt">, now = Date.now()): boolean {
+export function isRetryComing(record: Pick<OutboundDeliveryRecord, "state" | "retryable" | "kind" | "createdAt" | "updatedAt">, now = Date.now()): boolean {
   // A message a teammate typed is sent again only when they press the button.
-  return record.state === "FAILED" && record.retryable && record.kind !== "MANUAL_INBOX"
-    && now - Date.parse(record.updatedAt) < RETRY_GAP_MS;
+  if (record.state !== "FAILED" || !record.retryable || record.kind === "MANUAL_INBOX") return false;
+  if (record.kind === "LEAD_EMAIL" || record.kind === "LEAD_WEBHOOK") return now - Date.parse(record.createdAt) < LEAD_RETRY_SPAN_MS;
+  return now - Date.parse(record.updatedAt) < RETRY_GAP_MS;
 }
