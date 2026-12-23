@@ -52,6 +52,7 @@ export async function cancelWorkspaceBilling(workspaceIds: readonly string[], { 
     logger.warn("A cancelled subscription could not be updated in Linkar's own record", { subscriptionId, error: error instanceof Error ? error.message : String(error) });
   });
 
+  const unseen: string[] = [];
   /**
    * Wrong keys give the same answer as a subscription that was never there, and
    * then the customer would go on paying. So the first time it stops the
@@ -63,7 +64,7 @@ export async function cancelWorkspaceBilling(workspaceIds: readonly string[], { 
     });
     if (!renews) return;
     await sync.check(subscriptionId, now).catch(() => null);
-    throw new Error("billing_subscription_unknown" satisfies CancelBillingFailure);
+    unseen.push(subscriptionId);
   }
 
   async function end(subscriptionId: string): Promise<void> {
@@ -95,6 +96,7 @@ export async function cancelWorkspaceBilling(workspaceIds: readonly string[], { 
   }
 
   for (const subscriptionId of subscriptionIds) await end(subscriptionId);
+  if (unseen.length) throw new Error("billing_subscription_unknown" satisfies CancelBillingFailure);
   return subscriptionIds;
 }
 

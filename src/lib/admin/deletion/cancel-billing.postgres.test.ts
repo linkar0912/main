@@ -146,6 +146,17 @@ describe.skipIf(!url)("deleting a workspace that pays, on Postgres", async () =>
     expect(await exists()).toBe(false);
   });
 
+  it("stops once for several workspaces, not once for each", async () => {
+    const first = await paying();
+    const others = [workspaceId];
+    workspaceId = `workspace_${randomUUID()}`;
+    await prisma.workspace.create({ data: { id: workspaceId, name: "Shop", slug: workspaceId, entitlement: { create: { planId: "plan_free" } } } });
+    const second = await paying();
+    for (const id of [first, second]) provider.subscriptions.delete(id);
+    await expect(cancelWorkspaceBilling([...others, workspaceId])).rejects.toThrow("billing_subscription_unknown");
+    expect((await cancelWorkspaceBilling([...others, workspaceId])).sort()).toEqual([first, second].sort());
+  });
+
   it("goes on without Razorpay when the customer had cancelled a subscription it does not know", async () => {
     const id = await paying();
     await service().cancelRenewal(workspaceId);
