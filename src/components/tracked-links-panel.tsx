@@ -67,7 +67,7 @@ function tagLine(link: Link): string {
   const parts = [
     link.utmCampaign ? `campaign ${link.utmCampaign}` : "",
     link.utmSource ? `from ${link.utmSource}${link.utmMedium ? ` (${link.utmMedium})` : ""}` : "",
-    link.expiresAt ? `expires ${lowerFirst(relativeTimeLabel(link.expiresAt))}` : "",
+    link.expiresAt ? `${Date.parse(link.expiresAt) > Date.now() ? "expires" : "expired"} ${lowerFirst(relativeTimeLabel(link.expiresAt))}` : "",
   ].filter(Boolean);
   const text = parts.join(", ");
   return text ? text.charAt(0).toUpperCase() + text.slice(1) : "No tracking tags";
@@ -462,7 +462,7 @@ export function TrackedLinksPanel() {
                 <div className="tracked-link-copy">
                   <strong>/r/{link.slug}</strong>
                   <span className="tracked-link-destination" title={link.destination}>{link.destination}</span>
-                  <small>{tagLine(link)}. Created <LocalRelativeTime value={link.createdAt} /></small>
+                  <small>{tagLine(link)}. Created <LocalRelativeTime value={link.createdAt} inline /></small>
                 </div>
                 <div className="tracked-link-actions">
                   <button
@@ -540,7 +540,7 @@ export function TrackedLinksPanel() {
                 <div className="tracked-link-copy">
                   <strong>/r/{link.slug}</strong>
                   <span className="tracked-link-destination" title={link.destination}>{link.destination}</span>
-                  <small>Deleted{link.deletedAt ? <> <LocalRelativeTime value={link.deletedAt} /></> : null}. It no longer opens. Create it again to use the name.</small>
+                  <small>Deleted{link.deletedAt ? <> <LocalRelativeTime value={link.deletedAt} inline /></> : null}. It no longer opens. Create it again to use the name.</small>
                 </div>
                 <div className="tracked-link-actions">
                   <button

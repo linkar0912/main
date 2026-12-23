@@ -27,6 +27,20 @@ describe("TrackedLinksPanel", () => {
     global.fetch = originalFetch;
   });
 
+  it("says in plain words when a link was made, and whether it still opens", async () => {
+    const daysFromNow = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString();
+    const link = (slug: string, expiresAt?: string) => ({ id: slug, slug, destination: "https://example.com/sale", createdAt: daysFromNow(0), ...(expiresAt ? { expiresAt } : {}) });
+    global.fetch = vi.fn(async () => jsonResponse({ data: [link("over", daysFromNow(-3)), link("open", daysFromNow(3)), link("plain")] })) as unknown as typeof fetch;
+
+    render(<TrackedLinksPanel />);
+
+    await screen.findByText("/r/over");
+    const lines = [...document.querySelectorAll(".tracked-link-copy small")].map((line) => line.textContent);
+    expect(lines[0]).toMatch(/^Expired .+\. Created just now$/);
+    expect(lines[1]).toMatch(/^Expires .+\. Created just now$/);
+    expect(lines[2]).toBe("No tracking tags. Created just now");
+  });
+
   it("renders the list returned by /api/links and supports view-stats + delete", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
