@@ -541,7 +541,12 @@ export function createBillingService(dependencies: BillingServiceDependencies) {
     if (unconfirmedAction !== "change_now" && unconfirmedAction !== "change_later") return;
     const plan = pendingPlanId && planKeyOf(pendingPlanId);
     const wanted = plan && pendingInterval && dependencies.env.razorpay.planIds[plan][pendingInterval];
-    if (wanted && await planChangeArrived(subscription, unconfirmedAction, wanted)) return;
+    const arrived = wanted && await planChangeArrived(subscription, unconfirmedAction, wanted).catch((error: unknown) => {
+      // Only an outage leaves it open: a refusal does not show the change either.
+      if (failureOf(error) !== "refused") throw error;
+      return false;
+    });
+    if (arrived) return;
     if (!unconfirmedAt || now().getTime() - unconfirmedAt.getTime() >= CHANGE_CONFIRMATION_MS) await repository.recordIntent(subscription.id, noChange);
   }
 

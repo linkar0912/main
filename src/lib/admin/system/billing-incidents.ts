@@ -3,9 +3,10 @@ import "server-only";
 import type { PrismaClient } from "@prisma/client";
 
 import type { BillingProblem } from "@/src/lib/billing/apply-subscription";
+import { UNKNOWN_AT_RAZORPAY } from "@/src/lib/billing/subscription-status";
 import { logger } from "@/src/lib/logger";
 import { prisma } from "@/src/lib/prisma";
-import { billingDay, paymentProblemText } from "../billing-words";
+import { billingDay, paymentProblemText, UNKNOWN_SUBSCRIPTION } from "../billing-words";
 import { BILLING_PROBLEM_AGE_MS, openPaymentProblems } from "../workspace-billing";
 import { reconcileSystemIncidents, type SystemIncidentCandidate } from "./incidents";
 
@@ -18,6 +19,7 @@ const AT_MOST = 20;
 const PAYMENT = "billing:payment:";
 const UNCONFIRMED = "billing:unconfirmed:";
 const SILENT = "billing:webhooks:silent";
+const UNKNOWN = "billing:subscriptions:unknown";
 
 function incident(fingerprint: string, severity: SystemIncidentCandidate["severity"], title: string, detail: string): SystemIncidentCandidate {
   return { fingerprint, source: "billing", title: title.slice(0, 160), detail: detail.slice(0, 300), severity };
@@ -25,7 +27,7 @@ function incident(fingerprint: string, severity: SystemIncidentCandidate["severi
 
 /** What the billing tables know and a health check cannot see: money that needs the owner, and notices that stopped coming. */
 export async function loadBillingIncidents(now: Date, client: BillingTables = prisma): Promise<SystemIncidentCandidate[]> {
-  const [known, unknown, unconfirmed, silentSince] = await Promise.all([
+  const [known, unknown, unconfirmed, notAtRazorpay, silentSince] = await Promise.all([
     client.billingCheckoutAttempt.findMany({
       where: { providerSubscriptionId: { not: null }, ...openPaymentProblems(now) },
       select: { providerSubscriptionId: true, failureCode: true, workspace: { select: { name: true } } }, orderBy: { updatedAt: "desc" }, take: AT_MOST,
@@ -37,6 +39,10 @@ export async function loadBillingIncidents(now: Date, client: BillingTables = pr
     client.billingSubscription.findMany({
       where: { unconfirmedAction: { not: null }, unconfirmedAt: { lte: new Date(now.getTime() - HOUR_MS) } },
       select: { id: true, unconfirmedAction: true, unconfirmedAt: true, workspace: { select: { name: true } } }, orderBy: { unconfirmedAt: "desc" }, take: AT_MOST,
+    }),
+    client.billingSubscription.findMany({
+      where: { providerStatus: UNKNOWN_AT_RAZORPAY, status: "ACTIVE", cancelAtPeriodEnd: false },
+      select: { workspace: { select: { name: true } } }, orderBy: { createdAt: "asc" }, take: 3,
     }),
     noticesMissingSince(client, now),
   ]);
@@ -50,11 +56,18 @@ export async function loadBillingIncidents(now: Date, client: BillingTables = pr
       `${UNCONFIRMED}${id}`, "WARNING", `Razorpay has not confirmed a ${unconfirmedAction === "cancel" ? "cancellation" : "plan change"} of ${workspace.name}`,
       `It was asked for on ${billingDay(unconfirmedAt!.toISOString())}. Linkar keeps asking. Open the workspace and use “Check with Razorpay”, or look the subscription up in the Razorpay dashboard.`,
     )),
+    // One for all of them: there is mostly one cause, the keys.
+    ...(notAtRazorpay.length ? [incident(UNKNOWN, "WARNING", `Razorpay does not know the ${subscriptionsOf(notAtRazorpay.map(({ workspace }) => workspace.name))}`, UNKNOWN_SUBSCRIPTION)] : []),
     ...(silentSince ? [incident(
       SILENT, "WARNING", "Razorpay’s notices do not arrive",
       `Razorpay took a payment on ${billingDay(silentSince.toISOString())}, and no notice has reached Linkar since. Linkar asks Razorpay itself meanwhile, so customers keep their plans. Check in the Razorpay dashboard that the webhook is switched on.`,
     )] : []),
   ];
+}
+
+/** "subscriptions of Bloom, Casa and others" */
+function subscriptionsOf([first, second, third]: string[]): string {
+  return second ? `subscriptions of ${third ? `${first}, ${second} and others` : `${first} and ${second}`}` : `subscription of ${first}`;
 }
 
 /**
@@ -83,6 +96,6 @@ export const reconcileWithBilling: typeof reconcileSystemIncidents = async (cand
     return null;
   });
   if (billing) return reconcileSystemIncidents([...candidates, ...billing], repository, now, unobserved);
-  const open = (await repository.listActive()).map(({ fingerprint }) => fingerprint).filter((fingerprint) => [PAYMENT, UNCONFIRMED, SILENT].some((prefix) => fingerprint.startsWith(prefix)));
+  const open = (await repository.listActive()).map(({ fingerprint }) => fingerprint).filter((fingerprint) => [PAYMENT, UNCONFIRMED, SILENT, UNKNOWN].some((prefix) => fingerprint.startsWith(prefix)));
   return reconcileSystemIncidents(candidates, repository, now, new Set([...unobserved, ...open]));
 };

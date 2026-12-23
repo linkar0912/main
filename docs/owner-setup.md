@@ -339,12 +339,17 @@ or sign up."
 2. **Notices.** Razorpay → **Accounts & Settings** → **Webhooks**:
    `https://app.linkar.in/api/razorpay/webhook` is switched on, with every event
    that starts with `subscription.`.
-3. **Prices.** In the Linkar Web container run `node scripts/verify-billing-config.mjs`.
+3. **Prices and keys.** In the Linkar Web container run `node scripts/verify-billing-config.mjs`.
    It asks Razorpay what each plan costs and compares that with the pricing page.
+   The worker has its own copy of the keys, so run it in the worker's container
+   too: `WORKER_HEALTH_URL=http://worker:3001/health node scripts/verify-billing-config.mjs`.
 4. **Old subscriptions, once.** Razorpay → **Subscriptions**: search for the ID of
    each active one in the admin console under **Workspaces**. One without a
    workspace should not be charged any more: cancel it, and refund what came
-   after the customer left.
+   after the customer left. The other way round, **Service health** names
+   subscriptions that Razorpay does not know. Either the keys are not the live
+   ones, or somebody bought with test keys: then open the workspace and choose
+   **Stop the subscription**.
 5. **UPI and netbanking.** Razorpay → **Subscriptions** → **Settings** shows which
    payment methods are on. Linkar's pages name only cards until you have seen a
    subscription paid another way. Then add it to `paymentFacts` in
