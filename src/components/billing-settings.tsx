@@ -1,6 +1,6 @@
 "use client";
 
-import { Presence } from "@/src/components/ui/use-presence";
+import { prefersReducedMotion, Presence } from "@/src/components/ui/use-presence";
 import { slidingThumbRef } from "@/src/components/ui/use-sliding-thumb";
 import { Check } from "lucide-react";
 import { Fragment, useCallback, useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
@@ -113,6 +113,11 @@ export function BillingSettings({ usage, back, preselect, paymentPageFailed = fa
   const [cancelling, setCancelling] = useState(false);
   const [undoing, setUndoing] = useState(false);
   const [loadAttempt, setLoadAttempt] = useState(0);
+  // What came of a press is said at the top, and on a phone the plans are several screens below it.
+  const noticeRef = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (message || error) noticeRef.current?.scrollIntoView?.({ block: "center", behavior: prefersReducedMotion() ? "auto" : "smooth" });
+  }, [message, error]);
   // The period they pay by comes first, so a bigger plan can start today.
   const interval = pickedInterval ?? view?.subscription?.interval ?? "MONTHLY";
 
@@ -454,8 +459,8 @@ export function BillingSettings({ usage, back, preselect, paymentPageFailed = fa
 
       {!view.canManage && <p className="notice-banner notice-warning">Only the workspace owner can change billing. You can still review plans and usage.</p>}
       {!view.billingConfigured && <p className="notice-banner notice-warning">Secure checkout is unavailable because the payment connection is incomplete. Plan changes will be enabled once the setup is finished.</p>}
-      {message && <p className="notice-banner notice-success" role="status"><Check size={17} /> {message}</p>}
-      {error && <p className="notice-banner notice-warning" role="alert">{error}</p>}
+      {message && <p ref={noticeRef} className="notice-banner notice-success" role="status"><Check size={17} /> {message}</p>}
+      {error && <p ref={noticeRef} className="notice-banner notice-warning" role="alert">{error}</p>}
       {view.paymentProcessing && !paid && (
         <p className="notice-banner notice-warning" role="status">Razorpay is still confirming an earlier payment. Your plan starts by itself, so please don’t pay again. With a bank mandate this can take a day or two.</p>
       )}

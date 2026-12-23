@@ -112,6 +112,27 @@ describe("Billing after a failed or paused payment", () => {
     expect(screen.getByRole("group", { name: "Confirm switching to Growth" }).textContent).toContain("Razorpay charges about ₹150 today");
   });
 
+  it("brings the answer into view, because on a phone the plans are far below it", async () => {
+    const shown: string[] = [];
+    vi.stubGlobal("matchMedia", () => ({ matches: false }));
+    Element.prototype.scrollIntoView = function scrollIntoView(this: Element) { shown.push(this.textContent ?? ""); };
+    try {
+      const message = "Things have changed since this page was opened. Nothing was changed or charged.";
+      await open(paying(), { "POST /api/billing/change-plan": { status: 409, body: { error: "view_outdated", message } } });
+      expect(shown).toEqual([]);
+      await click("Choose Growth");
+      await click("Switch to Growth");
+      expect(shown).toEqual([message]);
+
+      server.answers["POST /api/billing/change-plan"] = { body: { status: "changed" } };
+      await click("Choose Growth");
+      await click("Switch to Growth");
+      expect(shown.map((text) => text.trim())).toEqual([message, "You’re on Growth now."]);
+    } finally {
+      delete (Element.prototype as Partial<Element>).scrollIntoView;
+    }
+  });
+
   it("shows members what happened, without the buttons", async () => {
     await open(paying(failed, { canManage: false }));
     expect(screen.getByRole("group", { name: "Payment problem" })).toBeTruthy();
