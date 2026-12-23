@@ -168,6 +168,31 @@ describe("answers that arrive for a conversation that is not open any more", () 
     expect(await screen.findByText("Do you deliver on Sunday?")).toBeTruthy();
   });
 
+  it("takes over what happened to a message since: taken back, or answered in the Instagram app", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const server = twoPeople();
+    server.conversations.asha.messages = [
+      message("a1", "Sent a photo", { attachment: { type: "image", label: "Sent a photo", url: "https://lookaside.fbsbx.com/card" } }),
+      message("a2", "My card ends in 4242"),
+    ];
+    render(<InstagramInbox />);
+    await listed("asha");
+    open("asha");
+    expect(await screen.findByText("My card ends in 4242")).toBeTruthy();
+    expect(screen.getByRole("img", { name: "Sent a photo" })).toBeTruthy();
+
+    server.conversations.asha.messages = [
+      message("a1", "Message deleted"),
+      message("a2", "Message deleted"),
+      message("o1", "It ships today", { direction: "outbound", status: "sent", at: "2026-12-22T10:01:00.000Z" }),
+    ];
+    await act(async () => { await vi.advanceTimersByTimeAsync(INBOX_LIVE_REFRESH_MS); });
+    expect(await screen.findAllByText("Message deleted")).toHaveLength(2);
+    expect(screen.queryByText("My card ends in 4242")).toBeNull();
+    expect(screen.queryByRole("img", { name: "Sent a photo" })).toBeNull();
+    expect(screen.getByText("It ships today")).toBeTruthy();
+  });
+
   it("starts the conversation again when more was missed than one page holds", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const server = twoPeople();
