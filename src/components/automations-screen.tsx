@@ -59,7 +59,7 @@ export function AutomationsScreen({ initialAutomations, basePath = "/automations
 
   const connections = useWorkspaceConnections();
   const deliveries = useDeliveryProblems(hasAutomations);
-  const { problems } = deliveries;
+  const { failedLastWeek } = deliveries;
   const loadedStats = useAutomationStats(range, hasAutomations);
 
   const attention = useMemo(() => {
@@ -68,12 +68,12 @@ export function AutomationsScreen({ initialAutomations, basePath = "/automations
       const item = automationAttention(automation, {
         instagram: connections?.instagram ?? null,
         facebook: connections?.facebook ?? null,
-        failures: problems,
+        failures: failedLastWeek,
       });
       if (item) map.set(automation.id, item);
     }
     return map;
-  }, [automations, connections, problems]);
+  }, [automations, connections, failedLastWeek]);
 
   const needle = query.trim().toLowerCase();
   const filtered = automations.filter((automation) =>

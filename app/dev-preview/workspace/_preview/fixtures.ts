@@ -379,6 +379,7 @@ function deliveries() {
       { kind: "SEQUENCE_STEP", state: "FAILED", attemptCount: 1, sequenceEnrollmentId: "enr_7781", lastError: "(#10) This message is sent outside of allowed window.", updatedAt: ago(20 * HOUR, now) },
       { kind: "EMAIL_CAPTURE", state: "FAILED", attemptCount: 3, automationId: "auto_kurta_waitlist", lastError: "(#551) This person isn't available right now.", updatedAt: ago(2 * DAY, now) },
     ],
+    failedLastWeek: { auto_kurta_waitlist: 1 },
   };
 }
 

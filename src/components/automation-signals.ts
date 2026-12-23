@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { getFacebookPages, getInstagramConnections } from "@/src/lib/client/workspace-data";
 import { timeLimit } from "@/src/lib/client/time-limit";
-import { requestDeliveryProblems, type DeliveryProblem, type DeliveryProblems } from "./delivery-diagnostics";
+import { requestDeliveryProblems, type DeliveryProblems } from "./delivery-diagnostics";
 import type { AutomationConnections, AutomationRowStats } from "./automation-list";
 
 /**
@@ -29,26 +29,26 @@ export function useWorkspaceConnections(): AutomationConnections | null {
   return connections;
 }
 
-/** Recent delivery problems. A request that failed is not an empty list: it says so. */
-export function useDeliveryProblems(enabled = true): DeliveryProblems {
-  const [problems, setProblems] = useState<DeliveryProblem[] | null>(null);
+/** Recent delivery problems, of one automation or of all. A request that failed is not an empty list: it says so. */
+export function useDeliveryProblems(enabled = true, automationId?: string): DeliveryProblems {
+  const [known, setKnown] = useState<Awaited<ReturnType<typeof requestDeliveryProblems>> | null>(null);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (!enabled) return;
     const controller = new AbortController();
-    requestDeliveryProblems(100, timeLimit(controller.signal))
-      .then((data) => setProblems(data))
+    requestDeliveryProblems(timeLimit(controller.signal), automationId)
+      .then((data) => setKnown(data))
       .catch(() => {
         if (!controller.signal.aborted) setFailed(true);
       });
     return () => controller.abort();
-  }, [enabled, attempt]);
+  }, [enabled, automationId, attempt]);
   const retry = useCallback(() => {
     setFailed(false);
     setAttempt((value) => value + 1);
   }, []);
-  return { problems, failed, retry };
+  return { problems: known?.problems ?? null, failedLastWeek: known?.failedLastWeek ?? null, failed, retry };
 }
 
 type InsightsOutcomes = { automations?: Array<{ automationId: string; sent: number; failed: number }> };

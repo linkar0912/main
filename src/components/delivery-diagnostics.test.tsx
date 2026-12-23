@@ -39,6 +39,11 @@ describe("DeliveryDiagnostics", () => {
     expect(screen.getByText("1 recent message needs a look or is waiting to be retried.")).toBeTruthy();
   });
 
+  it("does not give the end of its list as the number of problems", () => {
+    show(Array.from({ length: 100 }, () => ({ kind: "CLASSIC_ACTION", state: "FAILED" as const, attemptCount: 1, updatedAt: "2026-08-23T12:01:00.000Z" })));
+    expect(screen.getByText("100 or more recent messages need a look or are waiting to be retried.")).toBeTruthy();
+  });
+
   it("does not render an empty panel, nor one that is still loading", () => {
     expect(show([]).container.innerHTML).toBe("");
     cleanup();
