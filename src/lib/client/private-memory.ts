@@ -30,6 +30,7 @@ export function keepPrivateMemoryFor(email: string): void {
 /** Whether each memory holds something that a reload would lose. */
 const unsaved = new Set<() => boolean>();
 let asking = false;
+const askingListeners = new Set<() => void>();
 
 function askBeforeUnload(event: BeforeUnloadEvent): void {
   event.preventDefault();
@@ -43,6 +44,15 @@ function askWhileUnsaved(): void {
   asking = wanted;
   if (wanted) window.addEventListener("beforeunload", askBeforeUnload);
   else window.removeEventListener("beforeunload", askBeforeUnload);
+  for (const listener of askingListeners) listener();
+}
+
+/** Whether a reload would lose something that was typed, on whatever page. */
+export function useHasUnsentWork(): boolean {
+  return useSyncExternalStore((listener) => {
+    askingListeners.add(listener);
+    return () => { askingListeners.delete(listener); };
+  }, () => asking, () => false);
 }
 
 /**

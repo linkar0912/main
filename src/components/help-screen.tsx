@@ -428,7 +428,7 @@ const TOPICS: Topic[] = [
             email address there as soon as the person shares it, marked “lead.captured”. If you ask
             more questions, the answers follow once the person finishes or stops, marked
             “lead.updated”, with the same email address. Your Zapier, Make, or n8n setup can then
-            continue the work.
+            continue the work. If the other app is down, Linkar tries again for about a day.
           </>
         ),
       },

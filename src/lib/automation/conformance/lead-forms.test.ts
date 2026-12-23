@@ -47,14 +47,18 @@ vi.mock("@/src/lib/auth/session", async () => ({
 }));
 // ---------------------------------------------------------------------------
 
-import { envOverrides, fakeMeta } from "./fakes";
+import { envOverrides, fakeMeta, queueStore } from "./fakes";
 import {
   addAutomation,
   deliverInstagram,
+  drain,
   IG_ACCOUNT,
   messagePayload,
   person,
+  postInstagramWebhook,
+  queuedJobs,
   resetWorld,
+  runSweep,
   seedWorkspace,
   settle,
   WORKSPACE_ID,
@@ -539,5 +543,74 @@ describe("telling the team about a lead", () => {
     expect(alerts()).toHaveLength(1);
     expect(alerts()[0].to.length).toBeGreaterThan(1);
     expect(alerts()[0].text).toContain("asha@example.com");
+  });
+});
+
+describe("a lead on its way to the customer's own system", () => {
+  const isHook = (call: { host: string }) => call.host === "hooks.example.com";
+  const leadJob = () => queuedJobs("lead-delivery").find((job) => job.data.kind === "LEAD_WEBHOOK")!;
+  const ledger = async () => (await repository.getOutboundDelivery(leadJob().data.deliveryKey as string))!;
+  const leaveAddress = async () => {
+    await addAutomation(repository, "Guide", form("guide", [], { delivery: undefined }));
+    const sender = person();
+    await say(sender, "guide");
+    await say(sender, "asha@example.com");
+  };
+
+  it("arrives once when that system is back, however long it was down", async () => {
+    fakeMeta.fail(isHook, { status: 503, times: 11 });
+    await leaveAddress();
+    expect(leadJob()).toMatchObject({ state: "completed", attemptsMade: 11 });
+    expect(hooks()).toHaveLength(12);
+    expect(await ledger()).toMatchObject({ state: "SENT", attemptCount: 12 });
+    await drain();
+    expect(hooks()).toHaveLength(12);
+  });
+
+  it("is not tried again when that system refuses it", async () => {
+    fakeMeta.fail(isHook, { status: 404, times: 99 });
+    await leaveAddress();
+    expect(hooks()).toHaveLength(1);
+    expect(await ledger()).toMatchObject({ state: "FAILED", retryable: false, lastError: "Lead webhook returned HTTP 404" });
+  });
+
+  it("is given three times to a system that takes it and never answers, and then needs a look", async () => {
+    fakeMeta.fail(isHook, { status: 0, network: true, times: 99 });
+    await leaveAddress();
+    expect(hooks()).toHaveLength(3);
+    expect(leadJob()).toMatchObject({ state: "completed", attemptsMade: 2 });
+    expect(await ledger()).toMatchObject({ state: "UNKNOWN" });
+  });
+
+  it("still arrives when the worker stopped in the middle of sending it", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      let stopped = false;
+      vi.stubGlobal("fetch", (url: URL | string, init: RequestInit) => {
+        if (stopped || new URL(url).hostname !== "hooks.example.com") return fakeMeta.fetch(url, init);
+        stopped = true;
+        return new Promise(() => undefined);
+      });
+      await addAutomation(repository, "Guide", form("guide", [], { delivery: undefined }));
+      const sender = person();
+      await say(sender, "guide");
+      await postInstagramWebhook(messagePayload({ from: sender, text: "asha@example.com" }));
+      await drain({ maxRuns: 1 });
+      void queueStore.processors.get(leadJob().queueName)!(leadJob(), "conformance-token");
+      await vi.waitFor(() => expect(stopped).toBe(true));
+
+      // The queue hands the job to the next worker while the first one's claim still stands.
+      await drain({ maxRuns: 1 });
+      expect(leadJob()).toMatchObject({ state: "waiting", attemptsMade: 1 });
+      // The sweep gives up on a message cut off like this, but not on a lead.
+      vi.setSystemTime(Date.now() + 45_000);
+      await runSweep("Delivery reconciliation");
+      expect(await ledger()).toMatchObject({ state: "FAILED", retryable: true });
+      await drain();
+      expect(await ledger()).toMatchObject({ state: "SENT" });
+      expect(hooks()).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

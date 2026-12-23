@@ -438,6 +438,11 @@ function PremiumInviteManager({ plans, inviteCodes }: { plans: Plan[]; inviteCod
         setCommand(null);
         setListNotice({ tone: "error", message: type === "revoke" ? `${item.label} no longer exists. The list has been refreshed.` : `${item.label} has no premium access to end. The list has been refreshed.` });
         router.refresh();
+      } else if (cause instanceof AdminCommandError && cause.status === 409) {
+        // Used or ended meanwhile: the current list offers what is left to do.
+        setCommand(null);
+        setListNotice({ tone: "error", message: `${item.label}: ${adminErrorMessage(cause)}` });
+        router.refresh();
       } else {
         setCommandError(adminErrorMessage(cause));
       }
@@ -498,6 +503,7 @@ function PremiumInviteManager({ plans, inviteCodes }: { plans: Plan[]; inviteCod
           </ul>
         )}
       </div>
+      {inviteCodes.length >= 100 ? <p className="admin-hint">The newest 100 codes, and older ones that still work or still give access.</p> : null}
 
       <Presence>{creating ? <CreateInviteDialog plans={plans} onClose={() => setCreating(false)} /> : null}</Presence>
 

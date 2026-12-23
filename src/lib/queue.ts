@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { getServerEnv } from "./env";
 import { logger } from "./logger";
 import { bulkSendIntervalMs } from "./automation/send-rate-limiter";
+import { LEAD_DELIVERY_RETRY } from "./automation/lead-retry";
 import type { ManualReplyEcho } from "./automation/manual-reply";
 import type { FlowFollowUp, NormalizedEvent } from "./automation/types";
 import type { FacebookNormalizedEvent } from "./facebook/types";
@@ -643,8 +644,8 @@ export async function enqueueLeadDelivery(job: LeadDeliveryJob, retryId?: string
   await queue.add("lead-delivery", job, {
     jobId: createLeadDeliveryJobId(retryId ? `${job.deliveryKey}\0admin\0${retryId}` : job.deliveryKey),
     priority: QUEUE_PRIORITY.BULK,
-    attempts: 3,
-    backoff: { type: "exponential", delay: 1_000 },
+    attempts: LEAD_DELIVERY_RETRY.attempts,
+    backoff: { ...LEAD_DELIVERY_RETRY.backoff },
     removeOnComplete: 1_000,
     removeOnFail: 5_000,
   });
