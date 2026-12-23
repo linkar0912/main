@@ -36,7 +36,7 @@ const TemplatePickerModal = dynamic(() => import("./template-picker-modal").then
 
 type InsightsPayload = InsightsOverview;
 
-type PlanUsage = { deliveriesThisMonth: number; monthlyDeliveryLimit: number | null };
+type PlanUsage = { deliveriesThisMonth: number; monthlyDeliveryLimit: number | null; paymentFailedUntil?: string };
 
 export type DashboardScreenProps = {
   /** Server-rendered into the page payload by app/(app)/dashboard/page.tsx. */
@@ -644,7 +644,9 @@ export function DashboardScreen({ initialAutomations, initialInsights, initialHa
     loadInsights(range);
   }
 
-  const attention = deriveAttentionItems({ connections, automations, automationsKnown, failures, usage });
+  const attention = deriveAttentionItems({
+    connections, automations, automationsKnown, failures, usage, paymentFailedUntil: role === "OWNER" ? usage?.paymentFailedUntil : null,
+  });
   const everythingKnown = connections !== null && automationsKnown && failures !== null && usage !== null;
   const allClear = everythingKnown && attention.length === 0 && !isNewWorkspace;
   const showInvite = Boolean(onboarding?.invite) && role === "OWNER" && !inviteHidden;

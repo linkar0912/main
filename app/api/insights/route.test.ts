@@ -15,7 +15,10 @@ const mocks = vi.hoisted(() => ({
   countSuppressedContacts: vi.fn(),
   getWorkspaceUsage: vi.fn(),
   getMonthlyDeliveryLimit: vi.fn(),
+  paymentFailedUntil: vi.fn(),
 }));
+
+vi.mock("@/src/lib/billing/failed-payment", () => ({ paymentFailedUntil: mocks.paymentFailedUntil }));
 
 vi.mock("@/src/lib/entitlements/service", () => ({
   getEntitlementService: () => ({ getMonthlyDeliveryLimit: mocks.getMonthlyDeliveryLimit }),
@@ -64,6 +67,7 @@ describe("GET /api/insights", () => {
     mocks.countSuppressedContacts.mockReset().mockResolvedValue(0);
     mocks.getWorkspaceUsage.mockReset().mockResolvedValue({ deliveriesReserved: 0, broadcastsCreated: 0 });
     mocks.getMonthlyDeliveryLimit.mockReset().mockResolvedValue(null);
+    mocks.paymentFailedUntil.mockReset().mockResolvedValue(null);
   });
 
   it("passes the selected automation to every analytics query", async () => {
@@ -132,6 +136,13 @@ describe("GET /api/insights", () => {
     const body = await (await GET(new Request("http://localhost/api/insights"))).json();
     expect(mocks.countParticipantFunnel).toHaveBeenCalledWith("workspace_1", undefined);
     expect(body.journey).toEqual(everyone);
+  });
+
+  it("include=usage says until when the plan stays after a failed payment", async () => {
+    mocks.paymentFailedUntil.mockResolvedValue("2026-10-14T06:00:00.000Z");
+    const body = await (await GET(new Request("http://localhost/api/insights?include=usage"))).json();
+    expect(mocks.paymentFailedUntil).toHaveBeenCalledExactlyOnceWith("workspace_1");
+    expect(body.usage).toEqual({ deliveriesThisMonth: 0, monthlyDeliveryLimit: null, paymentFailedUntil: "2026-10-14T06:00:00.000Z" });
   });
 
   it("include=usage reports this month's deliveries against the plan's delivery limit", async () => {

@@ -21,8 +21,12 @@ export type OwnerSubscription = Pick<BillingSubscription,
 export type OpenCheckout = {
   id: string;
   providerSubscriptionId: string;
-  paymentId: string | null;
+  createdAt: Date;
+  /** Razorpay takes no first payment after this. */
+  expiresAt: Date;
+  /** When the browser reported a payment. */
   verifiedAt: Date | null;
+  failureCode: string | null;
   lastCheckedAt: Date | null;
 };
 
@@ -118,7 +122,7 @@ export function createPrismaBillingRepository(client: BillingPrismaClient = pris
       const attempts = await client.billingCheckoutAttempt.findMany({
         where: { workspaceId, settledAt: null, providerSubscriptionId: { not: null } },
         orderBy: { createdAt: "desc" },
-        select: { id: true, providerSubscriptionId: true, paymentId: true, verifiedAt: true, lastCheckedAt: true },
+        select: { id: true, providerSubscriptionId: true, createdAt: true, expiresAt: true, verifiedAt: true, failureCode: true, lastCheckedAt: true },
       });
       return attempts.flatMap((attempt) => attempt.providerSubscriptionId && attempt.providerSubscriptionId !== subscription?.providerSubscriptionId
         ? [{ ...attempt, providerSubscriptionId: attempt.providerSubscriptionId }]

@@ -63,6 +63,20 @@ export function subscriptionStanding({ status, cancelAtPeriodEnd }: BillingSubsc
   }
 }
 
+/**
+ * The facts a question on this page is built from. They go back with the yes,
+ * and the server does nothing once one of them is no longer so: whoever agreed
+ * on a page that was left open agreed to something else.
+ */
+export type ShownSubscription = { standing: SubscriptionStanding; planId: string; interval: BillingInterval; paidThroughAt: string | null };
+
+export function shownSubscription(subscription: BillingSubscriptionView): ShownSubscription {
+  return {
+    standing: subscriptionStanding(subscription), planId: subscription.planId ?? "", interval: subscription.interval ?? "MONTHLY",
+    paidThroughAt: subscription.paidThroughAt ?? subscription.currentPeriodEnd ?? null,
+  };
+}
+
 function isAhead(value: string | null | undefined, now: Date): value is string {
   return Boolean(value && new Date(value) > now);
 }
@@ -149,13 +163,17 @@ export function cancelWords(subscription: BillingSubscriptionView, now: Date): {
 
 /** One question before anything is sent: what the customer agrees to, and what a yes does. */
 export type PlanStep = PlanChoice & {
-  action: "change" | "start_over" | "cancel";
   message: string;
   confirmLabel: string;
   busyLabel: string;
   /** Names what a no keeps. */
   cancelLabel?: string;
-};
+  shown: ShownSubscription;
+} & (
+  /** A change that starts now is charged today. */
+  | { action: "change"; when: "now" | "cycle_end" }
+  | { action: "start_over" | "cancel" }
+);
 
 function changeOf(subscription: BillingSubscriptionView, billed: PlanChoice, wanted: PlanChoice, now: Date) {
   const { currentPeriodStart, currentPeriodEnd } = subscription;
@@ -173,7 +191,9 @@ function changeStep(subscription: BillingSubscriptionView, billed: PlanChoice, w
   const renewal = subscription.currentPeriodEnd ? formatBillingDate(subscription.currentPeriodEnd) : null;
   const { when, chargePaise } = changeOf(subscription, billed, wanted, now);
   const question = `Switch from ${current} (${intervalLabel(billed.interval)}) to ${next} (${intervalLabel(wanted.interval)})?`;
-  const step = { ...wanted, action: "change" as const, confirmLabel: `Switch to ${next}`, busyLabel: when === "now" ? "Switching…" : "Scheduling…" };
+  const step = {
+    ...wanted, action: "change" as const, when, shown: shownSubscription(subscription), confirmLabel: `Switch to ${next}`, busyLabel: when === "now" ? "Switching…" : "Scheduling…",
+  };
   if (when === "now") {
     const charge = chargePaise === undefined ? "the difference" : `about ${formatRupees(chargePaise)}`;
     return {
@@ -199,7 +219,7 @@ function startOverStep(subscription: BillingSubscriptionView, wanted: PlanChoice
   const paidThrough = subscription.paidThroughAt ?? subscription.currentPeriodEnd;
   const lost = isAhead(paidThrough, now) ? ` The time you already paid for, until ${formatBillingDate(paidThrough)}, is not refunded.` : "";
   return {
-    ...wanted, action: "start_over", confirmLabel: `Start ${next} today`, busyLabel: "Opening…", cancelLabel: "Not now",
+    ...wanted, action: "start_over", shown: shownSubscription(subscription), confirmLabel: `Start ${next} today`, busyLabel: "Opening…", cancelLabel: "Not now",
     message: `${reason} To start ${next} (${intervalLabel(wanted.interval)}) today, your current subscription ends now and you pay ${price} for a new one.${lost}`,
   };
 }
@@ -233,7 +253,7 @@ export function refusedChangeStep(subscription: BillingSubscriptionView, wanted:
   const next = BILLING_PLANS[wanted.plan].name;
   const until = subscription.paidThroughAt ?? subscription.currentPeriodEnd;
   return {
-    ...wanted, action: "cancel", confirmLabel: "Cancel subscription", busyLabel: "Cancelling…", cancelLabel: `Keep ${current}`,
+    ...wanted, action: "cancel", shown: shownSubscription(subscription), confirmLabel: "Cancel subscription", busyLabel: "Cancelling…", cancelLabel: `Keep ${current}`,
     message: `${reason} Nothing was changed or charged. To move to ${next} (${intervalLabel(wanted.interval)}), cancel this subscription. `
       + `You keep ${current} ${until ? `until ${formatBillingDate(until)}` : "until your billing cycle ends"} and choose ${next} then.`,
   };

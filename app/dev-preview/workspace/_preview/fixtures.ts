@@ -549,7 +549,7 @@ function automationAnalytics(scenario: PreviewScenario, url: URL) {
 /**
  * Home/Insights review states on top of the two base workspaces:
  * - busy: the populated workspace with everything that should surface in
- *   "Needs you" (expired Instagram, plan nearly used up, two paused
+ *   "Needs you" (expired Instagram, a failed payment, plan nearly used up, two paused
  *   automations) and a very long automation name.
  * - fresh: an account that connected Instagram but hasn't built anything.
  * Returns null for anything the base scenario answers unchanged.
@@ -568,7 +568,7 @@ function homeScenarioAnswer(verb: string, path: string, url: URL, scenario: "bus
   }
   if (path === "/api/insights" && url.searchParams.get("include") === "usage") {
     const limit = BILLING_PLANS.growth.monthlyDeliveryLimit ?? 25_000;
-    return json({ usage: { deliveriesThisMonth: Math.round(limit * 0.94), monthlyDeliveryLimit: limit } });
+    return json({ usage: { deliveriesThisMonth: Math.round(limit * 0.94), monthlyDeliveryLimit: limit, paymentFailedUntil: new Date(Date.now() + 3 * 86_400_000).toISOString() } });
   }
   if (path === "/api/automations") {
     const now = Date.now();

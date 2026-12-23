@@ -16,10 +16,12 @@ describe.skipIf(!url)("billing on Postgres", async () => {
   const { prisma } = await import("@/src/lib/prisma");
   const { createPrismaBillingRepository } = await import("./repository");
   const { createBillingService } = await import("./service");
+  const { planStep, shownSubscription } = await import("./subscription-words");
   const { createBillingSync } = await import("./sync");
   const { createPrismaBillingWebhookRepository, createWebhookProcessor } = await import("./webhook");
   const { reconcileBilling } = await import("./reconcile");
   const { sweepLapsedBillingEntitlements } = await import("./expiry-sweep");
+  const { paymentFailedUntil } = await import("./failed-payment");
   const { createEntitlementService } = await import("@/src/lib/entitlements/service");
   const { createPrismaEntitlementRepository } = await import("@/src/lib/entitlements/repository");
 
@@ -55,6 +57,21 @@ describe.skipIf(!url)("billing on Postgres", async () => {
     await deliver("subscription.charged", id, { captured: true });
     return id;
   }
+  /** The Billing page as it is now, with what it sends when the customer agrees to a plan there. */
+  async function openPage() {
+    const subscription = (await service().getBillingView(workspaceId, "OWNER")).subscription!;
+    const openedAt = clock;
+    const agreed = (planKey: "creator" | "growth" | "agency", interval: "MONTHLY" | "ANNUAL") => {
+      const step = planStep(subscription, { plan: planKey, interval }, openedAt);
+      return { when: step?.action === "change" ? step.when : "now", shown: shownSubscription(subscription) } as const;
+    };
+    return {
+      changePlan: (planKey: "creator" | "growth" | "agency", interval: "MONTHLY" | "ANNUAL") => service().changePlan(workspaceId, planKey, interval, agreed(planKey, interval)),
+      startOver: (planKey: "creator" | "growth" | "agency", interval: "MONTHLY" | "ANNUAL") => service().startOver(workspaceId, planKey, interval, shownSubscription(subscription)),
+    };
+  }
+  const changePlan = async (planKey: "creator" | "growth" | "agency", interval: "MONTHLY" | "ANNUAL") => (await openPage()).changePlan(planKey, interval);
+  const startOver = async (planKey: "creator" | "growth" | "agency", interval: "MONTHLY" | "ANNUAL") => (await openPage()).startOver(planKey, interval);
   const reportPayment = (id: string, paymentId = "pay_1") => service().verifyCheckout(workspaceId, { paymentId, subscriptionId: id, signature: razorpay.checkoutSignature(paymentId, id) });
 
   afterAll(async () => { await prisma.$disconnect(); });
@@ -175,12 +192,14 @@ describe.skipIf(!url)("billing on Postgres", async () => {
         workspaceId = `workspace_${randomUUID()}`;
         await prisma.workspace.create({ data: { id: workspaceId, name: "Test", slug: workspaceId, entitlement: { create: { planId: "plan_free" } } } });
         const id = await subscribed("creator", "ANNUAL");
+        expect(await paymentFailedUntil(workspaceId)).toBeNull();
         const paid = { current_start: Date.parse("2026-12-01T10:00:00Z") / 1_000, current_end: Date.parse("2027-12-01T10:00:00Z") / 1_000 };
         clock = new Date("2027-12-01T10:05:00Z");
         razorpay.endCycle(id, "failed");
         await deliver("subscription.pending", id, dates === "new cycle" ? {} : { entity: dates === "none" ? { current_start: null, current_end: null } : paid });
         expect(await plan(), dates).toBe("plan_creator");
         expect(await row(), dates).toMatchObject({ status: "PENDING", paidThroughAt: new Date("2027-12-01T10:00:00Z"), currentPeriodEnd: new Date("2027-12-01T10:00:00Z") });
+        expect(await paymentFailedUntil(workspaceId), dates).toBe("2027-12-06T10:00:00.000Z");
         later(4);
         await sweep();
         expect(await plan(), dates).toBe("plan_creator");
@@ -285,6 +304,99 @@ describe.skipIf(!url)("billing on Postgres", async () => {
       expect(await row()).toMatchObject({ status: "ACTIVE", paymentMethod: "emandate" });
     });
 
+    describe("that never comes", () => {
+      // The first debit of a bank mandate bounced; Razorpay leaves the subscription "created" and says nothing.
+      const attempt = (id: string) => prisma.billingCheckoutAttempt.findUniqueOrThrow({ where: { providerSubscriptionId: id } });
+      const view = () => service().getBillingView(workspaceId, "OWNER");
+
+      it("keeps the customer waiting for five days, then they can choose again and the owner is told", async () => {
+        const id = await checkout("growth");
+        await reportPayment(id);
+        later(4.9);
+        await expect(reconcile()).resolves.toMatchObject({ checked: 1, problems: 0 });
+        expect(await view()).toMatchObject({ paymentProcessing: true, paymentNotReceived: false });
+        await expect(checkout("growth")).rejects.toMatchObject({ code: "payment_processing" });
+
+        later(0.2);
+        await expect(reconcile()).resolves.toMatchObject({ checked: 1, problems: 1 });
+        expect(await attempt(id)).toMatchObject({ failureCode: "payment_not_received", settledAt: null });
+        expect(await view()).toMatchObject({ paymentProcessing: false, paymentNotReceived: true });
+        // Also for the same plan: what was signed and not paid is not offered a second time.
+        const next = await checkout("growth");
+        expect(next).not.toBe(id);
+        expect(razorpay.answer(id).status).toBe("cancelled");
+        expect(await view()).toMatchObject({ paymentProcessing: false, paymentNotReceived: false });
+        razorpay.pay(next);
+        await reportPayment(next, "pay_2");
+        expect(await plan()).toBe("plan_growth");
+      });
+
+      it.each([["while it is watched", 8], ["when it was given up", 12.1]])("still gives the plan when it does come %s", async (_, days) => {
+        const id = await checkout("growth");
+        await reportPayment(id);
+        later(days);
+        // Given up in Linkar only.
+        razorpay.failNext("cancel", "refused", { refusal: "other" });
+        await reconcile();
+        razorpay.pay(id, "emandate");
+        await deliver("subscription.charged", id);
+        expect(await plan()).toBe("plan_growth");
+        expect(await attempt(id)).toMatchObject({ failureCode: null });
+        expect(await view()).toMatchObject({ paymentNotReceived: false, subscription: { status: "ACTIVE" } });
+        await reconcile(true);
+        expect(await attempt(id)).toMatchObject({ state: "VERIFIED", failureCode: null, settledAt: clock });
+      });
+
+      it("ends the unpaid subscription a week after the owner was told", async () => {
+        const id = await checkout("growth");
+        await reportPayment(id);
+        later(11.9);
+        await reconcile();
+        expect(razorpay.called("cancel")).toHaveLength(0);
+        later(0.2);
+        await reconcile();
+        expect(razorpay.called("cancel").map((call) => call.input)).toEqual([{ id, atCycleEnd: false }]);
+        expect(await attempt(id)).toMatchObject({ state: "EXPIRED", settledAt: clock });
+        later(1);
+        await expect(reconcile()).resolves.toMatchObject({ checked: 0 });
+      });
+
+      it.each([["pending", "told"], ["halted", "told"], ["paused", "told"], ["halted", "not told"]])("does not keep a customer who still has paid time from buying when the new subscription is %s and Linkar was %s", async (status, news) => {
+        const old = await subscribed("creator", "ANNUAL");
+        await service().cancelRenewal(workspaceId);
+        const next = await startOver("growth", "MONTHLY");
+        if (next.status !== "ready") throw new Error(next.status);
+        expect(await row()).toMatchObject({ providerSubscriptionId: old, status: "CANCELLED" });
+        await reportPayment(next.subscriptionId);
+        later(1);
+        razorpay.set(next.subscriptionId, { status, remaining: 119, start: clock, end: new Date(clock.getTime() + 31 * DAY) });
+        if (news === "told") {
+          await deliver(`subscription.${status}`, next.subscriptionId);
+          expect(await attempt(next.subscriptionId)).toMatchObject({ failureCode: "payment_not_received", settledAt: null });
+          expect(await view()).toMatchObject({ paymentProcessing: false, paymentNotReceived: true, entitlementPlanKey: "creator" });
+        }
+
+        const again = await checkout("growth");
+        expect(razorpay.answer(next.subscriptionId).status).toBe("cancelled");
+        razorpay.pay(again);
+        await reportPayment(again, "pay_2");
+        expect(await plan()).toBe("plan_growth");
+      });
+
+      it("waits just as long for a mandate that was signed without the browser saying so", async () => {
+        await subscribed("creator", "ANNUAL");
+        await service().cancelRenewal(workspaceId);
+        const next = await startOver("growth", "MONTHLY");
+        if (next.status !== "ready") throw new Error(next.status);
+        razorpay.set(next.subscriptionId, { status: "authenticated" });
+        later(4.9);
+        await expect(checkout("growth")).rejects.toMatchObject({ code: "payment_processing" });
+        later(0.2);
+        await expect(checkout("growth")).resolves.toEqual(expect.any(String));
+        expect(razorpay.answer(next.subscriptionId).status).toBe("cancelled");
+      });
+    });
+
     it("refuses a report with a wrong signature or for somebody else's checkout", async () => {
       const id = await checkout();
       await expect(service().verifyCheckout(workspaceId, { paymentId: "pay_1", subscriptionId: id, signature: "0".repeat(64) })).rejects.toMatchObject({ code: "invalid_checkout_signature" });
@@ -311,6 +423,48 @@ describe.skipIf(!url)("billing on Postgres", async () => {
       expect(razorpay.called("create")).toHaveLength(1);
     });
 
+    it("opens a new checkout when the first one can hardly be paid any more", async () => {
+      const first = await checkout("creator");
+      later(23.4 / 24);
+      expect(await checkout("creator")).toBe(first);
+      later(0.2 / 24);
+      const second = await checkout("creator");
+      expect(second).not.toBe(first);
+      expect(razorpay.answer(first).status).toBe("cancelled");
+      expect(razorpay.called("create").at(-1)?.input).toMatchObject({ expireBy: new Date(clock.getTime() + DAY) });
+    });
+
+    it("sells another plan also when Razorpay will not end the first checkout, and still notices a payment there", async () => {
+      const first = await checkout("creator");
+      razorpay.failNext("cancel", "refused", { refusal: "other" });
+      const second = await checkout("growth");
+      expect(razorpay.answer(first).status).toBe("created");
+      expect(await prisma.billingCheckoutAttempt.findUnique({ where: { providerSubscriptionId: first } })).toMatchObject({ state: "EXPIRED", settledAt: clock });
+
+      // Paid in an old tab: the payment counts.
+      razorpay.pay(first);
+      await deliver("subscription.charged", first);
+      expect(await plan()).toBe("plan_creator");
+      await expect(service().createCheckout(workspaceId, "growth", "MONTHLY")).rejects.toMatchObject({ code: "subscription_exists" });
+      // And when the other one is paid too, the owner hears of it.
+      razorpay.pay(second);
+      await deliver("subscription.charged", second);
+      expect(await lastEvent()).toMatchObject({ entityId: second, failureCode: "paid_second_subscription" });
+      expect(await prisma.billingCheckoutAttempt.findUnique({ where: { providerSubscriptionId: second } })).toMatchObject({ failureCode: "paid_second_subscription", settledAt: null });
+    });
+
+    it("tells the owner about a payment on a closed checkout beside the plan in use", async () => {
+      const first = await checkout("creator");
+      razorpay.failNext("cancel", "refused", { refusal: "other" });
+      const second = await checkout("growth");
+      razorpay.pay(second);
+      await reportPayment(second);
+      razorpay.pay(first);
+      await deliver("subscription.charged", first);
+      expect(await plan()).toBe("plan_growth");
+      expect(await prisma.billingCheckoutAttempt.findUnique({ where: { providerSubscriptionId: first } })).toMatchObject({ failureCode: "paid_second_subscription", settledAt: null });
+    });
+
     it("sells nothing while the old checkout cannot be closed or may just have been paid", async () => {
       const first = await checkout("creator");
       razorpay.failNext("cancel", "unavailable");
@@ -319,6 +473,21 @@ describe.skipIf(!url)("billing on Postgres", async () => {
       await expect(service().createCheckout(workspaceId, "growth", "MONTHLY")).rejects.toMatchObject({ code: "subscription_exists" });
       expect(await plan()).toBe("plan_creator");
       expect(razorpay.called("create")).toHaveLength(1);
+    });
+
+    it("leaves nothing to pay for a workspace that is being closed, and waits for a payment on its way", async () => {
+      const open = await checkout();
+      await service().closeOpenCheckouts(workspaceId);
+      expect(razorpay.answer(open).status).toBe("cancelled");
+      expect(await repository.getOpenCheckouts(workspaceId)).toEqual([]);
+
+      const paid = await checkout();
+      await reportPayment(paid);
+      await expect(service().closeOpenCheckouts(workspaceId)).rejects.toMatchObject({ code: "payment_processing" });
+      expect(razorpay.answer(paid).status).toBe("created");
+      razorpay.pay(paid);
+      await service().closeOpenCheckouts(workspaceId);
+      expect(await row()).toMatchObject({ providerSubscriptionId: paid, status: "ACTIVE" });
     });
 
     it("never creates two subscriptions for requests sent at the same moment", async () => {
@@ -388,7 +557,7 @@ describe.skipIf(!url)("billing on Postgres", async () => {
       later(1);
       await deliver("subscription.updated", id);
       expect(await row()).toMatchObject({ cancelAtPeriodEnd: true });
-      await expect(service().changePlan(workspaceId, "growth", "MONTHLY")).rejects.toMatchObject({ code: "subscription_ending" });
+      await expect(changePlan("growth", "MONTHLY")).rejects.toMatchObject({ code: "subscription_ending" });
       expect(razorpay.called("update")).toHaveLength(0);
     });
 
@@ -436,16 +605,28 @@ describe.skipIf(!url)("billing on Postgres", async () => {
     it("starts a bigger plan at once", async () => {
       const id = await subscribed("creator");
       later(9);
-      await expect(service().changePlan(workspaceId, "growth", "MONTHLY")).resolves.toEqual({ status: "changed" });
+      await expect(changePlan("growth", "MONTHLY")).resolves.toEqual({ status: "changed" });
       expect(razorpay.called("update").at(-1)?.input).toEqual({ subscriptionId: id, planId: "plan_gm", when: "now", remainingCount: undefined });
       expect(await plan()).toBe("plan_growth");
       expect((await effective()).monthlyDeliveryLimit).toBe(25_000);
       expect(await row()).toMatchObject({ planId: "plan_growth", providerPlanId: "plan_gm", pendingPlanId: null, unconfirmedAction: null });
     });
 
+    it.each(["MONTHLY", "ANNUAL"] as const)("keeps the bigger plan, billed %s, when the news of its payment comes late and still names the plan before", async (interval) => {
+      const id = await subscribed("creator");
+      later(9);
+      // Razorpay charges the difference first and switches the plan after that.
+      const charged = razorpay.webhook("subscription.charged", id, { captured: true });
+      await expect(changePlan("growth", interval)).resolves.toEqual({ status: "changed" });
+      const { paidThroughAt, currentPeriodStart, currentPeriodEnd } = (await row())!;
+      await expect(processor().process(charged)).resolves.toEqual({ outcome: "applied" });
+      expect(await plan()).toBe("plan_growth");
+      expect(await row()).toMatchObject({ planId: "plan_growth", interval, paidThroughAt, currentPeriodStart, currentPeriodEnd });
+    });
+
     it("lets a smaller plan wait for the end of the paid period, shows it, and can take it back", async () => {
       const id = await subscribed("growth");
-      await expect(service().changePlan(workspaceId, "creator", "MONTHLY")).resolves.toEqual({ status: "scheduled", startsAt: "2027-01-01T10:00:00.000Z" });
+      await expect(changePlan("creator", "MONTHLY")).resolves.toEqual({ status: "scheduled", startsAt: "2027-01-01T10:00:00.000Z" });
       await expect(service().getBillingView(workspaceId, "OWNER")).resolves.toMatchObject({
         entitlementPlanKey: "growth", subscription: { planId: "plan_growth", pendingPlanId: "plan_creator", pendingPlanName: "Creator", pendingInterval: "MONTHLY", unconfirmedAction: null },
       });
@@ -457,7 +638,7 @@ describe.skipIf(!url)("billing on Postgres", async () => {
       expect(razorpay.subscriptions.get(id)?.scheduled).toBeUndefined();
       expect(await row()).toMatchObject({ pendingPlanId: null, pendingInterval: null });
 
-      await service().changePlan(workspaceId, "creator", "MONTHLY");
+      await changePlan("creator", "MONTHLY");
       clock = new Date("2027-01-01T10:05:00Z");
       razorpay.endCycle(id);
       await deliver("subscription.charged", id);
@@ -467,16 +648,16 @@ describe.skipIf(!url)("billing on Postgres", async () => {
 
     it("sends the number of payments left when the billing period changes", async () => {
       const id = await subscribed("creator", "ANNUAL");
-      await expect(service().changePlan(workspaceId, "creator", "MONTHLY")).resolves.toMatchObject({ status: "scheduled" });
+      await expect(changePlan("creator", "MONTHLY")).resolves.toMatchObject({ status: "scheduled" });
       expect(razorpay.called("update").at(-1)?.input).toEqual({ subscriptionId: id, planId: "plan_cm", when: "cycle_end", remainingCount: 108 });
-      await expect(service().changePlan(workspaceId, "agency", "ANNUAL")).resolves.toMatchObject({ status: "changed" });
+      await expect(changePlan("agency", "ANNUAL")).resolves.toMatchObject({ status: "changed" });
       expect(razorpay.called("undo")).toHaveLength(1);
     });
 
     it("starts a longer period of a bigger plan at once and counts it as paid", async () => {
       await subscribed("creator", "MONTHLY");
       later(10);
-      await expect(service().changePlan(workspaceId, "growth", "ANNUAL")).resolves.toEqual({ status: "changed" });
+      await expect(changePlan("growth", "ANNUAL")).resolves.toEqual({ status: "changed" });
       expect(razorpay.called("update").at(-1)?.input).toMatchObject({ when: "now", remainingCount: 9 });
       expect(await row()).toMatchObject({ planId: "plan_growth", interval: "ANNUAL", paidThroughAt: new Date("2027-12-11T10:00:00Z") });
     });
@@ -484,14 +665,14 @@ describe.skipIf(!url)("billing on Postgres", async () => {
     it("tells a refusal from an outage, and offers to start the new plan today", async () => {
       const id = await subscribed("creator", "MONTHLY", "upi");
       razorpay.failNext("update", "refused", { refusal: "payment_method" });
-      await expect(service().changePlan(workspaceId, "growth", "MONTHLY")).rejects.toMatchObject({ code: "change_refused" });
+      await expect(changePlan("growth", "MONTHLY")).rejects.toMatchObject({ code: "change_refused" });
       razorpay.failNext("update", "unavailable");
-      await expect(service().changePlan(workspaceId, "growth", "MONTHLY")).rejects.toMatchObject({ code: "provider_unavailable" });
+      await expect(changePlan("growth", "MONTHLY")).rejects.toMatchObject({ code: "provider_unavailable" });
       razorpay.failNext("update", "busy");
-      await expect(service().changePlan(workspaceId, "growth", "MONTHLY")).rejects.toMatchObject({ code: "provider_busy" });
+      await expect(changePlan("growth", "MONTHLY")).rejects.toMatchObject({ code: "provider_busy" });
       expect(await row()).toMatchObject({ pendingPlanId: null, unconfirmedAction: null, cancelAtPeriodEnd: false });
 
-      const started = await service().startOver(workspaceId, "growth", "MONTHLY");
+      const started = await startOver("growth", "MONTHLY");
       if (started.status !== "ready") throw new Error(started.status);
       expect(razorpay.subscriptions.get(id)?.status).toBe("cancelled");
       // Nothing is lost before the new plan is paid.
@@ -507,19 +688,19 @@ describe.skipIf(!url)("billing on Postgres", async () => {
     it("does not start over while the old subscription may still renew", async () => {
       await subscribed("creator");
       razorpay.failNext("cancel", "unconfirmed", { times: 2 });
-      await expect(service().startOver(workspaceId, "growth", "MONTHLY")).rejects.toMatchObject({ code: "not_confirmed" });
+      await expect(startOver("growth", "MONTHLY")).rejects.toMatchObject({ code: "not_confirmed" });
       expect(razorpay.called("create")).toHaveLength(1);
     });
 
     it("finds out what became of a change whose answer was lost", async () => {
       await subscribed("creator");
       razorpay.failNext("update", "unconfirmed", { applied: true });
-      await expect(service().changePlan(workspaceId, "growth", "MONTHLY")).resolves.toEqual({ status: "changed" });
+      await expect(changePlan("growth", "MONTHLY")).resolves.toEqual({ status: "changed" });
       expect(await plan()).toBe("plan_growth");
 
       razorpay.failNext("update", "unconfirmed", { applied: true });
       razorpay.failNext("scheduled", "unavailable");
-      await expect(service().changePlan(workspaceId, "creator", "MONTHLY")).resolves.toEqual({ status: "confirming" });
+      await expect(changePlan("creator", "MONTHLY")).resolves.toEqual({ status: "confirming" });
       expect(await row()).toMatchObject({ pendingPlanId: "plan_creator", unconfirmedAction: "change_later" });
       await reconcile();
       expect(await row()).toMatchObject({ pendingPlanId: "plan_creator", unconfirmedAction: null });
@@ -528,7 +709,7 @@ describe.skipIf(!url)("billing on Postgres", async () => {
     it("drops an unconfirmed change that never happened, but not too early", async () => {
       await subscribed("creator");
       razorpay.failNext("update", "unconfirmed");
-      await expect(service().changePlan(workspaceId, "growth", "MONTHLY")).resolves.toEqual({ status: "confirming" });
+      await expect(changePlan("growth", "MONTHLY")).resolves.toEqual({ status: "confirming" });
       later(5 / 1_440);
       await reconcile();
       expect(await row()).toMatchObject({ pendingPlanId: "plan_growth", unconfirmedAction: "change_now" });
@@ -540,13 +721,185 @@ describe.skipIf(!url)("billing on Postgres", async () => {
     it("drops an unconfirmed change when Razorpay refuses to say how it stands", async () => {
       await subscribed("creator");
       razorpay.failNext("update", "unconfirmed");
-      await service().changePlan(workspaceId, "growth", "MONTHLY");
+      await changePlan("growth", "MONTHLY");
       razorpay.failNext("fetch", "refused", { times: 2 });
       await reconcile();
       expect(await row()).toMatchObject({ unconfirmedAction: "change_now" });
       later(16 / 1_440);
       await reconcile();
       expect(await row()).toMatchObject({ planId: "plan_creator", pendingPlanId: null, unconfirmedAction: null });
+    });
+  });
+
+  // The release before this one took over the plan of a scheduled change as soon
+  // as Razorpay named it. The workspace itself kept the plan that was paid for.
+  describe("a scheduled change that was stored before its time", () => {
+    type Choice = ["creator" | "growth" | "agency", "MONTHLY" | "ANNUAL"];
+    const ids = ([key, interval]: Choice) => ({ planId: `plan_${key}`, interval, providerPlanId: env.razorpay.planIds[key][interval] });
+    async function storedEarly(from: Choice, to: Choice, row: object = {}) {
+      const id = await subscribed(...from);
+      await razorpay.updateSubscription({ subscriptionId: id, planId: ids(to).providerPlanId, when: "cycle_end" });
+      await prisma.billingSubscription.update({ where: { workspaceId }, data: { ...ids(to), pendingPlanId: ids(to).planId, pendingInterval: to[1], paidThroughAt: null, lastCheckedAt: null, ...row } });
+      later(9);
+      return id;
+    }
+    const inTrouble = () => prisma.$queryRaw<unknown[]>`
+      SELECT s."workspaceId" FROM "BillingSubscription" s JOIN "WorkspaceEntitlement" e ON e."workspaceId" = s."workspaceId"
+      WHERE s."workspaceId" = ${workspaceId} AND s."status" = 'ACTIVE' AND s."pendingPlanId" = s."planId" AND e."planId" <> s."planId"`;
+    const renew = async (id: string) => {
+      clock = new Date("2027-01-01T10:05:00Z");
+      razorpay.endCycle(id);
+      await deliver("subscription.charged", id);
+    };
+
+    it.each(["the plan in use", "the scheduled plan"])("leaves a bigger plan on until its period ends when Razorpay names %s", async (named) => {
+      const id = await storedEarly(["growth", "MONTHLY"], ["creator", "MONTHLY"]);
+      expect(await inTrouble()).toHaveLength(1);
+      if (named === "the scheduled plan") {
+        const fetchSubscription = razorpay.fetchSubscription.bind(razorpay);
+        vi.spyOn(razorpay, "fetchSubscription").mockImplementationOnce(async (subscription) => ({ ...await fetchSubscription(subscription), planId: "plan_cm" }));
+      }
+      await reconcile();
+      await sweep();
+      expect(await inTrouble()).toHaveLength(0);
+      expect(await plan()).toBe("plan_growth");
+      expect((await service().getBillingView(workspaceId, "OWNER")).subscription).toMatchObject({ planName: "Growth", pendingPlanName: "Creator", paidThroughAt: "2027-01-01T10:00:00.000Z" });
+      await renew(id);
+      expect(await plan()).toBe("plan_creator");
+      expect(await row()).toMatchObject({ planId: "plan_creator", pendingPlanId: null, paidThroughAt: new Date("2027-02-01T10:00:00Z") });
+    });
+
+    it("does so for a late webhook too, and when the release before stored it again later", async () => {
+      const id = await storedEarly(["growth", "MONTHLY"], ["creator", "MONTHLY"]);
+      await expect(deliver("subscription.charged", id, { at: new Date("2026-12-01T09:59:00Z"), entity: { plan_id: "plan_gm" } })).resolves.toEqual({ outcome: "applied" });
+      expect(await plan()).toBe("plan_growth");
+      await prisma.billingSubscription.update({ where: { workspaceId }, data: ids(["creator", "MONTHLY"]) });
+      await deliver("subscription.updated", id, { entity: { plan_id: "plan_cm" } });
+      expect(await plan()).toBe("plan_growth");
+      expect(await row()).toMatchObject({ planId: "plan_growth", pendingPlanId: "plan_creator" });
+    });
+
+    it("lets a bigger plan wait as well, unless it has started and only the news of that was lost", async () => {
+      const id = await storedEarly(["creator", "MONTHLY"], ["growth", "MONTHLY"]);
+      await reconcile();
+      expect(await plan()).toBe("plan_creator");
+      expect(await row()).toMatchObject({ planId: "plan_creator", providerPlanId: "plan_cm", pendingPlanId: "plan_growth" });
+
+      clock = new Date("2027-01-01T10:05:00Z");
+      razorpay.endCycle(id);
+      const { currentStart, currentEnd } = razorpay.answer(id);
+      await prisma.billingSubscription.update({ where: { workspaceId }, data: { ...ids(["growth", "MONTHLY"]), currentPeriodStart: currentStart, currentPeriodEnd: currentEnd, paidThroughAt: null, lastCheckedAt: null } });
+      await reconcile();
+      expect(await plan()).toBe("plan_growth");
+      expect(await row()).toMatchObject({ planId: "plan_growth", pendingPlanId: null });
+    });
+
+    it("knows the billing period in force, too", async () => {
+      await storedEarly(["growth", "MONTHLY"], ["growth", "ANNUAL"]);
+      await reconcile();
+      expect((await service().getBillingView(workspaceId, "OWNER")).subscription).toMatchObject({ interval: "MONTHLY", pricePaise: 49_900, pendingPlanId: "plan_growth", pendingInterval: "ANNUAL" });
+    });
+
+    it("is not misled by a second change of mind", async () => {
+      await storedEarly(["growth", "MONTHLY"], ["creator", "MONTHLY"], { pendingPlanId: "plan_growth" });
+      await reconcile();
+      expect(await plan()).toBe("plan_growth");
+      expect(await row()).toMatchObject({ planId: "plan_growth", pendingPlanId: null });
+    });
+
+    it("keeps a plan the owner gave by hand apart from the one that is paid for", async () => {
+      await storedEarly(["growth", "MONTHLY"], ["creator", "MONTHLY"]);
+      await prisma.workspaceEntitlement.update({ where: { workspaceId }, data: { planId: "plan_agency" } });
+      await prisma.adminAuditEvent.create({ data: {
+        id: `audit_${randomUUID()}`, requestId: `req_${randomUUID()}`, phase: "SUCCESS", actorUserId: "owner", actorEmail: "owner@example.test", sessionId: "s",
+        action: "workspace.entitlement.update", targetType: "workspace", targetId: workspaceId, workspaceId, reason: "favour", before: { planId: "plan_growth" }, after: { plan: { id: "plan_agency" } }, ipHash: "x", userAgent: "x",
+      } });
+      await reconcile();
+      expect(await prisma.workspaceEntitlement.findUnique({ where: { workspaceId } })).toMatchObject({ planId: "plan_creator", grantPlanId: "plan_agency" });
+    });
+  });
+
+  describe("a page that was left open", () => {
+    it("charges nothing today when it said that the change waits, or for another plan than it showed", async () => {
+      const id = await subscribed("agency");
+      await changePlan("creator", "MONTHLY");
+      const page = await openPage();
+      // The smaller plan begins, so Growth is a bigger one now and would be charged at once.
+      clock = new Date("2027-01-01T10:00:05Z");
+      razorpay.endCycle(id);
+      await deliver("subscription.charged", id);
+      expect(await plan()).toBe("plan_creator");
+      await expect(page.changePlan("growth", "MONTHLY")).rejects.toMatchObject({ code: "view_outdated" });
+      expect(razorpay.called("update")).toHaveLength(1);
+      expect(await row()).toMatchObject({ planId: "plan_creator", pendingPlanId: null, unconfirmedAction: null });
+      await expect(changePlan("growth", "MONTHLY")).resolves.toEqual({ status: "changed" });
+    });
+
+    it("changes nothing after a renewal, because the amounts it named are for the time before", async () => {
+      const id = await subscribed("creator");
+      const page = await openPage();
+      clock = new Date("2027-01-01T10:00:05Z");
+      razorpay.endCycle(id);
+      await deliver("subscription.charged", id);
+      await expect(page.changePlan("growth", "MONTHLY")).rejects.toMatchObject({ code: "view_outdated" });
+      expect(razorpay.called("update")).toHaveLength(0);
+    });
+
+    it("leaves a scheduled change alone when it does not know how things stand", async () => {
+      const id = await subscribed("growth");
+      const page = await openPage();
+      await changePlan("creator", "MONTHLY");
+      const asked = razorpay.calls.length;
+      await expect(service().changePlan(workspaceId, "agency", "MONTHLY", { when: "cycle_end", shown: shownSubscription((await service().getBillingView(workspaceId, "OWNER")).subscription!) }))
+        .rejects.toMatchObject({ code: "view_outdated" });
+      expect(razorpay.calls).toHaveLength(asked);
+      expect(razorpay.subscriptions.get(id)?.scheduled).toMatchObject({ planId: "plan_cm" });
+      // The plan, the period and the paid date are the same, so an older page still says the right thing.
+      await expect(page.changePlan("agency", "MONTHLY")).resolves.toEqual({ status: "changed" });
+    });
+
+    it("does not end a subscription that another device started after the failed payment", async () => {
+      const first = await subscribed("growth");
+      clock = new Date("2027-01-01T10:00:05Z");
+      razorpay.endCycle(first, "failed");
+      await deliver("subscription.pending", first);
+      const page = await openPage();
+      later(1);
+      const second = await startOver("growth", "MONTHLY");
+      if (second.status !== "ready") throw new Error(second.status);
+      razorpay.pay(second.subscriptionId);
+      await reportPayment(second.subscriptionId);
+
+      await expect(page.startOver("growth", "MONTHLY")).rejects.toMatchObject({ code: "view_outdated" });
+      expect(razorpay.answer(second.subscriptionId).status).toBe("active");
+      expect(razorpay.called("create")).toHaveLength(2);
+    });
+
+    it("does not end a subscription whose failed payment went through after all", async () => {
+      const id = await subscribed("creator");
+      clock = new Date("2027-01-01T10:05:00Z");
+      razorpay.endCycle(id, "failed");
+      await deliver("subscription.pending", id);
+      later(1);
+      // Razorpay's own retry worked, and its webhook is late.
+      razorpay.set(id, { status: "active", paid: 2, paidEnds: [new Date("2027-01-01T10:00:00Z"), new Date("2027-02-01T10:00:00Z")] });
+      await expect(startOver("growth", "MONTHLY")).rejects.toMatchObject({ code: "view_outdated" });
+      expect(razorpay.called("cancel")).toHaveLength(0);
+      expect(razorpay.called("create")).toHaveLength(1);
+      await expect(service().getBillingView(workspaceId, "OWNER")).resolves.toMatchObject({ subscription: { status: "ACTIVE", paidThroughAt: "2027-02-01T10:00:00.000Z" } });
+    });
+
+    it("ends nothing when Razorpay cannot be asked first, and sells the plan at once when there is nothing left to end", async () => {
+      const id = await subscribed("creator");
+      clock = new Date("2027-01-01T10:05:00Z");
+      razorpay.endCycle(id, "failed");
+      await deliver("subscription.pending", id);
+      razorpay.failNext("fetch", "unavailable");
+      await expect(startOver("growth", "MONTHLY")).rejects.toMatchObject({ code: "provider_unavailable" });
+      expect(razorpay.called("cancel")).toHaveLength(0);
+      razorpay.set(id, { status: "cancelled" });
+      await expect(startOver("growth", "MONTHLY")).resolves.toMatchObject({ status: "ready" });
+      expect(razorpay.called("cancel")).toHaveLength(0);
     });
   });
 
@@ -559,6 +912,22 @@ describe.skipIf(!url)("billing on Postgres", async () => {
       razorpay.endCycle(id);
       await expect(reconcile()).resolves.toMatchObject({ checked: 1, changed: 1 });
       expect(await row()).toMatchObject({ paidThroughAt: new Date("2027-02-01T10:00:00Z") });
+      await expect(reconcile()).resolves.toMatchObject({ checked: 0 });
+    });
+
+    it("asks once about every older checkout, in case a payment for it was never reported", async () => {
+      const paid = await checkout("growth");
+      razorpay.pay(paid);
+      later(20);
+      await expect(reconcile()).resolves.toMatchObject({ checked: 1, changed: 1, problems: 0 });
+      expect(await plan()).toBe("plan_growth");
+
+      workspaceId = `workspace_${randomUUID()}`;
+      await prisma.workspace.create({ data: { id: workspaceId, name: "Test", slug: workspaceId, entitlement: { create: { planId: "plan_free" } } } });
+      await checkout("creator");
+      later(20);
+      await expect(reconcile()).resolves.toMatchObject({ checked: 1, changed: 0 });
+      later(20);
       await expect(reconcile()).resolves.toMatchObject({ checked: 0 });
     });
 
@@ -739,7 +1108,7 @@ describe.skipIf(!url)("billing on Postgres", async () => {
 
       it("does not keep the customer from starting over", async () => {
         wrongKeys(await subscribed("creator"));
-        await expect(service().startOver(workspaceId, "growth", "MONTHLY")).resolves.toMatchObject({ status: "ready" });
+        await expect(startOver("growth", "MONTHLY")).resolves.toMatchObject({ status: "ready" });
         expect(await row()).toMatchObject({ status: "CANCELLED" });
       });
     });

@@ -1,10 +1,11 @@
 import { BillingCheckoutState, BillingSubscriptionStatus, type BillingCheckoutAttempt, type BillingSubscription, type Prisma } from "@prisma/client";
 
 import { createId } from "@/src/lib/id";
-import { setBilledPlan } from "./billed-plan";
+import { setBilledPlan, withPlanInForce } from "./billed-plan";
 import {
   accessEndsAt,
   FETCHED,
+  FIRST_PAYMENT_MS,
   FREE_PLAN_ID,
   paidUntil,
   planAccess,
@@ -15,9 +16,15 @@ import {
 } from "./subscription-state";
 import { isLiveSubscriptionStatus, subscriptionStatusPrecedence } from "./subscription-status";
 
-/** Money that arrived and that Linkar cannot act on by itself; the owner is told. */
-export const BILLING_PROBLEMS = ["paid_unknown_workspace", "paid_second_subscription", "charged_after_cancel"] as const;
+/** Money that arrived and that Linkar cannot act on by itself, or that never came; the owner is told. */
+export const BILLING_PROBLEMS = ["paid_unknown_workspace", "paid_second_subscription", "charged_after_cancel", "payment_not_received"] as const;
 export type BillingProblem = (typeof BILLING_PROBLEMS)[number];
+export const PAYMENT_NOT_RECEIVED = "payment_not_received" satisfies BillingProblem;
+
+/** The browser reported a payment for this checkout, and Razorpay may still confirm it. */
+export function isBeingConfirmed({ verifiedAt, failureCode }: Pick<BillingCheckoutAttempt, "verifiedAt" | "failureCode">, now: Date): boolean {
+  return verifiedAt !== null && failureCode !== PAYMENT_NOT_RECEIVED && now.getTime() - verifiedAt.getTime() < FIRST_PAYMENT_MS;
+}
 
 export type AppliedSubscription = {
   outcome: "applied" | "stale" | "ignored";
@@ -30,6 +37,7 @@ export type AppliedSubscription = {
 };
 
 const NOT_STARTED = new Set<BillingSubscriptionStatus>([BillingSubscriptionStatus.CREATED, BillingSubscriptionStatus.AUTHENTICATED]);
+const NOT_CHARGED = new Set<BillingSubscriptionStatus>([BillingSubscriptionStatus.PENDING, BillingSubscriptionStatus.HALTED, BillingSubscriptionStatus.PAUSED]);
 
 /**
  * Razorpay's created_at has one-second resolution and event ids are random, so
@@ -119,10 +127,11 @@ export async function applySubscription(
 async function applyToStored(
   transaction: Prisma.TransactionClient,
   seen: SubscriptionObservation,
-  current: BillingSubscription,
+  row: BillingSubscription,
   attempt: BillingCheckoutAttempt | null,
   { now, eventId }: { now: Date; eventId?: string },
 ): Promise<AppliedSubscription> {
+  const current = await withPlanInForce(transaction, row, seen);
   const { workspaceId } = current;
   // Reading a subscription can lag behind its own webhooks for a moment.
   const behind = seen.eventType === FETCHED && NOT_STARTED.has(seen.status) && !NOT_STARTED.has(current.status);
@@ -132,15 +141,18 @@ async function applyToStored(
   const lastPaidBefore = current.paidThroughAt ?? current.currentPeriodEnd;
   const paidAnotherCycle = Boolean(proven && lastPaidBefore && proven > lastPaidBefore);
 
-  const next: Partial<BillingSubscription> = { paidThroughAt };
+  const next: Partial<BillingSubscription> = { planId: current.planId, interval: current.interval, paidThroughAt };
   if (!stale) {
     const status = statusToStore(seen, paidThroughAt, now);
     const live = isLiveSubscriptionStatus(status);
     const inForce = planInForce(seen, current, now);
     const changeArrived = inForce.planId === current.pendingPlanId && inForce.interval === current.pendingInterval;
     const changeOver = Boolean(current.pendingPlanId) && (changeArrived || paidAnotherCycle || !live);
+    // The charge for a step up can come late, with the plan and the cycle from before it.
+    const earlierPlan = (inForce.planId !== seen.linkarPlanId || inForce.interval !== seen.interval)
+      && Boolean(seen.currentPeriodEnd && current.currentPeriodEnd && seen.currentPeriodEnd < current.currentPeriodEnd);
     // A failed renewal already names the new cycle; only a paid one is stored.
-    const cycleCounts = seen.currentPeriodEnd && (status === BillingSubscriptionStatus.ACTIVE || (proven && proven >= seen.currentPeriodEnd));
+    const cycleCounts = seen.currentPeriodEnd && !earlierPlan && (status === BillingSubscriptionStatus.ACTIVE || (proven && proven >= seen.currentPeriodEnd));
     Object.assign(next, {
       status,
       providerStatus: seen.providerStatus,
@@ -158,7 +170,7 @@ async function applyToStored(
     if (live && current.cancelAtPeriodEnd && paidAnotherCycle) Object.assign(next, { unconfirmedAction: "cancel", unconfirmedAt: now });
   }
   const changed = Object.entries(next).some(([key, value]) => {
-    const stored = current[key as keyof BillingSubscription];
+    const stored = row[key as keyof BillingSubscription];
     return stored instanceof Date && value instanceof Date ? stored.getTime() !== value.getTime() : stored !== value;
   });
   const seenAt = stale || NOT_STARTED.has(seen.status) && seen.eventType === FETCHED
@@ -189,7 +201,14 @@ async function applyToNew(
   { now, eventId }: { now: Date; eventId?: string },
 ): Promise<AppliedSubscription> {
   const { workspaceId } = attempt;
-  if (seen.status === BillingSubscriptionStatus.CREATED) return { outcome: "ignored", workspaceId };
+  /** Nothing was paid, so nothing changes. When the payment failed, or was reported and never came, the owner is told. */
+  const notPaid = async (): Promise<AppliedSubscription> => {
+    const missing = NOT_CHARGED.has(seen.status) || (attempt.verifiedAt !== null && !isBeingConfirmed(attempt, now));
+    if (attempt.settledAt || seen.paidCount || !missing) return { outcome: "ignored", workspaceId };
+    await transaction.billingCheckoutAttempt.update({ where: { id: attempt.id }, data: { failureCode: PAYMENT_NOT_RECEIVED } });
+    return { outcome: "ignored", workspaceId, problem: PAYMENT_NOT_RECEIVED };
+  };
+  if (seen.status === BillingSubscriptionStatus.CREATED) return notPaid();
   const live = isLiveSubscriptionStatus(seen.status);
   const paid = showsPayment(seen);
   const proven = paidUntil(seen);
@@ -208,7 +227,7 @@ async function applyToNew(
     if (attempt.settledAt && attempt.state === BillingCheckoutState.VERIFIED) return { outcome: "ignored", workspaceId };
     const neverPaid = NOT_STARTED.has(occupant.status) && !occupant.paidThroughAt;
     if (occupantLive && !(neverPaid && paid)) {
-      if (!paid) return { outcome: "ignored", workspaceId };
+      if (!paid) return notPaid();
       // The owner is told from the checkout, so one that was closed is open again until the money is dealt with.
       const problem = "paid_second_subscription" satisfies BillingProblem;
       await transaction.billingCheckoutAttempt.update({ where: { id: attempt.id }, data: { settledAt: null, failureCode: problem } });
@@ -216,7 +235,7 @@ async function applyToNew(
     }
     // Days already paid for on the old subscription are not given up for one that is not paid yet.
     const started = paid || seen.status === BillingSubscriptionStatus.ACTIVE;
-    if (!started && occupantEndsAt && occupantEndsAt > now) return { outcome: "ignored", workspaceId };
+    if (!started && occupantEndsAt && occupantEndsAt > now) return notPaid();
     if (neverPaid) {
       // Its mandate may still be charged: keep watching it, and tell if it is.
       await transaction.billingCheckoutAttempt.updateMany({
@@ -255,7 +274,7 @@ async function applyToNew(
   });
   if (attempt.settledAt) {
     // It was closed, and a payment turned up after all: let the regular check ask how it stands now.
-    await transaction.billingCheckoutAttempt.update({ where: { id: attempt.id }, data: { state: BillingCheckoutState.READY, settledAt: null } });
+    await transaction.billingCheckoutAttempt.update({ where: { id: attempt.id }, data: { state: BillingCheckoutState.READY, settledAt: null, failureCode: null } });
   } else {
     await settleCheckout(transaction, attempt, BillingCheckoutState.VERIFIED, now);
   }

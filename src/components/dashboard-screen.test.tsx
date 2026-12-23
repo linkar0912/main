@@ -31,9 +31,10 @@ type StubOptions = {
   instagram?: unknown[];
   facebook?: unknown[];
   failures?: unknown[];
-  usage?: { deliveriesThisMonth: number; monthlyDeliveryLimit: number | null };
+  usage?: { deliveriesThisMonth: number; monthlyDeliveryLimit: number | null; paymentFailedUntil?: string };
   captured?: number;
   email?: string;
+  role?: string;
   onboarding?: Record<string, unknown>;
   plan?: Record<string, unknown>;
 };
@@ -47,6 +48,7 @@ function stubDashboardFetch({
   usage = { deliveriesThisMonth: 10, monthlyDeliveryLimit: 1_000 },
   captured = 12,
   email = "owner@example.com",
+  role = "OWNER",
   onboarding = undefined,
   plan = undefined,
 }: StubOptions = {}) {
@@ -55,7 +57,7 @@ function stubDashboardFetch({
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
     const ok = (body: unknown) => ({ ok: true, json: async () => body }) as Response;
-    if (url.includes("/api/workspace/bootstrap")) return ok({ data: { email, role: "OWNER", plan: "free", onboarding } });
+    if (url.includes("/api/workspace/bootstrap")) return ok({ data: { email, role, plan: "free", onboarding } });
     if (url.includes("/api/onboarding/plan")) return ok({ data: plan });
     if (url.includes("/api/onboarding")) return ok({ data: {} });
     if (url.includes("/api/meta/connection")) return ok({ data: instagram });
@@ -518,6 +520,22 @@ describe("DashboardScreen", () => {
     expect(review.getAttribute("aria-expanded")).toBe("true");
     expect(within(needs).getByRole("list", { name: "Recent failed deliveries" })).toBeTruthy();
     expect(screen.queryByText("Nothing needs you right now.")).toBeNull();
+  });
+
+  it("tells the owner, who can fix it, about a failed payment, and nobody else", async () => {
+    automationState.automations = [automation(), automation({ id: "automation_paused", name: "Kurta restock", status: "PAUSED" })];
+    const usage = { deliveriesThisMonth: 10, monthlyDeliveryLimit: 5_000, paymentFailedUntil: new Date(Date.now() + 86_400_000).toISOString() };
+    stubDashboardFetch({ usage });
+    const { unmount } = render(<AppShell><DashboardScreen /></AppShell>);
+    const link = await screen.findByRole("link", { name: "Fix payment" });
+    expect(link.getAttribute("href")).toBe("/settings?section=billing");
+    unmount();
+
+    stubDashboardFetch({ usage, role: "ADMIN" });
+    render(<AppShell><DashboardScreen /></AppShell>);
+    await screen.findByText("Kurta restock is paused, so it isn't replying.");
+    await screen.findByRole("img", { name: /daily replies sent and people reached/i });
+    expect(screen.queryByText("Payment failed")).toBeNull();
   });
 
   it("keeps tracked links one click away", async () => {

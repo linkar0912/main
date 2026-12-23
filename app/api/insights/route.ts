@@ -3,6 +3,7 @@ import { getValidatedSession } from "@/src/lib/auth/session";
 import { getRepository } from "@/src/lib/repository-provider";
 import type { AutomationRecord, AutomationRepository } from "@/src/lib/repository";
 import { collectsEmail } from "@/src/lib/automation-analytics";
+import { paymentFailedUntil } from "@/src/lib/billing/failed-payment";
 import { getEntitlementService } from "@/src/lib/entitlements/service";
 import type { ReplyCounts } from "@/src/lib/reply-counts";
 import { recentDays, workspaceTimeZone, type WorkspaceDay } from "@/src/lib/workspace-day";
@@ -180,7 +181,8 @@ async function automationAnalytics(repository: AutomationRepository, workspaceId
 //
 // `include` narrows the work to what the caller actually renders, because every
 // omitted field is a database query saved on a page that is waiting to paint:
-//   usage    - plan usage only (the campaign activity sidebar, Home's limit check).
+//   usage    - plan usage only (the campaign activity sidebar, Home's limit check),
+//              and until when the plan stays after a payment that failed (Home).
 //   overview - the series, previous-window totals and captured/opted-out totals
 //              (Home). Skips the funnel, per-post performance, per-automation
 //              outcomes and the usage count, none of which the dashboard displays.
@@ -215,8 +217,11 @@ export async function GET(request: Request) {
     const cacheKey = [workspaceId, view, automationId ?? "", days].join("|");
     return NextResponse.json(await sharedInsights(cacheKey, async () => {
         if (view === "usage") {
-            const [usage, monthlyDeliveryLimit] = await runLimited(planUsageTasks(repository, workspaceId));
-            return { usage: planUsage(usage, monthlyDeliveryLimit) };
+            const [usage, monthlyDeliveryLimit, failedUntil] = await runLimited([
+                ...planUsageTasks(repository, workspaceId),
+                () => paymentFailedUntil(workspaceId),
+            ]);
+            return { usage: { ...planUsage(usage, monthlyDeliveryLimit), ...(failedUntil ? { paymentFailedUntil: failedUntil } : {}) } };
         }
         // One automation's analytics view (its Overview tab). Everything is
         // inside the chosen window, plus the window before it for the

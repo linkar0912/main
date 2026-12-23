@@ -116,6 +116,8 @@ export type BillingView = {
   inviteAccess?: { planName: string; expiresAt: string } | null;
   /** A payment was made and Razorpay has not confirmed it yet. */
   paymentProcessing?: boolean;
+  /** The payment for a new plan failed or never came, so that plan did not start. */
+  paymentNotReceived?: boolean;
   deliveriesUsed: number;
   subscription: null | BillingSubscriptionView;
 };

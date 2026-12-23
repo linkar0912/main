@@ -51,6 +51,12 @@ describe("a workspace's payments", () => {
     expect(within(card()).getByText(/has not confirmed the cancellation yet/)).toBeTruthy();
   });
 
+  it("says that a first payment never came, and that nothing is left to do", () => {
+    render(<WorkspaceDetailScreen workspace={workspace} billing={{ subscription: null, problems: [{ code: "payment_not_received", subscriptionId: "sub_2", at: "2026-12-20T00:00:00.000Z" }] }} />);
+    const text = within(card()).getByText(/has not received the first payment for sub_2.*Linkar ends the subscription at Razorpay in about a week\.$/);
+    expect(text.closest(".admin-callout")?.classList.contains("is-danger")).toBe(false);
+  });
+
   it("says what a subscription Razorpay does not know means, and what stopping it does", async () => {
     answer({ changed: 0, ...billing({ unknown: true, nextPaymentAt: null }) });
     render(<WorkspaceDetailScreen workspace={workspace} billing={billing({ unknown: true, nextPaymentAt: null, paidThroughAt: "2999-01-04T06:00:00.000Z" })} />);

@@ -73,11 +73,12 @@ export function paymentMethodName(method: string | null): string {
   return method ? METHODS[method] ?? method : "Not known yet";
 }
 
-/** What is left to do about money that arrived and that Linkar cannot act on by itself. */
+/** What is left to do about money that arrived and that Linkar cannot act on by itself, or that never came. */
 export function paymentProblemText(code: BillingProblem, subscriptionId: string): string {
   switch (code) {
     case "paid_second_subscription": return `Razorpay charged a second subscription, ${subscriptionId}, on top of the one in use. Cancel and refund it in the Razorpay dashboard.`;
     case "charged_after_cancel": return `Razorpay charged ${subscriptionId} after the customer had cancelled it. Linkar has asked again to stop it. Refund the payment in the Razorpay dashboard.`;
+    case "payment_not_received": return `Razorpay has not received the first payment for ${subscriptionId}, often because the debit of a bank mandate failed. Its plan has not started, and the customer can choose a plan again in Billing. If nothing comes, Linkar ends the subscription at Razorpay in about a week.`;
     default: return `Razorpay charged ${subscriptionId}, which belongs to no workspace. Cancel and refund it in the Razorpay dashboard.`;
   }
 }

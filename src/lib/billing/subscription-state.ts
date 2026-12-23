@@ -14,6 +14,13 @@ export const PAYMENT_GRACE_MS = 5 * DAY_MS;
 /** A bank debit can take a few days to be confirmed, so a young unpaid cycle is not a failure yet. */
 const RENEWAL_SETTLING_MS = 3 * DAY_MS;
 
+/**
+ * A bank mandate is signed first and debited a day or two later. When that
+ * first debit fails, Razorpay leaves the subscription as it was and says
+ * nothing, so after this long the payment is not on its way any more.
+ */
+export const FIRST_PAYMENT_MS = 5 * DAY_MS;
+
 export const FREE_PLAN_ID = "plan_free";
 
 /** The plans billing sells, lowest first. */
@@ -161,14 +168,17 @@ export function planInForce(
   if (!linkarPlanId || !interval) return current;
   const reported = { planId: linkarPlanId, interval, providerPlanId: observation.providerPlanId };
   if (linkarPlanId === current.planId && interval === current.interval) return reported;
-  if (observation.eventType === "subscription.charged") return reported;
+  const provenUntil = paidUntil(observation);
+  const bigger = billedPlanRank(linkarPlanId) > billedPlanRank(current.planId);
+  // The charge for a step up can still name the plan before it. That one only counts again for time beyond what is paid.
+  const paysOn = !current.paidThroughAt || (provenUntil !== undefined && provenUntil > current.paidThroughAt);
+  if (observation.eventType === "subscription.charged" && (bigger || paysOn)) return reported;
   if (observation.status !== BillingSubscriptionStatus.ACTIVE || observation.hasScheduledChanges) return current;
   const asked = current.pendingPlanId === linkarPlanId && current.pendingInterval === interval;
   // Razorpay only shows a change that was to start at once after it was paid.
   if (asked && current.unconfirmedAction === "change_now") return reported;
   const paidThrough = current.paidThroughAt ?? current.currentPeriodEnd;
-  const provenUntil = paidUntil(observation);
   if (!paidThrough || paidThrough <= now || (observation.currentPeriodStart && observation.currentPeriodStart >= paidThrough)
     || (provenUntil && provenUntil > paidThrough)) return reported;
-  return billedPlanRank(linkarPlanId) > billedPlanRank(current.planId) && !asked ? reported : current;
+  return bigger && !asked ? reported : current;
 }

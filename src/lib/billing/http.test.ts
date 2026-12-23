@@ -23,6 +23,7 @@ describe("billing error responses", () => {
     };
     await expect(answer("provider_unavailable")).resolves.toMatchObject({ status: 503, message: expect.stringContaining("Nothing was changed") });
     await expect(answer("change_refused")).resolves.toMatchObject({ status: 409, error: "change_refused" });
+    await expect(answer("view_outdated")).resolves.toEqual({ status: 409, error: "view_outdated", message: "Things have changed since this page was opened. Nothing was changed or charged." });
     const unconfirmed = await answer("not_confirmed");
     expect(unconfirmed).toMatchObject({ status: 503, message: expect.stringContaining("may have worked") });
     expect(unconfirmed.message).not.toContain("Nothing was changed");

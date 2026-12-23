@@ -12,6 +12,8 @@ import { CLOSED_WORKSPACE_DAYS, isWorkspaceLabel } from "./membership";
 /** Why the workspace was not closed. */
 export type CloseWorkspaceFailure =
   | "name_mismatch"
+  /** A payment was made that the payment service has not confirmed yet. */
+  | "payment_processing"
   /** The payment service did not answer, so the plan would go on renewing. */
   | "renewal_unavailable"
   /** The payment service said no; asking again will not help. */
@@ -22,24 +24,28 @@ export type CloseWorkspaceFailure =
 const ASK_AGAIN: ReadonlySet<string> = new Set(["provider_unavailable", "provider_busy"]);
 
 /**
- * Stops the plan from renewing. The time that is paid for stays, so whoever
- * reopens the workspace still has it; the deletion ends whatever is left.
+ * Closes open checkouts and stops the plan from renewing. The time that is
+ * paid for stays, so whoever reopens the workspace still has it; the deletion
+ * ends whatever is left.
  */
-async function stopRenewal(workspaceId: string, context?: BillingMutationContext): Promise<CloseWorkspaceFailure | null> {
+async function stopPayments(workspaceId: string, context?: BillingMutationContext): Promise<CloseWorkspaceFailure | null> {
   if (!getServerEnv().databaseUrl) return null;
-  const renewing = await prisma.billingSubscription.count({
-    where: {
-      workspaceId, providerSubscriptionId: { not: null }, status: { notIn: ["CANCELLED", "COMPLETED", "EXPIRED"] },
-      OR: [{ cancelAtPeriodEnd: false }, { unconfirmedAction: "cancel" }],
-    },
-  });
-  if (!renewing) return null;
   try {
+    // First, because one that was paid a moment ago is a plan that renews.
+    await getBillingService().closeOpenCheckouts(workspaceId);
+    const renewing = await prisma.billingSubscription.count({
+      where: {
+        workspaceId, providerSubscriptionId: { not: null }, status: { notIn: ["CANCELLED", "COMPLETED", "EXPIRED"] },
+        OR: [{ cancelAtPeriodEnd: false }, { unconfirmedAction: "cancel" }],
+      },
+    });
+    if (!renewing) return null;
     const { status } = await getBillingService().cancelRenewal(workspaceId, context);
     return status === "confirming" ? "renewal_unavailable" : null;
   } catch (error) {
     if (!(error instanceof BillingServiceError)) throw error;
-    logger.warn("A workspace stays open because its plan could not be stopped", { workspaceId, code: error.code });
+    logger.warn("A workspace stays open because its payments could not be stopped", { workspaceId, code: error.code });
+    if (error.code === "payment_processing") return "payment_processing";
     return ASK_AGAIN.has(error.code) ? "renewal_unavailable" : "renewal_refused";
   }
 }
@@ -61,7 +67,7 @@ export async function closeWorkspace(input: {
   const label = await repository.getWorkspaceLabel(workspaceId);
   if (!label || !isWorkspaceLabel(name, label)) return "name_mismatch";
   // First, so that nobody goes on paying for a workspace they closed.
-  const failure = await stopRenewal(workspaceId, billing);
+  const failure = await stopPayments(workspaceId, billing);
   if (failure) return failure;
 
   const now = Date.now();

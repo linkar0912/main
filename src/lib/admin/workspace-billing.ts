@@ -12,7 +12,7 @@ import { AdminWorkspaceError } from "./workspace-service";
 /** What the console shows about a workspace's payments. */
 export type WorkspaceBilling = {
   subscription: AdminBillingSummary | null;
-  /** Money Razorpay took that Linkar cannot act on by itself. */
+  /** Money Razorpay took that Linkar cannot act on by itself, or never got. */
   problems: Array<{ code: BillingProblem; subscriptionId: string; at: string }>;
 };
 
