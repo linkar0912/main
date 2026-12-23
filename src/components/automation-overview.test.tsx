@@ -109,6 +109,23 @@ describe("AutomationOverview", () => {
     expect(await screen.findByText(/on @studio/)).toBeTruthy();
   });
 
+  it("says why it is paused when nobody here paused it, in the list's words", () => {
+    stubApi();
+    const { rerender } = render(<AutomationOverview automation={automation({ status: "PAUSED", pausedReason: "plan_limit" })} />);
+    const note = screen.getByText("Over your plan’s limit. It comes back with a bigger plan, or switch it on yourself once there is room.");
+    expect(within(note.parentElement!).getByRole("link", { name: "See plan" }).getAttribute("href")).toBe("/settings?section=billing");
+
+    rerender(<AutomationOverview automation={automation({ status: "PAUSED", pausedReason: "workspace_paused" })} />);
+    expect(screen.getByText("Paused by Linkar support. Ask us if you didn’t expect this.")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "See plan" })).toBeNull();
+
+    // Their own decision needs no explanation, and neither does a live one.
+    for (const own of [automation({ status: "PAUSED", pausedReason: "customer" }), automation({ status: "PAUSED" }), automation()]) {
+      rerender(<AutomationOverview automation={own} />);
+      expect(screen.queryByText(/your plan’s limit|Linkar support/)).toBeNull();
+    }
+  });
+
   it("says that a campaign replies once per person, unless that is switched off", () => {
     stubApi();
     const story = () => screen.getByTestId("review-summary").textContent;

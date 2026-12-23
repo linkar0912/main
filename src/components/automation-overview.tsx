@@ -9,6 +9,7 @@ import { useDeliveryProblems, useWorkspaceConnections } from "./automation-signa
 import { DeliveryProblemsFailed } from "./delivery-diagnostics";
 import { attemptsLabel, DeliveryIssueRow, deliveryKindLabel, deliveryStateLabel } from "./delivery-issue-row";
 import { hasActivityLog } from "./automation-detail-frame";
+import { BILLING_HREF } from "./error-text";
 import { LoadFailed } from "./load-failed";
 import { useSharedAutomation } from "./automation-record";
 import { NextPostBeat } from "./next-post-beat";
@@ -23,7 +24,7 @@ import { useRangePreference } from "./ui/use-range-preference";
 import { relativeTimeLabel } from "./workspace-primitives";
 import { StatusBadge, type StatusTone } from "./ui/status-badge";
 import type { AutomationRecord, ParticipantState } from "@/src/lib/repository";
-import { automationAttention, isFacebookAutomation, isRecentFailure } from "@/src/lib/automation-attention";
+import { automationAttention, isFacebookAutomation, isRecentFailure, pauseNote } from "@/src/lib/automation-attention";
 import {
   automationFigures,
   campaignFunnel,
@@ -271,6 +272,8 @@ export function AutomationOverview({ automation, basePath = "/automations", init
     facebook: connections?.facebook ?? null,
     failures: deliveries.failedLastWeek,
   });
+  const paused = pauseNote(automation);
+  const overPlan = automation.pausedReason === "plan_limit";
   const failures = (problems ?? []).filter((problem) => problem.automationId === automation.id);
   const olderOnly = !failures.some((problem) => isRecentFailure(problem));
   const accountName = connections?.instagram.find((account) => account.igUserId === automation.instagramAccountId)?.username
@@ -302,6 +305,11 @@ export function AutomationOverview({ automation, basePath = "/automations", init
           ) : (
             <Link className="button button-secondary button-small" href="/settings">{attention.actionLabel}</Link>
           )}
+        </div>
+      ) : paused ? (
+        <div className={`auto-attention${overPlan ? " is-warning" : ""}`} role="status">
+          <p>{paused}</p>
+          {overPlan ? <Link className="button button-secondary button-small" href={BILLING_HREF}>See plan</Link> : null}
         </div>
       ) : null}
 
