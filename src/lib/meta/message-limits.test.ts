@@ -95,12 +95,21 @@ describe("the texts of an automation", () => {
         { delayMinutes: 60, text: "a".repeat(641) },
         { delayMinutes: 60, text: "a".repeat(641), buttonLabel: "Open", url: "https://example.com" },
       ],
-      emailCapture: { promptText: hindi, confirmationText: "Thanks", fields: [{ id: "1", question: "न".repeat(300) }], exitText: hindi },
+      emailCapture: { promptText: hindi, confirmationText: "Thanks", fields: [{ id: "1", question: "न".repeat(300), exitKeywords: ["no"] }], exitText: hindi },
     })).map((issue) => [issue.field, issue.message.split(" is ")[0]])).toEqual([
       ["followUps", "Reminder 2"],
       ["email", "The question asking for their email"],
       ["email", "The message when they stop"],
     ]);
+  });
+
+  it("leaves the message when they stop alone while no word stops the questions, as it is not sent then", () => {
+    const form = (fields: NonNullable<FlowDefinitionV1["emailCapture"]>["fields"]) => lengthIssues(classic([{ type: "send_text", text: "Hi" }], {
+      emailCapture: { promptText: "Your email?", confirmationText: "Thanks", fields, exitText: "न".repeat(400) },
+    }));
+    expect(form(undefined)).toEqual([]);
+    expect(form([{ id: "1", question: "Your name?" }, { id: "2", question: "Your city?", exitKeywords: [] }])).toEqual([]);
+    expect(form([{ id: "1", question: "Your name?" }, { id: "2", question: "Your city?", exitKeywords: ["no"] }])).toHaveLength(1);
   });
 
   it("finds them in a campaign, where every message has a button", () => {

@@ -1792,6 +1792,7 @@ function AutomationBuilderV1({
                 <Disclosure
                   summary="Extra questions and other apps"
                   initiallyOpen={captureFields.length > 0 || Boolean(notifyUrl.trim()) || Boolean(exitText.trim())}
+                  hasError={errors.errorField === "length"}
                 >
                   <StepGroup
                     title="Extra questions"
