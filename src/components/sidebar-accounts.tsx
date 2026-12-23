@@ -80,10 +80,12 @@ function AccountAvatar({ account }: { account: SidebarAccount }) {
  * Facebook Page with a quiet status dot (amber/red with a halo when it needs a
  * reconnect). Each opens Settings → Connections focused on that account.
  */
-export function SidebarAccountsSection({ limits, onNavigate }: {
+export function SidebarAccountsSection({ limits, onNavigate, openFromMenu }: {
   /** What the plan allows; null while unknown, or for someone who may not connect accounts. */
   limits: WorkspaceLimits | null;
   onNavigate: () => void;
+  /** Opens a link's page where the list is in the menu of a phone (app-shell.tsx). */
+  openFromMenu?: (href: string) => (event: { preventDefault: () => void }) => void;
 }) {
   const [instagram, setInstagram] = useState<InstagramConnectionSummary[] | null>(null);
   const [facebook, setFacebook] = useState<FacebookPageSummary[] | null>(null);
@@ -126,13 +128,15 @@ export function SidebarAccountsSection({ limits, onNavigate }: {
   const hidden = accounts.slice(SIDEBAR_ACCOUNT_LIMIT);
   const roomForMore = !loading && !failed && limits !== null && canConnectMore(limits, instagram?.length ?? 0, facebook?.length ?? 0);
 
+  const settingsOf = (account: SidebarAccount) => `/settings?account=${encodeURIComponent(account.id)}`;
   const row = (account: SidebarAccount) => (
     <li key={`${account.channel}:${account.id}`}>
       <Link
         className="sidebar-account-link"
-        href={`/settings?account=${encodeURIComponent(account.id)}`}
+        href={settingsOf(account)}
         title={`${account.name} · ${account.channel === "instagram" ? "Instagram" : "Facebook Page"} · ${account.statusLabel}`}
         onClick={onNavigate}
+        onNavigate={openFromMenu?.(settingsOf(account))}
       >
         <AccountAvatar account={account} />
         <span className="sidebar-account-name">{account.name}</span>
@@ -177,7 +181,7 @@ export function SidebarAccountsSection({ limits, onNavigate }: {
             </>
           ) : null}
           {roomForMore ? (
-            <Link className="sidebar-accounts-connect" href="/settings" onClick={onNavigate}>
+            <Link className="sidebar-accounts-connect" href="/settings" onClick={onNavigate} onNavigate={openFromMenu?.("/settings")}>
               <Plus size={15} strokeWidth={2} aria-hidden />
               Connect account
             </Link>
