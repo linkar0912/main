@@ -79,4 +79,17 @@ describe("GET /api/automations/deliveries", () => {
     const { data } = await (await GET(new Request("http://localhost/api/automations/deliveries"))).json();
     expect(data.map((problem: { retrying?: boolean }) => problem.retrying)).toEqual([true, undefined, undefined, undefined]);
   });
+
+  it("goes on saying so for a lead, which is tried for about a day", async () => {
+    mocks.getValidatedSession.mockResolvedValue({ workspaceId: "workspace_a", userId: "user_1" });
+    const hoursAgo = (hours: number) => new Date(Date.now() - hours * 60 * 60_000).toISOString();
+    const failed = { kind: "LEAD_WEBHOOK", state: "FAILED", attemptCount: 10, retryable: true, updatedAt: hoursAgo(9) };
+    mocks.listOutboundDeliveryProblems.mockResolvedValue([
+      { ...failed, createdAt: hoursAgo(16) },
+      { ...failed, createdAt: hoursAgo(16), retryable: false },
+      { ...failed, createdAt: hoursAgo(35) },
+    ]);
+    const { data } = await (await GET(new Request("http://localhost/api/automations/deliveries"))).json();
+    expect(data.map((problem: { retrying?: boolean }) => problem.retrying)).toEqual([true, undefined, undefined]);
+  });
 });
