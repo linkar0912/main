@@ -717,24 +717,29 @@ function reachedStepsSql(workspaceId: string, automationId?: string, sinceIso?: 
   `;
 }
 
-const SERIALIZATION_RETRIES = 3;
+/** Of several saves in the same moment one lands per round, so this many others can wait their turn. */
+const SERIALIZATION_RETRIES = 8;
 /** Several switched on at the same moment take turns, and each turn sends the others round again. */
 const SWITCH_ON_RETRIES = 20;
 
+/** Postgres reports the same clash in two ways: as a write conflict, or as two saves taking the same number in the history. */
+function lostToAnotherSave(error: unknown): boolean {
+  const { code, meta } = (error ?? {}) as { code?: unknown; meta?: { modelName?: unknown } };
+  return code === "P2034" || (code === "P2002" && meta?.modelName === "AutomationVersion");
+}
+
 /**
- * Runs a Serializable transaction, retrying up to three times when Postgres
- * aborts it with a serialization failure (Prisma P2034). Two editors saving
- * the same automation at once is exactly the case Serializable exists to
- * catch; the loser should simply re-run against the winner's state rather
- * than surface a 500.
+ * Runs a Serializable transaction, retrying when Postgres aborts it because
+ * of another one (lostToAnotherSave). Two editors saving the same automation
+ * at once is exactly the case Serializable exists to catch; the loser should
+ * simply re-run against the winner's state rather than surface a 500.
  */
 async function withSerializationRetry<T>(operation: () => Promise<T>, retries = SERIALIZATION_RETRIES): Promise<T> {
   for (let attempt = 0; ; attempt += 1) {
     try {
       return await operation();
     } catch (error) {
-      const code = (error as { code?: unknown } | null)?.code;
-      if (code === "P2034" && attempt < retries) continue;
+      if (lostToAnotherSave(error) && attempt < retries) continue;
       throw error;
     }
   }

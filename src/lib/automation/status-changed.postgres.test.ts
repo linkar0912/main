@@ -52,6 +52,16 @@ function rules(open: () => Promise<Store>) {
     await expect(save(await automation("ACTIVE"), { status: "DRAFT" })).resolves.toMatchObject({ status: "DRAFT", definition: saying("New menu") });
   });
 
+  it("keeps every one of several saves made in the same moment, and numbers the history without a gap", async () => {
+    const id = await automation("DRAFT");
+    const texts = Array.from({ length: 6 }, (_, index) => `Menu ${index}`);
+    const saves = await Promise.allSettled(texts.map((text) => save(id, { definition: saying(text) })));
+
+    expect(saves.map((saved) => saved.status)).toEqual(texts.map(() => "fulfilled"));
+    const versions = await store.repository.listAutomationVersions(store.workspaceId, id, 20);
+    expect(versions.map((version) => version.version).sort()).toEqual([1, 2, 3, 4, 5, 6]);
+  });
+
   it("leaves it on when somebody turns it on in the same moment as a draft is saved", async () => {
     for (let round = 0; round < 8; round += 1) {
       const id = await automation("DRAFT");

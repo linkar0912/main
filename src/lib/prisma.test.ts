@@ -224,11 +224,12 @@ describe("Prisma automation edits", () => {
     });
   });
 
-  it("retries a serialization failure (P2034) up to three times before giving up", async () => {
+  it("lets a save that lost to another one try again, and gives up in the end", async () => {
     const conflict = Object.assign(new Error("write conflict"), { code: "P2034" });
+    const sameNumber = Object.assign(new Error("unique constraint"), { code: "P2002", meta: { modelName: "AutomationVersion", target: ["automationId", "version"] } });
     const transactionCall = vi.fn()
       .mockRejectedValueOnce(conflict)
-      .mockRejectedValueOnce(conflict)
+      .mockRejectedValueOnce(sameNumber)
       .mockResolvedValueOnce(null);
     const client = { $transaction: transactionCall } as unknown as typeof prisma;
 
@@ -238,7 +239,13 @@ describe("Prisma automation edits", () => {
     const alwaysConflicting = vi.fn().mockRejectedValue(conflict);
     await expect(createPrismaRepository({ $transaction: alwaysConflicting } as unknown as typeof prisma)
       .updateAutomation("workspace_1", "automation_1", { name: "x" })).rejects.toBe(conflict);
-    expect(alwaysConflicting).toHaveBeenCalledTimes(4);
+    expect(alwaysConflicting).toHaveBeenCalledTimes(9);
+
+    const otherRule = Object.assign(new Error("unique constraint"), { code: "P2002", meta: { modelName: "Automation" } });
+    const refused = vi.fn().mockRejectedValue(otherRule);
+    await expect(createPrismaRepository({ $transaction: refused } as unknown as typeof prisma)
+      .updateAutomation("workspace_1", "automation_1", { name: "x" })).rejects.toBe(otherRule);
+    expect(refused).toHaveBeenCalledTimes(1);
   });
 
   it("restores a version's provider inside one transaction and bumps the counter", async () => {
