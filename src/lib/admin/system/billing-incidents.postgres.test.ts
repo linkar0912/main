@@ -55,6 +55,15 @@ describe.skipIf(!url)("incidents about payments, on Postgres", async () => {
     expect(await mine(id)).toBeUndefined();
   });
 
+  it("warns about a first payment that never came, and gets louder when that subscription is charged beside another", async () => {
+    const id = await checkout({ failureCode: "payment_not_received", verifiedAt: ago(5 * DAY) });
+    expect(await mine(id)).toMatchObject({ severity: "WARNING", source: "billing", title: "The first payment of Bloom has not arrived", detail: expect.stringMatching(/bank mandate failed\..*can choose a plan again.*in about a week\.$/) });
+    await prisma.billingCheckoutAttempt.updateMany({ where: { providerSubscriptionId: id }, data: { failureCode: "paid_second_subscription" } });
+    expect(await mine(id)).toMatchObject({ severity: "CRITICAL" });
+    await prisma.billingCheckoutAttempt.updateMany({ where: { providerSubscriptionId: id }, data: { failureCode: "payment_not_received", settledAt: ago(HOUR) } });
+    expect(await mine(id)).toBeUndefined();
+  });
+
   it("tells about a charge after a cancellation for a week", async () => {
     const id = await checkout({ failureCode: "charged_after_cancel", settledAt: ago(DAY), state: "VERIFIED" });
     await prisma.$executeRaw`UPDATE "BillingCheckoutAttempt" SET "updatedAt" = ${ago(DAY)} WHERE "providerSubscriptionId" = ${id}`;

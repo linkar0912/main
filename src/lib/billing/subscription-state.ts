@@ -14,6 +14,13 @@ export const PAYMENT_GRACE_MS = 5 * DAY_MS;
 /** A bank debit can take a few days to be confirmed, so a young unpaid cycle is not a failure yet. */
 const RENEWAL_SETTLING_MS = 3 * DAY_MS;
 
+/**
+ * A bank mandate is signed first and debited a day or two later. When that
+ * first debit fails, Razorpay leaves the subscription as it was and says
+ * nothing, so after this long the payment is not on its way any more.
+ */
+export const FIRST_PAYMENT_MS = 5 * DAY_MS;
+
 export const FREE_PLAN_ID = "plan_free";
 
 /** The plans billing sells, lowest first. */

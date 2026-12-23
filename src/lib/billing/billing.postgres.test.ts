@@ -301,6 +301,99 @@ describe.skipIf(!url)("billing on Postgres", async () => {
       expect(await row()).toMatchObject({ status: "ACTIVE", paymentMethod: "emandate" });
     });
 
+    describe("that never comes", () => {
+      // The first debit of a bank mandate bounced; Razorpay leaves the subscription "created" and says nothing.
+      const attempt = (id: string) => prisma.billingCheckoutAttempt.findUniqueOrThrow({ where: { providerSubscriptionId: id } });
+      const view = () => service().getBillingView(workspaceId, "OWNER");
+
+      it("keeps the customer waiting for five days, then they can choose again and the owner is told", async () => {
+        const id = await checkout("growth");
+        await reportPayment(id);
+        later(4.9);
+        await expect(reconcile()).resolves.toMatchObject({ checked: 1, problems: 0 });
+        expect(await view()).toMatchObject({ paymentProcessing: true, paymentNotReceived: false });
+        await expect(checkout("growth")).rejects.toMatchObject({ code: "payment_processing" });
+
+        later(0.2);
+        await expect(reconcile()).resolves.toMatchObject({ checked: 1, problems: 1 });
+        expect(await attempt(id)).toMatchObject({ failureCode: "payment_not_received", settledAt: null });
+        expect(await view()).toMatchObject({ paymentProcessing: false, paymentNotReceived: true });
+        // Also for the same plan: what was signed and not paid is not offered a second time.
+        const next = await checkout("growth");
+        expect(next).not.toBe(id);
+        expect(razorpay.answer(id).status).toBe("cancelled");
+        expect(await view()).toMatchObject({ paymentProcessing: false, paymentNotReceived: false });
+        razorpay.pay(next);
+        await reportPayment(next, "pay_2");
+        expect(await plan()).toBe("plan_growth");
+      });
+
+      it.each([["while it is watched", 8], ["when it was given up", 12.1]])("still gives the plan when it does come %s", async (_, days) => {
+        const id = await checkout("growth");
+        await reportPayment(id);
+        later(days);
+        // Given up in Linkar only.
+        razorpay.failNext("cancel", "refused", { refusal: "other" });
+        await reconcile();
+        razorpay.pay(id, "emandate");
+        await deliver("subscription.charged", id);
+        expect(await plan()).toBe("plan_growth");
+        expect(await attempt(id)).toMatchObject({ failureCode: null });
+        expect(await view()).toMatchObject({ paymentNotReceived: false, subscription: { status: "ACTIVE" } });
+        await reconcile(true);
+        expect(await attempt(id)).toMatchObject({ state: "VERIFIED", failureCode: null, settledAt: clock });
+      });
+
+      it("ends the unpaid subscription a week after the owner was told", async () => {
+        const id = await checkout("growth");
+        await reportPayment(id);
+        later(11.9);
+        await reconcile();
+        expect(razorpay.called("cancel")).toHaveLength(0);
+        later(0.2);
+        await reconcile();
+        expect(razorpay.called("cancel").map((call) => call.input)).toEqual([{ id, atCycleEnd: false }]);
+        expect(await attempt(id)).toMatchObject({ state: "EXPIRED", settledAt: clock });
+        later(1);
+        await expect(reconcile()).resolves.toMatchObject({ checked: 0 });
+      });
+
+      it.each([["pending", "told"], ["halted", "told"], ["paused", "told"], ["halted", "not told"]])("does not keep a customer who still has paid time from buying when the new subscription is %s and Linkar was %s", async (status, news) => {
+        const old = await subscribed("creator", "ANNUAL");
+        await service().cancelRenewal(workspaceId);
+        const next = await startOver("growth", "MONTHLY");
+        if (next.status !== "ready") throw new Error(next.status);
+        expect(await row()).toMatchObject({ providerSubscriptionId: old, status: "CANCELLED" });
+        await reportPayment(next.subscriptionId);
+        later(1);
+        razorpay.set(next.subscriptionId, { status, remaining: 119, start: clock, end: new Date(clock.getTime() + 31 * DAY) });
+        if (news === "told") {
+          await deliver(`subscription.${status}`, next.subscriptionId);
+          expect(await attempt(next.subscriptionId)).toMatchObject({ failureCode: "payment_not_received", settledAt: null });
+          expect(await view()).toMatchObject({ paymentProcessing: false, paymentNotReceived: true, entitlementPlanKey: "creator" });
+        }
+
+        const again = await checkout("growth");
+        expect(razorpay.answer(next.subscriptionId).status).toBe("cancelled");
+        razorpay.pay(again);
+        await reportPayment(again, "pay_2");
+        expect(await plan()).toBe("plan_growth");
+      });
+
+      it("waits just as long for a mandate that was signed without the browser saying so", async () => {
+        await subscribed("creator", "ANNUAL");
+        await service().cancelRenewal(workspaceId);
+        const next = await startOver("growth", "MONTHLY");
+        if (next.status !== "ready") throw new Error(next.status);
+        razorpay.set(next.subscriptionId, { status: "authenticated" });
+        later(4.9);
+        await expect(checkout("growth")).rejects.toMatchObject({ code: "payment_processing" });
+        later(0.2);
+        await expect(checkout("growth")).resolves.toEqual(expect.any(String));
+        expect(razorpay.answer(next.subscriptionId).status).toBe("cancelled");
+      });
+    });
+
     it("refuses a report with a wrong signature or for somebody else's checkout", async () => {
       const id = await checkout();
       await expect(service().verifyCheckout(workspaceId, { paymentId: "pay_1", subscriptionId: id, signature: "0".repeat(64) })).rejects.toMatchObject({ code: "invalid_checkout_signature" });
@@ -325,6 +418,48 @@ describe.skipIf(!url)("billing on Postgres", async () => {
       later(0.5);
       expect(await checkout("creator")).toBe(first);
       expect(razorpay.called("create")).toHaveLength(1);
+    });
+
+    it("opens a new checkout when the first one can hardly be paid any more", async () => {
+      const first = await checkout("creator");
+      later(23.4 / 24);
+      expect(await checkout("creator")).toBe(first);
+      later(0.2 / 24);
+      const second = await checkout("creator");
+      expect(second).not.toBe(first);
+      expect(razorpay.answer(first).status).toBe("cancelled");
+      expect(razorpay.called("create").at(-1)?.input).toMatchObject({ expireBy: new Date(clock.getTime() + DAY) });
+    });
+
+    it("sells another plan also when Razorpay will not end the first checkout, and still notices a payment there", async () => {
+      const first = await checkout("creator");
+      razorpay.failNext("cancel", "refused", { refusal: "other" });
+      const second = await checkout("growth");
+      expect(razorpay.answer(first).status).toBe("created");
+      expect(await prisma.billingCheckoutAttempt.findUnique({ where: { providerSubscriptionId: first } })).toMatchObject({ state: "EXPIRED", settledAt: clock });
+
+      // Paid in an old tab: the payment counts.
+      razorpay.pay(first);
+      await deliver("subscription.charged", first);
+      expect(await plan()).toBe("plan_creator");
+      await expect(service().createCheckout(workspaceId, "growth", "MONTHLY")).rejects.toMatchObject({ code: "subscription_exists" });
+      // And when the other one is paid too, the owner hears of it.
+      razorpay.pay(second);
+      await deliver("subscription.charged", second);
+      expect(await lastEvent()).toMatchObject({ entityId: second, failureCode: "paid_second_subscription" });
+      expect(await prisma.billingCheckoutAttempt.findUnique({ where: { providerSubscriptionId: second } })).toMatchObject({ failureCode: "paid_second_subscription", settledAt: null });
+    });
+
+    it("tells the owner about a payment on a closed checkout beside the plan in use", async () => {
+      const first = await checkout("creator");
+      razorpay.failNext("cancel", "refused", { refusal: "other" });
+      const second = await checkout("growth");
+      razorpay.pay(second);
+      await reportPayment(second);
+      razorpay.pay(first);
+      await deliver("subscription.charged", first);
+      expect(await plan()).toBe("plan_growth");
+      expect(await prisma.billingCheckoutAttempt.findUnique({ where: { providerSubscriptionId: first } })).toMatchObject({ failureCode: "paid_second_subscription", settledAt: null });
     });
 
     it("sells nothing while the old checkout cannot be closed or may just have been paid", async () => {

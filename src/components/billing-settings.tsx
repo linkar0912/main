@@ -459,6 +459,9 @@ export function BillingSettings({ usage, back, preselect, paymentPageFailed = fa
       {view.paymentProcessing && !paid && (
         <p className="notice-banner notice-warning" role="status">Razorpay is still confirming an earlier payment. Your plan starts by itself, so please don’t pay again. With a bank mandate this can take a day or two.</p>
       )}
+      {view.paymentNotReceived && !paid && !view.paymentProcessing && (
+        <p className="notice-banner notice-warning" role="status">The payment for the plan you chose did not arrive, so that plan has not started. Choose a plan below to try again.</p>
+      )}
       {problem && (
         <div className="notice-banner notice-warning billing-load-error" role="group" aria-label="Payment problem">
           <p>{problem}</p>

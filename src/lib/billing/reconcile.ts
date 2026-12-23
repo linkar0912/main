@@ -7,10 +7,11 @@ import { getServerEnv } from "@/src/lib/env";
 import { getEntitlementService } from "@/src/lib/entitlements/service";
 import { logger } from "@/src/lib/logger";
 import { prisma } from "@/src/lib/prisma";
-import { BILLING_PROBLEMS } from "./apply-subscription";
+import { BILLING_PROBLEMS, PAYMENT_NOT_RECEIVED } from "./apply-subscription";
 import { RazorpayError } from "./razorpay-client";
 import { createPrismaBillingRepository, type BillingRepository } from "./repository";
 import { createBillingService, createRazorpayClient, type BillingService } from "./service";
+import { FIRST_PAYMENT_MS } from "./subscription-state";
 import { UNKNOWN_AT_RAZORPAY } from "./subscription-status";
 import { createBillingSync, type BillingSync } from "./sync";
 
@@ -38,7 +39,7 @@ export async function reconcileBilling(dependencies: {
   client: Pick<PrismaClient, "billingSubscription" | "billingCheckoutAttempt">;
   repository: BillingRepository;
   sync: BillingSync;
-  service: Pick<BillingService, "settleUnconfirmed">;
+  service: Pick<BillingService, "settleUnconfirmed" | "closeUnpaidCheckout">;
   now?: () => Date;
   workspaceId?: string;
   /** Asks about everything of this workspace, due or not: "check now" in the owner console. */
@@ -148,6 +149,10 @@ export async function reconcileBilling(dependencies: {
         if (applied?.problem) result.problems += 1;
         if ((applied?.problem ?? null) !== checkout.failureCode) {
           await client.billingCheckoutAttempt.update({ where: { id: checkout.id }, data: { failureCode: applied?.problem ?? null } });
+        }
+        // The owner has known for a week, and nothing came: end it, so that nobody pays it by mistake.
+        if (applied?.problem === PAYMENT_NOT_RECEIVED && (checkout.verifiedAt ?? checkout.createdAt) <= ago(FIRST_PAYMENT_MS + 7 * DAY_MS)) {
+          await service.closeUnpaidCheckout({ id: checkout.id, providerSubscriptionId: subscriptionId });
         }
       } catch (error) {
         if (!(error instanceof RazorpayError && error.refusal === "not_found")) throw error;

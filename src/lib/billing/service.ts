@@ -9,12 +9,13 @@ import { getEntitlementService } from "@/src/lib/entitlements/service";
 import type { EffectiveEntitlements } from "@/src/lib/entitlements/types";
 import { logger } from "@/src/lib/logger";
 import { prisma } from "@/src/lib/prisma";
+import { isBeingConfirmed, PAYMENT_NOT_RECEIVED } from "./apply-subscription";
 import { BILLING_PLANS, razorpayPlanPrice, resolveRazorpayPlanId } from "./catalog";
 import { planChange, remainingPayments, TOTAL_PAYMENTS } from "./plan-change";
 import { RazorpayClient, RazorpayError, type RazorpayFailure } from "./razorpay-client";
 import { createPrismaBillingRepository, type BillingRepository, type OpenCheckout, type OwnerSubscription, type SubscriptionIntent } from "./repository";
 import { verifyCheckoutSignature } from "./signatures";
-import { accessEndsAt } from "./subscription-state";
+import { accessEndsAt, FIRST_PAYMENT_MS } from "./subscription-state";
 import { isLiveSubscriptionStatus } from "./subscription-status";
 import { shownSubscription, type ShownSubscription } from "./subscription-words";
 import { createBillingSync, type BillingSync } from "./sync";
@@ -68,10 +69,14 @@ type BillingServiceDependencies = {
 
 /** A checkout link that is not used within a day can no longer be paid. */
 const CHECKOUT_LIFETIME_MS = 24 * 60 * 60 * 1_000;
+/** An open checkout with less time left than this is replaced by a new one, so nobody is handed one that ends while they pay. */
+const PAYABLE_FOR_MS = 30 * 60 * 1_000;
 /** Razorpay is not asked about the same subscription more often than this while a page waits. */
 const REFRESH_INTERVAL_MS = 8_000;
 /** An immediate change that Razorpay does not show by now was not paid. */
 const CHANGE_CONFIRMATION_MS = 15 * 60 * 1_000;
+/** Asked about a checkout in one of these states, the check has stored it, closed it, or told the owner. */
+const SETTLED_BY_CHECK = new Set(["active", "cancelled", "completed", "expired"]);
 
 export type BillingMutationContext = {
   requestId: string;
@@ -243,7 +248,9 @@ export function createBillingService(dependencies: BillingServiceDependencies) {
       waiting,
       inviteAccess: inviteAccess && { planName: inviteAccess.planName, expiresAt: inviteAccess.expiresAt.toISOString() },
       /** A payment the browser reported and Razorpay has not confirmed yet. */
-      paymentProcessing: checkouts.some((checkout) => checkout.paymentId !== null),
+      paymentProcessing: checkouts.some((checkout) => isBeingConfirmed(checkout, now())),
+      /** The payment for a new plan failed or never came, so that plan did not start. */
+      paymentNotReceived: !(subscription && isLiveSubscriptionStatus(subscription.status)) && checkouts.some(({ failureCode }) => failureCode === PAYMENT_NOT_RECEIVED),
       catalog: Object.values(BILLING_PLANS).filter((plan) => offered.includes(`plan_${plan.key}`)),
       canManage,
       billingConfigured: billingMissing.length === 0,
@@ -289,7 +296,7 @@ export function createBillingService(dependencies: BillingServiceDependencies) {
   }
 
   /** Closes a checkout nobody paid, so an old tab cannot start a second subscription. */
-  async function closeUnpaidCheckout(checkout: OpenCheckout): Promise<void> {
+  async function closeUnpaidCheckout(checkout: Pick<OpenCheckout, "id" | "providerSubscriptionId">): Promise<void> {
     const askedAt = now();
     try {
       const closed = await provider.cancelSubscription(checkout.providerSubscriptionId, { atCycleEnd: false });
@@ -299,9 +306,12 @@ export function createBillingService(dependencies: BillingServiceDependencies) {
       }
     } catch (error) {
       if (error instanceof BillingServiceError) throw error;
+      const failure = failureOf(error);
+      if (failure !== "refused") throw failure === "unconfirmed" ? new BillingServiceError("provider_unavailable") : nothingChanged(error);
       const refusal = refusalOf(error);
       if (refusal !== "already_ended" && refusal !== "not_found") {
-        throw failureOf(error) === "unconfirmed" ? new BillingServiceError("provider_unavailable") : nothingChanged(error);
+        // Whatever the reason, the customer must be able to go on. If it is paid after all, the payment counts, or the owner hears of it.
+        logger.warn("Razorpay did not end an unpaid checkout, so it is closed in Linkar only", { checkoutId: checkout.id, subscriptionId: checkout.providerSubscriptionId, refusal });
       }
     }
     await repository.closeCheckout(checkout.id, now());
@@ -324,16 +334,19 @@ export function createBillingService(dependencies: BillingServiceDependencies) {
       const answer = await askRazorpay(checkout.providerSubscriptionId);
       if (!answer) {
         // Razorpay signed a payment for it, so it is not for this answer to say that there is none.
-        if (checkout.paymentId) throw new BillingServiceError("payment_processing");
+        if (isBeingConfirmed(checkout, now())) throw new BillingServiceError("payment_processing");
         await repository.closeCheckout(checkout.id, now());
         continue;
       }
-      const { subscription } = answer;
-      if (subscription.status === "authenticated") throw new BillingServiceError("payment_processing");
-      if (subscription.status !== "created") continue;
-      // eMandate: the payment went through, and Razorpay confirms it a day later.
-      if (checkout.paymentId || subscription.paidCount) throw new BillingServiceError("payment_processing");
-      if (!reusable && subscription.planId === providerPlanId) reusable = checkout;
+      const { subscription, applied } = answer;
+      // It counts now, is over, or was paid beside another one: the check has seen to it.
+      if (applied?.outcome === "applied" || SETTLED_BY_CHECK.has(subscription.status)) continue;
+      // eMandate: signed today, and Razorpay confirms the payment a day later. The browser's report of it can get lost.
+      const signed = subscription.status === "authenticated" && !checkout.verifiedAt && now().getTime() - checkout.createdAt.getTime() < FIRST_PAYMENT_MS;
+      const onItsWay = applied?.problem !== PAYMENT_NOT_RECEIVED && (signed || isBeingConfirmed(checkout, now()));
+      if (subscription.paidCount || onItsWay) throw new BillingServiceError("payment_processing");
+      const payable = subscription.status === "created" && !checkout.verifiedAt && checkout.expiresAt.getTime() - now().getTime() >= PAYABLE_FOR_MS;
+      if (!reusable && payable && subscription.planId === providerPlanId) reusable = checkout;
       else await closeUnpaidCheckout(checkout);
     }
     if (await liveSubscription(workspaceId)) throw new BillingServiceError("subscription_exists");
@@ -608,6 +621,7 @@ export function createBillingService(dependencies: BillingServiceDependencies) {
 
   return {
     getBillingView, refreshBilling, createCheckout, verifyCheckout, changePlan, undoPlanChange, cancelRenewal, startOver, getPaymentPage, settleUnconfirmed,
+    closeUnpaidCheckout,
   };
 }
 

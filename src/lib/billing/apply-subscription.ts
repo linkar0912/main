@@ -5,6 +5,7 @@ import { setBilledPlan } from "./billed-plan";
 import {
   accessEndsAt,
   FETCHED,
+  FIRST_PAYMENT_MS,
   FREE_PLAN_ID,
   paidUntil,
   planAccess,
@@ -15,9 +16,15 @@ import {
 } from "./subscription-state";
 import { isLiveSubscriptionStatus, subscriptionStatusPrecedence } from "./subscription-status";
 
-/** Money that arrived and that Linkar cannot act on by itself; the owner is told. */
-export const BILLING_PROBLEMS = ["paid_unknown_workspace", "paid_second_subscription", "charged_after_cancel"] as const;
+/** Money that arrived and that Linkar cannot act on by itself, or that never came; the owner is told. */
+export const BILLING_PROBLEMS = ["paid_unknown_workspace", "paid_second_subscription", "charged_after_cancel", "payment_not_received"] as const;
 export type BillingProblem = (typeof BILLING_PROBLEMS)[number];
+export const PAYMENT_NOT_RECEIVED = "payment_not_received" satisfies BillingProblem;
+
+/** The browser reported a payment for this checkout, and Razorpay may still confirm it. */
+export function isBeingConfirmed({ verifiedAt, failureCode }: Pick<BillingCheckoutAttempt, "verifiedAt" | "failureCode">, now: Date): boolean {
+  return verifiedAt !== null && failureCode !== PAYMENT_NOT_RECEIVED && now.getTime() - verifiedAt.getTime() < FIRST_PAYMENT_MS;
+}
 
 export type AppliedSubscription = {
   outcome: "applied" | "stale" | "ignored";
@@ -30,6 +37,7 @@ export type AppliedSubscription = {
 };
 
 const NOT_STARTED = new Set<BillingSubscriptionStatus>([BillingSubscriptionStatus.CREATED, BillingSubscriptionStatus.AUTHENTICATED]);
+const NOT_CHARGED = new Set<BillingSubscriptionStatus>([BillingSubscriptionStatus.PENDING, BillingSubscriptionStatus.HALTED, BillingSubscriptionStatus.PAUSED]);
 
 /**
  * Razorpay's created_at has one-second resolution and event ids are random, so
@@ -189,7 +197,14 @@ async function applyToNew(
   { now, eventId }: { now: Date; eventId?: string },
 ): Promise<AppliedSubscription> {
   const { workspaceId } = attempt;
-  if (seen.status === BillingSubscriptionStatus.CREATED) return { outcome: "ignored", workspaceId };
+  /** Nothing was paid, so nothing changes. When the payment failed, or was reported and never came, the owner is told. */
+  const notPaid = async (): Promise<AppliedSubscription> => {
+    const missing = NOT_CHARGED.has(seen.status) || (attempt.verifiedAt !== null && !isBeingConfirmed(attempt, now));
+    if (attempt.settledAt || seen.paidCount || !missing) return { outcome: "ignored", workspaceId };
+    await transaction.billingCheckoutAttempt.update({ where: { id: attempt.id }, data: { failureCode: PAYMENT_NOT_RECEIVED } });
+    return { outcome: "ignored", workspaceId, problem: PAYMENT_NOT_RECEIVED };
+  };
+  if (seen.status === BillingSubscriptionStatus.CREATED) return notPaid();
   const live = isLiveSubscriptionStatus(seen.status);
   const paid = showsPayment(seen);
   const proven = paidUntil(seen);
@@ -208,7 +223,7 @@ async function applyToNew(
     if (attempt.settledAt && attempt.state === BillingCheckoutState.VERIFIED) return { outcome: "ignored", workspaceId };
     const neverPaid = NOT_STARTED.has(occupant.status) && !occupant.paidThroughAt;
     if (occupantLive && !(neverPaid && paid)) {
-      if (!paid) return { outcome: "ignored", workspaceId };
+      if (!paid) return notPaid();
       // The owner is told from the checkout, so one that was closed is open again until the money is dealt with.
       const problem = "paid_second_subscription" satisfies BillingProblem;
       await transaction.billingCheckoutAttempt.update({ where: { id: attempt.id }, data: { settledAt: null, failureCode: problem } });
@@ -216,7 +231,7 @@ async function applyToNew(
     }
     // Days already paid for on the old subscription are not given up for one that is not paid yet.
     const started = paid || seen.status === BillingSubscriptionStatus.ACTIVE;
-    if (!started && occupantEndsAt && occupantEndsAt > now) return { outcome: "ignored", workspaceId };
+    if (!started && occupantEndsAt && occupantEndsAt > now) return notPaid();
     if (neverPaid) {
       // Its mandate may still be charged: keep watching it, and tell if it is.
       await transaction.billingCheckoutAttempt.updateMany({
@@ -255,7 +270,7 @@ async function applyToNew(
   });
   if (attempt.settledAt) {
     // It was closed, and a payment turned up after all: let the regular check ask how it stands now.
-    await transaction.billingCheckoutAttempt.update({ where: { id: attempt.id }, data: { state: BillingCheckoutState.READY, settledAt: null } });
+    await transaction.billingCheckoutAttempt.update({ where: { id: attempt.id }, data: { state: BillingCheckoutState.READY, settledAt: null, failureCode: null } });
   } else {
     await settleCheckout(transaction, attempt, BillingCheckoutState.VERIFIED, now);
   }

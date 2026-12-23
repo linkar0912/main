@@ -76,7 +76,7 @@ export function WorkspaceBillingCard({ workspaceId, billing }: { workspaceId: st
       </div>
       {notice ? <div className="form-success admin-message" role="status">{notice}</div> : null}
       {billing?.problems.map((problem) => (
-        <p key={`${problem.code}:${problem.subscriptionId}`} className="admin-callout is-danger"><TriangleAlert size={16} aria-hidden /><span>{paymentProblemText(problem.code, problem.subscriptionId)}</span></p>
+        <p key={`${problem.code}:${problem.subscriptionId}`} className={`admin-callout${problem.code === "payment_not_received" ? "" : " is-danger"}`}><TriangleAlert size={16} aria-hidden /><span>{paymentProblemText(problem.code, problem.subscriptionId)}</span></p>
       ))}
       {subscription?.unknown ? (
         <p className="admin-callout"><TriangleAlert size={16} aria-hidden /><span>Razorpay does not know this subscription. {UNKNOWN_SUBSCRIPTION}</span></p>

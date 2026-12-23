@@ -25,6 +25,15 @@ function incident(fingerprint: string, severity: SystemIncidentCandidate["severi
   return { fingerprint, source: "billing", title: title.slice(0, 160), detail: detail.slice(0, 300), severity };
 }
 
+/** The severity and the title of a payment problem of a known workspace. */
+function paymentIncident(code: BillingProblem, workspace: string): [SystemIncidentCandidate["severity"], string] {
+  switch (code) {
+    case "payment_not_received": return ["WARNING", `The first payment of ${workspace} has not arrived`];
+    case "charged_after_cancel": return ["CRITICAL", `${workspace} was charged after cancelling`];
+    default: return ["CRITICAL", `${workspace} was charged twice`];
+  }
+}
+
 /** What the billing tables know and a health check cannot see: money that needs the owner, and notices that stopped coming. */
 export async function loadBillingIncidents(now: Date, client: BillingTables = prisma): Promise<SystemIncidentCandidate[]> {
   const [known, unknown, unconfirmed, notAtRazorpay, silentSince] = await Promise.all([
@@ -49,7 +58,7 @@ export async function loadBillingIncidents(now: Date, client: BillingTables = pr
   return [
     ...known.map(({ providerSubscriptionId, failureCode, workspace }) => {
       const code = failureCode as BillingProblem;
-      return incident(`${PAYMENT}${providerSubscriptionId}`, "CRITICAL", `${workspace.name} was charged ${code === "charged_after_cancel" ? "after cancelling" : "twice"}`, paymentProblemText(code, providerSubscriptionId!));
+      return incident(`${PAYMENT}${providerSubscriptionId}`, ...paymentIncident(code, workspace.name), paymentProblemText(code, providerSubscriptionId!));
     }),
     ...unknown.map(({ entityId }) => incident(`${PAYMENT}${entityId}`, "CRITICAL", "Razorpay charged for a workspace that does not exist", paymentProblemText("paid_unknown_workspace", entityId!))),
     ...unconfirmed.map(({ id, unconfirmedAction, unconfirmedAt, workspace }) => incident(

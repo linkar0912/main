@@ -7,9 +7,10 @@ import type { ReactNode } from "react";
  *   ?variant=attention  an account that needs a reconnect, a Page Meta could
  *                       not check, deliveries near the limit, every seat used
  *   ?variant=long       very long handles, Page names and emails
- *   ?variant=payment-failed | payment-pending | plan-change | plan-ending |
- *            plan-unconfirmed | plan-room | own-plan    (with ?section=billing;
- *            plan-room also shows an account over the plan under connections)
+ *   ?variant=payment-failed | payment-pending | payment-missing | plan-change |
+ *            plan-ending | plan-unconfirmed | plan-room | own-plan
+ *                       (with ?section=billing; plan-room also shows an
+ *                       account over the plan under connections)
  * Anything not listed here falls through to the shared fixture shim.
  */
 const INSTALLED = Symbol.for("linkar.devPreview.settingsVariants");
@@ -22,6 +23,7 @@ const ahead = (ms: number) => new Date(Date.now() + ms).toISOString();
 const BILLING_VARIANTS: Record<string, { subscription?: object } & Record<string, unknown>> = {
   "payment-failed": { subscription: { status: "HALTED", currentPeriodEnd: ahead(27 * DAY), paidThroughAt: ago(3 * DAY), accessEndsAt: ahead(2 * DAY) } },
   "payment-pending": { paymentProcessing: true },
+  "payment-missing": { paymentNotReceived: true, subscription: { status: "CANCELLED", cancelAtPeriodEnd: true, accessEndsAt: ahead(20 * DAY) } },
   "plan-change": { subscription: { pendingPlanId: "plan_creator", pendingPlanName: "Creator", pendingInterval: "MONTHLY" } },
   "plan-ending": { subscription: { cancelAtPeriodEnd: true, accessEndsAt: ahead(20 * DAY) } },
   "plan-unconfirmed": { subscription: { pendingPlanId: "plan_agency", pendingPlanName: "Agency", pendingInterval: "MONTHLY", unconfirmedAction: "change_now" } },

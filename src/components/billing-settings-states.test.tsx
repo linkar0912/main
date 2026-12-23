@@ -175,6 +175,16 @@ describe("Billing while Razorpay confirms", () => {
     expect(button("Choose Growth").hasAttribute("disabled")).toBe(true);
   });
 
+  it("says that a payment never came, and lets the customer choose a plan again", async () => {
+    await open(view({ paymentNotReceived: true }), { "POST /api/billing/checkout ": { body: READY } });
+    checkout.mockResolvedValue({ dismissed: true });
+    expect(screen.getByRole("status").textContent).toBe("The payment for the plan you chose did not arrive, so that plan has not started. Choose a plan below to try again.");
+    server.view = view();
+    await click("Choose Growth");
+    await waitFor(() => expect(checkout).toHaveBeenCalled());
+    await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+  });
+
   it("looks again when Razorpay's window was closed, in case the payment went through", async () => {
     await open(view(), { "POST /api/billing/checkout ": { body: READY } });
     checkout.mockImplementation(async () => { server.view = paying(); return { dismissed: true }; });
