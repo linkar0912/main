@@ -1465,9 +1465,9 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return true;
     },
 
-    async clearUndeliveredStep(workspaceId, deliveryKey, executionKey) {
+    async clearUndeliveredStep(workspaceId, deliveryKey, executionKey, evenIfUnsure = false) {
       const delivery = outboundDeliveries.get(deliveryKey);
-      if (delivery && delivery.state !== "FAILED") return false;
+      if (delivery && delivery.state !== "FAILED" && !(evenIfUnsure && delivery.state === "UNKNOWN")) return false;
       outboundDeliveries.delete(deliveryKey);
       for (const [id, execution] of executions) {
         if (execution.workspaceId === workspaceId && execution.dedupeKey === executionKey && execution.status === "FAILED") executions.delete(id);
@@ -1590,6 +1590,11 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
           && !["LINK_SENT", "EXPIRED", "FAILED"].includes(participant.state),
         )
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+      return record ? copy(record) : null;
+    },
+
+    async findTurnHolder(turn) {
+      const record = [...participants.values()].find((participant) => participant.oncePerPersonKey === turn);
       return record ? copy(record) : null;
     },
 

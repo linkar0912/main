@@ -1,5 +1,5 @@
 import { deliveryKeys } from "./outbound-delivery";
-import type { AutomationParticipantRecord, AutomationRepository, CreateParticipantInput, ParticipantState } from "../repository";
+import type { AutomationParticipantRecord, AutomationRepository, CreateParticipantInput, ParticipantPatch, ParticipantState } from "../repository";
 
 /** Why a comment got no reply; owners read it in the run history. */
 export const ALREADY_REPLIED_REASON = "This automation replies once per person, and this person already got its message";
@@ -31,21 +31,29 @@ export function isWithoutFirstMessage(participant: { state: ParticipantState; op
     && (participant.state === "COMMENT_MATCHED" || participant.state === "FAILED" || participant.state === "EXPIRED");
 }
 
-/** The record of another comment for which a person has this campaign's message already. */
+/**
+ * Whether a person who comments once more has had this campaign's message.
+ * Where it failed on the way from there to the link, they start anew.
+ */
+export function hadTheMessage(record: { state: ParticipantState; openingStatus: string }): boolean {
+  return record.openingStatus === "SENT" && record.state !== "FAILED";
+}
+
+/** The records of other comments for which this campaign's first message reached a person, newest first. */
 export async function reachedElsewhere(
   participant: AutomationParticipantRecord,
   personId: string,
   repository: AutomationRepository,
-): Promise<AutomationParticipantRecord | undefined> {
+): Promise<AutomationParticipantRecord[]> {
   const reached = await repository.listCommenterParticipants(participant.workspaceId, participant.instagramAccountId, participant.sourceCommentId, personId);
-  return reached.find((other) => other.id !== participant.id && other.automationId === participant.automationId && other.openingStatus === "SENT");
+  return reached.filter((other) => other.id !== participant.id && other.automationId === participant.automationId && other.openingStatus === "SENT");
 }
 
 /**
  * Starts a comment in a campaign that replies once per person, or returns null
  * when the person already had their turn. The unique key decides between two
- * comments that arrive together. A record whose message never reached the
- * person gives the turn back, so whoever got nothing may simply comment again.
+ * comments that arrive together. A record that failed gives the turn back, so
+ * whoever did not get the link may simply comment again.
  */
 export async function startOncePerPerson(
   repository: AutomationRepository,
@@ -57,19 +65,51 @@ export async function startOncePerPerson(
     const { created, record: holder } = started;
     if (created || holder.sourceCommentId === input.sourceCommentId) return started;
     if (await hasHadTheirTurn(holder, repository)) return null;
-    // One that still waits is closed with it: the new comment gets the message.
-    await repository.transitionParticipant(holder.id, [holder.state], {
-      ...(holder.state === "COMMENT_MATCHED"
-        ? { state: "EXPIRED" as const, openingStatus: "SKIPPED", openingError: "They commented again, and this message went there" }
-        : {}),
-      oncePerPersonKey: null,
-    });
+    await giveTurnBack(holder, "They commented again, and this message went there", repository);
+  }
+  return null;
+}
+
+/** Ends the turn of a record that led nowhere. One that still waits to be sent is closed with it. */
+async function giveTurnBack(holder: AutomationParticipantRecord, reason: string, repository: AutomationRepository): Promise<void> {
+  await repository.transitionParticipant(holder.id, [holder.state], {
+    ...(holder.state === "COMMENT_MATCHED" ? { state: "EXPIRED" as const, openingStatus: "SKIPPED", openingError: reason } : {}),
+    oncePerPersonKey: null,
+  });
+}
+
+/**
+ * Moves the record of an earlier comment on for someone who tapped the button
+ * in its message, though they may have commented again since. Both buttons stand
+ * for the same link: when the newer message reached them too, the tap counts
+ * for that one, whose record this returns. Otherwise the turn comes back to the
+ * message they have. Null when the record is somewhere else by now.
+ */
+export async function continueEarlierComment(
+  participant: AutomationParticipantRecord,
+  personId: string,
+  arrived: ParticipantPatch,
+  repository: AutomationRepository,
+): Promise<AutomationParticipantRecord | null> {
+  const [newer] = await reachedElsewhere(participant, personId, repository);
+  if (newer) return newer;
+  const turn = turnOf(participant.automationId, personId);
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const moved = await repository.transitionParticipant(participant.id, [participant.state], { ...arrived, oncePerPersonKey: turn });
+    if (moved) return moved;
+    const holder = await repository.findTurnHolder(turn);
+    if (holder?.id === participant.id) return null;
+    if (!holder) continue;
+    if (holder.openingStatus === "SENT") return holder;
+    // Its message is going out right now: they get that one as well.
+    if (await hasHadTheirTurn(holder, repository)) return repository.transitionParticipant(participant.id, [participant.state], arrived);
+    await giveTurnBack(holder, "They answered the message for an earlier comment", repository);
   }
   return null;
 }
 
 async function hasHadTheirTurn(holder: AutomationParticipantRecord, repository: AutomationRepository): Promise<boolean> {
-  if (holder.openingStatus === "SENT") return true;
+  if (hadTheMessage(holder)) return true;
   if (holder.state !== "COMMENT_MATCHED" || holder.openingStatus !== "PENDING") return false;
   // Counted from its last step: the owner may have sent it on its way again.
   if (Date.now() - Date.parse(holder.updatedAt) < ON_ITS_WAY_MS) return true;

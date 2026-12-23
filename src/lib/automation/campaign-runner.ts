@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { matchCampaign, matchCampaignText, selectPublicReply } from "./campaign-match";
-import { ALREADY_REPLIED_REASON, isWithoutFirstMessage, reachedElsewhere, startOncePerPerson, turnOf } from "./campaign-person";
+import { ALREADY_REPLIED_REASON, continueEarlierComment, hadTheMessage, isWithoutFirstMessage, startOncePerPerson } from "./campaign-person";
 import { cutText } from "./cut-text";
 import { OUTSIDE_SCHEDULE_REASON } from "./engine";
 import { waitForClaim } from "./held-claim";
@@ -1407,6 +1407,13 @@ async function verifyAndDeliver(
   return deliverFinalMessage(verified, definition, event, ctx);
 }
 
+/** Whether a public reply or first message went out for a comment, or may have, whatever its record says. */
+async function hasBeenAnswered(participant: AutomationParticipantRecord, repository: AutomationRepository): Promise<boolean> {
+  const sent = await Promise.all(["public_reply", "opening_reply"].map((action) =>
+    repository.getOutboundDelivery(deliveryKeys.campaignAction(participant.id, action))));
+  return sent.some((delivery) => delivery !== null && ["CLAIMED", "SENT", "UNKNOWN"].includes(delivery.state));
+}
+
 export async function processExistingCampaignParticipant(
   participant: AutomationParticipantRecord,
   mapping: CampaignMapping,
@@ -1481,7 +1488,9 @@ export async function processExistingCampaignParticipant(
       limit: dailySendLimit,
       lastReplyAt: async () => options.reachedBefore?.find((reached) => reached.automationId === automation.id)?.openingSentAt,
     }, 1);
-  if (place && !place.allowed) {
+  // On a full day the place may be their own: whoever stopped after the first
+  // of the two messages could not write that down any more.
+  if (place && !place.allowed && !await hasBeenAnswered(participant, repository)) {
     const reason = DAILY_LIMIT_REASON;
     await repository.transitionParticipant(participant.id, ["COMMENT_MATCHED"], {
       publicReplyStatus: "SKIPPED",
@@ -1600,7 +1609,7 @@ export async function processCampaignEvent(
   if (oncePerPerson) {
     const reachedBefore = options.reachedBefore
       ?? await repository.listCommenterParticipants(mapping.workspaceId, event.accountId, event.commentId, oncePerPerson);
-    if (reachedBefore.some(({ automationId, openingStatus }) => automationId === campaign.id && openingStatus === "SENT")) {
+    if (reachedBefore.some((reached) => reached.automationId === campaign.id && hadTheMessage(reached))) {
       return alreadyReplied();
     }
   }
@@ -1741,10 +1750,7 @@ async function catchUpWithTap(
       payload: { type: "text", text },
     });
     if (participant.oncePerPersonKey || definition.trigger.replyOncePerUser === false) return moveOn(arrived);
-    // They may have commented again since. Where a person gets one reply, both
-    // buttons stand for the same link, so the tap counts for the newer message.
-    return await reachedElsewhere(participant, personId, repository)
-      ?? moveOn({ ...arrived, oncePerPersonKey: turnOf(participant.automationId, personId) });
+    return await continueEarlierComment(participant, personId, arrived, repository) ?? currentParticipant(participant, repository);
   }
 
   // The button of "please follow" carries the time of its check. One of "give
@@ -1769,7 +1775,8 @@ function tappedLate(participant: AutomationParticipantRecord, tappedAt: number):
 /**
  * Opens a closed record again for someone who taps: one the hourly clean-up
  * ended after a day, or one that failed on the way. Null when there is nothing
- * left to send them, or when the link may have reached them after all.
+ * left to send them. A link that may have reached them after all goes out once
+ * more only when they ask again, which a double tap does not.
  */
 export async function reopenForTap(
   participant: AutomationParticipantRecord,
@@ -1778,7 +1785,8 @@ export async function reopenForTap(
   action: "opt_in" | "recheck",
 ): Promise<AutomationParticipantRecord | null> {
   if (participant.openingStatus !== "SENT" || participant.finalDeliveryStatus === "SENT") return null;
-  if (participant.finalDeliveryStatus === "FAILED" && !await reopenStep(participant, "final_delivery", repository)) return null;
+  const asksAgain = event.timestamp - Date.parse(participant.followCheckedAt ?? "") >= RECHECK_COOLDOWN_MS;
+  if (participant.finalDeliveryStatus === "FAILED" && !await reopenStep(participant, "final_delivery", repository, asksAgain)) return null;
   return repository.transitionParticipant(participant.id, [participant.state], {
     state: action === "recheck" || participant.followStatus !== undefined ? "FOLLOW_REQUIRED" : "OPENING_SENT",
     messagingWindowExpiresAt: new Date(event.timestamp + MESSAGING_WINDOW_MS).toISOString(),
@@ -1788,16 +1796,18 @@ export async function reopenForTap(
   });
 }
 
-/** Lets a step that certainly never reached the person be tried again; false when it did, or may have. */
+/** Lets a step that never reached the person be tried again; false when it did, or may have (unless `evenIfUnsure`). */
 export function reopenStep(
   participant: AutomationParticipantRecord,
   action: string,
   repository: AutomationRepository,
+  evenIfUnsure = false,
 ): Promise<boolean> {
   return repository.clearUndeliveredStep(
     participant.workspaceId,
     deliveryKeys.campaignAction(participant.id, action),
     actionDedupeKey(participant.id, action),
+    evenIfUnsure,
   );
 }
 
@@ -2000,6 +2010,8 @@ export async function processPendingCampaignInteraction(
       }
       return { handled: true, result: handledResult(participant.id) };
     }
+    // Cleared for a link that nobody knows the fate of, and they ask again.
+    if (participant.state === "FOLLOW_VERIFIED") await reopenStep(participant, "final_delivery", repository, true);
   } else if (participant.state !== "OPTED_IN") {
     return { handled: true, result: handledResult(participant.id) };
   }

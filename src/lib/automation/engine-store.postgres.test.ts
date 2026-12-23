@@ -157,7 +157,9 @@ function describeEngineStore(name: string, store: () => AutomationRepository) {
         expect(await again()).toBeNull();
         expect(await store().getParticipantById(first.record.id)).toMatchObject({ state: "FAILED" });
 
+        expect(await store().findTurnHolder(key)).toMatchObject({ id: second.record.id });
         await store().transitionParticipant(second.record.id, ["COMMENT_MATCHED"], { oncePerPersonKey: null });
+        expect(await store().findTurnHolder(key)).toBeNull();
         const [retried, commented] = await Promise.all([again(), store().createParticipant(input("asha"))]);
         expect([retried !== null, commented.created].filter(Boolean)).toHaveLength(1);
       });
@@ -210,7 +212,7 @@ function describeEngineStore(name: string, store: () => AutomationRepository) {
 
       it("forgets a step only when it certainly never arrived", async () => {
         const { workspaceId, automationId } = await campaign();
-        const step = async (state: "none" | "failed" | "sent" | "unknown" | "claimed") => {
+        const step = async (state: "none" | "failed" | "sent" | "unknown" | "claimed", evenIfUnsure?: boolean) => {
           const key = `campaign:${randomUUID()}`;
           await store().claimExecution({ workspaceId, automationId, externalEventId: key, dedupeKey: key });
           await store().completeExecution(workspaceId, key, { status: "FAILED", reason: "refused" });
@@ -222,7 +224,7 @@ function describeEngineStore(name: string, store: () => AutomationRepository) {
             if (state === "sent") await store().completeOutboundDelivery(key, owner, "mid_1", ago(0));
             if (state === "unknown") await store().markOutboundDeliveryUnknown(key, owner, "no answer");
           }
-          const cleared = await store().clearUndeliveredStep(workspaceId, key, key);
+          const cleared = await store().clearUndeliveredStep(workspaceId, key, key, evenIfUnsure);
           return {
             cleared,
             delivery: (await store().getOutboundDelivery(key))?.state,
@@ -234,6 +236,10 @@ function describeEngineStore(name: string, store: () => AutomationRepository) {
         expect(await step("sent")).toEqual({ cleared: false, delivery: "SENT", execution: "FAILED" });
         expect(await step("unknown")).toEqual({ cleared: false, delivery: "UNKNOWN", execution: "FAILED" });
         expect(await step("claimed")).toEqual({ cleared: false, delivery: "CLAIMED", execution: "FAILED" });
+        // Somebody asks for it again, so one that may have arrived goes too.
+        expect(await step("unknown", true)).toEqual({ cleared: true, delivery: undefined, execution: undefined });
+        expect(await step("sent", true)).toEqual({ cleared: false, delivery: "SENT", execution: "FAILED" });
+        expect(await step("claimed", true)).toEqual({ cleared: false, delivery: "CLAIMED", execution: "FAILED" });
       });
     });
 

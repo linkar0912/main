@@ -100,6 +100,17 @@ describe("manual reply echoes", () => {
     ]);
   });
 
+  it("never takes a message with buttons for a reply by hand, also when its text is missing", async () => {
+    const repository = await harness();
+    const echoOf = (mid: string, payload: Record<string, unknown>) => normalizeManualReplyEchoes({
+      entry: [{ id: ACCOUNT, messaging: [{ sender: { id: ACCOUNT }, recipient: { id: PERSON }, timestamp: NOW, message: { mid, is_echo: true, attachments: [{ type: "template", payload }] } }] }],
+    })[0];
+    expect(await processManualReplyEcho(echoOf("m_buttons", { template_type: "button" }), repository)).toBe("automated");
+    expect(await repository.listOutboundDeliveriesForRecipient("workspace_a", ACCOUNT, PERSON, 10)).toEqual([]);
+    // A product from the account's shop comes as a template too, and a teammate can share one.
+    expect(await processManualReplyEcho(echoOf("m_product", { product: { elements: [{ id: "1", title: "Blue kurta" }] } }), repository)).toBe("paused");
+  });
+
   it("pauses automations for the person when a teammate replied by hand", async () => {
     const repository = await harness();
 

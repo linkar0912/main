@@ -340,6 +340,23 @@ describe("a campaign", () => {
     expect(await participant(launch)).toMatchObject({ state: "OPENING_SENT", openingStatus: "SENT", publicReplyStatus: "SENT" });
   });
 
+  it("sends its first message also when the public reply took the last place of the day", async () => {
+    const launch = await addAutomation(repository, "Launch", campaign({ dailySendLimit: 1 }));
+    const [beforeMessage, afterReply] = await Promise.all([
+      stopAt("claimExecutionDispatch", (step: { dedupeKey: string }) => step.dedupeKey.endsWith(":opening_reply")),
+      stopAt("transitionParticipant", (...[, , patch]: [string, string[], { publicReplyStatus?: string }]) => patch.publicReplyStatus === "SENT"),
+    ]);
+    await interrupted(comment(person()), () => beforeMessage() && afterReply());
+    later(2 * MINUTE);
+    await drain();
+    expect(texts()).toEqual(["Check your messages", "Want the link?"]);
+    expect(await participant(launch)).toMatchObject({ state: "OPENING_SENT", publicReplyStatus: "SENT" });
+    // The day is still full for everybody else.
+    await comment(person(), "comment_2")();
+    await drain();
+    expect(texts()).toHaveLength(2);
+  });
+
   it("knows who got the first message when only writing it down was cut short", async () => {
     const launch = await addAutomation(repository, "Launch", campaign({ publicReplies: [] }));
     const fan = person();
@@ -538,6 +555,24 @@ describe("a run nobody came back for", () => {
     await sweep();
     expect(texts()).toEqual(["Want the link?", "Here it is!"]);
     expect((await repository.listParticipants(WORKSPACE_ID, launch.id, 5))[0]).toMatchObject({ state: "LINK_SENT" });
+  });
+
+  it("does not keep the link from someone who taps again when Meta may have the first one", async () => {
+    const launch = await addAutomation(repository, "Launch", campaign({ publicReplies: [] }));
+    const fan = person();
+    await comment(fan)();
+    await drain();
+    const button = fakeMeta.sends()[0].buttons![0];
+    const tap = () => postInstagramWebhook(postbackPayload({ from: fan, payload: String(button.payload) }));
+    await lost(tap, stopAtMeta("Here it is!"));
+    later(2 * MINUTE);
+    await runSweep("Delivery reconciliation");
+    expect(texts()).toEqual(["Want the link?", "Here it is!"]);
+
+    await tap();
+    await drain();
+    expect(texts()).toEqual(["Want the link?", "Here it is!", "Here it is!"]);
+    expect((await repository.listParticipants(WORKSPACE_ID, launch.id, 5))[0]).toMatchObject({ state: "LINK_SENT", finalDeliveryStatus: "SENT" });
   });
 
   it("counts as sent when the tap was answered and only that was not written down", async () => {

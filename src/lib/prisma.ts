@@ -2264,12 +2264,13 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       return updated.count === 1;
     },
 
-    async clearUndeliveredStep(workspaceId, deliveryKey, executionKey) {
+    async clearUndeliveredStep(workspaceId, deliveryKey, executionKey, evenIfUnsure = false) {
+      const over = evenIfUnsure ? ["FAILED", "UNKNOWN"] : ["FAILED"];
       const delivery = await client.outboundDelivery.findUnique({ where: { deliveryKey }, select: { state: true } });
-      if (delivery && delivery.state !== "FAILED") return false;
+      if (delivery && !over.includes(delivery.state)) return false;
       // The execution goes last: it is what keeps the step closed, so a crash
       // in between leaves nothing half open.
-      await client.outboundDelivery.deleteMany({ where: { deliveryKey, workspaceId, state: "FAILED" } });
+      await client.outboundDelivery.deleteMany({ where: { deliveryKey, workspaceId, state: { in: over } } });
       await client.automationExecution.deleteMany({ where: { workspaceId, dedupeKey: executionKey, status: "FAILED" } });
       return true;
     },
@@ -2403,6 +2404,11 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
         },
         orderBy: { updatedAt: "desc" },
       });
+      return record ? mapParticipant(record) : null;
+    },
+
+    async findTurnHolder(oncePerPersonKey) {
+      const record = await client.automationParticipant.findUnique({ where: { oncePerPersonKey } });
       return record ? mapParticipant(record) : null;
     },
 

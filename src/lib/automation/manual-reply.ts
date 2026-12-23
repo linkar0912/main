@@ -45,6 +45,8 @@ export type ManualReplyEcho = {
   receivedAt?: number;
   /** Message text, when the echo carries one. */
   text?: string;
+  /** A message with buttons: only software sends those, the Instagram app cannot. */
+  hasButtons?: true;
   attachmentType?: string;
   attachmentUrl?: string;
 };
@@ -95,10 +97,20 @@ export function normalizeManualReplyEchoes(payload: unknown): ManualReplyEcho[] 
         timestamp: typeof item.timestamp === "number" ? item.timestamp : Date.now(),
         ...(text ? { text } : {}),
         ...messageAttachment(message),
+        ...(isButtonMessage(message) ? { hasButtons: true as const } : {}),
       });
     }
   }
   return echoes;
+}
+
+/** Whether a message is a template with buttons. A product shared from the account's shop is a template as well, and people do share those. */
+function isButtonMessage(message: JsonRecord): boolean {
+  const attachments = Array.isArray(message.attachments) ? message.attachments : [];
+  return attachments.some((value) => {
+    const attachment = asRecord(value);
+    return attachment?.type === "template" && !asRecord(attachment.payload)?.product;
+  });
 }
 
 /** Whether a reply sent from Linkar's inbox is the echoed one, for when their ids do not say so. */
@@ -155,6 +167,8 @@ export async function processManualReplyEcho(
   repository: AutomationRepository,
   { finalAttempt = false }: { finalAttempt?: boolean } = {},
 ): Promise<ManualReplyOutcome> {
+  // Its text may be missing, and then nothing else tells it from a reply by hand.
+  if (echo.hasButtons) return "automated";
   const workspaceId = await repository.findConversationWorkspace(echo.accountId);
   if (!workspaceId) return "ignored";
   const since = new Date(echo.timestamp - MATCH_WINDOW_MS).toISOString();

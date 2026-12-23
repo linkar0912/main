@@ -1294,10 +1294,10 @@ export interface AutomationRepository extends WorkspaceMembershipStore, Broadcas
   /**
    * Forgets a step that certainly never reached the person - its ledger row
    * and its execution - so that it can be tried again under the same keys.
-   * False, with nothing changed, when it was delivered, may have been, or is
-   * on its way.
+   * False, with nothing changed, when it was delivered, may have been (unless
+   * `evenIfUnsure`), or is on its way.
    */
-  clearUndeliveredStep(workspaceId: string, deliveryKey: string, executionKey: string): Promise<boolean>;
+  clearUndeliveredStep(workspaceId: string, deliveryKey: string, executionKey: string, evenIfUnsure?: boolean): Promise<boolean>;
   markOutboundDeliveryUnknown(
     deliveryKey: string,
     owner: string | undefined,
@@ -1334,6 +1334,8 @@ export interface AutomationRepository extends WorkspaceMembershipStore, Broadcas
   getParticipant(workspaceId: string, instagramAccountId: string, id: string): Promise<AutomationParticipantRecord | null>;
   findParticipantBySource(workspaceId: string, instagramAccountId: string, sourceCommentId: string): Promise<AutomationParticipantRecord | null>;
   findPendingParticipant(igAccountId: string, igScopedUserId: string): Promise<AutomationParticipantRecord | null>;
+  /** The record that holds this `oncePerPersonKey`. */
+  findTurnHolder(turn: string): Promise<AutomationParticipantRecord | null>;
   /**
    * What campaigns know when a comment comes in: the row of the comment
    * itself, and those of the person whose first message went out, newest
