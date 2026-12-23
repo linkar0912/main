@@ -59,10 +59,17 @@ export async function cancelWorkspaceBilling(workspaceIds: readonly string[], { 
    * deletion and is marked; once an operator can have seen that, it goes on.
    */
   async function settleUnknown(subscriptionId: string): Promise<void> {
-    const renews = await prisma.billingSubscription.count({
-      where: { providerSubscriptionId: subscriptionId, cancelAtPeriodEnd: false, providerStatus: { not: UNKNOWN_AT_RAZORPAY } },
-    });
-    if (!renews) return;
+    const [renews, paid] = await Promise.all([
+      prisma.billingSubscription.count({
+        where: { providerSubscriptionId: subscriptionId, cancelAtPeriodEnd: false, providerStatus: { not: UNKNOWN_AT_RAZORPAY } },
+      }),
+      // The customer has paid, and Razorpay had not confirmed it yet.
+      prisma.billingCheckoutAttempt.updateMany({
+        where: { providerSubscriptionId: subscriptionId, settledAt: null, verifiedAt: { not: null }, failureCode: null },
+        data: { failureCode: UNKNOWN_AT_RAZORPAY },
+      }),
+    ]);
+    if (!renews && !paid.count) return;
     await sync.check(subscriptionId, now).catch(() => null);
     unseen.push(subscriptionId);
   }
@@ -95,7 +102,12 @@ export async function cancelWorkspaceBilling(workspaceIds: readonly string[], { 
     }
   }
 
-  for (const subscriptionId of subscriptionIds) await end(subscriptionId);
+  try {
+    for (const subscriptionId of subscriptionIds) await end(subscriptionId);
+  } catch (error) {
+    // A retry goes past the unknown ones, so they are named before anything else that went wrong.
+    if (!unseen.length) throw error;
+  }
   if (unseen.length) throw new Error("billing_subscription_unknown" satisfies CancelBillingFailure);
   return subscriptionIds;
 }
