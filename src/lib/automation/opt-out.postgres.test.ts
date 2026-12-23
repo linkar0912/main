@@ -10,5 +10,8 @@ describe.skipIf(!url)("on Postgres", async () => {
   const { createPrismaRepository, prisma } = await import("../prisma");
   const repository = createPrismaRepository(prisma);
   afterAll(async () => { await prisma.$disconnect(); });
-  describeOptOut("an opt-out", () => repository, (workspaceId, igScopedUserId) => prisma.automationContact.deleteMany({ where: { workspaceId, igScopedUserId } }));
+  describeOptOut("an opt-out", () => repository, {
+    deleteContact: (workspaceId, igScopedUserId) => prisma.automationContact.deleteMany({ where: { workspaceId, igScopedUserId } }),
+    putOverPlan: (igUserId) => prisma.instagramConnection.update({ where: { igUserId }, data: { planLimitedAt: new Date() } }),
+  });
 });

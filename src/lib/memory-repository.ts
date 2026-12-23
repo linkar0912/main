@@ -1949,7 +1949,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       const remembered = messagingOptOuts.get(person)!;
       if (remembered.optedOutAt < atIso) messagingOptOuts.set(person, { ...remembered, optedOutAt: atIso });
       const id = contactIdsBySender.get(person);
-      if (!id) throw new Error("Contact not found");
+      if (!id) return null;
       const current = contacts.get(id)!;
       const updated: AutomationContactRecord = {
         ...current,
@@ -2338,9 +2338,9 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       };
     },
 
-    async findConversationWorkspace(instagramAccountId) {
+    async findConversationWorkspace(instagramAccountId, evenSwitchedOff) {
       const account = [...connections.values()].find((candidate) => candidate.igUserId === instagramAccountId && candidate.status !== "DISCONNECTED");
-      return account && (workspaceLifecycle.get(account.workspaceId)?.status ?? "ACTIVE") === "ACTIVE" ? account.workspaceId : null;
+      return account && (evenSwitchedOff || (workspaceLifecycle.get(account.workspaceId)?.status ?? "ACTIVE") === "ACTIVE") ? account.workspaceId : null;
     },
 
     async recordSentMessage({ providerMessageId, sentAt, ...delivery }) {

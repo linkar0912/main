@@ -98,7 +98,7 @@ async function confirmOptIn(
   }
 }
 
-function isOptIn(event: NormalizedEvent): boolean {
+export function isOptIn(event: NormalizedEvent): boolean {
   return (event.type === "message.received" || event.type === "quick_reply.received") && isOptInCommand(event.text);
 }
 

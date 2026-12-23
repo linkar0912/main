@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import type { AutomationRunnerClient } from "@/src/lib/automation/runner";
 import type { FlowDefinition, NormalizedEvent } from "@/src/lib/automation/types";
-import type { AutomationRepository } from "@/src/lib/repository";
+import type { AutomationRepository, WorkspaceStatus } from "@/src/lib/repository";
 import { sealSecret } from "@/src/lib/security/secrets";
 
 /**
@@ -34,7 +34,9 @@ async function shop(store: AutomationRepository) {
   const workspaceId = `workspace_${randomUUID()}`;
   const account = `ig_${randomUUID()}`;
   await store.ensureWorkspace(workspaceId, "owner@example.test", randomUUID());
-  await store.upsertConnection({ workspaceId, igUserId: account, username: "shop", accessTokenEncrypted: sealSecret("token", KEY), status: "CONNECTED" });
+  const connect = (status: "CONNECTED" | "EXPIRED") =>
+    store.upsertConnection({ workspaceId, igUserId: account, username: "shop", accessTokenEncrypted: sealSecret("token", KEY), status });
+  await connect("CONNECTED");
   for (const [name, definition] of Object.entries(AUTOMATIONS)) {
     await store.createAutomation(workspaceId, { name, definition, status: "ACTIVE", instagramAccountId: account });
   }
@@ -58,13 +60,17 @@ async function shop(store: AutomationRepository) {
     await work();
     return [...sent].sort();
   };
+  // Whether a START counts depends on what came first, so no two events share a moment.
+  let clock = Date.now() - 10 * 60_000;
   const receive = (event: Partial<NormalizedEvent> & Pick<NormalizedEvent, "type" | "text" | "recipientId">) => during(() => processNormalizedEvent(
-    { id: `event_${randomUUID()}`, accountId: account, timestamp: Date.now(), ...event },
+    { id: `event_${randomUUID()}`, accountId: account, timestamp: clock += 1_000, ...event },
     store, { client, tokenEncryptionKey: KEY, interactionSecret: "s".repeat(48), campaignsEnabled: true, finalAttempt: true },
   ));
   return {
     workspaceId,
     account,
+    connect,
+    switchTo: (status: WorkspaceStatus) => store.setWorkspaceLifecycle(workspaceId, { status, reason: "test", actorUserId: "user", at: new Date().toISOString() }),
     writes: (person: string, text: string) => receive({ type: "message.received", text, recipientId: person }),
     comments: (person: string, text: string) => receive({ type: "comment.created", text, recipientId: person, commentId: `comment_${randomUUID()}`, mediaId: POST.id }),
     /** What a sequence with one step sends this person. */
@@ -81,7 +87,10 @@ async function shop(store: AutomationRepository) {
 export function describeOptOut(
   name: string,
   store: () => AutomationRepository,
-  deleteContact?: (workspaceId: string, person: string) => Promise<unknown>,
+  { deleteContact, putOverPlan }: {
+    deleteContact?: (workspaceId: string, person: string) => Promise<unknown>;
+    putOverPlan?: (account: string) => Promise<unknown>;
+  } = {},
 ) {
   describe(name, () => {
     it("answers a person who is new to the account", async () => {
@@ -136,6 +145,68 @@ export function describeOptOut(
       await deleteContact?.(workspaceId, "asha");
       expect(await comments("asha", "guide")).toEqual([]);
       expect(await writes("asha", "price")).toEqual([]);
+    });
+
+    describe.each<{ now: string; status: WorkspaceStatus; connection: "CONNECTED" | "EXPIRED" }>([
+      { now: "the workspace is suspended", status: "SUSPENDED", connection: "CONNECTED" },
+      { now: "the workspace is about to be deleted", status: "DELETION_PENDING", connection: "CONNECTED" },
+      { now: "the workspace is suspended and its account has to be connected again", status: "SUSPENDED", connection: "EXPIRED" },
+    ])("while $now", ({ status, connection }) => {
+      it("counts a STOP, also from somebody who never wrote before", async () => {
+        const { writes, comments, broadcastTo, switchTo, connect } = await shop(store());
+        expect(await writes("asha", "price")).toEqual(["Rs 499", "Welcome!"]);
+        await connect(connection);
+        await switchTo(status);
+        expect(await writes("asha", "stop")).toEqual([]);
+        expect(await writes("ravi", "stop")).toEqual([]);
+
+        await switchTo("ACTIVE");
+        await connect("CONNECTED");
+        for (const person of ["asha", "ravi"]) {
+          expect(await comments(person, "guide")).toEqual([]);
+          expect(await comments(person, "link")).toEqual([]);
+          expect(await writes(person, "price")).toEqual([]);
+        }
+        expect(await broadcastTo()).toEqual([]);
+      });
+
+      it("counts a START, unless a STOP came after it", async () => {
+        const { workspaceId, account, writes, comments, switchTo, connect } = await shop(store());
+        for (const person of ["asha", "ravi"]) await writes(person, "stop");
+        await store().recordMessagingOptOut({ workspaceId, instagramAccountId: account, igScopedUserId: "meera", source: "contact_deleted", optedOutAt: new Date(Date.now() - HOUR).toISOString() });
+        await connect(connection);
+        await switchTo(status);
+        for (const person of ["asha", "ravi", "meera"]) expect(await writes(person, "start")).toEqual([]);
+        expect(await writes("ravi", "stop")).toEqual([]);
+
+        await switchTo("ACTIVE");
+        await connect("CONNECTED");
+        expect(await comments("asha", "guide")).toEqual(["Here is the guide"]);
+        expect(await comments("meera", "guide")).toEqual(["Here is the guide"]);
+        expect(await comments("ravi", "guide")).toEqual([]);
+      });
+
+      it("keeps nothing else of what somebody writes", async () => {
+        const { workspaceId, account, writes, switchTo, connect } = await shop(store());
+        await connect(connection);
+        await switchTo(status);
+        expect(await writes("asha", "price")).toEqual([]);
+        expect(await writes("asha", "stop")).toEqual([]);
+        expect(await store().getContact(workspaceId, account, "asha")).toBeNull();
+        expect(await store().listRecentWebhookEvents(workspaceId, 10)).toEqual([]);
+      });
+    });
+
+    it.skipIf(!putOverPlan)("counts a STOP and a START for an account the plan has no room for", async () => {
+      const { workspaceId, account, writes } = await shop(store());
+      await writes("ravi", "stop");
+      await putOverPlan!(account);
+      await writes("asha", "stop");
+      await writes("ravi", "start");
+      expect(await writes("ravi", "price")).toEqual([]);
+      expect(await store().findMessagingOptOut(workspaceId, account, "asha")).toMatchObject({ source: "stop" });
+      expect(await store().findMessagingOptOut(workspaceId, account, "ravi")).toBeNull();
+      expect(await store().getContact(workspaceId, account, "ravi")).toMatchObject({ tags: [] });
     });
 
     it("keeps the opt-out when the contact is rebuilt from the conversation", async () => {

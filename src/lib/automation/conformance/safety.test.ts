@@ -120,6 +120,21 @@ describe("opt-outs and suppression", () => {
     expect((await repository.getContact(WORKSPACE_ID, IG_ACCOUNT, sender))?.suppressedAt).toBeTruthy();
   });
 
+  it("counts a STOP that comes in while the workspace is suspended", async () => {
+    await addAutomation(repository, "Price", keywordReply);
+    await addAutomation(repository, "Guide", commentReply);
+    const switchTo = (status: "SUSPENDED" | "ACTIVE") =>
+      repository.setWorkspaceLifecycle(WORKSPACE_ID, { status, reason: "test", actorUserId: "owner", at: new Date().toISOString() });
+    const sender = person();
+    await switchTo("SUSPENDED");
+    await deliverInstagram(messagePayload({ from: sender, text: "STOP" }));
+    await switchTo("ACTIVE");
+
+    await deliverInstagram(messagePayload({ from: sender, text: "price" }));
+    await deliverInstagram(commentPayload({ from: sender, text: "guide" }));
+    expect(fakeMeta.sends()).toEqual([]);
+  });
+
   it("treats 'stop' inside a sentence as a normal message", async () => {
     await addAutomation(repository, "Price", keywordReply);
     await deliverInstagram(messagePayload({ from: person(), text: "don't stop the price drops" }));

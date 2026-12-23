@@ -1436,8 +1436,11 @@ export interface AutomationRepository extends WorkspaceMembershipStore, Broadcas
   /** Forgets an opt-out, when the person asks to hear from the account again. */
   clearMessagingOptOut(workspaceId: string, instagramAccountId: string, igScopedUserId: string): Promise<boolean>;
   findMessagingOptOut(workspaceId: string, instagramAccountId: string, igScopedUserId: string): Promise<MessagingOptOutRecord | null>;
-  /** Marks the person as opted out, since their latest STOP. All automated sends skip them afterwards. */
-  suppressContact(workspaceId: string, instagramAccountId: string, igScopedUserId: string, atIso: string): Promise<AutomationContactRecord>;
+  /**
+   * Marks the person as opted out, since their latest STOP. All automated sends
+   * skip them afterwards. Null when they are no contact; it counts all the same.
+   */
+  suppressContact(workspaceId: string, instagramAccountId: string, igScopedUserId: string, atIso: string): Promise<AutomationContactRecord | null>;
   /**
    * Undoes an opt-out made before `atIso`, on the contact and in the lasting
    * list. Only for a person who asked for messages again themselves. False
@@ -1715,8 +1718,11 @@ export interface AutomationRepository extends WorkspaceMembershipStore, Broadcas
    * first. Null when no active workspace has the account.
    */
   recordInboundEvent(input: RecordInboundEventInput): Promise<RecordInboundEventResult | null>;
-  /** The active workspace that keeps an account's conversations, also while its connection has expired. */
-  findConversationWorkspace(instagramAccountId: string): Promise<string | null>;
+  /**
+   * The active workspace that keeps an account's conversations, also while its
+   * connection has expired. With `evenSwitchedOff` also one that isn't active.
+   */
+  findConversationWorkspace(instagramAccountId: string, evenSwitchedOff?: boolean): Promise<string | null>;
   /**
    * Adds a message that is already sent to the conversation, or confirms one
    * Instagram had not answered for. Uses none of the plan's messages. A reply

@@ -2780,11 +2780,12 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       await this.recordMessagingOptOut({ workspaceId, instagramAccountId, igScopedUserId, source: "stop", optedOutAt: atIso });
       const at = new Date(atIso);
       await client.messagingOptOut.updateMany({ where: { workspaceId, instagramAccountId, igScopedUserId, optedOutAt: { lt: at } }, data: { optedOutAt: at } });
-      const current = await client.automationContact.findUniqueOrThrow({
+      const current = await client.automationContact.findUnique({
         where: {
           workspaceId_instagramAccountId_igScopedUserId: { workspaceId, instagramAccountId, igScopedUserId },
         },
       });
+      if (!current) return null;
       const updated = await client.automationContact.update({
         where: { id: current.id },
         data: {
