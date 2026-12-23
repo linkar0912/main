@@ -21,12 +21,27 @@ type Contact = Pick<AutomationContact, "id" | "workspaceId" | "instagramAccountI
 /** Campaign conversations that would still send something. */
 const OPEN_CONVERSATION = ["COMMENT_MATCHED", "OPENING_SENT", "OPTED_IN", "FOLLOW_REQUIRED", "FOLLOW_VERIFIED"] as const;
 
-/** Messages to the person, and the emails and webhooks that told the customer about them. */
-async function sendsOf(client: Prisma.TransactionClient, contact: Contact): Promise<Prisma.Sql> {
+/** Their campaign conversations. One whose first message never went out only knows their comment. */
+async function conversationsOf(client: Prisma.TransactionClient, contact: Contact): Promise<string[]> {
   const { workspaceId, instagramAccountId, igScopedUserId } = contact;
-  const conversations = await client.automationParticipant.findMany({ where: { workspaceId, instagramAccountId, igScopedUserId }, select: { id: true } });
+  const rows = await client.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+    SELECT "id" FROM "AutomationParticipant"
+    WHERE "workspaceId" = ${workspaceId} AND "instagramAccountId" = ${instagramAccountId} AND (
+      "igScopedUserId" = ${igScopedUserId}
+      OR "sourceCommentId" IN (
+        SELECT "providerEventId" FROM "WebhookEvent"
+        WHERE "workspaceId" = ${workspaceId} AND "accountId" = ${instagramAccountId} AND "recipientId" = ${igScopedUserId}
+      )
+    )
+  `);
+  return rows.map(({ id }) => id);
+}
+
+/** Messages to the person, and the emails and webhooks that told the customer about them. */
+function sendsOf(contact: Contact, conversations: string[]): Prisma.Sql {
+  const { workspaceId, instagramAccountId, igScopedUserId } = contact;
   // A campaign answers a comment before it knows the person's id.
-  const firstAnswers = conversations.flatMap(({ id }) => ["public_reply", "opening_reply"].map((action) => deliveryKeys.campaignAction(id, action)));
+  const firstAnswers = conversations.flatMap((id) => ["public_reply", "opening_reply"].map((action) => deliveryKeys.campaignAction(id, action)));
   // lead:<contact id>:… or lead:<automation id>:<person>:…
   return Prisma.sql`d."workspaceId" = ${workspaceId} AND (
     (d."instagramAccountId" = ${instagramAccountId} AND d."recipientId" = ${igScopedUserId})
@@ -72,7 +87,7 @@ function many(count: number, one: string, more: string): string {
 export async function contactDeletionEffect(contact: Contact, client: typeof prisma = prisma): Promise<AdminOperationEffect> {
   const underWay = await sendUnderWay(client, contact);
   if (underWay) return { lines: [underWay], refused: true };
-  const theirSends = await sendsOf(client, contact);
+  const theirSends = sendsOf(contact, await conversationsOf(client, contact));
   const [events, [sends], sequences, optedOut] = await Promise.all([
     client.webhookEvent.count({ where: { workspaceId: contact.workspaceId, accountId: contact.instagramAccountId, recipientId: contact.igScopedUserId } }),
     client.$queryRaw<Array<{ count: number }>>(Prisma.sql`SELECT COUNT(*)::int AS "count" FROM "OutboundDelivery" d WHERE ${theirSends}`),
@@ -112,12 +127,13 @@ export async function deleteContactAndData(contact: Contact & { version: number 
         skipDuplicates: true,
       });
     }
+    const conversations = await conversationsOf(transaction, contact);
     const events = await transaction.$queryRaw<Array<{ providerEventId: string }>>(Prisma.sql`
       DELETE FROM "WebhookEvent"
       WHERE "workspaceId" = ${workspaceId} AND "accountId" = ${instagramAccountId} AND "recipientId" = ${igScopedUserId}
       RETURNING "providerEventId"
     `);
-    const theirSends = await sendsOf(transaction, contact);
+    const theirSends = sendsOf(contact, conversations);
     // A key that holds the person's id gets a new one, and the month's usage
     // keeps pointing at it. Other keys stay: the link in a campaign message
     // that was delivered is found through its key.
@@ -157,7 +173,7 @@ export async function deleteContactAndData(contact: Contact & { version: number 
         "finalProviderId" = NULL,
         "pausedReason" = NULL,
         "state" = CASE WHEN "state"::text IN (${Prisma.join([...OPEN_CONVERSATION])}) THEN 'EXPIRED' ELSE "state" END
-      WHERE "workspaceId" = ${workspaceId} AND "instagramAccountId" = ${instagramAccountId} AND "igScopedUserId" = ${igScopedUserId}
+      WHERE "id" = ANY(${conversations}::text[])
     `);
     // A welcome is filed under the person (replyId in automation/turn-order.ts).
     await transaction.$executeRaw(Prisma.sql`

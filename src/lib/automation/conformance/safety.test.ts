@@ -120,6 +120,21 @@ describe("opt-outs and suppression", () => {
     expect((await repository.getContact(WORKSPACE_ID, IG_ACCOUNT, sender))?.suppressedAt).toBeTruthy();
   });
 
+  it("counts a STOP that comes in while the workspace is suspended", async () => {
+    await addAutomation(repository, "Price", keywordReply);
+    await addAutomation(repository, "Guide", commentReply);
+    const switchTo = (status: "SUSPENDED" | "ACTIVE") =>
+      repository.setWorkspaceLifecycle(WORKSPACE_ID, { status, reason: "test", actorUserId: "owner", at: new Date().toISOString() });
+    const sender = person();
+    await switchTo("SUSPENDED");
+    await deliverInstagram(messagePayload({ from: sender, text: "STOP" }));
+    await switchTo("ACTIVE");
+
+    await deliverInstagram(messagePayload({ from: sender, text: "price" }));
+    await deliverInstagram(commentPayload({ from: sender, text: "guide" }));
+    expect(fakeMeta.sends()).toEqual([]);
+  });
+
   it("treats 'stop' inside a sentence as a normal message", async () => {
     await addAutomation(repository, "Price", keywordReply);
     await deliverInstagram(messagePayload({ from: person(), text: "don't stop the price drops" }));
@@ -396,7 +411,7 @@ describe("human takeover", () => {
 });
 
 describe("interrupted executions (worker restart)", () => {
-  it("settles an execution a dead worker claimed, without ever sending it", async () => {
+  it("settles an execution nobody finished for hours, without ever sending it", async () => {
     const automation = await addAutomation(repository, "Price", keywordReply);
     const sender = person();
     const payload = messagePayload({ from: sender, text: "price", mid: "mid_crash" });
@@ -407,7 +422,7 @@ describe("interrupted executions (worker restart)", () => {
     expect(dms()).toHaveLength(0);
     expect((await repository.listAutomationExecutions(WORKSPACE_ID, automation.id, 5))[0].status).toBe("PROCESSING");
 
-    await withClock(Date.now() + 40 * 60_000, () => runSweep("Execution reconciliation"));
+    await withClock(Date.now() + 180 * 60_000, () => runSweep("Execution reconciliation"));
     expect((await repository.listAutomationExecutions(WORKSPACE_ID, automation.id, 5))[0]).toMatchObject({
       status: "FAILED",
       reason: INTERRUPTED_BEFORE_SENDING,

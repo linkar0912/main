@@ -140,6 +140,28 @@ function describeEngineStore(name: string, store: () => AutomationRepository) {
         expect((await store().createParticipant(input("asha"))).created).toBe(true);
       });
 
+      it("takes the turn together with another change, unless somebody else holds it", async () => {
+        const { input } = await campaign();
+        const key = input("asha").oncePerPersonKey!;
+        const first = await store().createParticipant(input("asha"));
+        const failed = () => store().transitionParticipant(first.record.id, ["COMMENT_MATCHED"], { state: "FAILED" });
+        const again = () => store().transitionParticipant(first.record.id, ["FAILED"], { state: "COMMENT_MATCHED", oncePerPersonKey: key });
+        await failed();
+        // Its own turn is no obstacle.
+        expect(await again()).toMatchObject({ state: "COMMENT_MATCHED", oncePerPersonKey: key });
+
+        await failed();
+        await store().transitionParticipant(first.record.id, ["FAILED"], { oncePerPersonKey: null });
+        const second = await store().createParticipant(input("asha"));
+        expect(second.created).toBe(true);
+        expect(await again()).toBeNull();
+        expect(await store().getParticipantById(first.record.id)).toMatchObject({ state: "FAILED" });
+
+        await store().transitionParticipant(second.record.id, ["COMMENT_MATCHED"], { oncePerPersonKey: null });
+        const [retried, commented] = await Promise.all([again(), store().createParticipant(input("asha"))]);
+        expect([retried !== null, commented.created].filter(Boolean)).toHaveLength(1);
+      });
+
       it("finds the comment's own row and the campaigns that reached the person", async () => {
         const { workspaceId, input } = await campaign();
         const reached = async (person: string, sentAt: string) => {
@@ -213,6 +235,15 @@ function describeEngineStore(name: string, store: () => AutomationRepository) {
         expect(await step("unknown")).toEqual({ cleared: false, delivery: "UNKNOWN", execution: "FAILED" });
         expect(await step("claimed")).toEqual({ cleared: false, delivery: "CLAIMED", execution: "FAILED" });
       });
+    });
+
+    it("finds one stored event, in its own workspace only", async () => {
+      const workspaceId = await workspace();
+      const event = { providerEventId: `comment_${randomUUID()}`, eventType: "comment.created", receivedAt: ago(HOUR), payload: { recipientId: "asha" } };
+      await store().recordWebhookEvent(workspaceId, event);
+      expect(await store().findWebhookEvent(workspaceId, event.providerEventId)).toMatchObject(event);
+      expect(await store().findWebhookEvent(workspaceId, `comment_${randomUUID()}`)).toBeNull();
+      expect(await store().findWebhookEvent(await workspace(), event.providerEventId)).toBeNull();
     });
 
     it("changes the text of a message only while it has not gone out", async () => {

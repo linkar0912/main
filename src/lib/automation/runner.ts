@@ -29,7 +29,7 @@ import {
   type SendLimitReservation,
 } from "./send-limits";
 import { checkSendRateLimit } from "./send-rate-limiter";
-import { liftOwnOptOut, processOptIn } from "./opt-in";
+import { isOptIn, liftOwnOptOut, processOptIn } from "./opt-in";
 import { findSendDeferral, SendDeferredError } from "./send-deferral";
 import {
   isForCampaign,
@@ -745,6 +745,19 @@ function isOptOut(event: NormalizedEvent): boolean {
 
 async function suppressSender(workspaceId: string, event: NormalizedEvent, repository: AutomationRepository): Promise<void> {
   await repository.suppressContact(workspaceId, event.accountId, event.recipientId!, new Date(event.timestamp).toISOString());
+}
+
+/**
+ * A STOP or a START that comes in while nobody is answered counts all the same,
+ * so that it holds once the account or its workspace is back.
+ */
+async function keepTheirWord(knownWorkspaceId: string | undefined, event: NormalizedEvent, repository: AutomationRepository): Promise<void> {
+  const stop = isOptOut(event);
+  if (!event.recipientId || !(stop || isOptIn(event))) return;
+  const workspaceId = knownWorkspaceId ?? await repository.findConversationWorkspace(event.accountId, true);
+  if (!workspaceId) return;
+  if (stop) await suppressSender(workspaceId, event, repository);
+  else await liftOwnOptOut(workspaceId, event, repository);
 }
 
 type Lead = {
@@ -1531,10 +1544,9 @@ async function processEvent(
   if (!mapping || !incoming) {
     workspaceHints.delete(event.accountId);
     // An account that has to be connected again keeps its messages, but nobody
-    // is answered, now or once it is back. A STOP counts all the same.
-    if (incoming?.contact && isOptOut(event)) await suppressSender(incoming.workspaceId, event, repository);
-    // So does a START.
-    else if (incoming?.contact) await liftOwnOptOut(incoming.workspaceId, event, repository);
+    // is answered, now or once it is back. A workspace that is switched off
+    // does not even keep them.
+    await keepTheirWord(incoming?.workspaceId ?? mapping?.workspaceId, event, repository);
     return { matched: 0, sent: 0, skipped: 0, failed: 0 };
   }
   rememberWorkspaceHint(workspaceHints, event.accountId, mapping.workspaceId);
@@ -1545,6 +1557,7 @@ async function processEvent(
   const { workspaceStatus, automations, isPaused, optedOut, sourceParticipant, reachedBefore } = gatekeeping;
   let { contact } = gatekeeping;
   if (workspaceStatus !== "ACTIVE") {
+    await keepTheirWord(mapping.workspaceId, event, repository);
     return { matched: 0, sent: 0, skipped: 0, failed: 0 };
   }
 

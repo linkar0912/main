@@ -50,6 +50,14 @@ const KNOWN_PATTERNS: Array<{ match: RegExp; text: string }> = [
     match: /^outbound destination is not publicly routable/i,
     text: "Your lead webhook's address is not on the public internet, so Linkar can't send leads to it.",
   },
+  {
+    match: /^delivery claim expired before confirmation$|^provider succeeded but the delivery claim could not be completed$/i,
+    text: "Linkar was interrupted while sending this, so it may or may not have arrived. Linkar won't send it again.",
+  },
+  {
+    match: /^meta (request timed out|network request failed)$/i,
+    text: "Meta didn't answer in time, so this may or may not have arrived. Linkar won't send it again.",
+  },
 ];
 
 const NON_LATIN_SCRIPT = /[Ѐ-ӿͰ-Ͽ一-鿿぀-ヿ가-힯֐-׿؀-ۿ]/;

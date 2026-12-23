@@ -737,6 +737,102 @@ describe("“Retry delivery”", () => {
     expect(count(isOpening)).toBe(1);
   });
 
+  describe("for someone who commented again since", () => {
+    const HAS_IT = "This automation replies once per person, and this person has its message already, for another comment.";
+    const NEWER_COUNTS = "This automation replies once per person, and this person commented again since. If that comment failed too, retry it instead.";
+    /** Their first comment, whose message Instagram refused. */
+    async function refusedComment(definition = campaign({ publicReplies: [] })) {
+      const automation = await addAutomation(repository, "Launch", definition);
+      const from = person();
+      fakeMeta.fail(isOpening, refuse);
+      await at(start, () => comment(from));
+      return { automation, from, id: (await only(automation)).id };
+    }
+    const newest = async (automation: AutomationRecord, id: string) => (await people(automation)).find((row) => row.id !== id)!;
+
+    it("never sends the message a second time", async () => {
+      const { automation, from, id } = await refusedComment();
+      await at(start + HOUR, () => comment(from));
+      expect(count(isOpening)).toBe(2);
+      const before = await repository.getParticipantById(id);
+
+      expect(await retry(automation, id)).toEqual({ outcome: "refused", message: HAS_IT });
+      expect(count(isOpening)).toBe(2);
+      expect(await repository.getParticipantById(id)).toEqual(before);
+    });
+
+    it("leaves it to the newer comment, also when that one failed too", async () => {
+      const { automation, from, id } = await refusedComment();
+      fakeMeta.fail(isOpening, refuse);
+      await at(start + HOUR, () => comment(from));
+      expect(await retry(automation, id)).toEqual({ outcome: "refused", message: NEWER_COUNTS });
+      expect(count(isOpening)).toBe(2);
+
+      expect(await retry(automation, (await newest(automation, id)).id)).toMatchObject({ outcome: "sent" });
+      expect(await retry(automation, id)).toEqual({ outcome: "refused", message: HAS_IT });
+      expect(count(isOpening)).toBe(3);
+    });
+
+    it("sends it once when they comment in the very same moment", async () => {
+      for (const moment of ["before", "after"] as const) {
+        const { automation, from, id } = await refusedComment();
+        const sent = count(isOpening);
+        // The comment comes in right before or right after the retry takes its turn.
+        const change = repository.transitionParticipant.bind(repository);
+        let begun = false;
+        const spy = vi.spyOn(repository, "transitionParticipant").mockImplementation(async (rowId, states, patch) => {
+          if (begun || rowId !== id || patch.state !== "COMMENT_MATCHED") return change(rowId, states, patch);
+          begun = true;
+          if (moment === "before") await at(start + HOUR, () => comment(from));
+          const changed = await change(rowId, states, patch);
+          if (moment === "after") await comment(from);
+          return changed;
+        });
+        const answer = await at(start + HOUR, () => retry(automation, id));
+        spy.mockRestore();
+        expect(begun).toBe(true);
+        expect(answer).toMatchObject(moment === "before" ? { outcome: "refused", message: HAS_IT } : { outcome: "sent" });
+        expect(count(isOpening)).toBe(sent + 1);
+        await repository.updateAutomation(WORKSPACE_ID, automation.id, { status: "PAUSED" });
+      }
+    });
+
+    it("still works for a failure from before Linkar kept track, and counts from then on", async () => {
+      const { automation, from, id } = await refusedComment();
+      await repository.transitionParticipant(id, ["FAILED"], { oncePerPersonKey: null });
+      expect(await retry(automation, id)).toMatchObject({ outcome: "sent" });
+      await comment(from);
+      expect(count(isOpening)).toBe(2);
+    });
+
+    it("answers each of their comments when the owner chose that", async () => {
+      const everyTime = campaign({ publicReplies: [] });
+      everyTime.trigger = { ...everyTime.trigger, replyOncePerUser: false };
+      const { automation, from, id } = await refusedComment(everyTime);
+      await comment(from);
+      expect(await retry(automation, id)).toMatchObject({ outcome: "sent" });
+      expect(count(isOpening)).toBe(3);
+    });
+
+    it("sends nothing once they said stop", async () => {
+      const { automation, from, id } = await refusedComment();
+      await deliverInstagram(messagePayload({ from, text: "STOP" }));
+      expect(await retry(automation, id)).toEqual({ outcome: "refused", message: "This person asked not to get automated messages." });
+      expect(count(isOpening)).toBe(1);
+    });
+
+    it("sends nothing when Linkar no longer knows who wrote the comment", async () => {
+      const { automation, id } = await refusedComment();
+      await repository.transitionParticipant(id, ["FAILED"], { oncePerPersonKey: null });
+      await repository.deleteOldWebhookEvents(new Date(Date.now() + HOUR).toISOString());
+      expect(await retry(automation, id)).toEqual({
+        outcome: "refused",
+        message: "Linkar no longer knows who wrote this comment, so it can't tell whether they have the message already.",
+      });
+      expect(count(isOpening)).toBe(1);
+    });
+  });
+
   it("goes through on a day whose limit is reached: the owner asked for this person", async () => {
     const automation = await addAutomation(repository, "Launch", campaign({ publicReplies: [], dailySendLimit: 1 }));
     fakeMeta.fail(isOpening, refuse);

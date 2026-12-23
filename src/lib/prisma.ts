@@ -1,5 +1,5 @@
 import { pauseColumnsFor, toPauseReason } from "./automation/pause-reason";
-import { Prisma, PrismaClient } from "@prisma/client";
+import { Prisma, PrismaClient, type WebhookEvent } from "@prisma/client";
 import { createId } from "./id";
 import { WEB_QUERY_LIMIT_SECONDS, WORKER_QUERY_LIMIT_SECONDS, withQueryLimit } from "./database-time-limit";
 import { workerDatabaseUrl } from "./worker-database-url";
@@ -630,6 +630,17 @@ const CLEARABLE_PARTICIPANT_ERROR_FIELDS = [
   "followCheckError",
   "finalDeliveryError",
 ] as const;
+
+function mapWebhookEvent(record: WebhookEvent): WebhookEventRecord {
+  return {
+    id: record.id,
+    providerEventId: record.providerEventId,
+    eventType: record.eventType,
+    receivedAt: record.receivedAt.toISOString(),
+    ...(record.processedAt ? { processedAt: record.processedAt.toISOString() } : {}),
+    payload: record.payload as Record<string, unknown>,
+  };
+}
 
 function mapParticipantPatch(patch: ParticipantPatch | CreateParticipantInput) {
   const clearedErrors: Partial<Record<typeof CLEARABLE_PARTICIPANT_ERROR_FIELDS[number], null>> = {};
@@ -2398,11 +2409,17 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
     async transitionParticipant(id, expectedStates, patch) {
       // One UPDATE ... RETURNING instead of an update and a re-read: the
       // campaign path transitions a participant between Meta sends.
-      const [record] = await client.automationParticipant.updateManyAndReturn({
-        where: { id, state: { in: expectedStates } },
-        data: mapParticipantPatch(patch),
-      });
-      return record ? mapParticipant(record) : null;
+      try {
+        const [record] = await client.automationParticipant.updateManyAndReturn({
+          where: { id, state: { in: expectedStates } },
+          data: mapParticipantPatch(patch),
+        });
+        return record ? mapParticipant(record) : null;
+      } catch (error) {
+        // Another row holds the person's turn.
+        if (patch.oncePerPersonKey && error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") return null;
+        throw error;
+      }
     },
 
     async bindNextMedia(workspaceId, automationId, mediaId, publishedAt) {
@@ -2780,11 +2797,12 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       await this.recordMessagingOptOut({ workspaceId, instagramAccountId, igScopedUserId, source: "stop", optedOutAt: atIso });
       const at = new Date(atIso);
       await client.messagingOptOut.updateMany({ where: { workspaceId, instagramAccountId, igScopedUserId, optedOutAt: { lt: at } }, data: { optedOutAt: at } });
-      const current = await client.automationContact.findUniqueOrThrow({
+      const current = await client.automationContact.findUnique({
         where: {
           workspaceId_instagramAccountId_igScopedUserId: { workspaceId, instagramAccountId, igScopedUserId },
         },
       });
+      if (!current) return null;
       const updated = await client.automationContact.update({
         where: { id: current.id },
         data: {
@@ -3245,20 +3263,18 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       `);
     },
 
+    async findWebhookEvent(workspaceId, providerEventId) {
+      const record = await client.webhookEvent.findUnique({ where: { workspaceId_providerEventId: { workspaceId, providerEventId } } });
+      return record ? mapWebhookEvent(record) : null;
+    },
+
     async listRecentWebhookEvents(workspaceId, limit, eventType) {
       const records = await client.webhookEvent.findMany({
         where: { workspaceId, ...(eventType ? { eventType } : {}) },
         orderBy: [{ receivedAt: "desc" }, { id: "asc" }],
         take: limit,
       });
-      return records.map((record) => ({
-        id: record.id,
-        providerEventId: record.providerEventId,
-        eventType: record.eventType,
-        receivedAt: record.receivedAt.toISOString(),
-        ...(record.processedAt ? { processedAt: record.processedAt.toISOString() } : {}),
-        payload: record.payload as Record<string, unknown>,
-      }));
+      return records.map(mapWebhookEvent);
     },
 
     async listInboundEventsForRecipient(workspaceId, instagramAccountId, recipientId, options) {

@@ -70,14 +70,14 @@ const participantFields = {
 } satisfies Prisma.AutomationParticipantSelect;
 type Participant = Prisma.AutomationParticipantGetPayload<{ select: typeof participantFields }>;
 
-function payloadOf(event: Pick<StoredEvent, "payload">): Record<string, unknown> {
+function payloadOf(event: { payload: unknown }): Record<string, unknown> {
   return event.payload && typeof event.payload === "object" && !Array.isArray(event.payload) ? event.payload as Record<string, unknown> : {};
 }
 
 const INSTAGRAM_EVENTS = ["comment.created", "message.received", "quick_reply.received", "postback.received", "optin.received", "referral.received", "story_mention.received"];
 
 /** The stored event as the worker takes it, or why it can't be handled again. */
-export function storedEvent(record: Pick<StoredEvent, "payload" | "providerEventId" | "eventType">):
+export function storedEvent(record: Pick<StoredEvent, "providerEventId" | "eventType"> & { payload: unknown }):
   | { channel: "facebook"; event: FacebookNormalizedEvent }
   | { channel: "instagram"; event: NormalizedEvent }
   | { refused: { code: string; message: string } } {

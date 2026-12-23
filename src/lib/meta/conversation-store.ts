@@ -14,13 +14,13 @@ const utc = (iso: string) => Prisma.sql`(CAST(${new Date(iso).toISOString()} AS 
 const nowUtc = Prisma.sql`(NOW() AT TIME ZONE 'UTC')`;
 
 /** The workspace of an account, unless it is switched off or the account was disconnected. */
-const workspaceOf = (instagramAccountId: string) => Prisma.sql`
+const workspaceOf = (instagramAccountId: string, evenSwitchedOff = false) => Prisma.sql`
   SELECT connection."workspaceId"
   FROM "InstagramConnection" connection
   JOIN "Workspace" workspace ON workspace."id" = connection."workspaceId"
   WHERE connection."igUserId" = ${instagramAccountId}
     AND connection."status" <> 'DISCONNECTED'
-    AND workspace."status" = 'ACTIVE'
+    ${evenSwitchedOff ? Prisma.empty : Prisma.sql`AND workspace."status" = 'ACTIVE'`}
 `;
 
 export function createConversationStore(
@@ -86,8 +86,8 @@ export function createConversationStore(
       };
     },
 
-    async findConversationWorkspace(instagramAccountId) {
-      const [row] = await client.$queryRaw<Array<{ workspaceId: string }>>(workspaceOf(instagramAccountId));
+    async findConversationWorkspace(instagramAccountId, evenSwitchedOff) {
+      const [row] = await client.$queryRaw<Array<{ workspaceId: string }>>(workspaceOf(instagramAccountId, evenSwitchedOff));
       return row?.workspaceId ?? null;
     },
 

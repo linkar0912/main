@@ -357,8 +357,8 @@ export type ParticipantPatch = Partial<Pick<
   AutomationParticipantRecord,
   "igScopedUserId" | "matchedKeyword" | "state" | "publicReplyStatus" | "publicReplyProviderId" | "publicReplySentAt" | "publicReplyError" | "openingStatus" | "openingProviderId" | "openingSentAt" | "openingError" | "followStatus" | "followCheckedAt" | "followCheckError" | "finalDeliveryStatus" | "finalProviderId" | "finalDeliveredAt" | "finalDeliveryError" | "deliveryClickedAt" | "messagingWindowExpiresAt" | "recheckCount" | "variantLabel" | "deliveryVariantLabel"
 >> & {
-  /** Gives the person's one turn back. */
-  oncePerPersonKey?: null;
+  /** Takes the person's one turn, unless another row holds it: then nothing changes. Null gives it back. */
+  oncePerPersonKey?: string | null;
 };
 
 /** Comments matched on one post, and how many people got the link and opened it. */
@@ -1336,6 +1336,7 @@ export interface AutomationRepository extends WorkspaceMembershipStore, Broadcas
     sourceCommentId: string,
     igScopedUserId: string | undefined,
   ): Promise<AutomationParticipantRecord[]>;
+  /** Null when the row is in another state by now, or somebody else holds the turn it asks for. */
   transitionParticipant(id: string, expectedStates: ParticipantState[], patch: ParticipantPatch): Promise<AutomationParticipantRecord | null>;
   bindNextMedia(workspaceId: string, automationId: string, mediaId: string, publishedAt: string): Promise<boolean>;
   listParticipants(workspaceId: string, automationId: string, limit: number): Promise<AutomationParticipantRecord[]>;
@@ -1436,8 +1437,11 @@ export interface AutomationRepository extends WorkspaceMembershipStore, Broadcas
   /** Forgets an opt-out, when the person asks to hear from the account again. */
   clearMessagingOptOut(workspaceId: string, instagramAccountId: string, igScopedUserId: string): Promise<boolean>;
   findMessagingOptOut(workspaceId: string, instagramAccountId: string, igScopedUserId: string): Promise<MessagingOptOutRecord | null>;
-  /** Marks the person as opted out, since their latest STOP. All automated sends skip them afterwards. */
-  suppressContact(workspaceId: string, instagramAccountId: string, igScopedUserId: string, atIso: string): Promise<AutomationContactRecord>;
+  /**
+   * Marks the person as opted out, since their latest STOP. All automated sends
+   * skip them afterwards. Null when they are no contact; it counts all the same.
+   */
+  suppressContact(workspaceId: string, instagramAccountId: string, igScopedUserId: string, atIso: string): Promise<AutomationContactRecord | null>;
   /**
    * Undoes an opt-out made before `atIso`, on the contact and in the lasting
    * list. Only for a person who asked for messages again themselves. False
@@ -1715,8 +1719,11 @@ export interface AutomationRepository extends WorkspaceMembershipStore, Broadcas
    * first. Null when no active workspace has the account.
    */
   recordInboundEvent(input: RecordInboundEventInput): Promise<RecordInboundEventResult | null>;
-  /** The active workspace that keeps an account's conversations, also while its connection has expired. */
-  findConversationWorkspace(instagramAccountId: string): Promise<string | null>;
+  /**
+   * The active workspace that keeps an account's conversations, also while its
+   * connection has expired. With `evenSwitchedOff` also one that isn't active.
+   */
+  findConversationWorkspace(instagramAccountId: string, evenSwitchedOff?: boolean): Promise<string | null>;
   /**
    * Adds a message that is already sent to the conversation, or confirms one
    * Instagram had not answered for. Uses none of the plan's messages. A reply
@@ -1728,6 +1735,8 @@ export interface AutomationRepository extends WorkspaceMembershipStore, Broadcas
   forgetMessage(message: UnsentMessage): Promise<void>;
   /** Writes down when Linkar finished handling a stored event. */
   markWebhookEventProcessed(workspaceId: string, providerEventId: string, atIso: string): Promise<void>;
+  /** One stored event, or null when it was never stored or is gone by now. */
+  findWebhookEvent(workspaceId: string, providerEventId: string): Promise<WebhookEventRecord | null>;
   listRecentWebhookEvents(workspaceId: string, limit: number, eventType?: string): Promise<WebhookEventRecord[]>;
   listInboundEventsForRecipient(
     workspaceId: string,
