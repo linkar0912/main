@@ -78,7 +78,9 @@ describe("TemplatePickerModal", () => {
     render(<TemplatePickerModal onClose={() => {}} />);
 
     fireEvent.click(screen.getByRole("button", { name: "Facebook" }));
-    fireEvent.change(await screen.findByLabelText("Facebook Page"), { target: { value: "page_1" } });
+    // The list is on screen before the Pages in it are.
+    await screen.findByRole("option", { name: "Linkar Demo" });
+    fireEvent.change(screen.getByLabelText("Facebook Page"), { target: { value: "page_1" } });
     fireEvent.click(screen.getByText("Start from scratch"));
 
     expect(push).toHaveBeenCalledWith("/automations/new?type=classic&provider=facebook&surface=comment&connection=page_1");
