@@ -46,8 +46,8 @@ than 4.7 s, so the goal is not met yet.
 ## What the worker does now (2026-10-13)
 
 - The workspace lookup and every gatekeeping read (workspace status, active
-  automations, contact, human-takeover pause, the comment's campaign
-  participant) run in one parallel round. The reads use the workspace this
+  automations, contact, human-takeover pause, the campaign participant of the
+  comment or of the tapped button) run in one parallel round. The reads use the workspace this
   account belonged to last time and are thrown away and redone if the fresh
   lookup disagrees - nothing is cached, so suspensions, pauses, opt-outs and
   edited automations apply to the very next event.
