@@ -450,7 +450,8 @@ describe("one person who comments several times", () => {
 });
 
 describe("the daily limit", () => {
-  const start = Date.now();
+  // Late tomorrow morning in India: some minutes later is still the same day.
+  const start = new Date().setUTCHours(30, 0, 0, 0);
 
   it("counts people, and lets everyone who has started finish", async () => {
     const automation = await addAutomation(repository, "Launch", campaign({ dailySendLimit: 2 }));

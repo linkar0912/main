@@ -10,7 +10,7 @@
  * saving definitions. `resolveSafeOutboundTarget` is the mandatory send-time
  * check: it resolves every A/AAAA answer and rejects the destination if any answer
  * can reach a non-public network. `postJsonToSafeOutboundTarget` additionally
- * pins the connection to the validated address and never follows redirects.
+ * pins the connection to the validated addresses and never follows redirects.
  */
 
 import { lookup as dnsLookup } from "node:dns/promises";
@@ -273,13 +273,37 @@ type ResolvedAddress = { address: string; family: number };
 const defaultLookup: OutboundLookup = async (hostname) =>
   dnsLookup(hostname, { all: true, verbatim: true });
 
-async function resolveSafeOutboundAddresses(
-  value: string,
-  options: { lookup?: OutboundLookup },
-): Promise<{ url: URL; addresses: ResolvedAddress[] }> {
-  if (!isSafeOutboundUrl(value)) {
-    throw new Error("Outbound destination is not publicly routable");
+/** The system's own look-up can take half a minute when a name server is silent. */
+const LOOKUP_TIMEOUT_MS = 3_000;
+
+/** A destination that must never be called. Any other failure may be gone at the next try. */
+export class UnsafeOutboundTargetError extends Error {
+  constructor() {
+    super("Outbound destination is not publicly routable");
+    this.name = "UnsafeOutboundTargetError";
   }
+}
+
+/** The connection stood, but no answer came back over it: the server may have acted on the request. */
+export class UnansweredRequestError extends Error {}
+
+async function lookupInTime(lookup: OutboundLookup, hostname: string): Promise<ResolvedAddress[]> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const tooLate = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(`no answer within ${LOOKUP_TIMEOUT_MS / 1_000} seconds`)), LOOKUP_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([lookup(hostname), tooLate]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function resolveSafeOutboundTarget(
+  value: string,
+  options: { lookup?: OutboundLookup } = {},
+): Promise<{ url: URL; addresses: ResolvedAddress[] }> {
+  if (!isSafeOutboundUrl(value)) throw new UnsafeOutboundTargetError();
   const url = new URL(value);
   const hostname = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
   // Literal addresses have already been checked; avoiding DNS here also keeps
@@ -288,21 +312,14 @@ async function resolveSafeOutboundAddresses(
   if (isBlockedIpv4(hostname) !== undefined) return { url, addresses: [{ address: hostname, family: 4 }] };
   let answers: ResolvedAddress[];
   try {
-    answers = await (options.lookup ?? defaultLookup)(hostname);
+    answers = await lookupInTime(options.lookup ?? defaultLookup, hostname);
   } catch (error) {
     throw new Error(`Outbound destination DNS lookup failed: ${error instanceof Error ? error.message : String(error)}`);
   }
   if (answers.length === 0 || answers.some(({ address }) => isBlockedOutboundAddress(address))) {
-    throw new Error("Outbound destination is not publicly routable");
+    throw new UnsafeOutboundTargetError();
   }
   return { url, addresses: answers };
-}
-
-export async function resolveSafeOutboundTarget(
-  value: string,
-  options: { lookup?: OutboundLookup } = {},
-): Promise<URL> {
-  return (await resolveSafeOutboundAddresses(value, options)).url;
 }
 
 type LookupCallback = (
@@ -312,48 +329,67 @@ type LookupCallback = (
 ) => void;
 
 /**
- * A `lookup` for node:http(s) that ignores DNS and always answers with an
- * address that was already validated. Re-resolving at connect time is exactly
- * what a DNS-rebinding attacker relies on: the check sees a public answer, the
- * connection gets 169.254.169.254.
+ * A `lookup` for node:http(s) that ignores DNS and always answers with the
+ * addresses that were already validated. Re-resolving at connect time is
+ * exactly what a DNS-rebinding attacker relies on: the check sees a public
+ * answer, the connection gets 169.254.169.254. Given several addresses, Node
+ * goes on to the next when one can't be reached.
  */
-export function createPinnedLookup(pinned: ResolvedAddress) {
+export function createPinnedLookup(pinned: ResolvedAddress | ResolvedAddress[]) {
+  const addresses = [pinned].flat().map(({ address, family }) => ({ address, family }));
   return (_hostname: string, options: unknown, callback?: LookupCallback) => {
     const done = (typeof options === "function" ? options : callback) as LookupCallback;
     const all = typeof options === "object" && options !== null && (options as { all?: boolean }).all === true;
-    if (all) done(null, [{ address: pinned.address, family: pinned.family }]);
-    else done(null, pinned.address, pinned.family);
+    if (all) done(null, addresses);
+    else done(null, addresses[0]!.address, addresses[0]!.family);
   };
 }
 
 /**
  * POSTs a JSON body to a tenant-supplied URL with the SSRF guard applied end
  * to end: the URL is validated, every DNS answer is checked, the socket is
- * pinned to a validated address (TLS SNI and the Host header still carry the
- * original hostname), and redirects are never followed - a 3xx is returned
- * as the result status, mirroring lead-delivery's `redirect: "manual"`.
+ * pinned to the validated addresses (TLS SNI and the Host header still carry
+ * the original hostname), and redirects are never followed - a 3xx is returned
+ * with its `location`, and a caller that follows it comes back here with it.
  */
 export async function postJsonToSafeOutboundTarget(
   value: string,
   body: unknown,
-  options: { lookup?: OutboundLookup; timeoutMs?: number } = {},
-): Promise<{ status: number }> {
-  const { url, addresses } = await resolveSafeOutboundAddresses(value, options);
-  const pinned = addresses[0]!;
+  options: { lookup?: OutboundLookup; timeoutMs?: number; headers?: Record<string, string> } = {},
+): Promise<{ status: number; location?: string }> {
+  const { url, addresses } = await resolveSafeOutboundTarget(value, options);
   const payload = JSON.stringify(body);
+  const timeoutMs = options.timeoutMs ?? 5_000;
+  const signal = AbortSignal.timeout(timeoutMs);
   const transport = url.protocol === "https:" ? https : http;
   return new Promise((resolve, reject) => {
     const request = transport.request(url, {
       method: "POST",
-      headers: { "content-type": "application/json", "content-length": Buffer.byteLength(payload) },
-      lookup: createPinnedLookup(pinned) as never,
-      signal: AbortSignal.timeout(options.timeoutMs ?? 5_000),
+      headers: {
+        accept: "*/*",
+        "user-agent": "Linkar/1.0",
+        ...options.headers,
+        "content-type": "application/json",
+        "content-length": Buffer.byteLength(payload),
+      },
+      lookup: createPinnedLookup(addresses) as never,
+      signal,
     }, (response) => {
       // The body is irrelevant; drain it so the socket is released.
       response.resume();
-      resolve({ status: response.statusCode ?? 0 });
+      resolve({ status: response.statusCode ?? 0, location: response.headers.location });
     });
-    request.on("error", reject);
+    let connected = false;
+    request.on("socket", (socket) => {
+      // An open connection may be used again; a new one still has to be made.
+      if (!socket.connecting) connected = true;
+      else socket.once(url.protocol === "https:" ? "secureConnect" : "connect", () => { connected = true; });
+    });
+    request.on("error", (error: NodeJS.ErrnoException) => {
+      // With several addresses the message is empty and only the code is left.
+      const reason = signal.aborted ? `no answer within ${timeoutMs / 1_000} seconds` : error.message || error.code;
+      reject(new (connected ? UnansweredRequestError : Error)(reason, { cause: error }));
+    });
     request.end(payload);
   });
 }

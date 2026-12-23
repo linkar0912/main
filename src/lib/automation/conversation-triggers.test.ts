@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { sendRequestsThroughFetch } from "@/src/test/outbound-requests";
 import type { FlowDefinitionV1, NormalizedEvent } from "./types";
 import { evaluateFlow } from "./engine";
 import { extractEmailAddress, processNormalizedEvent, type AutomationRunnerClient } from "./runner";
@@ -459,6 +460,7 @@ describe("conversational fields", () => {
     mockedSendEmail.mockClear();
     const fetchMock = vi.fn().mockResolvedValue(new Response("ok", { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
+    sendRequestsThroughFetch();
     try {
       const repository = await seed([
         {
@@ -579,6 +581,7 @@ describe("lead fulfillment emails", () => {
   it("posts the lead to the configured webhook URL", async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response("ok", { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
+    sendRequestsThroughFetch();
     try {
       const repository = await seed([
         {

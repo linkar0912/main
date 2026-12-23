@@ -11,6 +11,7 @@
  */
 import { createHmac } from "node:crypto";
 import { vi } from "vitest";
+import { sendRequestsThroughFetch } from "@/src/test/outbound-requests";
 import { createMemoryRepository } from "../../memory-repository";
 import { sealSecret } from "../../security/secrets";
 import type { AutomationRecord, AutomationRepository, CreateAutomationInput } from "../../repository";
@@ -68,6 +69,7 @@ export async function resetWorld(): Promise<AutomationRepository> {
   for (const key of Object.keys(envOverrides)) delete envOverrides[key];
   sessionStore.session = { userId: OWNER_USER_ID, email: OWNER_EMAIL, workspaceId: WORKSPACE_ID };
   vi.stubGlobal("fetch", fakeMeta.fetch);
+  sendRequestsThroughFetch();
   const { resetNotificationDedupeForTests } = await import("../../notifications");
   resetNotificationDedupeForTests();
   await setMonthlyDeliveryLimit(null);
