@@ -8,7 +8,7 @@ import { Archive, Ban, Check, Copy, Plus, RotateCcw, Save } from "lucide-react";
 import { PageHeader } from "@/src/components/page-header";
 import { IdChip } from "@/src/components/ui/id-chip";
 import { RelativeTime } from "@/src/components/ui/relative-time";
-import { LINKAR_LINE } from "@/src/lib/automation/linkar-line";
+import { LINKAR_LINE_IN_WORDS } from "@/src/lib/automation/linkar-line";
 import { BILLING_PLANS } from "@/src/lib/billing/catalog";
 import { MAX_PLAN_LIMIT } from "@/src/lib/entitlements/types";
 import { ActionNotice } from "../action-notice";
@@ -128,7 +128,7 @@ function PlanFields({ value, onChange }: { value: Values; onChange: (value: Valu
       <fieldset className="admin-fieldset">
         <legend>Automatic messages</legend>
         <label className="admin-check">
-          <input type="checkbox" checked={value.linkarLineEnabled !== false} onChange={(event) => onChange({ ...value, linkarLineEnabled: event.target.checked })} /> End with “{LINKAR_LINE}”
+          <input type="checkbox" checked={value.linkarLineEnabled !== false} onChange={(event) => onChange({ ...value, linkarLineEnabled: event.target.checked })} /> End with “{LINKAR_LINE_IN_WORDS}”
         </label>
       </fieldset>
     </>

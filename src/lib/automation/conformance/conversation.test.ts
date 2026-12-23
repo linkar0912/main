@@ -93,7 +93,7 @@ async function thread(): Promise<InboxMessage[]> {
 }
 const lines = async () => (await thread()).map(({ direction, text }) => `${direction === "inbound" ? "them" : "us"}: ${text}`);
 /** An automatic message as it went out, with the line Linkar ends it with. */
-const automatic = (text: string) => `us: ${text}\n\nPowered by Linkar · linkar.in`;
+const automatic = (text: string) => `us: ${text}\n\nNeed automation like this? Visit https://linkar.in`;
 const row = async () => (await repository.listInboxContacts(WORKSPACE_ID, { limit: 10, sort: "newest", now: new Date().toISOString() })).rows
   .find(({ record }) => record.igScopedUserId === sender);
 const pausedUntil = async () => (await repository.getContact(WORKSPACE_ID, IG_ACCOUNT, sender))?.automationsPausedUntil;

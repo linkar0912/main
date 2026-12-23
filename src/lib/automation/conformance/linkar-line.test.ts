@@ -72,7 +72,9 @@ import type { FlowAction, FlowDefinitionV1, FlowDefinitionV2 } from "../types";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
-const LINE = "\n\nPowered by Linkar · linkar.in";
+const LINE = "\n\nNeed automation like this? Visit https://linkar.in";
+/** The same in a message with buttons, where people can tap only those. */
+const LINE_WITH_BUTTON = "\n\nNeed automation like this? [Visit linkar.in: https://linkar.in]";
 
 let repository: AutomationRepository;
 let sender: string;
@@ -89,11 +91,13 @@ const later = (ms: number) => { vi.setSystemTime(Date.now() + ms); };
 const next = (payload: unknown) => { later(1_000); return deliverInstagram(payload); };
 const writes = (text: string) => next(messagePayload({ from: sender, text }));
 
-/** What Meta was asked to send, word for word. */
+/** What Meta was asked to send, word for word, with the last button when it leads to Linkar. */
 function sentTexts(kinds: MetaCall["kind"][] = ["private_reply", "direct_message"]): unknown[] {
   return fakeMeta.sends().filter((call) => kinds.includes(call.kind)).map(({ body }) => {
-    const message = body?.message as { text?: string; attachment?: { payload?: { text?: string } } };
-    return message.text ?? message.attachment?.payload?.text;
+    const message = body?.message as { text?: string; attachment?: { payload?: { text?: string; buttons?: { title: string; url?: string }[] } } };
+    const { text = message.text, buttons = [] } = message.attachment?.payload ?? {};
+    const last = buttons.at(-1);
+    return last?.url === "https://linkar.in" ? `${text} [${last.title}: ${last.url}]` : text;
   });
 }
 
@@ -113,9 +117,9 @@ const campaign: FlowDefinitionV2 = {
 };
 
 describe.each([
-  ["every automatic message ends with Linkar's line", LINE],
-  ["on a plan without the line, every automatic message goes out as it was written", ""],
-])("%s", (_name, line) => {
+  ["every automatic message ends with Linkar's line", LINE, LINE_WITH_BUTTON],
+  ["on a plan without the line, every automatic message goes out as it was written", "", ""],
+])("%s", (_name, line, lineWithButton) => {
   beforeEach(() => setLinkarLine(line !== ""));
 
   it("a private reply to a comment, with its names filled in", async () => {
@@ -134,7 +138,7 @@ describe.each([
     ]));
     await writes("price");
     // The picture itself has no text, and gets none.
-    expect(sentTexts()).toEqual([`From 499${line}`, `The list${line}`, `The shop${line}`, `Which one?${line}`, undefined, `Our menu${line}`]);
+    expect(sentTexts()).toEqual([`From 499${line}`, `The list${lineWithButton}`, `The shop${lineWithButton}`, `Which one?${line}`, undefined, `Our menu${line}`]);
   });
 
   it.each([
@@ -174,7 +178,7 @@ describe.each([
     await taps(MINUTE);
     expect(sentTexts()).toEqual([
       "Want the link, asha?", "Follow us first", "Give it a few more seconds, then tap the button below again.", "Here it is!",
-    ].map((text) => text + line));
+    ].map((text) => text + lineWithButton));
     expect(fakeMeta.sends().filter((call) => call.kind === "public_reply").map((call) => call.body?.message)).toEqual(["Check your messages"]);
   });
 
@@ -255,6 +259,16 @@ describe("no line", () => {
 });
 
 describe("a message with the line", () => {
+  it("goes out without the link button, once, when Instagram refuses it with that", async () => {
+    await addAutomation(repository, "Launch", campaign);
+    fakeMeta.fail((call) => call.kind === "private_reply", { status: 400, error: { message: "(#100) Invalid parameter", code: 100 } });
+    await next(commentPayload({ from: sender, username: "asha", text: "link", mediaId: POST.id }));
+    expect(sentTexts()).toEqual([`Want the link, asha?${LINE_WITH_BUTTON}`, `Want the link, asha?${LINE}`]);
+    // Her tap goes on as always.
+    await next(postbackPayload({ from: sender, payload: String(fakeMeta.sends().findLast((call) => call.buttons)!.buttons!.at(-1)!.payload) }));
+    expect(sentTexts().at(-1)).toBe(`Follow us first${LINE_WITH_BUTTON}`);
+  });
+
   it("is sent again word for word when Instagram refused it the first time", async () => {
     await addAutomation(repository, "Price", onKeyword([says("From 499")]));
     fakeMeta.fail((call) => call.kind === "direct_message", { status: 500, error: { message: "Try again", code: 2 } });
@@ -271,8 +285,8 @@ describe("a message with the line", () => {
     const arrives = () => what === "an answer"
       ? next(messagePayload({ from: person(), text: "price" }))
       : next(commentPayload({ from: person(), username: "asha", text: "link", mediaId: POST.id }));
-    const text = what === "an answer" ? "From 499" : "Want the link, asha?";
-    const [now, then] = before ? [text + LINE, text] : [text, text + LINE];
+    const [text, line] = what === "an answer" ? ["From 499", LINE] : ["Want the link, asha?", LINE_WITH_BUTTON];
+    const [now, then] = before ? [text + line, text] : [text, text + line];
     await setLinkarLine(before);
     // The owner uses the switch in the moment Instagram refuses the message.
     fakeMeta.fail((call) => {

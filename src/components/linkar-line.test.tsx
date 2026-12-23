@@ -18,7 +18,7 @@ const { BroadcastsScreen } = await import("./broadcasts-screen");
 const { InstagramPreview } = await import("./instagram-preview");
 const { SequencesScreen } = await import("./sequences-screen");
 
-const LINE = "Powered by Linkar · linkar.in";
+const LINE = "Need automation like this? Visit https://linkar.in";
 const plan = (linkarLineEnabled?: boolean) => ({ ...planRows.growth, linkarLineEnabled }) as WorkspaceLimits;
 
 beforeEach(() => {
@@ -27,11 +27,15 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-/** The phone's messages, each with whether the line stands under it. */
-function messages(phone: HTMLElement): [text: string, line: boolean][] {
+/** The phone's messages, each with whether the line stands under it, as text or with its link as the last button. */
+function messages(phone: HTMLElement): [text: string, line: boolean | "button"][] {
   return [...phone.querySelectorAll(".ig-dm-thread .is-bot, .ig-dm-thread .is-tap, .ig-dm-template-copy")].map((bubble) => {
-    const line = within(bubble as HTMLElement).queryByText(LINE);
-    return [(bubble.textContent ?? "").slice(0, line ? -LINE.length : undefined), line !== null];
+    const line = bubble.querySelector(".ig-dm-line")?.textContent ?? "";
+    const text = (bubble.textContent ?? "").slice(0, line ? -line.length : undefined);
+    if (!line || line === LINE) return [text, line === LINE];
+    expect(line).toBe("Need automation like this?");
+    expect(bubble.parentElement!.querySelector(".ig-dm-template-action:last-child")?.textContent).toBe("Visit linkar.in");
+    return [text, "button"];
   });
 }
 
@@ -41,18 +45,18 @@ describe("Linkar's line in the phone preview", () => {
 
   it("stands under every text Linkar sends, and under nothing else", () => {
     expect(phone([
-      { id: "1", from: "bot", text: "Want the link?", actions: ["Send it"] },
+      { id: "1", from: "bot", text: "Want the link?", limit: "withButton", actions: ["Send it"] },
       { id: "2", from: "tap", button: "Send it" },
       { id: "3", from: "bot", imageUrl: "https://shop.test/menu.jpg" },
       { id: "4", from: "bot", text: "Here it is" },
       { id: "5", from: "tap", text: "Thanks" },
-    ])).toEqual([["Want the link?", true], ["Send it", false], ["Your photo from shop.test/menu.jpg", false], ["Here it is", true], ["Thanks", false]]);
+    ])).toEqual([["Want the link?", "button"], ["Send it", false], ["Your photo from shop.test/menu.jpg", false], ["Here it is", true], ["Thanks", false]]);
   });
 
   it("is not there twice when somebody wrote it themselves", () => {
     render(<InstagramPreview view="dm" onViewChange={vi.fn()} username="acme" messages={[{ id: "1", from: "bot", text: `Hello\n\n${LINE}` }]} />);
-    expect(screen.queryByText(LINE)).toBeNull();
-    expect(screen.getByText(/^Hello.*Powered by Linkar · linkar\.in$/)).toBeTruthy();
+    expect(document.querySelector(".ig-dm-line")).toBeNull();
+    expect(screen.getByText(/^Hello.*Visit https:\/\/linkar\.in$/)).toBeTruthy();
   });
 
   it("goes only when the plan plainly says so, not while the plan is loading or unknown", () => {
@@ -78,8 +82,12 @@ describe("the builder's preview", () => {
       ] satisfies FlowAction[];
       render(<AutomationBuilder automationId="automation_1" initialName="Price" initialDefinition={classic(actions)} />);
       const sent = actions.map((action) => payloadWithLinkarLine(action).text !== text);
-      expect(messages(preview()).filter(([shown]) => shown === text)).toEqual(sent.map((line) => [text, line]));
+      expect(messages(preview())).toEqual(sent.map((line, index) => [text, line && actions[index].type.match(/link|button/) ? "button" : line]));
       expect(sent).toEqual({ 8: [true, true, true, true], 620: [true, false, false, true], 990: [false, false, false, false] }[text.length]);
+      // The buttons people get, the customer's own first.
+      const buttons = [...preview().querySelectorAll(".ig-dm-template-action")].map((button) => button.textContent);
+      const linkars = text.length === 8 ? ["Visit linkar.in"] : [];
+      expect(buttons).toEqual(["Open link", ...linkars, "Open", ...linkars, "Small", "Large"]);
       cleanup();
     }
   });
@@ -96,10 +104,13 @@ describe("the builder's preview", () => {
     render(<AutomationBuilder automationId="automation_1" initialName="Launch" initialDefinition={definition} />);
     const show = (tab: string) => fireEvent.click(within(preview()).getByRole("tab", { name: tab }));
     show("DM");
-    expect(messages(preview())).toEqual([["b".repeat(620), false], ["Send it", false], ["Follow us first", true], ["Here it is!", true]]);
+    expect(messages(preview())).toEqual([["b".repeat(620), false], ["Send it", false], ["Follow us first", "button"], ["Here it is!", "button"]]);
+    expect([...preview().querySelectorAll(".ig-dm-template-action")].map((button) => button.textContent)).toEqual([
+      "Send it", "Visit Profile", "I follow you", "Visit linkar.in", "Open link", "Visit linkar.in",
+    ]);
     show("Comments");
     expect(within(preview()).getByText("Check your messages")).toBeTruthy();
-    expect(within(preview()).queryByText(LINE)).toBeNull();
+    expect(within(preview()).queryByText(/Need automation like this/)).toBeNull();
   });
 
   it("shows none on a plan without it", () => {

@@ -69,6 +69,16 @@ export function isMetaRateLimit({ status, code }: Pick<MetaErrorDetails, "status
   return (code !== undefined && RATE_LIMIT_CODES.has(code)) || status === 429;
 }
 
+const KNOWN_REASONS: ReadonlySet<string> = new Set(Object.values(META_ERROR_REASONS));
+
+/**
+ * Meta refused the request for none of the reasons above (the person, the
+ * account, the time, a limit), so perhaps for what is in the message.
+ */
+export function isUnexplainedRefusal({ message, retryable, responseReceived }: { message: string; retryable: boolean; responseReceived: boolean }): boolean {
+  return responseReceived && !retryable && !KNOWN_REASONS.has(message);
+}
+
 /** The few error classes the send path acts on; everything else is an ordinary rejection. */
 export function classifyMetaError(details: MetaErrorDetails): MetaErrorClass {
   if (details.code === 190 || details.status === 401) return "token_expired";

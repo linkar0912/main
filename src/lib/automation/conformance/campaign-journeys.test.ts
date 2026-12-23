@@ -135,7 +135,8 @@ const people = (automation: AutomationRecord) => repository.listParticipants(WOR
 const only = async (automation: AutomationRecord) => (await people(automation))[0]!;
 const history = async (automation: AutomationRecord) =>
   (await repository.listAutomationExecutions(WORKSPACE_ID, automation.id, 50)).map(({ status, reason }) => ({ status, reason }));
-const refuse = { status: 400, error: { message: "Invalid parameter", code: 100 } };
+/** Because of the person, so Linkar does not try the message without its link button. */
+const refuse = { status: 400, error: { message: "This person isn't available right now.", code: 551 } };
 const noAnswer = { status: 0, network: true };
 
 describe("a tap on an old button", () => {

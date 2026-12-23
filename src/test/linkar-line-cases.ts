@@ -136,6 +136,7 @@ export function describeLinkarLine(name: string, store: () => AutomationReposito
       await store().completeOutboundDelivery(deliveryKey, "earlier", "mid_earlier", new Date().toISOString());
       expect(await comesBack(`Big news!${STOP_LINE}`)).toBe("automated");
       expect(await comesBack(withLine(`Big news!${STOP_LINE}`))).toBe("automated");
+      expect(await comesBack(`Big news!${STOP_LINE}\n\nPowered by Linkar · linkar.in`)).toBe("automated");
       expect(await comesBack("Rs 499 is the old price, sorry")).toBe("paused");
     });
 

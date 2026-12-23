@@ -131,7 +131,7 @@ const listSequences = defineTool({
 const createSequence = defineTool({
   name: "create_sequence",
   title: "Make a sequence",
-  description: "Makes a sequence of 1 to 10 messages that go out one after another to each person who joins it. People join when the automation in automationId gets their email address, so it has to be one that asks for it. It is saved as a draft and sends nothing until update_sequence switches it on. Instagram allows messages only for 24 hours after a person's last one, so keep the waits under 24 hours in total. Every message ends with the line \"Powered by Linkar · linkar.in\", unless the plan leaves it out.",
+  description: "Makes a sequence of 1 to 10 messages that go out one after another to each person who joins it. People join when the automation in automationId gets their email address, so it has to be one that asks for it. It is saved as a draft and sends nothing until update_sequence switches it on. Instagram allows messages only for 24 hours after a person's last one, so keep the waits under 24 hours in total. Every message ends with the line \"Need automation like this? Visit https://linkar.in\", unless the plan leaves it out.",
   access: "write",
   input: {
     name: nameField,

@@ -3,7 +3,6 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { LINKAR_LINE } from "@/src/lib/automation/linkar-line";
 import { WORKSPACE_KEY_LIMITS } from "@/src/lib/workspace-mcp/key-limits";
 
 vi.mock("next/navigation", () => ({ usePathname: () => "/help", useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }));
@@ -163,7 +162,7 @@ describe("HelpScreen search", () => {
 });
 
 describe("what Help says about the app", () => {
-  const LINE_QUESTION = "What is the “Powered by Linkar” line under my messages?";
+  const LINE_QUESTION = "What is the “Need automation like this?” line under my messages?";
 
   afterEach(() => {
     cleanup();
@@ -218,7 +217,8 @@ describe("what Help says about the app", () => {
 
   it("says where Linkar's own line stands, where it does not, and what happens without room for it", () => {
     const text = answer(LINE_QUESTION);
-    expect(text).toContain(`end with an empty line and “${LINKAR_LINE}”`);
+    expect(text).toContain("end with an empty line and “Need automation like this? Visit linkar.in”");
+    expect(text).toContain("The address is a link people can tap. In a message with buttons it is one more button, after yours.");
     expect(text).toContain("not under public replies to comments, what you type in the Inbox, the answers to STOP and START");
     expect(text).toContain("On Facebook, Linkar only sends public replies, so there is no line there");
     expect(text).toContain("no room left for the line goes out without it");

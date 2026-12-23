@@ -1,5 +1,6 @@
-import type { MetaConnection, MetaMedia, MetaMediaPage, MetaMessage, MetaPrivateReply, MetaSendResult } from "./types";
-import { describeMetaError, isMetaRateLimit, parseMetaUsageHeaders, type MetaUsage } from "./errors";
+import type { MetaConnection, MetaMedia, MetaMediaPage, MetaMessage, MetaPrivateReply, MetaSendResult, MetaTemplateButton } from "./types";
+import { describeMetaError, isMetaRateLimit, isUnexplainedRefusal, parseMetaUsageHeaders, type MetaUsage } from "./errors";
+import { withLinkarButton } from "../automation/linkar-line";
 import { logger } from "../logger";
 
 type MetaClientOptions = {
@@ -78,22 +79,19 @@ export type WebhookSubscriptionResult = {
   error?: string;
 };
 
+function buttonTemplate(text: string, buttons: MetaTemplateButton[]) {
+  return {
+    attachment: {
+      type: "template" as const,
+      payload: { template_type: "button" as const, text, buttons },
+    },
+  };
+}
+
 export function buildPrivateReplyPayload(commentId: string, message: string | MetaPrivateReply) {
   const normalized = typeof message === "string" ? { text: message } : message;
   if (normalized.buttons?.length) {
-    return {
-      recipient: { comment_id: commentId },
-      message: {
-        attachment: {
-          type: "template" as const,
-          payload: {
-            template_type: "button" as const,
-            text: normalized.text,
-            buttons: normalized.buttons,
-          },
-        },
-      },
-    };
+    return { recipient: { comment_id: commentId }, message: buttonTemplate(normalized.text, normalized.buttons) };
   }
   return {
     recipient: { comment_id: commentId },
@@ -119,40 +117,17 @@ export function buildDirectMessagePayload(recipientId: string, message: MetaMess
       recipient: { id: recipientId },
       message: {
         attachment: {
-          type: "image",
+          type: "image" as const,
           payload: { url: message.imageUrl, is_reusable: true },
         },
       },
     };
   }
   if (message.type === "button_template") {
-    return {
-      recipient: { id: recipientId },
-      message: {
-        attachment: {
-          type: "template",
-          payload: {
-            template_type: "button",
-            text: message.text,
-            buttons: message.buttons,
-          },
-        },
-      },
-    };
+    return { recipient: { id: recipientId }, message: buttonTemplate(message.text, message.buttons) };
   }
-  return {
-    recipient: { id: recipientId },
-    message: {
-      attachment: {
-        type: "template",
-        payload: {
-          template_type: "button",
-          text: message.text,
-          buttons: [{ type: "web_url", url: message.url, title: message.type === "link" ? "Open link" : message.buttonLabel }],
-        },
-      },
-    },
-  };
+  const title = message.type === "link" ? "Open link" : message.buttonLabel;
+  return { recipient: { id: recipientId }, message: buttonTemplate(message.text, [{ type: "web_url", url: message.url, title }]) };
 }
 
 export class MetaClient {
@@ -188,11 +163,11 @@ export class MetaClient {
   }
 
   async sendPrivateReply(connection: MetaConnection, commentId: string, message: string | MetaPrivateReply): Promise<MetaSendResult> {
-    return this.post(connection, buildPrivateReplyPayload(commentId, message));
+    return this.postWithLinkarButton(connection, buildPrivateReplyPayload(commentId, message));
   }
 
   async sendDirectMessage(connection: MetaConnection, recipientId: string, message: MetaMessage): Promise<MetaSendResult> {
-    return this.post(connection, buildDirectMessagePayload(recipientId, message));
+    return this.postWithLinkarButton(connection, buildDirectMessagePayload(recipientId, message));
   }
 
   async sendQuickReply(
@@ -423,6 +398,27 @@ export class MetaClient {
       );
     }
     return data;
+  }
+
+  /**
+   * Under a message with buttons the address of Linkar's line goes out as one
+   * more button. Instagram may refuse that, and the message itself matters more
+   * than the line, so then it goes out as it was, with the address in its text.
+   */
+  private async postWithLinkarButton(
+    connection: MetaConnection,
+    payload: ReturnType<typeof buildPrivateReplyPayload> | ReturnType<typeof buildDirectMessagePayload>,
+  ): Promise<MetaSendResult> {
+    const attachment = "attachment" in payload.message ? payload.message.attachment : undefined;
+    const linked = attachment?.type === "template" ? withLinkarButton(attachment.payload.text, attachment.payload.buttons) : null;
+    if (!linked) return this.post(connection, payload);
+    try {
+      return await this.post(connection, { ...payload, message: buttonTemplate(linked.text, linked.buttons) });
+    } catch (error) {
+      if (!(error instanceof MetaApiError) || !isUnexplainedRefusal(error)) throw error;
+      logger.warn("Meta refused a message with Linkar's link button; sending it without", { ...(error.code !== undefined ? { code: error.code } : {}) });
+      return this.post(connection, payload);
+    }
   }
 
   private async post(connection: MetaConnection, payload: unknown): Promise<MetaSendResult> {

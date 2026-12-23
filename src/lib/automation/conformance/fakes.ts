@@ -307,6 +307,7 @@ export type MetaCall = {
   text?: string;
   /** That line was there. */
   hasLinkarLine?: true;
+  /** The buttons of the message, without the one that line has. */
   buttons?: Array<Record<string, unknown>>;
   quickReplies?: Array<Record<string, unknown>>;
   attachmentType?: string;
@@ -321,11 +322,18 @@ export type MetaFailure = {
   times: number;
 };
 
-const LINKAR_LINE = "\n\nPowered by Linkar · linkar.in";
+const LINKAR_QUESTION = "\n\nNeed automation like this?";
+const LINKAR_LINE = `${LINKAR_QUESTION} Visit https://linkar.in`;
+const isLinkarButton = (button: Record<string, unknown>) => button.type === "web_url" && button.url === "https://linkar.in" && button.title === "Visit linkar.in";
 
-function readText(sent: unknown): Pick<MetaCall, "text" | "hasLinkarLine"> {
-  if (typeof sent !== "string") return {};
-  return sent.endsWith(LINKAR_LINE) ? { text: sent.slice(0, -LINKAR_LINE.length), hasLinkarLine: true } : { text: sent };
+/** The line is whole, or a question with its link as the last button. */
+function readMessage(sent: unknown, buttons: unknown): Pick<MetaCall, "text" | "buttons" | "hasLinkarLine"> {
+  const under = Array.isArray(buttons) ? { buttons: buttons as Array<Record<string, unknown>> } : undefined;
+  if (typeof sent !== "string") return { ...under };
+  if (sent.endsWith(LINKAR_LINE)) return { text: sent.slice(0, -LINKAR_LINE.length), ...under, hasLinkarLine: true };
+  const last = under?.buttons.at(-1);
+  if (!under || !last || !isLinkarButton(last) || !sent.endsWith(LINKAR_QUESTION)) return { text: sent, ...under };
+  return { text: sent.slice(0, -LINKAR_QUESTION.length), buttons: under.buttons.slice(0, -1), hasLinkarLine: true };
 }
 
 function classify(method: string, host: string, path: string, query: Record<string, string>, body?: Record<string, unknown>): MetaCallKind {
@@ -393,8 +401,7 @@ export class FakeMeta {
       query,
       body,
       ...(body?.recipient ? { recipient: body.recipient as MetaCall["recipient"] } : {}),
-      ...readText(message?.text ?? attachment?.payload?.text ?? body?.message),
-      ...(Array.isArray(attachment?.payload?.buttons) ? { buttons: attachment!.payload!.buttons as Array<Record<string, unknown>> } : {}),
+      ...readMessage(message?.text ?? attachment?.payload?.text ?? body?.message, attachment?.payload?.buttons),
       ...(Array.isArray(message?.quick_replies) ? { quickReplies: message!.quick_replies as Array<Record<string, unknown>> } : {}),
       ...(attachment?.type ? { attachmentType: attachment.type } : {}),
     };
