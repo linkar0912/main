@@ -1,6 +1,7 @@
 import { Prisma, type AutomationContact, type PrismaClient } from "@prisma/client";
 import { createId } from "../id";
 import type { AutomationContactRecord, AutomationRepository } from "../repository";
+import { allColumns } from "../sql-columns";
 import { unsentPayload } from "./unsent-messages";
 
 /** What an account's conversations are made of, part of the repository. */
@@ -57,7 +58,7 @@ export function createConversationStore(
           WHERE person."workspaceId" = account."workspaceId"
             AND person."instagramAccountId" = ${instagramAccountId}
             AND person."igScopedUserId" = ${contact.igScopedUserId}
-          RETURNING person.*, FALSE AS "created"
+          RETURNING ${allColumns(Prisma.AutomationContactScalarFieldEnum, "person")}, FALSE AS "created"
         ),
         added AS (
           INSERT INTO "AutomationContact" AS person ("id", "workspaceId", "instagramAccountId", "igScopedUserId", "createdAt", "lastSeenAt", "updatedAt")
@@ -65,7 +66,7 @@ export function createConversationStore(
           FROM account
           WHERE NOT EXISTS (SELECT 1 FROM known)
           ON CONFLICT ("workspaceId", "instagramAccountId", "igScopedUserId") DO UPDATE SET ${seen}
-          RETURNING person.*, (xmax = 0) AS "created"
+          RETURNING ${allColumns(Prisma.AutomationContactScalarFieldEnum, "person")}, (xmax = 0) AS "created"
         ),
         person AS (SELECT * FROM known UNION ALL SELECT * FROM added)` : Prisma.empty}
         SELECT account."workspaceId" AS "accountWorkspaceId",

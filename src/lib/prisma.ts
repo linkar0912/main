@@ -2,6 +2,7 @@ import { pauseColumnsFor, toPauseReason } from "./automation/pause-reason";
 import { AutomationStatusChangedError, meantForAnotherStatus } from "./automation/status-changed";
 import { Prisma, PrismaClient, type WebhookEvent } from "@prisma/client";
 import { createId } from "./id";
+import { allColumns } from "./sql-columns";
 import { WEB_QUERY_LIMIT_SECONDS, WORKER_QUERY_LIMIT_SECONDS, withQueryLimit } from "./database-time-limit";
 import { workerDatabaseUrl } from "./worker-database-url";
 import { tallyVariantPerformance } from "./insights/variant-performance";
@@ -2112,7 +2113,7 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
                 "updatedAt" = EXCLUDED."updatedAt"
             WHERE "OutboundDelivery"."state" = 'PENDING'
                OR ("OutboundDelivery"."state" = 'FAILED' AND "OutboundDelivery"."retryable")
-          RETURNING *
+          RETURNING ${allColumns(Prisma.OutboundDeliveryScalarFieldEnum)}
         ), existing AS (
           SELECT 1 FROM "WorkspaceUsageReservation" WHERE "deliveryKey" = ${input.deliveryKey}
         ), counted AS (
@@ -2136,7 +2137,7 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
                EXISTS (SELECT 1 FROM counted) AS "counted"
         FROM claimed
         UNION ALL
-        SELECT 'current' AS "source", current_row.*, FALSE, FALSE
+        SELECT 'current' AS "source", ${allColumns(Prisma.OutboundDeliveryScalarFieldEnum, "current_row")}, FALSE, FALSE
         FROM "OutboundDelivery" current_row
         WHERE current_row."deliveryKey" = ${input.deliveryKey}
           AND NOT EXISTS (SELECT 1 FROM claimed)
@@ -2552,7 +2553,7 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
               "inboxStatus" = 'OPEN',
               "updatedAt" = NOW()
           WHERE "id" = ${existing.id}
-          RETURNING *
+          RETURNING ${allColumns(Prisma.AutomationContactScalarFieldEnum)}
         `);
         if (updated) return { created: false, record: mapContact(updated) };
       }
@@ -2924,7 +2925,7 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       const [updated] = await client.$queryRaw<Parameters<typeof mapContact>[0][]>(Prisma.sql`
         UPDATE "AutomationContact" SET ${Prisma.join(contactChangesSql({ tags: { replace: tags } }))}
         WHERE ${contactKeySql(workspaceId, instagramAccountId, igScopedUserId)}
-        RETURNING *
+        RETURNING ${allColumns(Prisma.AutomationContactScalarFieldEnum)}
       `);
       return updated ? mapContact(updated) : null;
     },
@@ -2934,7 +2935,7 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       const [updated] = await client.$queryRaw<Parameters<typeof mapContact>[0][]>(Prisma.sql`
         UPDATE "AutomationContact" SET ${add.set}
         WHERE ${contactKeySql(workspaceId, instagramAccountId, igScopedUserId)} AND ${add.where}
-        RETURNING *
+        RETURNING ${allColumns(Prisma.AutomationContactScalarFieldEnum)}
       `);
       // Nothing new to add, or nobody to add it to.
       return updated ? mapContact(updated) : this.getContact(workspaceId, instagramAccountId, igScopedUserId);
@@ -3001,7 +3002,7 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       const [updated] = await client.$queryRaw<Parameters<typeof mapContact>[0][]>(Prisma.sql`
         UPDATE "AutomationContact" SET ${Prisma.join(changes)}
         WHERE "id" = ${contactId} AND "workspaceId" = ${workspaceId} ${contactBaseSql(patch, base)}
-        RETURNING *
+        RETURNING ${allColumns(Prisma.AutomationContactScalarFieldEnum)}
       `);
       return updated ? mapContact(updated) : null;
     },
@@ -3041,7 +3042,7 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
           conditions.push(Prisma.sql`(c."lastSeenAt" < ${at} OR (c."lastSeenAt" = ${at} AND c."id" > ${after.id}))`);
         }
         const rows = await client.$queryRaw<Parameters<typeof mapContact>[0][]>(Prisma.sql`
-          SELECT c.* FROM "AutomationContact" c
+          SELECT ${allColumns(Prisma.AutomationContactScalarFieldEnum, "c")} FROM "AutomationContact" c
           WHERE ${Prisma.join(conditions, " AND ")}
           ORDER BY c."lastSeenAt" DESC, c."id" ASC
           LIMIT ${options.limit} OFFSET ${!after && options.offset ? options.offset : 0}
@@ -3128,7 +3129,7 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
         unanswered: boolean | null;
       };
       const rows = await client.$queryRaw<RawRow[]>(Prisma.sql`
-        SELECT c.*,
+        SELECT ${allColumns(Prisma.AutomationContactScalarFieldEnum, "c")},
           c."lastInboundAt" AS "latestInboundAt",
           c."lastInboundPreview" AS "preview",
           ${unreadSql} AS "unread",
@@ -3923,7 +3924,7 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
     async updateWorkspaceOnboarding(workspaceId, change) {
       const row = await client.$transaction(async (transaction) => {
         const lock = () => transaction.$queryRaw<WorkspaceOnboardingRow[]>(Prisma.sql`
-          SELECT * FROM "WorkspaceOnboarding" WHERE "workspaceId" = ${workspaceId} FOR UPDATE
+          SELECT ${allColumns(Prisma.WorkspaceOnboardingScalarFieldEnum)} FROM "WorkspaceOnboarding" WHERE "workspaceId" = ${workspaceId} FOR UPDATE
         `);
         let [current] = await lock();
         let created = false;
