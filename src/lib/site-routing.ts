@@ -165,6 +165,9 @@ export function isAdminRoutePath(pathname: string): boolean {
  */
 export const WORKSPACES_PATH = "/workspaces";
 
+/** Where the console's owner manages their authenticator apps. */
+export const OWNER_SECURITY_PATH = "/admin/security";
+
 export function isWorkspacesPath(pathname: string): boolean {
   return matchesPathPrefix(pathname, WORKSPACES_PATH);
 }

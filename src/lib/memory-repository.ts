@@ -1683,10 +1683,10 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       let count = 0;
       for (const [id, participant] of participants.entries()) {
         if (["LINK_SENT", "EXPIRED", "FAILED"].includes(participant.state)) continue;
-        // Rows without an explicit window still age out 24h after creation.
+        // Rows without an explicit window age out 24h after their last step.
         const expiresAt = participant.messagingWindowExpiresAt
           ? Date.parse(participant.messagingWindowExpiresAt)
-          : Date.parse(participant.createdAt) + MESSAGING_WINDOW_MS;
+          : Date.parse(participant.updatedAt) + MESSAGING_WINDOW_MS;
         if (!Number.isFinite(expiresAt) || expiresAt > nowMs) continue;
         participants.set(id, { ...participant, state: "EXPIRED", finalDeliveryError: reason, updatedAt: now() });
         count += 1;

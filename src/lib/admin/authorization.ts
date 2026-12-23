@@ -53,6 +53,22 @@ async function getVerifiedClaims(): Promise<Record<string, unknown>> {
   return data.claims as Record<string, unknown>;
 }
 
+/** How long opening a link from an email counts: enough to install an app and scan the code. */
+const EMAIL_LINK_COUNTS_MS = 30 * 60_000;
+
+/**
+ * Whether this session began with a link sent to the account's address, a
+ * short while ago; Supabase calls that sign-in "otp". The first authenticator
+ * needs it: a password that leaked, or a browser left open, must not be able
+ * to add one before the owner does.
+ */
+export async function openedEmailLinkLately(now = new Date()): Promise<boolean> {
+  const { amr } = await getVerifiedClaims();
+  return Array.isArray(amr) && amr.some((entry: { method?: unknown; timestamp?: unknown } | null) =>
+    entry?.method === "otp" && typeof entry.timestamp === "number"
+    && now.getTime() - entry.timestamp * 1_000 <= EMAIL_LINK_COUNTS_MS);
+}
+
 export async function getPlatformOwnerIdentity(): Promise<PlatformOwnerIdentity> {
   return getAuthorizedOwner(false);
 }

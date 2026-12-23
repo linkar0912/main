@@ -2,7 +2,7 @@
 
 import { Presence } from "@/src/components/ui/use-presence";
 import { useCallback, useMemo, useState } from "react";
-import { KeyRound, Plus, Trash2 } from "lucide-react";
+import { KeyRound, Mail, Plus, Trash2 } from "lucide-react";
 
 import { PageHeader } from "@/src/components/page-header";
 import { StatusBadge } from "@/src/components/ui/status-badge";
@@ -23,6 +23,8 @@ export type AdminSecurityScreenState = {
   aal: "aal1" | "aal2";
   nextAal: "aal1" | "aal2";
   factors: Factor[];
+  /** The first app can only be added after opening a link from an email. */
+  proofNeeded?: boolean;
 };
 
 type Enrollment = {
@@ -44,10 +46,13 @@ type Removal = {
 };
 
 const ERROR_MESSAGES: Record<string, string> = {
+  email_proof_required: "It is too long since you opened the link. Ask for a new link, then set up your app within 30 minutes.",
   forbidden: "This account is not allowed into the owner console.",
   invalid_mfa_code: "That code was not accepted. Wait for a fresh code and try again.",
   invalid_request: "Check the form and try again.",
   last_verified_factor: "Add and verify a backup app before removing this one.",
+  proof_email_not_sent: "The email could not be sent just now. Try again in a few minutes.",
+  too_many_emails: "That is a lot of emails in a short time. Use the newest one, or wait 15 minutes.",
   mfa_provider_error: "Two-factor sign-in is temporarily unavailable. Your security settings were not changed.",
   security_operation_failed: "That could not be completed. Try again.",
 };
@@ -160,15 +165,19 @@ export function AdminSecurityScreen({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [linkSent, setLinkSent] = useState(false);
 
   const load = useCallback(async () => {
     try {
       const response = await fetch("/api/admin/security", { cache: "no-store" });
       const body = await readJson(response);
       if (!response.ok) throw body.error;
-      setSecurity((body.data ?? initialSecurity) as AdminSecurityScreenState);
+      const state = (body.data ?? initialSecurity) as AdminSecurityScreenState;
+      setSecurity(state);
+      return state;
     } catch (caught) {
       setError(messageFor(caught));
+      return null;
     }
   }, [initialSecurity]);
 
@@ -194,6 +203,38 @@ export function AdminSecurityScreen({
   const verified = security.aal === "aal2";
   const challengeFactor = verifiedFactors.find((factor) => factor.id === selectedFactorId) ?? verifiedFactors[0];
 
+  /** Shows what went wrong. A link opened too long ago has to be asked for again. */
+  function fail(caught: unknown) {
+    setError(messageFor(caught));
+    if (caught !== "email_proof_required") return;
+    setEnrollment(null);
+    setSecurity((current) => ({ ...current, proofNeeded: true }));
+  }
+
+  async function emailLink() {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await post({ action: "email_proof" }, "Email a link before the first authenticator");
+      setLinkSent(true);
+      setNotice(`We sent a link to ${ownerEmail}. Open it in this browser. The email is about a new password, but yours stays as it is.`);
+    } catch (caught) {
+      setError(messageFor(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function checkLink() {
+    setBusy(true);
+    setError(null);
+    const state = await load();
+    if (state?.proofNeeded) setError("The link has not been opened in this browser yet, or more than 30 minutes ago.");
+    else if (state) setNotice(null);
+    setBusy(false);
+  }
+
   async function beginEnrollment(backup = false) {
     setBusy(true);
     setError(null);
@@ -203,7 +244,7 @@ export function AdminSecurityScreen({
       setEnrollment({ ...(data as Omit<Enrollment, "backup">), backup });
       setCode("");
     } catch (caught) {
-      setError(messageFor(caught));
+      fail(caught);
     } finally {
       setBusy(false);
     }
@@ -231,7 +272,7 @@ export function AdminSecurityScreen({
       }
       onVerified(typeof data.redirectTo === "string" ? data.redirectTo : "/admin");
     } catch (caught) {
-      setError(messageFor(caught));
+      fail(caught);
     } finally {
       setBusy(false);
     }
@@ -300,7 +341,9 @@ export function AdminSecurityScreen({
                   ? "Choose the authenticator app you have with you, then enter a fresh six-digit code from it."
                   : verifiedFactors.length > 0
                     ? `Enter a fresh six-digit code from ${challengeFactor?.friendlyName ?? "your authenticator app"}.`
-                    : "You need an authenticator app before you can use the owner console. Add Linkar to it, then enter one fresh six-digit code."}
+                    : security.proofNeeded
+                      ? `You need an authenticator app before you can use the owner console. First, confirm it’s you: we email a link to ${ownerEmail}.`
+                      : "You need an authenticator app before you can use the owner console. Add Linkar to it, then enter one fresh six-digit code."}
               </p>
             </div>
           </div>
@@ -332,6 +375,15 @@ export function AdminSecurityScreen({
                 </button>
               </div>
             </form>
+          ) : security.proofNeeded && !enrollment ? (
+            <div className="admin-actions">
+              <button className={`button ${linkSent ? "button-secondary" : "button-primary"}`} type="button" disabled={busy} onClick={() => void emailLink()}>
+                <Mail size={16} aria-hidden /> {linkSent ? "Send another link" : "Email me a link"}
+              </button>
+              {linkSent ? (
+                <button className="button button-primary" type="button" disabled={busy} onClick={() => void checkLink()}>I opened the link</button>
+              ) : null}
+            </div>
           ) : !enrollment ? (
             <div className="admin-actions">
               <button className="button button-primary" type="button" disabled={busy} onClick={() => void beginEnrollment()}>

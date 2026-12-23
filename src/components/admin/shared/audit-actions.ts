@@ -34,6 +34,7 @@ const SENTENCES: Record<string, string> = {
   "premium_invite.revoke": "Revoked an invite code",
   "premium_invite.end_access": "Ended access from an invite code",
 
+  "security.owner.email_proof": "Asked for the email link that allows a first two-factor app",
   "security.factor.enroll": "Started adding a two-factor app",
   "security.factor.verify": "Verified two-factor sign-in",
   "security.factor.prepare_unenroll": "Started removing a two-factor app",

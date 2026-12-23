@@ -9,6 +9,7 @@ import { messageFor, queryText, type QueryValue } from "@/src/lib/auth/page-para
 import { safeNextPath } from "@/src/lib/auth/session";
 import { PRODUCT_NAME } from "@/src/lib/branding";
 import { getServerEnv } from "@/src/lib/env";
+import { OWNER_SECURITY_PATH } from "@/src/lib/site-routing";
 import { parsePlanIntent } from "@/src/lib/billing/plan-intent";
 
 // Reads the deployment's publicSiteUrl at request time; see /login.
@@ -49,6 +50,8 @@ export default async function ConfirmPage({ searchParams }: ConfirmPageProps) {
   const next = safeNextPath(queryText(params.next));
   const invite = sanitizeInvite(queryText(params.invite));
   const recovery = type === "recovery";
+  // Asked for in the owner console, before the first authenticator is added.
+  const ownerProof = recovery && next === OWNER_SECURITY_PATH;
   // The plan picked on /pricing, for a link opened in another browser.
   const planIntent = type === "signup" && !invite ? parsePlanIntent(queryText(params.plan), queryText(params.interval)) : null;
   const error = messageFor(ERRORS, queryText(params.error));
@@ -60,11 +63,13 @@ export default async function ConfirmPage({ searchParams }: ConfirmPageProps) {
         <div className="auth-page-frame">
           {tokenHash && type ? (
             <>
-              <h1>{recovery ? "Reset your password" : "Confirm your email"}</h1>
+              <h1>{ownerProof ? "Confirm it’s you" : recovery ? "Reset your password" : "Confirm your email"}</h1>
               <p className="auth-page-lede">
-                {recovery
-                  ? "Continue to choose a new password for your account."
-                  : `Continue to confirm your email address and open ${PRODUCT_NAME}.`}
+                {ownerProof
+                  ? "Continue to set up your authenticator app. Your password stays as it is."
+                  : recovery
+                    ? "Continue to choose a new password for your account."
+                    : `Continue to confirm your email address and open ${PRODUCT_NAME}.`}
               </p>
               {error ? <p className="form-error" role="alert">{error}</p> : null}
               <form method="post" action="/api/auth/confirm" className="login-form">

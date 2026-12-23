@@ -22,6 +22,7 @@ const writeContext = {
 
 const mocks = vi.hoisted(() => ({
   getPlatformOwnerIdentity: vi.fn(),
+  openedEmailLinkLately: vi.fn(),
   requireAdminIdentityWrite: vi.fn(),
   requireAdminWrite: vi.fn(),
   listFactors: vi.fn(),
@@ -40,6 +41,7 @@ vi.mock("server-only", () => ({}));
 vi.mock("@/src/lib/prisma", () => ({ prisma: { $transaction: mocks.transaction } }));
 vi.mock("@/src/lib/admin/authorization", () => ({
   getPlatformOwnerIdentity: mocks.getPlatformOwnerIdentity,
+  openedEmailLinkLately: mocks.openedEmailLinkLately,
 }));
 vi.mock("@/src/lib/admin/request-guard", () => ({
   requireAdminIdentityWrite: mocks.requireAdminIdentityWrite,
@@ -90,6 +92,7 @@ describe("/api/admin/security", () => {
   beforeEach(() => {
     for (const mock of Object.values(mocks)) mock.mockReset();
     mocks.getPlatformOwnerIdentity.mockResolvedValue(OWNER);
+    mocks.openedEmailLinkLately.mockResolvedValue(true);
     mocks.requireAdminIdentityWrite.mockResolvedValue(writeContext);
     mocks.requireAdminWrite.mockResolvedValue({ ...writeContext, owner: { ...OWNER, aal: "aal2" } });
     mocks.listFactors.mockResolvedValue({
@@ -154,6 +157,41 @@ describe("/api/admin/security", () => {
     expect(JSON.stringify(mocks.appendAdminAuditEvent.mock.calls)).not.toContain("PRIVATESECRET");
     expect(mocks.requireAdminIdentityWrite).toHaveBeenCalledOnce();
     expect(mocks.requireAdminWrite).not.toHaveBeenCalled();
+  });
+
+  describe("before the owner has an authenticator", () => {
+    beforeEach(() => {
+      mocks.listFactors.mockResolvedValue({ data: { all: [{ ...verifiedFactor, id: "factor-new", status: "unverified" }] }, error: null });
+      mocks.getAuthenticatorAssuranceLevel.mockResolvedValue({ data: { currentLevel: "aal1", nextLevel: "aal1" }, error: null });
+      mocks.openedEmailLinkLately.mockResolvedValue(false);
+    });
+
+    it("adds none for a session that began without a link from an email, and keeps the attempt in the audit log", async () => {
+      const enroll = await POST(request({ action: "enroll" }));
+      expect(enroll.status).toBe(403);
+      expect(await enroll.json()).toEqual({ error: "email_proof_required" });
+      const verify = await POST(request({ action: "verify", factorId: "factor-new", code: "123456" }));
+      expect(verify.status).toBe(403);
+      expect(await verify.json()).toEqual({ error: "email_proof_required" });
+      expect(mocks.enroll).not.toHaveBeenCalled();
+      expect(mocks.challengeAndVerify).not.toHaveBeenCalled();
+      expect(mocks.appendAdminAuditEvent).toHaveBeenCalledWith(expect.objectContaining({ phase: "FAILURE", errorCode: "email_proof_required" }));
+    });
+
+    it("says that the proof is needed, until it is there", async () => {
+      const state = async () => (await (await GET(new Request("https://app.linkar.in/api/admin/security"))).json()).data;
+      expect(await state()).toMatchObject({ factors: [{ id: "factor-new", status: "unverified" }], proofNeeded: true });
+      mocks.openedEmailLinkLately.mockResolvedValue(true);
+      expect(await state()).not.toHaveProperty("proofNeeded");
+    });
+  });
+
+  it("asks an owner who has an authenticator for its code only", async () => {
+    mocks.openedEmailLinkLately.mockResolvedValue(false);
+    mocks.challengeAndVerify.mockResolvedValue({ data: { access_token: "token" }, error: null });
+    expect((await POST(request({ action: "verify", factorId: "factor-verified", code: "123456" }))).status).toBe(200);
+    const state = await (await GET(new Request("https://app.linkar.in/api/admin/security"))).json();
+    expect(state.data).not.toHaveProperty("proofNeeded");
   });
 
   it("adds a backup factor only through the AAL2 guard and with a distinct friendly name", async () => {

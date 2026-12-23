@@ -349,7 +349,7 @@ describe.skipIf(!url)("replaying an event Linkar handled before, on Postgres", a
     expect((await detail(event)).steps).toEqual([expect.objectContaining({ step: "First message", outcome: "FAILED", reason: "This automation reached its limit for the day" })]);
     const participant = await prisma.automationParticipant.findFirstOrThrow({ where: { workspaceId, sourceCommentId: event.commentId } });
     const yesterday = new Date(Date.now() - 25 * 3_600_000);
-    await prisma.$executeRaw`UPDATE "AutomationParticipant" SET "createdAt" = ${yesterday} WHERE "id" = ${participant.id}`;
+    await prisma.$executeRaw`UPDATE "AutomationParticipant" SET "createdAt" = ${yesterday}, "updatedAt" = ${yesterday} WHERE "id" = ${participant.id}`;
     await getRepository().expireStaleParticipants(new Date().toISOString(), "Messaging window expired");
     await prisma.automation.updateMany({ where: { workspaceId }, data: { definition: { ...campaign, dailySendLimit: 5, publicReplies: [] } } });
 
@@ -358,8 +358,9 @@ describe.skipIf(!url)("replaying an event Linkar handled before, on Postgres", a
     expect(sent).toEqual(["private: Want the guide?"]);
     // Nobody tapped yet, so the customer's numbers must not say so.
     expect(await prisma.automationParticipant.findUniqueOrThrow({ where: { id: participant.id } })).toMatchObject({ state: "OPENING_SENT", finalDeliveryError: null, messagingWindowExpiresAt: null });
-    // The button works, although the comment is more than a day old.
+    // The button works, although the comment is more than a day old, and they have a day to tap it.
     await getRepository().expireStaleParticipants(new Date().toISOString(), "Messaging window expired");
+    expect(await prisma.automationParticipant.findUniqueOrThrow({ where: { id: participant.id } })).toMatchObject({ state: "OPENING_SENT" });
     await work(message("Yes please", { type: "postback.received", interactionPayload: createInteractionPayload({ participantId: participant.id, action: "opt_in" }, secret) }));
     expect(sent.at(-1)).toBe("dm: Here it is");
   });
