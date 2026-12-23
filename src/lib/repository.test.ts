@@ -1049,7 +1049,29 @@ describe("memory repository", () => {
     expect((await repository.getParticipant("workspace_a", "ig_123", noWindowSet.id))?.state).toBe("OPENING_SENT");
   });
 
-  it("expires non-terminal participants with no explicit window 24h after creation", async () => {
+  it("gives someone whose first message went out late a day to tap its button", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-08-19T00:00:00.000Z"));
+      const repository = createMemoryRepository();
+      const { record: late } = await repository.createParticipant({ ...participantInput, state: "FAILED" });
+      const stateAfter = async (iso: string) => {
+        await repository.expireStaleParticipants(iso, "Messaging window expired");
+        return (await repository.getParticipant("workspace_a", "ig_123", late.id))?.state;
+      };
+
+      // Sent again by the owner, 30 hours after the comment.
+      vi.setSystemTime(new Date("2026-08-20T06:00:00.000Z"));
+      await repository.transitionParticipant(late.id, ["FAILED"], { state: "OPENING_SENT", openingStatus: "SENT" });
+      expect(await stateAfter("2026-08-20T07:00:00.000Z")).toBe("OPENING_SENT");
+      expect(await stateAfter("2026-08-21T05:59:00.000Z")).toBe("OPENING_SENT");
+      expect(await stateAfter("2026-08-21T06:00:01.000Z")).toBe("EXPIRED");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("expires non-terminal participants with no explicit window 24h after their last step", async () => {
     vi.useFakeTimers();
     try {
       vi.setSystemTime(new Date("2026-08-19T00:00:00.000Z"));
@@ -1059,11 +1081,11 @@ describe("memory repository", () => {
         state: "OPENING_SENT",
       });
 
-      // Still inside the 24h window from createdAt.
+      // Still inside the 24h after the comment, the only step so far.
       await repository.expireStaleParticipants("2026-08-19T12:00:00.000Z", "Messaging window expired");
       expect((await repository.getParticipant("workspace_a", "ig_123", created.id))?.state).toBe("OPENING_SENT");
 
-      // Past 24h from createdAt with no messagingWindowExpiresAt set.
+      // Past them, with no messagingWindowExpiresAt set.
       await repository.expireStaleParticipants("2026-08-20T00:00:01.000Z", "Messaging window expired");
       expect((await repository.getParticipant("workspace_a", "ig_123", created.id))?.state).toBe("EXPIRED");
     } finally {

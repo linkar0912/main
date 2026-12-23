@@ -1,3 +1,4 @@
+import { ACCOUNT_OVER_LIMIT } from "./entitlements/error";
 import { MONTHLY_LIMIT_ERROR } from "./home-attention";
 import type { OutboundDeliveryRecord } from "./repository";
 
@@ -33,7 +34,7 @@ export type ReplyOutcome = {
  * Sends that were never tried but still need the owner. Every other message
  * left out on purpose (SUPPRESSED) was simply no longer wanted.
  */
-export const BLOCKED_SEND_REASONS = [MONTHLY_LIMIT_ERROR, "The plan has no room for this account", "Meta delivery is disabled"];
+export const BLOCKED_SEND_REASONS = [MONTHLY_LIMIT_ERROR, ACCOUNT_OVER_LIMIT, "Meta delivery is disabled"];
 /** How the reason starts while Meta has limited the account (accountSendHeldReason). */
 export const ACCOUNT_LIMITED_PREFIX = "Not sent. ";
 
