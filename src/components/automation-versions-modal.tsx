@@ -89,7 +89,7 @@ export function AutomationVersionsPanel({ automationId, onRestored }: { automati
     setLoadingOlder(true);
     setOlderError("");
     try {
-      const response = await fetch(`/api/automations/${automationId}/versions?before=${versions.at(-1)!.version}`);
+      const response = await fetch(`/api/automations/${automationId}/versions?before=${versions.at(-1)!.version}`, { signal: timeLimit() });
       const payload = (await response.json().catch(() => ({}))) as { data?: Version[]; hasMore?: boolean };
       if (!response.ok || !payload.data) throw new Error();
       const older = payload.data;
@@ -112,7 +112,7 @@ export function AutomationVersionsPanel({ automationId, onRestored }: { automati
       setConfirmingId(null);
       onRestored?.(payload.data);
       // Re-fetch the list so the new pre-restore snapshot is visible at the top.
-      const refreshed = await fetch(`/api/automations/${automationId}/versions`);
+      const refreshed = await fetch(`/api/automations/${automationId}/versions`, { signal: timeLimit() });
       if (refreshed.ok) {
         const data = (await refreshed.json()) as { data?: Version[]; hasMore?: boolean };
         if (data.data) {

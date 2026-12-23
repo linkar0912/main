@@ -7,6 +7,7 @@ import { ErrorText } from "./error-text";
 import { PlanNotice, RoleNotice, useCanManage, usePlanRefusal } from "./plan-notice";
 import { MessageRoom } from "./message-room";
 import { InlineContentSkeleton } from "./skeleton";
+import { useUnsavedChangesGuard } from "./unsaved-changes";
 import { useHashSection } from "./use-hash-section";
 import { LocalStatusBadge, type StatusTone } from "./workspace-primitives";
 import { requestErrorMessage, toReadableApiError } from "@/src/lib/api-error-message";
@@ -227,6 +228,7 @@ export function BroadcastsScreen() {
   useHashSection(!loading);
   const [name, setName] = useState("");
   const [text, setText] = useState("");
+  useUnsavedChangesGuard(Boolean(name.trim() || text.trim()), "You have an unfinished broadcast. Discard it?");
   const [segment, setSegment] = useState<Segment>("captured_email");
   const [scheduleStart, setScheduleStart] = useState("");
   const [sending, setSending] = useState(false);
@@ -289,7 +291,7 @@ export function BroadcastsScreen() {
     checkRequest.current = controller;
     setCheck("checking");
     const query = new URLSearchParams({ segment, ...(startAt ? { startAt: startAt.toISOString() } : {}) });
-    const answer = await fetch(`/api/broadcasts/audience?${query}`, { signal: controller.signal })
+    const answer = await fetch(`/api/broadcasts/audience?${query}`, { signal: timeLimit(controller.signal) })
       .then(async (response) => (response.ok ? (await response.json() as { data?: BroadcastCheck }).data : null))
       .catch(() => null);
     if (controller.signal.aborted) return;

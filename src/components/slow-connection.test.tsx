@@ -11,6 +11,9 @@ const { AutomationEditorScreen } = await import("./automation-editor-screen");
 const { clearAutomationsCache } = await import("./automation-list");
 const { AutomationsScreen } = await import("./automations-screen");
 const { BroadcastsScreen } = await import("./broadcasts-screen");
+const { ContactDetailModal } = await import("./contact-detail-modal");
+const { ContactsScreen } = await import("./contacts-screen");
+const { FacebookActivity } = await import("./inbox/facebook-activity");
 const { InsightsPanel } = await import("./insights-panel");
 const { InsightsScreen } = await import("./insights-screen");
 const { MediaPicker } = await import("./media-picker");
@@ -30,6 +33,9 @@ const SCREENS: Array<[string, () => React.ReactElement]> = [
   ["the editor", () => <AutomationEditorScreen automationId="auto_1" embedded />],
   ["Automations", () => <AutomationsScreen />],
   ["Broadcasts", () => <BroadcastsScreen />],
+  ["Contacts", () => <ContactsScreen />],
+  ["a contact", () => <ContactDetailModal contactId="contact_1" onClose={() => undefined} onUpdated={() => undefined} />],
+  ["Facebook comments", () => <FacebookActivity />],
   ["the plan use beside an activity feed", () => <InsightsPanel automationId="auto_1" />],
   ["Insights", () => <InsightsScreen />],
   ["the post picker", () => <MediaPicker selectedIds={[]} onChange={() => undefined} />],
