@@ -4,12 +4,16 @@ import { getServerEnv } from "@/src/lib/env";
 import { MetaClient } from "@/src/lib/meta/client";
 import { resolveInstagramProfile } from "@/src/lib/meta/username-resolver";
 import { getRepository } from "@/src/lib/repository-provider";
+import { refuseTooManyPictures } from "@/src/lib/security/request-limits";
 
 export const runtime = "nodejs";
 
 export async function GET(request: Request, context: RouteContext<"/api/contacts/[id]/avatar">) {
   const session = await getValidatedSession(request);
   if (!session) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+
+  const refused = await refuseTooManyPictures(session.userId);
+  if (refused) return refused;
 
   const { id } = await context.params;
   const repository = getRepository();
