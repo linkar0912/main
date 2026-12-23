@@ -33,7 +33,7 @@ export function describeFacebookAccess(name: string, getRepository: () => Automa
     it("is yes for a workspace with automations made for a Page", async () => {
       const workspaceId = await workspace();
       await getRepository().createAutomation(workspaceId, {
-        provider: "FACEBOOK", name: "Prices", status: "PAUSED", priority: 0,
+        provider: "FACEBOOK", name: "Prices", status: "PAUSED" as "DRAFT", priority: 0,
         definition: { version: 1, trigger: { type: "comment", mediaIds: [], match: "any", keywords: [] }, conditions: [], actions: [{ type: "private_reply", text: "Hello" }] },
       });
       expect(await getRepository().hasHadFacebookPage(workspaceId)).toBe(true);
