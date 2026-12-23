@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 
 import { requireBillingOwner } from "@/src/lib/billing/authorization";
-import { billingErrorResponse } from "@/src/lib/billing/http";
+import { billingErrorResponse, ShownSubscriptionSchema } from "@/src/lib/billing/http";
 import { getBillingService } from "@/src/lib/billing/service";
 
 export const runtime = "nodejs";
@@ -10,6 +10,7 @@ export const runtime = "nodejs";
 const StartOverSchema = z.object({
   plan: z.enum(["creator", "growth", "agency"]),
   interval: z.enum(["MONTHLY", "ANNUAL"]),
+  shown: ShownSubscriptionSchema,
 }).strict();
 
 // POST /api/billing/start-over - ends the current subscription at once and
@@ -21,7 +22,8 @@ export async function POST(request: Request): Promise<NextResponse> {
   const parsed = StartOverSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: "invalid_request" }, { status: 422 });
   try {
-    return NextResponse.json(await getBillingService().startOver(guard.session.workspaceId, parsed.data.plan, parsed.data.interval, guard.auditContext));
+    const { plan, interval, shown } = parsed.data;
+    return NextResponse.json(await getBillingService().startOver(guard.session.workspaceId, plan, interval, shown, guard.auditContext));
   } catch (error) {
     return billingErrorResponse(error);
   }

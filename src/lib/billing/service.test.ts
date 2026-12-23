@@ -6,6 +6,7 @@ vi.mock("server-only", () => ({}));
 import { FakeRazorpay, razorpayTestEnv as env } from "@/src/test/fake-razorpay";
 import { createBillingService, BillingServiceError } from "./service";
 import type { BillingRepository, OwnerSubscription } from "./repository";
+import { shownSubscription } from "./subscription-words";
 
 // What depends on stored state is proved on a real database in
 // billing.postgres.test.ts; this covers what the service decides by itself.
@@ -22,6 +23,12 @@ function active(overrides: Partial<OwnerSubscription> = {}): OwnerSubscription {
     currentPeriodStart: NOW, currentPeriodEnd: new Date("2026-10-04T12:00:00Z"), paidThroughAt: new Date("2026-10-04T12:00:00Z"), cancelAtPeriodEnd: false,
     pendingPlanId: null, pendingInterval: null, unconfirmedAction: null, unconfirmedAt: null, paymentMethod: "card", lastCheckedAt: null, ...overrides,
   };
+}
+
+/** What a page that shows this subscription sends with a yes to a bigger plan. */
+function agreed(subscription: OwnerSubscription) {
+  const { status, planId, interval, cancelAtPeriodEnd, paidThroughAt } = subscription;
+  return { when: "now" as const, shown: shownSubscription({ status, planId, interval, cancelAtPeriodEnd, paidThroughAt: paidThroughAt?.toISOString() }) };
 }
 
 function setup(overrides: Partial<BillingRepository> = {}, options: { env?: typeof env; planKey?: string } = {}) {
@@ -76,7 +83,7 @@ describe("billing service", () => {
     const changes = createBillingService({
       repository: paying.repository, provider, sync: paying.sync, audit, env, now: () => NOW, getEntitlements: vi.fn().mockResolvedValue(entitlements),
     });
-    await changes.changePlan("ws_1", "growth", "ANNUAL", { ...actor, requestId: "billing_req_2" });
+    await changes.changePlan("ws_1", "growth", "ANNUAL", agreed(active()), { ...actor, requestId: "billing_req_2" });
     await changes.cancelRenewal("ws_1", { ...actor, requestId: "billing_req_3" });
 
     expect(audit.mock.calls.map(([event]) => [event.action, event.phase])).toEqual([
@@ -114,7 +121,7 @@ describe("billing service", () => {
   it("maps an incomplete plan mapping to the safe configuration error", async () => {
     await expect(setup({}, { env: without("creator", "MONTHLY") }).service.createCheckout("ws_1", "creator", "MONTHLY"))
       .rejects.toMatchObject({ code: "billing_not_configured" });
-    await expect(setup({ getSubscription: vi.fn().mockResolvedValue(active()) }, { env: without("growth", "ANNUAL") }).service.changePlan("ws_1", "growth", "ANNUAL"))
+    await expect(setup({ getSubscription: vi.fn().mockResolvedValue(active()) }, { env: without("growth", "ANNUAL") }).service.changePlan("ws_1", "growth", "ANNUAL", agreed(active())))
       .rejects.toMatchObject({ code: "billing_not_configured" });
   });
 
@@ -178,7 +185,7 @@ describe("billing service", () => {
       throw new RazorpayError("razorpay_request_failed", 400, false, "refused", "payment_method");
     });
 
-    await expect(service.changePlan("ws_1", "growth", "MONTHLY")).rejects.toMatchObject({ code: "change_refused" });
+    await expect(service.changePlan("ws_1", "growth", "MONTHLY", agreed(active()))).rejects.toMatchObject({ code: "change_refused" });
     expect(order).toEqual(["noted", "razorpay", "dropped"]);
     expect(repository.recordIntent).toHaveBeenLastCalledWith("billing_1", { pendingPlanId: null, pendingInterval: null, unconfirmedAction: null, unconfirmedAt: null });
   });
@@ -189,8 +196,17 @@ describe("billing service", () => {
       [active({ planId: "plan_growth" }), "same_plan"],
     ] as const) {
       const { service, provider } = setup({ getSubscription: vi.fn().mockResolvedValue(subscription) });
-      await expect(service.changePlan("ws_1", "growth", "MONTHLY")).rejects.toMatchObject({ code });
+      await expect(service.changePlan("ws_1", "growth", "MONTHLY", agreed(subscription ?? active()))).rejects.toMatchObject({ code });
       expect(provider.calls).toHaveLength(0);
     }
+  });
+
+  it.each([
+    ["the plan", { planId: "plan_agency" }], ["the billing period", { interval: "ANNUAL" }], ["what was paid", { paidThroughAt: new Date("2026-11-04T12:00:00Z") }],
+    ["a cancellation", { cancelAtPeriodEnd: true }], ["a failed payment", { status: "PENDING" }], ["the end", { status: "CANCELLED" }],
+  ] as const)("asks Razorpay for nothing when the page did not show %s", async (_, change) => {
+    const { service, provider } = setup({ getSubscription: vi.fn().mockResolvedValue(active(change)) });
+    await expect(service.changePlan("ws_1", "growth", "MONTHLY", agreed(active()))).rejects.toMatchObject({ code: "view_outdated" });
+    expect(provider.calls).toHaveLength(0);
   });
 });

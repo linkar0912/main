@@ -89,8 +89,27 @@ describe("Billing after a failed or paused payment", () => {
     await click("Choose Creator");
     expect(asked("POST /api/billing/start-over")).toBe(0);
     await click("Start Creator today");
-    expect(server.asked).toContain('POST /api/billing/start-over {"plan":"creator","interval":"MONTHLY"}');
+    expect(server.asked).toContain(`POST /api/billing/start-over ${JSON.stringify({
+      plan: "creator", interval: "MONTHLY", shown: { standing: "payment_failed", planId: "plan_creator", interval: "MONTHLY", paidThroughAt: failed.paidThroughAt },
+    })}`);
     await waitFor(() => expect(checkout).toHaveBeenCalledWith({ key: "rzp_test_public", subscriptionId: "sub_1" }));
+  });
+
+  it("shows how things stand now when they changed while the page was open, and drops the old question", async () => {
+    const message = "Things have changed since this page was opened. Nothing was changed or charged.";
+    await open(paying(failed), { "POST /api/billing/start-over": { status: 409, body: { error: "view_outdated", message } } });
+    await click("Choose Growth");
+    // The failed payment went through after all.
+    server.view = paying();
+    await click("Start Growth today");
+    expect((await screen.findByRole("alert")).textContent).toBe(message);
+    await waitFor(() => expect(screen.queryByRole("group", { name: "Payment problem" })).toBeNull());
+    expect(screen.queryByRole("group", { name: "Start Growth today" })).toBeNull();
+    expect(screen.getByText(`Next payment ₹199 on ${onDay(15)}`)).toBeTruthy();
+    expect(checkout).not.toHaveBeenCalled();
+    // Asked anew, it is a plan change and no new subscription.
+    await click("Choose Growth");
+    expect(screen.getByRole("group", { name: "Confirm switching to Growth" }).textContent).toContain("Razorpay charges about ₹150 today");
   });
 
   it("shows members what happened, without the buttons", async () => {
@@ -213,7 +232,9 @@ describe("Billing when plans change", () => {
     expect(offer.textContent).toContain("is not refunded");
     expect(screen.queryByRole("alert")).toBeNull();
     await click("Start Growth today");
-    expect(server.asked).toContain('POST /api/billing/start-over {"plan":"growth","interval":"MONTHLY"}');
+    expect(server.asked).toContain(`POST /api/billing/start-over ${JSON.stringify({
+      plan: "growth", interval: "MONTHLY", shown: { standing: "running", planId: "plan_creator", interval: "MONTHLY", paidThroughAt: creator.paidThroughAt },
+    })}`);
   });
 
   it("shows a scheduled change with the next price, and takes it back", async () => {

@@ -16,6 +16,7 @@ import { createPrismaBillingRepository, type BillingRepository, type OpenCheckou
 import { verifyCheckoutSignature } from "./signatures";
 import { accessEndsAt } from "./subscription-state";
 import { isLiveSubscriptionStatus } from "./subscription-status";
+import { shownSubscription, type ShownSubscription } from "./subscription-words";
 import { createBillingSync, type BillingSync } from "./sync";
 import type { BillingInterval, BillingPlanKey } from "./types";
 
@@ -43,6 +44,8 @@ export type BillingErrorCode =
   | "provider_refused"
   /** Razorpay does not change this kind of subscription, as with UPI and eMandate. */
   | "change_refused"
+  /** The page the customer agreed on no longer shows how things stand. Nothing changed. */
+  | "view_outdated"
   /** The answer was lost: it may have worked, and Linkar keeps checking. */
   | "not_confirmed";
 
@@ -117,6 +120,9 @@ function nothingChanged(error: unknown): BillingServiceError {
   const failure = failureOf(error);
   return new BillingServiceError(failure === "refused" ? "provider_refused" : failure === "busy" ? "provider_busy" : "provider_unavailable");
 }
+
+/** What the page said when the customer agreed to a plan change. */
+export type AgreedChange = { when: "now" | "cycle_end"; shown: ShownSubscription };
 
 export type PlanChangeOutcome = {
   /** `changed`: in force now. `scheduled`: starts at `startsAt`. `confirming`: Razorpay has not confirmed it yet. `kept`: the scheduled change was dropped. */
@@ -267,6 +273,21 @@ export function createBillingService(dependencies: BillingServiceDependencies) {
     return getBillingView(workspaceId, role);
   }
 
+  async function liveSubscription(workspaceId: string): Promise<OwnerSubscription | null> {
+    const subscription = await repository.getSubscription(workspaceId);
+    return subscription && isLiveSubscriptionStatus(subscription.status) ? subscription : null;
+  }
+
+  /** Stores how a subscription stands at Razorpay now. Null when Razorpay does not know it; without an answer nothing goes on. */
+  async function askRazorpay(subscriptionId: string) {
+    try {
+      return await sync.check(subscriptionId, now);
+    } catch (error) {
+      if (refusalOf(error) === "not_found") return null;
+      throw nothingChanged(error);
+    }
+  }
+
   /** Closes a checkout nobody paid, so an old tab cannot start a second subscription. */
   async function closeUnpaidCheckout(checkout: OpenCheckout): Promise<void> {
     const askedAt = now();
@@ -292,27 +313,15 @@ export function createBillingService(dependencies: BillingServiceDependencies) {
    * not certain, nothing is sold. Returns the one to pick up again, if any.
    */
   async function settleEarlierCheckouts(workspaceId: string, providerPlanId: string): Promise<OpenCheckout | null> {
-    const ask = async (subscriptionId: string) => {
-      try {
-        return await sync.check(subscriptionId, now);
-      } catch (error) {
-        if (refusalOf(error) === "not_found") return null;
-        throw nothingChanged(error);
-      }
-    };
-    const live = async () => {
-      const subscription = await repository.getSubscription(workspaceId);
-      return subscription && isLiveSubscriptionStatus(subscription.status) ? subscription : null;
-    };
-    const current = await live();
+    const current = await liveSubscription(workspaceId);
     // The webhook that says it ended may be late, so ask before refusing.
     if (current) {
-      await ask(current.providerSubscriptionId);
-      if (await live()) throw new BillingServiceError("subscription_exists");
+      await askRazorpay(current.providerSubscriptionId);
+      if (await liveSubscription(workspaceId)) throw new BillingServiceError("subscription_exists");
     }
     let reusable: OpenCheckout | null = null;
     for (const checkout of await repository.getOpenCheckouts(workspaceId)) {
-      const answer = await ask(checkout.providerSubscriptionId);
+      const answer = await askRazorpay(checkout.providerSubscriptionId);
       if (!answer) {
         // Razorpay signed a payment for it, so it is not for this answer to say that there is none.
         if (checkout.paymentId) throw new BillingServiceError("payment_processing");
@@ -327,7 +336,7 @@ export function createBillingService(dependencies: BillingServiceDependencies) {
       if (!reusable && subscription.planId === providerPlanId) reusable = checkout;
       else await closeUnpaidCheckout(checkout);
     }
-    if (await live()) throw new BillingServiceError("subscription_exists");
+    if (await liveSubscription(workspaceId)) throw new BillingServiceError("subscription_exists");
     return reusable;
   }
 
@@ -377,9 +386,21 @@ export function createBillingService(dependencies: BillingServiceDependencies) {
     return { status: active ? "active" as const : "processing" as const };
   }
 
+  /**
+   * A page can be hours old, and another device or a renewal may have changed
+   * things since. Whoever agrees there agrees to what it says, so when that is
+   * no longer so, nothing is changed, charged or ended.
+   */
+  function assertStillAsShown(subscription: OwnerSubscription, shown: ShownSubscription): void {
+    const { standing, planId, interval, paidThroughAt } = shownSubscription(subscriptionView(subscription));
+    const same = standing === shown.standing && planId === shown.planId && interval === shown.interval && paidThroughAt === shown.paidThroughAt;
+    if (!same) throw new BillingServiceError("view_outdated");
+  }
+
   /** An active subscription that can still be changed. */
-  async function changeableSubscription(workspaceId: string): Promise<OwnerSubscription> {
+  async function changeableSubscription(workspaceId: string, shown?: ShownSubscription): Promise<OwnerSubscription> {
     const subscription = await repository.getSubscription(workspaceId);
+    if (subscription && shown) assertStillAsShown(subscription, shown);
     if (!subscription || subscription.status !== "ACTIVE") throw new BillingServiceError("subscription_conflict");
     if (subscription.cancelAtPeriodEnd) throw new BillingServiceError("subscription_ending");
     return subscription;
@@ -404,10 +425,10 @@ export function createBillingService(dependencies: BillingServiceDependencies) {
     return stored?.providerPlanId === wantedProviderPlanId;
   }
 
-  async function changePlan(workspaceId: string, plan: BillingPlanKey, interval: BillingInterval, context?: BillingMutationContext): Promise<PlanChangeOutcome> {
+  async function changePlan(workspaceId: string, plan: BillingPlanKey, interval: BillingInterval, agreed: AgreedChange, context?: BillingMutationContext): Promise<PlanChangeOutcome> {
     return audited(context, "billing.plan.change", { plan, interval }, async () => {
       configuredCredentials();
-      const subscription = await changeableSubscription(workspaceId);
+      const subscription = await changeableSubscription(workspaceId, agreed.shown);
       const currentPlan = planKeyOf(subscription.planId);
       if (!currentPlan) throw new BillingServiceError("subscription_conflict");
       const current = { plan: currentPlan, interval: subscription.interval };
@@ -417,6 +438,12 @@ export function createBillingService(dependencies: BillingServiceDependencies) {
         return { status: "kept" as const };
       }
       const providerPlanId = await offeredPlan(plan, interval);
+      const { when } = planChange({
+        ...current, pricePaise: razorpayPlanPrice(subscription.providerPlanId, dependencies.env),
+        periodStart: subscription.currentPeriodStart, periodEnd: subscription.currentPeriodEnd,
+      }, { plan, interval }, now());
+      // The page said whether anything is charged today.
+      if (when !== agreed.when) throw new BillingServiceError("view_outdated");
       let remaining: number | undefined;
       if (current.interval !== interval) {
         try {
@@ -426,10 +453,6 @@ export function createBillingService(dependencies: BillingServiceDependencies) {
         }
       }
       if (subscription.pendingPlanId) await dropScheduledChange(subscription);
-      const { when } = planChange({
-        ...current, pricePaise: razorpayPlanPrice(subscription.providerPlanId, dependencies.env),
-        periodStart: subscription.currentPeriodStart, periodEnd: subscription.currentPeriodEnd,
-      }, { plan, interval }, now());
       const action = when === "now" ? "change_now" : "change_later";
       // Written down first: if the answer is lost, the regular check finds out what became of it.
       await repository.recordIntent(subscription.id, { pendingPlanId: `plan_${plan}`, pendingInterval: interval, unconfirmedAction: action, unconfirmedAt: now() });
@@ -556,11 +579,15 @@ export function createBillingService(dependencies: BillingServiceDependencies) {
    * For a subscription Razorpay does not change (UPI, eMandate), or one that is
    * stuck on a failed payment: end it now and start the wanted plan today.
    */
-  async function startOver(workspaceId: string, plan: BillingPlanKey, interval: BillingInterval, context?: BillingMutationContext) {
+  async function startOver(workspaceId: string, plan: BillingPlanKey, interval: BillingInterval, shown: ShownSubscription, context?: BillingMutationContext) {
     configuredCredentials();
     await offeredPlan(plan, interval);
-    const subscription = await repository.getSubscription(workspaceId);
-    if (subscription && isLiveSubscriptionStatus(subscription.status)) {
+    const current = await liveSubscription(workspaceId);
+    // Ending can't be undone, and the news that a payment went through after all may be late.
+    if (current) await askRazorpay(current.providerSubscriptionId);
+    const subscription = await liveSubscription(workspaceId);
+    if (subscription) {
+      assertStillAsShown(subscription, shown);
       const { status } = await audited(context, "billing.subscription.cancel", { plan, interval, startOver: true },
         () => stopRenewal(subscription, false), (result) => ({ state: result.status }));
       if (status !== "ended") throw new BillingServiceError("not_confirmed");

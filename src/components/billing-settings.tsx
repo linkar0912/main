@@ -13,7 +13,7 @@ import { BILLING_PLANS, FREE_BILLING_PLAN } from "@/src/lib/billing/catalog";
 import type { PlanChoice } from "@/src/lib/billing/plan-change";
 import {
   billedPrice, cancelWords, canChoosePlan, formatBillingDate, formatRupees, paymentProblem, pendingChange, planStep, refusedChangeStep,
-  subscriptionLine, subscriptionStanding, type PlanStep,
+  subscriptionLine, subscriptionStanding, type PlanStep, type ShownSubscription,
 } from "@/src/lib/billing/subscription-words";
 import type { BillingInterval, BillingPlanKey } from "@/src/lib/billing/types";
 import { ActionNotice } from "./action-notice";
@@ -236,12 +236,17 @@ export function BillingSettings({ usage, back, preselect, paymentPageFailed = fa
   function showFailure(reason: unknown, unanswered = FAILED_MESSAGE): void {
     if (reason instanceof BillingRefusal) setError(reason.message);
     else setError(reason instanceof Error && reason.message === "checkout_unavailable" ? CHECKOUT_UNAVAILABLE_MESSAGE : unanswered);
+    // The question was about how things stood before, so it has to be asked anew.
+    if (reason instanceof BillingRefusal && reason.code === "view_outdated") {
+      setStep(null);
+      notifyWorkspaceChanged();
+    }
     // A refusal or a lost answer often means that things stand differently than this page shows.
     void load(true).then((next) => { if (isUnconfirmed(next)) setConfirming("earlier"); }).catch(() => undefined);
   }
 
   /** Opens Razorpay's window for a new subscription and follows the payment. */
-  async function pay(path: "/api/billing/checkout" | "/api/billing/start-over", choice: PlanChoice): Promise<void> {
+  async function pay(path: "/api/billing/checkout" | "/api/billing/start-over", choice: PlanChoice & { shown?: ShownSubscription }): Promise<void> {
     let checkout: BillingAnswer;
     try {
       checkout = await send(path, "POST", choice);
@@ -276,15 +281,15 @@ export function BillingSettings({ usage, back, preselect, paymentPageFailed = fa
     notifyWorkspaceChanged();
   }
 
-  async function changePlan(choice: PlanChoice): Promise<void> {
+  async function changePlan(agreed: PlanChoice & { when: "now" | "cycle_end"; shown: ShownSubscription }): Promise<void> {
     const subscription = view?.subscription;
-    const next = BILLING_PLANS[choice.plan].name;
+    const next = BILLING_PLANS[agreed.plan].name;
     let answer: BillingAnswer;
     try {
-      answer = await send("/api/billing/change-plan", "POST", { plan: choice.plan, interval: choice.interval });
+      answer = await send("/api/billing/change-plan", "POST", agreed);
     } catch (reason) {
       if (!(reason instanceof BillingRefusal) || reason.code !== "change_refused" || !subscription) throw reason;
-      setStep(refusedChangeStep(subscription, choice, new Date()));
+      setStep(refusedChangeStep(subscription, { plan: agreed.plan, interval: agreed.interval }, new Date()));
       return;
     }
     setStep(null);
@@ -320,14 +325,14 @@ export function BillingSettings({ usage, back, preselect, paymentPageFailed = fa
 
   async function confirmStep(): Promise<void> {
     if (!step || busyPlan) return;
-    const { action, plan, interval: chosenInterval } = step;
+    const { plan, interval: chosenInterval, shown } = step;
     setBusyPlan(plan);
     setError("");
     setMessage("");
     try {
-      if (action === "cancel") await cancelSubscription();
-      else if (action === "start_over") await pay("/api/billing/start-over", { plan, interval: chosenInterval });
-      else await changePlan({ plan, interval: chosenInterval });
+      if (step.action === "change") await changePlan({ plan, interval: chosenInterval, when: step.when, shown });
+      else if (step.action === "start_over") await pay("/api/billing/start-over", { plan, interval: chosenInterval, shown });
+      else await cancelSubscription();
     } catch (reason) {
       showFailure(reason, UNANSWERED_MESSAGE);
     } finally {

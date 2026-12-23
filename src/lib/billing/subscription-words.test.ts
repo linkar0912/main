@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { BillingSubscriptionView } from "@/src/lib/client/workspace-data";
-import { billedPrice, cancelWords, canChoosePlan, paymentProblem, pendingChange, planStep, refusedChangeStep, subscriptionLine, subscriptionStanding } from "./subscription-words";
+import { billedPrice, cancelWords, canChoosePlan, paymentProblem, pendingChange, planStep, refusedChangeStep, shownSubscription, subscriptionLine, subscriptionStanding } from "./subscription-words";
 
 const NOW = new Date("2026-10-20T06:00:00.000Z");
 const creator: BillingSubscriptionView = {
@@ -69,6 +69,17 @@ describe("what a customer agrees to when choosing a plan", () => {
     expect(message).toContain("The change takes effect on 4 Nov 2026, when your current billing cycle ends. You keep Agency until then. Nothing is charged today; from then on it is ₹199 a month.");
     expect(message).toContain("that don’t fit Creator are paused then. Nothing is deleted.");
     expect(planStep(creator, { plan: "creator", interval: "ANNUAL" }, NOW)?.message).not.toContain("paused");
+  });
+
+  it("keeps with the question what it was built from", () => {
+    const shown = { standing: "running", planId: "plan_creator", interval: "MONTHLY", paidThroughAt: "2026-11-04T00:00:00.000Z" };
+    expect(planStep(creator, { plan: "growth", interval: "MONTHLY" }, NOW)).toMatchObject({ when: "now", shown });
+    expect(planStep(creator, { plan: "creator", interval: "ANNUAL" }, NOW)).toMatchObject({ when: "cycle_end", shown });
+    expect(planStep(failed, { plan: "growth", interval: "MONTHLY" }, NOW)?.shown).toEqual({ ...shown, standing: "payment_failed", paidThroughAt: failed.paidThroughAt });
+    expect(refusedChangeStep(creator, { plan: "growth", interval: "MONTHLY" }, NOW)).toMatchObject({ action: "start_over", shown });
+    // Failed and given up are one and the same to the customer.
+    expect(shownSubscription({ ...failed, status: "PENDING" })).toEqual(shownSubscription({ ...failed, status: "HALTED" }));
+    expect(shownSubscription({ status: "ACTIVE", planId: "plan_creator", currentPeriodEnd: "2026-11-04T00:00:00.000Z" })).toEqual(shown);
   });
 
   it("offers to start again where the old subscription can't go on, with what is lost", () => {

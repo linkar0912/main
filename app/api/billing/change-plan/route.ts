@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 
 import { requireBillingOwner } from "@/src/lib/billing/authorization";
-import { billingErrorResponse } from "@/src/lib/billing/http";
+import { billingErrorResponse, ShownSubscriptionSchema } from "@/src/lib/billing/http";
 import { getBillingService } from "@/src/lib/billing/service";
 
 export const runtime = "nodejs";
@@ -10,6 +10,8 @@ export const runtime = "nodejs";
 const ChangePlanSchema = z.object({
   plan: z.enum(["creator", "growth", "agency"]),
   interval: z.enum(["MONTHLY", "ANNUAL"]),
+  when: z.enum(["now", "cycle_end"]),
+  shown: ShownSubscriptionSchema,
 }).strict();
 
 export async function POST(request: Request): Promise<NextResponse> {
@@ -22,6 +24,7 @@ export async function POST(request: Request): Promise<NextResponse> {
       guard.session.workspaceId,
       parsed.data.plan,
       parsed.data.interval,
+      { when: parsed.data.when, shown: parsed.data.shown },
       guard.auditContext,
     ));
   } catch (error) {

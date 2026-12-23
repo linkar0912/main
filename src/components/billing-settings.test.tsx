@@ -112,7 +112,10 @@ describe("BillingSettings", () => {
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/billing/change-plan", expect.objectContaining({
       method: "POST",
-      body: JSON.stringify({ plan: "creator", interval: "ANNUAL" }),
+      body: JSON.stringify({
+        plan: "creator", interval: "ANNUAL", when: "cycle_end",
+        shown: { standing: "running", planId: "plan_creator", interval: "MONTHLY", paidThroughAt: "2026-11-04T00:00:00.000Z" },
+      }),
     })));
     expect(await screen.findByText(/Plan change scheduled\. Creator starts on 4 Nov 2026/)).toBeTruthy();
     expect(workspaceChanged).toHaveBeenCalled();
@@ -159,7 +162,7 @@ describe("BillingSettings", () => {
     fireEvent.click(screen.getByRole("button", { name: "Switch to Growth" }));
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/billing/change-plan", expect.objectContaining({
-      body: JSON.stringify({ plan: "growth", interval: "MONTHLY" }),
+      body: JSON.stringify({ plan: "growth", interval: "MONTHLY", when: "now", shown: { standing: "running", planId: "plan_creator", interval: "MONTHLY", paidThroughAt: null } }),
     })));
     expect(checkout).not.toHaveBeenCalled();
   });
