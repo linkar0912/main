@@ -36,6 +36,7 @@ import {
   processCampaignEvent,
   processExistingCampaignParticipant,
   processPendingCampaignInteraction,
+  tappedParticipantId,
   type CampaignRunnerClient,
   type CampaignRunnerOptions,
   type CampaignRunnerResult,
@@ -860,7 +861,7 @@ async function closeLeadForm(
   }
   if (!contact.email || Object.keys(answers).length === 0) return;
   if (!capture.notifyUrl) {
-    // Without a webhook the answers reach the owner no other way.
+    // Without a webhook nothing else tells the owner that answers came in.
     tellTeamTheAnswers(mapping, automation, contact.id, contact.email, answers);
     return;
   }
@@ -1015,6 +1016,36 @@ async function processOptOut(
 }
 
 /**
+ * Whether a form is asking this person for their email address at this moment,
+ * or has done so since `contact` was read. The question is on their phone before
+ * Linkar has written down that it waits for the answer, so a quick address is no
+ * ordinary message. Only a message with an address from somebody without one
+ * costs the look-up.
+ */
+async function isBeingAskedForEmail(
+  repository: AutomationRepository,
+  workspaceId: string,
+  event: NormalizedEvent,
+  contact: AutomationContactRecord | null,
+  automations: AutomationRecord[],
+): Promise<boolean> {
+  if (contact?.email || !extractEmailAddress(event.text)) return false;
+  const forms = automations.filter(({ definition }) => definition.version === 1 && definition.trigger.type !== "comment" && definition.emailCapture);
+  if (forms.length === 0) return false;
+  const latest = await repository.listOutboundDeliveriesForRecipient(workspaceId, event.accountId, event.recipientId!, 5);
+  let wasAnswered = false;
+  for (const { id } of forms) {
+    const reply = latest.find(({ kind, automationId }) => kind === "CLASSIC_ACTION" && automationId === id);
+    const turn = reply && /:event:(.+):action:\d+$/.exec(reply.deliveryKey)?.[1];
+    const run = turn ? await repository.getExecution(workspaceId, `${id}:${turn}`) : null;
+    if (!run || run.externalEventId === event.id) continue;
+    if (run.status === "PROCESSING") return true;
+    wasAnswered = true;
+  }
+  return wasAnswered && Boolean((await repository.getContact(workspaceId, event.accountId, event.recipientId!))?.awaitingAutomationId);
+}
+
+/**
  * Intercepts DMs from people who are mid email capture: validates their reply, stores
  * the address, and confirms (or asks again within a small retry budget). Returns a
  * result when the event was fully handled by the capture flow - the normal automation
@@ -1036,7 +1067,12 @@ async function processEmailCaptureReply(
   if (!event.recipientId) return null;
   const senderId = event.recipientId;
 
-  if (!contact?.awaitingAutomationId) return null;
+  if (!contact?.awaitingAutomationId) {
+    if (!await isBeingAskedForEmail(repository, mapping.workspaceId, event, contact, automations)) return null;
+    // It's noted in a second or so, or minutes later when the worker that asked has stopped.
+    const waitMs = Math.min(Math.max(1_500, (Date.now() - event.timestamp) / 2), 30_000);
+    throw new SendDeferredError("The question this answers is still being written down", waitMs, undefined, waitMs);
+  }
   if (contact.state !== "AWAITING_FIELD" && contact.state !== "AWAITING_EMAIL") return null;
 
   const form = runningForm(contact, automations);
@@ -1441,6 +1477,8 @@ type EventGatekeeping = {
   sourceParticipant?: AutomationParticipantRecord | null;
   /** The commenter's other participants whose first message went out (same events). */
   reachedBefore?: AutomationParticipantRecord[];
+  /** The campaign participant that the button of a tap names. */
+  tapped?: AutomationParticipantRecord | null;
 };
 
 /**
@@ -1452,9 +1490,10 @@ async function readEventGatekeeping(
   repository: AutomationRepository,
   workspaceId: string,
   event: NormalizedEvent,
-  readSourceParticipant: boolean,
+  campaignsEnabled: boolean,
 ): Promise<EventGatekeeping> {
-  const [workspaceStatus, automations, contact, holds, participants] = await Promise.all([
+  const tappedId = campaignsEnabled ? tappedParticipantId(event) : undefined;
+  const [workspaceStatus, automations, contact, holds, participants, tapped] = await Promise.all([
     repository.getWorkspaceStatus(workspaceId),
     repository.listActiveAutomationsForInstagramAccount(workspaceId, event.accountId),
     event.recipientId
@@ -1463,9 +1502,10 @@ async function readEventGatekeeping(
     event.recipientId
       ? repository.getPersonHolds(workspaceId, event.accountId, event.recipientId)
       : Promise.resolve(null),
-    readSourceParticipant && event.commentId
+    campaignsEnabled && event.type === "comment.created" && event.commentId
       ? repository.listCommenterParticipants(workspaceId, event.accountId, event.commentId, event.recipientId)
       : Promise.resolve(undefined),
+    tappedId ? repository.getParticipant(workspaceId, event.accountId, tappedId) : Promise.resolve(undefined),
   ]);
   return {
     workspaceStatus,
@@ -1479,6 +1519,7 @@ async function readEventGatekeeping(
           reachedBefore: participants.filter(({ openingStatus }) => openingStatus === "SENT"),
         }
       : {}),
+    tapped,
   };
 }
 
@@ -1527,9 +1568,7 @@ async function processEvent(
   // alongside the lookup using the last workspace seen for this account; they
   // are only used when the fresh lookup confirms it (otherwise discarded and
   // read again), so nothing below ever acts on stale data.
-  const readSourceParticipant = options.campaignsEnabled === true
-    && event.type === "comment.created"
-    && Boolean(event.commentId);
+  const campaignsEnabled = options.campaignsEnabled === true;
   const workspaceHints = workspaceHintsFor(repository);
   const hint = workspaceHints.get(event.accountId);
   if (hint) void prefetchDeliveryEntitlements(hint);
@@ -1540,7 +1579,7 @@ async function processEvent(
     repository.recordInboundEvent(inboundEvent(event, options.receivedAt ?? Date.now()))
       .catch((error: unknown) => { throw retryableAutomationError(error); }),
     repository.findWorkspaceByInstagramAccount(event.accountId),
-    hint ? settle(readEventGatekeeping(repository, hint, event, readSourceParticipant)) : undefined,
+    hint ? settle(readEventGatekeeping(repository, hint, event, campaignsEnabled)) : undefined,
   ]);
   if (incoming) options.onEventStored?.(incoming.workspaceId, Promise.resolve());
   if (!mapping || !incoming) {
@@ -1555,8 +1594,8 @@ async function processEvent(
   if (hint !== mapping.workspaceId) void prefetchDeliveryEntitlements(mapping.workspaceId);
   const gatekeeping = speculative && hint === mapping.workspaceId
     ? unwrap(speculative)
-    : await readEventGatekeeping(repository, mapping.workspaceId, event, readSourceParticipant);
-  const { workspaceStatus, automations, isPaused, optedOut, sourceParticipant, reachedBefore } = gatekeeping;
+    : await readEventGatekeeping(repository, mapping.workspaceId, event, campaignsEnabled);
+  const { workspaceStatus, automations, isPaused, optedOut, sourceParticipant, reachedBefore, tapped } = gatekeeping;
   let { contact } = gatekeeping;
   if (workspaceStatus !== "ACTIVE") {
     await keepTheirWord(mapping.workspaceId, event, repository);
@@ -1637,7 +1676,7 @@ async function processEvent(
   }
 
   if (options.campaignsEnabled === true) {
-    const campaignOptions = { ...options, activeAutomations: automations, reachedBefore };
+    const campaignOptions = { ...options, activeAutomations: automations, reachedBefore, tapped };
     const interaction = await processPendingCampaignInteraction(
       event,
       mapping,

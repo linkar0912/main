@@ -15,7 +15,7 @@ import {
   type CampaignMapping,
   type CampaignRunnerOptions,
 } from "./campaign-runner";
-import { commenterOf, hasMessageElsewhere, turnOf } from "./campaign-person";
+import { commenterOf, reachedElsewhere, turnOf } from "./campaign-person";
 import { lastInboundDmAt } from "./last-inbound-dm";
 import { deliveryKeys } from "./outbound-delivery";
 import { createInteractionPayload } from "./postback";
@@ -67,7 +67,7 @@ export async function retryCampaignParticipant(
     if (person === null) return refused(COMMENTER_UNKNOWN);
     const { definition } = automation;
     const oncePerPerson = definition.version === 2 && definition.trigger.replyOncePerUser !== false ? person : undefined;
-    if (oncePerPerson && await hasMessageElsewhere(participant, oncePerPerson, repository)) return refused(HAS_THE_MESSAGE);
+    if (oncePerPerson && await reachedElsewhere(participant, oncePerPerson, repository)) return refused(HAS_THE_MESSAGE);
     if (!await reopenStep(participant, "opening_reply", repository)) return refused(MAY_HAVE_ARRIVED);
     const publicReplyAgain = participant.publicReplyStatus === "FAILED" && await reopenStep(participant, "public_reply", repository);
     // Their turn goes with it, so that a comment that comes in right now can't start a second message.
@@ -82,7 +82,7 @@ export async function retryCampaignParticipant(
     if (!rearmed) {
       const now = await repository.getParticipantById(participant.id);
       if (!oncePerPerson || now?.oncePerPersonKey === turn) return refused(ALREADY_RETRYING);
-      return refused(await hasMessageElsewhere(participant, oncePerPerson, repository) ? HAS_THE_MESSAGE : NEWER_COMMENT_COUNTS);
+      return refused(await reachedElsewhere(participant, oncePerPerson, repository) ? HAS_THE_MESSAGE : NEWER_COMMENT_COUNTS);
     }
     return attemptOnce(
       rearmed,

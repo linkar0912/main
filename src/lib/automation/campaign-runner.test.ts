@@ -357,6 +357,7 @@ describe("follow-gated campaign runner", () => {
     expect(readInteractionPayload(openingPostbackPayload(client), INTERACTION_SECRET)).toEqual({
       participantId: participant.id,
       action: "opt_in",
+      madeAt: NOW,
     });
   });
 
@@ -610,6 +611,7 @@ describe("follow-gated campaign runner", () => {
     expect(readInteractionPayload(recheckButton?.payload ?? "", INTERACTION_SECRET)).toEqual({
       participantId: harness.participant.id,
       action: "recheck",
+      madeAt: event.timestamp,
     });
     expect(await readParticipant(harness.repository)).toMatchObject({
       state: "FOLLOW_REQUIRED",

@@ -1,5 +1,5 @@
 import { deliveryKeys } from "./outbound-delivery";
-import type { AutomationParticipantRecord, AutomationRepository, CreateParticipantInput } from "../repository";
+import type { AutomationParticipantRecord, AutomationRepository, CreateParticipantInput, ParticipantState } from "../repository";
 
 /** Why a comment got no reply; owners read it in the run history. */
 export const ALREADY_REPLIED_REASON = "This automation replies once per person, and this person already got its message";
@@ -24,10 +24,21 @@ export async function commenterOf(participant: AutomationParticipantRecord, repo
   return typeof comment.payload.recipientId === "string" ? comment.payload.recipientId : undefined;
 }
 
-/** Whether a person has this campaign's message already, for another comment than this one. */
-export async function hasMessageElsewhere(participant: AutomationParticipantRecord, personId: string, repository: AutomationRepository): Promise<boolean> {
+/** Whether nobody has written down that the first message arrived, and with whom. */
+export function isWithoutFirstMessage(participant: { state: ParticipantState; openingStatus: string; igScopedUserId?: string | null }): boolean {
+  return !participant.igScopedUserId
+    && participant.openingStatus !== "SENT"
+    && (participant.state === "COMMENT_MATCHED" || participant.state === "FAILED" || participant.state === "EXPIRED");
+}
+
+/** The record of another comment for which a person has this campaign's message already. */
+export async function reachedElsewhere(
+  participant: AutomationParticipantRecord,
+  personId: string,
+  repository: AutomationRepository,
+): Promise<AutomationParticipantRecord | undefined> {
   const reached = await repository.listCommenterParticipants(participant.workspaceId, participant.instagramAccountId, participant.sourceCommentId, personId);
-  return reached.some((other) => other.id !== participant.id && other.automationId === participant.automationId && other.openingStatus === "SENT");
+  return reached.find((other) => other.id !== participant.id && other.automationId === participant.automationId && other.openingStatus === "SENT");
 }
 
 /**
