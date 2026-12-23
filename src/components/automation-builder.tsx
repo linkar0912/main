@@ -462,6 +462,15 @@ function limitsIssue(root: ParentNode | null, { dailyLimit, scheduleStart, sched
   return order ? { field: "priority", message: order } : null;
 }
 
+/** What the form holds by now, for a save whose answer comes after somebody went on writing. */
+function useNewest(value: string) {
+  const newest = useRef(value);
+  useEffect(() => {
+    newest.current = value;
+  });
+  return newest;
+}
+
 /**
  * Error plumbing shared by both builders. An issue on the visible step renders
  * inline under its field and moves focus there; anything else (save errors,
@@ -1110,7 +1119,9 @@ function AutomationBuilderV1({
     return JSON.stringify({ name, channel, account: isFacebook ? facebookPageId : instagramAccountId, priority, definition: buildDefinition(answerAddress.edited) });
   }
   const [savedSnapshot, setSavedSnapshot] = useState(dirtySnapshot);
-  const dirty = dirtySnapshot() !== savedSnapshot;
+  const snapshotNow = dirtySnapshot();
+  const newestSnapshot = useNewest(snapshotNow);
+  const dirty = snapshotNow !== savedSnapshot;
   useUnsavedChangesGuard(dirty, UNSAVED_AUTOMATION_MESSAGE);
   useStepHistory(clampedStep, goToStep, savedAutomationId);
 
@@ -1180,7 +1191,8 @@ function AutomationBuilderV1({
       answerAddress.saved();
       setStatus((current) => savedStatus(saved, intent, current));
       setSavedIntent(intent);
-      if (saved.id) onSaved?.(saved as AutomationRecord, intent);
+      // Once it is on, the page around opens the automation; not over what somebody wrote meanwhile.
+      if (saved.id) onSaved?.(saved as AutomationRecord, intent === "activate" && newestSnapshot.current !== snapshot ? "keep" : intent);
     } catch (caught) {
       if (caught instanceof PostsRefusedError) takeOutPosts(caught);
       else if (caught instanceof StatusChangedError) {
@@ -2256,7 +2268,9 @@ function AutomationBuilderV2({
     });
   }
   const [savedSnapshot, setSavedSnapshot] = useState(dirtySnapshot);
-  const dirty = dirtySnapshot() !== savedSnapshot;
+  const snapshotNow = dirtySnapshot();
+  const newestSnapshot = useNewest(snapshotNow);
+  const dirty = snapshotNow !== savedSnapshot;
   useUnsavedChangesGuard(dirty, UNSAVED_AUTOMATION_MESSAGE);
   useStepHistory(activeStep, goToStep, savedAutomationId);
 
@@ -2313,7 +2327,8 @@ function AutomationBuilderV2({
       setSavedSnapshot(snapshot);
       setStatus((current) => savedStatus(saved, intent, current));
       setSavedIntent(intent);
-      if (saved.id) onSaved?.(saved as AutomationRecord, intent);
+      // Once it is on, the page around opens the automation; not over what somebody wrote meanwhile.
+      if (saved.id) onSaved?.(saved as AutomationRecord, intent === "activate" && newestSnapshot.current !== snapshot ? "keep" : intent);
     } catch (caught) {
       if (caught instanceof PostsRefusedError) takeOutPosts(caught);
       else if (caught instanceof StatusChangedError) {
