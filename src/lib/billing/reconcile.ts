@@ -128,6 +128,8 @@ export async function reconcileBilling(dependencies: {
         // The webhook normally comes first.
         createdAt: { lte: ago(2 * MINUTE_MS) },
         OR: [
+          // Once about each of them, however old: its webhook may have been lost before there was this check.
+          { lastCheckedAt: null },
           { verifiedAt: { gte: ago(DAY_MS) }, ...notAskedFor(5 * MINUTE_MS) },
           { verifiedAt: { not: null }, ...notAskedFor(HOUR_MS) },
           { createdAt: { gte: ago(7 * DAY_MS) }, ...notAskedFor(HOUR_MS) },

@@ -897,6 +897,22 @@ describe.skipIf(!url)("billing on Postgres", async () => {
       await expect(reconcile()).resolves.toMatchObject({ checked: 0 });
     });
 
+    it("asks once about every older checkout, in case a payment for it was never reported", async () => {
+      const paid = await checkout("growth");
+      razorpay.pay(paid);
+      later(20);
+      await expect(reconcile()).resolves.toMatchObject({ checked: 1, changed: 1, problems: 0 });
+      expect(await plan()).toBe("plan_growth");
+
+      workspaceId = `workspace_${randomUUID()}`;
+      await prisma.workspace.create({ data: { id: workspaceId, name: "Test", slug: workspaceId, entitlement: { create: { planId: "plan_free" } } } });
+      await checkout("creator");
+      later(20);
+      await expect(reconcile()).resolves.toMatchObject({ checked: 1, changed: 0 });
+      later(20);
+      await expect(reconcile()).resolves.toMatchObject({ checked: 0 });
+    });
+
     it("learns the paid date of a subscription from before it was kept, from the invoices if need be", async () => {
       const id = await subscribed();
       clock = new Date("2027-01-01T10:05:00Z");
