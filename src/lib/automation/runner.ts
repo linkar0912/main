@@ -7,6 +7,7 @@ import type {
   AutomationParticipantRecord,
   AutomationRecord,
   AutomationRepository,
+  ExecutionRecord,
   InstagramConnectionRecord,
   OutboundDeliveryRecord,
   RecordExecutionInput,
@@ -14,6 +15,7 @@ import type {
 } from "../repository";
 import { inTurnOrder, isDefaultReplyFlow, isWelcomeFlow, replyId } from "./turn-order";
 import { cutText } from "./cut-text";
+import { waitForClaim } from "./held-claim";
 import { MetaApiError } from "../meta/client";
 import type { MetaConnection, MetaMessage } from "../meta/types";
 import { notifyManagersTogether } from "../notifications";
@@ -1051,7 +1053,7 @@ async function processEmailCaptureReply(
     externalEventId: event.id,
     dedupeKey,
   });
-  if (!claimed) return null;
+  if (!claimed) return answerTakenBefore(repository, mapping.workspaceId, dedupeKey);
 
   let followUpDelivered = false;
   let handover: Promise<Settled<void>> | undefined;
@@ -1201,6 +1203,13 @@ async function processEmailCaptureReply(
   }
 }
 
+/** This message was taken as an answer to a form before, so no other automation answers it either. */
+async function answerTakenBefore(repository: AutomationRepository, workspaceId: string, dedupeKey: string): Promise<RunnerResult> {
+  const taken = await repository.getExecution(workspaceId, dedupeKey);
+  if (taken?.status === "PROCESSING") throw waitForClaim(taken);
+  return { matched: 0, sent: 0, skipped: 0, failed: 0 };
+}
+
 /**
  * Handles one conversational-field answer: stores it, asks the next question, and -
  * after the final answer - sends the confirmation DM and passes the answers on. The
@@ -1223,7 +1232,7 @@ async function processFieldAnswer(
     externalEventId: event.id,
     dedupeKey,
   });
-  if (!claimed) return { matched: 0, sent: 0, skipped: 0, failed: 0 };
+  if (!claimed) return answerTakenBefore(repository, mapping.workspaceId, dedupeKey);
 
   let followUpDelivered = false;
   try {
@@ -1649,6 +1658,8 @@ async function processEvent(
 
   const result: RunnerResult = { matched: 0, sent: 0, skipped: 0, failed: 0 };
   const skippedExecutions: RecordExecutionInput[] = [];
+  // A reply to this event that another worker began and has not finished.
+  let held: ExecutionRecord | undefined;
 
   try {
     // One comment or message gets one answer, whichever kind of automation
@@ -1778,6 +1789,7 @@ async function processEvent(
           repository.getExecution(mapping.workspaceId, dedupeKey),
           firstDelivery,
         ]);
+        if (existing?.status === "PROCESSING" && existing.externalEventId === event.id) held = existing;
         if (
           existing?.status === "SENT"
           || existing?.status === "PROCESSING"
@@ -2000,8 +2012,10 @@ async function processEvent(
       result.failed += 1;
     }
     }
+    if (held) throw waitForClaim(held);
   } finally {
-    if (skippedExecutions.length > 0) {
+    // Who else was left out is known once that reply is.
+    if (skippedExecutions.length > 0 && !held) {
       try {
         result.skipped += await repository.recordExecutions(skippedExecutions);
       } catch (error) {

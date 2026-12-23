@@ -220,7 +220,9 @@ describe("runner claims and first contact", () => {
     });
     const client = runnerClient();
 
-    await processNormalizedEvent(commentEvent("comment_1"), repository, { client, tokenEncryptionKey: TOKEN_KEY });
+    // It looks again when the claim is over, in case that worker stopped.
+    await expect(processNormalizedEvent(commentEvent("comment_1"), repository, { client, tokenEncryptionKey: TOKEN_KEY }))
+      .rejects.toBeInstanceOf(SendDeferredError);
 
     expect(client.sendPrivateReply).not.toHaveBeenCalled();
   });
