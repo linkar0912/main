@@ -18,16 +18,22 @@ export async function GET(request: Request) {
     return Response.json({ error: "Token encryption is not configured" }, { status: 503 });
   }
 
-  const after = new URL(request.url).searchParams.get("after") ?? undefined;
+  const params = new URL(request.url).searchParams;
+  const accountId = params.get("accountId");
+  const after = params.get("after") ?? undefined;
   if (after !== undefined && (!after.trim() || after.length > MAX_CURSOR_LENGTH)) {
     return Response.json({ error: "Invalid cursor" }, { status: 400 });
   }
 
   try {
     const repository = getRepository();
+    // An automation only hears about its own account's posts, so another
+    // account never stands in for the one that was asked for.
     const connection = (await repository.listConnections(session.workspaceId))
-      .find((item) => item.status === "CONNECTED");
-    if (!connection) return Response.json({ error: "Connect Instagram first" }, { status: 409 });
+      .find((item) => item.status === "CONNECTED" && (!accountId || item.igUserId === accountId));
+    if (!connection) {
+      return Response.json({ error: accountId ? "That Instagram account is not connected to this workspace" : "Connect Instagram first" }, { status: 409 });
+    }
 
     const client = new MetaClient({ apiVersion: env.metaApiVersion });
     const page = await client.listMedia({
