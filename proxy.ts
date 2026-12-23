@@ -35,6 +35,21 @@ function isProviderCallbackPath(pathname: string): boolean {
   return PROVIDER_CALLBACK_PATHS.some((path) => pathname === path || pathname.startsWith(`${path}/`));
 }
 
+/**
+ * No link or page of ours makes such an address, only probes and mangled copies
+ * do: a NUL character, which Postgres refuses, or a path whose %-codes do not
+ * decode, which Next answers with a 500.
+ */
+function isMalformedAddress(url: { pathname: string; search: string }): boolean {
+  if (`${url.pathname}${url.search}`.includes("%00")) return true;
+  try {
+    decodeURIComponent(url.pathname);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 const SESSION_CHECK_RETRY_AFTER_SECONDS = "5";
 /** After a 429, which refills over a minute (visitor-limits.ts, token-refresh.ts). */
 const RATE_LIMIT_RETRY_AFTER_SECONDS = "60";
@@ -117,6 +132,13 @@ function sessionCheckUnavailable(request: NextRequest, checked: NextResponse, st
 // authorization (see Next.js's Proxy guidance against using it as one).
 export async function proxy(request: NextRequest) {
   const pathname = request.nextUrl.pathname;
+  if (isMalformedAddress(request.nextUrl)) {
+    return pathname.startsWith("/api/")
+      ? NextResponse.json({ error: "malformed_address" }, { status: 400 })
+      : new NextResponse("This address is not valid.", { status: 400 });
+  }
+  // Short links are here for the check above only; they work on every host.
+  if (pathname.startsWith("/r/")) return NextResponse.next();
   // Design previews (app/dev-preview) render screens with sample data for
   // local review only. Their pages call notFound() outside development, but a
   // statically prerendered not-found shell is still served with HTTP 200, so
@@ -325,6 +347,7 @@ export const config = {
     "/workspaces/:path*",
     "/admin/:path*",
     "/api/:path*",
+    "/r/:path*",
     "/dev-preview/:path*",
   ],
 };
