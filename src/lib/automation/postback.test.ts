@@ -35,7 +35,7 @@ function equivalentNonCanonicalBase64Url(value: string): string {
 }
 
 describe("signed interaction payloads", () => {
-  it("round-trips the participant and action without exposing extra body values", () => {
+  it("round-trips the participant, the action and when the button was made", () => {
     const value = createInteractionPayload({ participantId: "participant_123", action: "opt_in" }, SECRET, NOW);
 
     expect(decodeBody(value)).toEqual({
@@ -47,6 +47,7 @@ describe("signed interaction payloads", () => {
     expect(readInteractionPayload(value, SECRET)).toEqual({
       participantId: "participant_123",
       action: "opt_in",
+      madeAt: NOW,
     });
   });
 
@@ -56,6 +57,7 @@ describe("signed interaction payloads", () => {
     expect(readInteractionPayload(value, SECRET)).toEqual({
       participantId: "participant_123",
       action: "recheck",
+      madeAt: NOW,
     });
   });
 
@@ -133,7 +135,7 @@ describe("signed interaction payloads", () => {
     const { exp, ...withoutExpiry } = decodeBody(value);
 
     expect(exp).toBeLessThan(NOW);
-    expect(readInteractionPayload(value, SECRET)).toEqual({ participantId: "participant_123", action: "opt_in" });
-    expect(readInteractionPayload(signBody(withoutExpiry), SECRET)).toEqual({ participantId: "participant_123", action: "opt_in" });
+    expect(readInteractionPayload(value, SECRET)).toEqual({ participantId: "participant_123", action: "opt_in", madeAt: NOW - 60 * TTL_MS });
+    expect(readInteractionPayload(signBody(withoutExpiry), SECRET)).toEqual({ participantId: "participant_123", action: "opt_in", madeAt: 0 });
   });
 });

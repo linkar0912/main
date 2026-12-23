@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 
-/** Written into every button. Linkar no longer reads it: see readInteractionPayload. */
+/** Written into every button as its end. Linkar only reads from it when the button was made: see readInteractionPayload. */
 const INTERACTION_PAYLOAD_TTL_MS = 24 * 60 * 60 * 1_000;
 
 type InteractionAction = "opt_in" | "recheck";
@@ -20,6 +20,7 @@ function sign(value: string, secret: string): Buffer {
   return createHmac("sha256", secret).update(value).digest();
 }
 
+/** `now` is when the button is made; under "please follow" that is the time of the tap it answers. */
 export function createInteractionPayload(
   input: { participantId: string; action: InteractionAction },
   secret: string,
@@ -41,7 +42,7 @@ export function createInteractionPayload(
  * signature or expiry. Used to cheaply recognize Linkar interaction payloads
  * (e.g. to distinguish them from arbitrary user text before spending a signature check).
  */
-export function decodeInteractionPayloadShape(encoded: string): { participantId: string; action: InteractionAction } | null {
+export function decodeInteractionPayloadShape(encoded: string): { participantId: string; action: InteractionAction; madeAt: number } | null {
   try {
     if (!isCanonicalBase64Url(encoded)) return null;
     const body = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as Partial<InteractionPayloadBody>;
@@ -51,7 +52,7 @@ export function decodeInteractionPayloadShape(encoded: string): { participantId:
       !body.p ||
       (body.a !== "opt_in" && body.a !== "recheck")
     ) return null;
-    return { participantId: body.p, action: body.a };
+    return { participantId: body.p, action: body.a, madeAt: typeof body.exp === "number" ? body.exp - INTERACTION_PAYLOAD_TTL_MS : 0 };
   } catch {
     return null;
   }
@@ -65,7 +66,7 @@ export function decodeInteractionPayloadShape(encoded: string): { participantId:
 export function readInteractionPayload(
   value: string,
   secret: string,
-): { participantId: string; action: InteractionAction } | null {
+): { participantId: string; action: InteractionAction; madeAt: number } | null {
   if (typeof value !== "string") return null;
 
   const parts = value.split(".");

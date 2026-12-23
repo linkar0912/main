@@ -2,6 +2,7 @@ import "server-only";
 
 import type { Prisma, WebhookEvent } from "@prisma/client";
 
+import { isWithoutFirstMessage } from "@/src/lib/automation/campaign-person";
 import { ledgerKeysFor, MAX_CLASSIC_ACTIONS } from "@/src/lib/automation/execution-reconciliation";
 import { contactAutomationsPaused } from "@/src/lib/automation/manual-reply";
 import { deliveryKeys } from "@/src/lib/automation/outbound-delivery";
@@ -64,7 +65,7 @@ export type ReplayPlan =
   | { refused?: undefined; repeat: Step[]; leave: Step[]; rows: ReplayRows };
 
 const participantFields = {
-  id: true, automationId: true, state: true, openingStatus: true, openingError: true, publicReplyStatus: true, publicReplyError: true,
+  id: true, automationId: true, igScopedUserId: true, state: true, openingStatus: true, openingError: true, publicReplyStatus: true, publicReplyError: true,
   finalDeliveryStatus: true, finalDeliveryError: true, followCheckError: true, followCheckedAt: true,
   automation: { select: { name: true, status: true, archivedAt: true, definition: true } },
 } satisfies Prisma.AutomationParticipantSelect;
@@ -131,6 +132,8 @@ function isLive(automation: { status: string; archivedAt: Date | null }): boolea
 function answersTap(participant: Participant, action: "opt_in" | "recheck"): boolean {
   if (participant.state === "OPENING_SENT") return action === "opt_in";
   if (["OPTED_IN", "FOLLOW_REQUIRED", "FOLLOW_VERIFIED"].includes(participant.state)) return true;
+  // The tap itself says that the first message arrived, when nobody wrote that down.
+  if (action === "opt_in" && isWithoutFirstMessage(participant)) return participant.state !== "EXPIRED" || isLive(participant.automation);
   // A conversation that ended opens again, as long as the link never went out.
   if (participant.openingStatus !== "SENT" || participant.finalDeliveryStatus === "SENT") return false;
   return participant.state === "FAILED" || (participant.state === "EXPIRED" && isLive(participant.automation));

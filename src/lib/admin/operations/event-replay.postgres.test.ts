@@ -257,6 +257,23 @@ describe.skipIf(!url)("replaying an event Linkar handled before, on Postgres", a
     await expect(replay(tap)).rejects.toMatchObject({ code: "already_answered" });
   });
 
+  it("answers a tap on a first message that Meta never confirmed", async () => {
+    await automation({ name: "Guide campaign", definition: campaign });
+    refuse = (endpoint) => endpoint === "private" ? new MetaApiError("Meta request timed out", 0, false) : undefined;
+    await work(comment());
+    refuse = () => undefined;
+    const participant = await prisma.automationParticipant.findFirstOrThrow({ where: { workspaceId } });
+    expect(participant).toMatchObject({ state: "FAILED", openingStatus: "FAILED", igScopedUserId: null });
+    const tap = message("Yes please", { type: "postback.received", interactionPayload: createInteractionPayload({ participantId: participant.id, action: "opt_in" }, secret) });
+    // Stored and left at that, as before the tap itself counted.
+    await getRepository().recordInboundEvent(inboundEvent(tap, Date.now()));
+    sent = [];
+    await replay(tap);
+    await workReplay();
+    expect(sent).toEqual(["dm: Here it is"]);
+    await expect(replay(tap)).rejects.toMatchObject({ code: "already_answered" });
+  });
+
   it("finishes a tap that a stopped worker left half-way, but not while it may still be running", async () => {
     await automation({ name: "Guide campaign", definition: { ...campaign, publicReplies: [] } });
     await work(comment());

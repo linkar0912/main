@@ -1013,6 +1013,36 @@ async function processOptOut(
 }
 
 /**
+ * Whether a form is asking this person for their email address at this moment,
+ * or has done so since `contact` was read. The question is on their phone before
+ * Linkar has written down that it waits for the answer, so a quick address is no
+ * ordinary message. Only a message with an address from somebody without one
+ * costs the look-up.
+ */
+async function isBeingAskedForEmail(
+  repository: AutomationRepository,
+  workspaceId: string,
+  event: NormalizedEvent,
+  contact: AutomationContactRecord | null,
+  automations: AutomationRecord[],
+): Promise<boolean> {
+  if (contact?.email || !extractEmailAddress(event.text)) return false;
+  const forms = automations.filter(({ definition }) => definition.version === 1 && definition.trigger.type !== "comment" && definition.emailCapture);
+  if (forms.length === 0) return false;
+  const latest = await repository.listOutboundDeliveriesForRecipient(workspaceId, event.accountId, event.recipientId!, 5);
+  let wasAnswered = false;
+  for (const { id } of forms) {
+    const reply = latest.find(({ kind, automationId }) => kind === "CLASSIC_ACTION" && automationId === id);
+    const turn = reply && /:event:(.+):action:\d+$/.exec(reply.deliveryKey)?.[1];
+    const run = turn ? await repository.getExecution(workspaceId, `${id}:${turn}`) : null;
+    if (!run || run.externalEventId === event.id) continue;
+    if (run.status === "PROCESSING") return true;
+    wasAnswered = true;
+  }
+  return wasAnswered && Boolean((await repository.getContact(workspaceId, event.accountId, event.recipientId!))?.awaitingAutomationId);
+}
+
+/**
  * Intercepts DMs from people who are mid email capture: validates their reply, stores
  * the address, and confirms (or asks again within a small retry budget). Returns a
  * result when the event was fully handled by the capture flow - the normal automation
@@ -1034,7 +1064,12 @@ async function processEmailCaptureReply(
   if (!event.recipientId) return null;
   const senderId = event.recipientId;
 
-  if (!contact?.awaitingAutomationId) return null;
+  if (!contact?.awaitingAutomationId) {
+    if (!await isBeingAskedForEmail(repository, mapping.workspaceId, event, contact, automations)) return null;
+    // It's noted in a second or so, or minutes later when the worker that asked has stopped.
+    const waitMs = Math.min(Math.max(1_500, (Date.now() - event.timestamp) / 2), 30_000);
+    throw new SendDeferredError("The question this answers is still being written down", waitMs, undefined, waitMs);
+  }
   if (contact.state !== "AWAITING_FIELD" && contact.state !== "AWAITING_EMAIL") return null;
 
   const form = runningForm(contact, automations);

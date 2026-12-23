@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { matchCampaign, matchCampaignText, selectPublicReply } from "./campaign-match";
-import { ALREADY_REPLIED_REASON, startOncePerPerson } from "./campaign-person";
+import { ALREADY_REPLIED_REASON, isWithoutFirstMessage, reachedElsewhere, startOncePerPerson, turnOf } from "./campaign-person";
 import { cutText } from "./cut-text";
 import { OUTSIDE_SCHEDULE_REASON } from "./engine";
 import { waitForClaim } from "./held-claim";
@@ -94,10 +94,12 @@ const PUBLIC_REPLY_ACTION_STATES: ParticipantState[] = [
   "FOLLOW_REQUIRED",
   "FOLLOW_VERIFIED",
   // The concurrently dispatched opening reply can fail first, or be skipped
-  // because the comment is past Meta's 7-day private reply window. The public
-  // reply still needs to persist its already-started provider outcome.
+  // because the comment is past Meta's 7-day private reply window, or be tapped
+  // at once. The public reply still needs to persist its already-started
+  // provider outcome.
   "FAILED",
   "EXPIRED",
+  "LINK_SENT",
 ];
 
 export type CampaignRunnerClient = Pick<
@@ -947,8 +949,8 @@ async function guardedDelivery(
         if (spec.action === "public_reply") {
           // Skipped, never deferred, like one over the public-reply budget
           // above. A parked public reply could also stay pending forever:
-          // once its DM sibling ends the flow (failed, expired or link
-          // sent), processExistingCampaignParticipant returns before it.
+          // once its DM sibling ends the flow (failed or expired),
+          // processExistingCampaignParticipant returns before it.
           const reason = deferral.message === ACCOUNT_RECOVERING_REASON
             ? PUBLIC_REPLY_RECOVERING_MESSAGE
             : PUBLIC_REPLY_THROTTLED_MESSAGE;
@@ -1126,6 +1128,18 @@ async function deliverOpeningReply(
   );
 }
 
+/** Where someone is after "please follow", which answers the follower check of `checkedAt`. */
+function askedToFollow(checkedAt: number, recheckCount: number): ParticipantPatch {
+  return {
+    state: "FOLLOW_REQUIRED",
+    followStatus: false,
+    followCheckedAt: new Date(checkedAt).toISOString(),
+    followCheckError: undefined,
+    messagingWindowExpiresAt: new Date(checkedAt + MESSAGING_WINDOW_MS).toISOString(),
+    recheckCount,
+  };
+}
+
 async function promptForFollow(
   participant: AutomationParticipantRecord,
   definition: FlowDefinitionV2,
@@ -1134,15 +1148,6 @@ async function promptForFollow(
   recheckCount: number,
   ctx: DeliveryContext,
 ): Promise<AutomationParticipantRecord> {
-  const followRequiredPatch = (): ParticipantPatch => ({
-    state: "FOLLOW_REQUIRED",
-    followStatus: false,
-    followCheckedAt: new Date(event.timestamp).toISOString(),
-    followCheckError: undefined,
-    messagingWindowExpiresAt: new Date(event.timestamp + MESSAGING_WINDOW_MS).toISOString(),
-    recheckCount,
-  });
-
   const vars = templateVars(participant);
   const followMessage: MetaMessage = {
     type: "button_template",
@@ -1181,8 +1186,8 @@ async function promptForFollow(
         }
         return { messageId: response.message_id };
       },
-      onRecordedSent: () => followRequiredPatch(),
-      onSuccess: () => followRequiredPatch(),
+      onRecordedSent: () => askedToFollow(event.timestamp, recheckCount),
+      onSuccess: () => askedToFollow(event.timestamp, recheckCount),
       onFailure: (reason) => ({ state: "FAILED", finalDeliveryError: reason }),
       onRetryablePending: undefined,
       // The worker that wins the re-claim owns the follow-prompt outcome; no
@@ -1401,7 +1406,9 @@ export async function processExistingCampaignParticipant(
   options: CampaignRunnerOptions,
   knownAutomation?: AutomationRecord,
 ): Promise<CampaignRunnerResult> {
-  if (["LINK_SENT", "EXPIRED", "FAILED"].includes(participant.state)) {
+  // A quick tap has the link before a public reply that needs a second try.
+  const owesPublicReply = participant.state === "LINK_SENT" && participant.publicReplyStatus === "PENDING";
+  if (["LINK_SENT", "EXPIRED", "FAILED"].includes(participant.state) && !owesPublicReply) {
     return handledResult(participant.id);
   }
 
@@ -1684,6 +1691,65 @@ async function failInteractionParticipant(
   return handledResult(participant.id, { failed: 1 });
 }
 
+/**
+ * A tap can be faster than the note that the message with the button went out,
+ * and when the worker stops at that moment, or Meta never answers, there is no
+ * such note. The button is as good: Linkar signed it, and only that message has
+ * it. So the record moves on to where the person is already, and whoever is
+ * still writing it down finds it there.
+ */
+async function catchUpWithTap(
+  participant: AutomationParticipantRecord,
+  button: { action: "opt_in" | "recheck"; madeAt: number },
+  definition: FlowDefinitionV2,
+  event: NormalizedEvent,
+  repository: AutomationRepository,
+): Promise<AutomationParticipantRecord> {
+  const moveOn = async (patch: ParticipantPatch) =>
+    await repository.transitionParticipant(participant.id, [participant.state], patch) ?? currentParticipant(participant, repository);
+
+  if (button.action === "opt_in" && isWithoutFirstMessage(participant)) {
+    const personId = event.recipientId!;
+    const { text, label } = pickVariant(participant.id, "opening", definition.openingMessage.text, definition.openingMessage.textVariants);
+    const arrived: ParticipantPatch = {
+      state: "OPENING_SENT",
+      openingStatus: "SENT",
+      openingSentAt: new Date(event.timestamp).toISOString(),
+      openingError: undefined,
+      igScopedUserId: personId,
+      variantLabel: label,
+    };
+    if (participant.state === "COMMENT_MATCHED") return moveOn(arrived);
+
+    // Given up, and shown to the owner as a message that may not have arrived.
+    await recordNotice(repository, {
+      deliveryKey: deliveryKeys.campaignAction(participant.id, "opening_reply"),
+      workspaceId: participant.workspaceId,
+      automationId: participant.automationId,
+      participantId: participant.id,
+      instagramAccountId: participant.instagramAccountId,
+      recipientId: personId,
+      kind: "CAMPAIGN_ACTION",
+      payload: { type: "text", text },
+    });
+    if (participant.oncePerPersonKey || definition.trigger.replyOncePerUser === false) return moveOn(arrived);
+    // They may have commented again since. Where a person gets one reply, both
+    // buttons stand for the same link, so the tap counts for the newer message.
+    return await reachedElsewhere(participant, personId, repository)
+      ?? moveOn({ ...arrived, oncePerPersonKey: turnOf(participant.automationId, personId) });
+  }
+
+  // The button of "please follow" carries the time of its check. One of "give
+  // it a few more seconds" is younger than the last check too, but by less
+  // than it takes until the next.
+  const checkedAt = participant.followCheckedAt ? Date.parse(participant.followCheckedAt) : 0;
+  const isAhead = button.action === "recheck" && button.madeAt - checkedAt >= RECHECK_COOLDOWN_MS;
+  if (isAhead && (participant.state === "OPTED_IN" || participant.state === "FOLLOW_REQUIRED")) {
+    return moveOn(askedToFollow(button.madeAt, participant.state === "OPTED_IN" ? participant.recheckCount : participant.recheckCount + 1));
+  }
+  return participant;
+}
+
 /** Whether the 24 hours to answer someone had run out when they tapped. */
 function tappedLate(participant: AutomationParticipantRecord, tappedAt: number): boolean {
   const windowEnd = participant.messagingWindowExpiresAt
@@ -1784,7 +1850,8 @@ export async function processPendingCampaignInteraction(
     event.accountId,
     payload.participantId,
   );
-  if (!participant || participant.igScopedUserId !== event.recipientId) {
+  // Until the first message is written down, only its button says who has it.
+  if (!participant || (participant.igScopedUserId !== event.recipientId && !(payload.action === "opt_in" && isWithoutFirstMessage(participant)))) {
     return { handled: true, result: handledResult(undefined, { failed: 1 }) };
   }
 
@@ -1803,6 +1870,7 @@ export async function processPendingCampaignInteraction(
     });
     return { handled: true, result: handledResult(participant.id, { failed: 1 }) };
   }
+  if (!options.ownerRetry) participant = await catchUpWithTap(participant, payload, definition, event, repository);
   // Someone in the middle of a campaign may finish after the owner switches it
   // off. One who comes back days later finds it off.
   if (tappedLate(participant, event.timestamp) && !automationIsLive(automation)) {
