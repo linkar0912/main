@@ -132,6 +132,15 @@ export class Queue {
     return counts;
   }
 
+  /** Takes out jobs that finished longer than `grace` ago and returns their ids. */
+  async clean(grace: number, limit: number, state: string): Promise<string[]> {
+    const old = [...queueStore.jobs.values()]
+      .filter((job) => job.queueName === this.name && job.state === state && (job.finishedOn ?? 0) <= Date.now() - grace)
+      .slice(0, limit);
+    for (const job of old) await job.remove();
+    return old.map((job) => job.id);
+  }
+
   async isPaused() { return false; }
   async pause() {}
   async resume() {}
