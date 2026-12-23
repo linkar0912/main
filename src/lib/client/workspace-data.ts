@@ -339,6 +339,11 @@ export function getInstagramConnections(): Promise<InstagramConnectionSummary[]>
   return cachedRequest(connectionsCache, "/api/meta/connection");
 }
 
+/** The accounts already confirmed in memory, without a request. */
+export function peekInstagramConnections(): InstagramConnectionSummary[] | undefined {
+  return connectionsCache.fetcher === fetch ? connectionsCache.value : undefined;
+}
+
 export function getFacebookPages(): Promise<FacebookPageSummary[]> {
   return cachedRequest(facebookPagesCache, "/api/facebook/connection");
 }

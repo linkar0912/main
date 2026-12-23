@@ -1,7 +1,7 @@
 import { timeLimit } from "./time-limit";
 
 /**
- * Pages of the account's posts, from /api/meta/media, which asks Instagram
+ * Pages of an account's posts, from /api/meta/media, which asks Instagram
  * each time. They are kept in memory, so opening the picker again, or going a
  * step back in the builder, shows the posts at once and does not ask again
  * within a minute. After that the kept ones still show while newer ones load:
@@ -12,6 +12,12 @@ const FRESH_FOR_MS = 60_000;
 const KEPT_FOR_MS = 30 * 60_000;
 
 export type MediaAnswer<T> = { ok: boolean; status: number; payload: T };
+
+/** Where one page of an account's posts is. "" is for when the accounts did not load: the server then takes the first connected one. */
+export function mediaPageUrl(accountId: string, after?: string): string {
+  const query = new URLSearchParams({ ...(accountId ? { accountId } : {}), ...(after ? { after } : {}) }).toString();
+  return `/api/meta/media${query ? `?${query}` : ""}`;
+}
 
 const kept = new Map<string, { payload: unknown; at: number; fetcher: typeof fetch }>();
 

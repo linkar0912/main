@@ -7,7 +7,7 @@ import { showPaidPlan } from "./plan";
  * with one connected Instagram account (and no media to pick from).
  */
 async function mockConnectedInstagram(page: Page) {
-  await page.route("**/api/meta/media", (route) => route.fulfill({ json: { data: [], paging: {} } }));
+  await page.route("**/api/meta/media**", (route) => route.fulfill({ json: { data: [], paging: {} } }));
   await page.route("**/api/meta/connection", (route) => route.fulfill({
     json: { data: [{ id: "connection_1", igUserId: "ig_1", username: "testbrand", status: "CONNECTED", connectedAt: "2026-09-01T00:00:00.000Z" }] },
   }));

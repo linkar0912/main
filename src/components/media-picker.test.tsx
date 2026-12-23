@@ -48,7 +48,7 @@ function ControlledPicker({
   const [snapshots, setSnapshots] = useState<MediaSnapshot[]>(initialSnapshots);
   return (
     <div>
-      <MediaPicker
+      <MediaPicker accountId=""
         selectedIds={ids}
         initialSnapshots={initialSnapshots}
         onChange={(nextIds, nextSnapshots) => {
@@ -71,7 +71,7 @@ describe("MediaPicker", () => {
     const fetchMock = vi.fn().mockReturnValue(new Promise(() => {}));
     vi.stubGlobal("fetch", fetchMock);
 
-    render(<MediaPicker selectedIds={[]} onChange={() => {}} />);
+    render(<MediaPicker accountId="" selectedIds={[]} onChange={() => {}} />);
 
     expect(screen.getByTestId("media-picker-loading")).toBeTruthy();
   });
@@ -80,7 +80,7 @@ describe("MediaPicker", () => {
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ data: [], paging: {} }));
     vi.stubGlobal("fetch", fetchMock);
 
-    render(<MediaPicker selectedIds={[]} onChange={() => {}} />);
+    render(<MediaPicker accountId="" selectedIds={[]} onChange={() => {}} />);
 
     expect(await screen.findByText(/no instagram media/i)).toBeTruthy();
   });
@@ -89,7 +89,7 @@ describe("MediaPicker", () => {
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ error: "Connect Instagram first" }, false));
     vi.stubGlobal("fetch", fetchMock);
 
-    render(<MediaPicker selectedIds={[]} onChange={() => {}} />);
+    render(<MediaPicker accountId="" selectedIds={[]} onChange={() => {}} />);
 
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toBe("Connect Instagram first");
@@ -99,7 +99,7 @@ describe("MediaPicker", () => {
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ data: [reel, post, noPreview], paging: {} }));
     vi.stubGlobal("fetch", fetchMock);
 
-    render(<MediaPicker selectedIds={[]} onChange={() => {}} />);
+    render(<MediaPicker accountId="" selectedIds={[]} onChange={() => {}} />);
 
     await waitFor(() => expect(screen.getAllByRole("checkbox")).toHaveLength(3));
     expect(screen.getByText("Reel")).toBeTruthy();
@@ -112,7 +112,7 @@ describe("MediaPicker", () => {
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ data: [reel], paging: {} }));
     vi.stubGlobal("fetch", fetchMock);
 
-    render(<MediaPicker selectedIds={[]} onChange={() => {}} />);
+    render(<MediaPicker accountId="" selectedIds={[]} onChange={() => {}} />);
 
     const image = await screen.findByRole("img");
     expect(image.getAttribute("alt")?.trim().length).toBeGreaterThan(0);
@@ -123,7 +123,7 @@ describe("MediaPicker", () => {
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ data: [reel, post], paging: {} }));
     vi.stubGlobal("fetch", fetchMock);
 
-    render(<MediaPicker selectedIds={["media_2"]} onChange={() => {}} />);
+    render(<MediaPicker accountId="" selectedIds={["media_2"]} onChange={() => {}} />);
 
     const checkboxes = await screen.findAllByRole("checkbox");
     const selected = checkboxes.find((node) => node.getAttribute("aria-checked") === "true");
@@ -208,7 +208,7 @@ describe("MediaPicker", () => {
     fetchMock.mockResolvedValueOnce(jsonResponse({ data: [reel, post], paging: {} }));
     vi.stubGlobal("fetch", fetchMock);
 
-    render(<MediaPicker selectedIds={[]} onChange={() => {}} />);
+    render(<MediaPicker accountId="" selectedIds={[]} onChange={() => {}} />);
 
     await waitFor(() => expect(screen.getAllByRole("checkbox")).toHaveLength(1));
     const loadMore = screen.getByRole("button", { name: /load more/i });
@@ -250,7 +250,7 @@ describe("MediaPicker", () => {
     fetchMock.mockResolvedValueOnce(jsonResponse({ data: [reel], paging: {} }));
     vi.stubGlobal("fetch", fetchMock);
 
-    render(<MediaPicker selectedIds={[]} onChange={() => {}} />);
+    render(<MediaPicker accountId="" selectedIds={[]} onChange={() => {}} />);
     await screen.findByRole("alert");
     fireEvent.click(screen.getByRole("button", { name: /^retry$/i }));
 
@@ -303,7 +303,7 @@ describe("MediaPicker without a connected Instagram account", () => {
 
   it("asks to connect Instagram instead of showing an error with a pointless retry", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => ({ ok: false, status: 409, json: async () => ({ error: "Connect Instagram first" }) })));
-    render(<MediaPicker selectedIds={[]} onChange={() => undefined} />);
+    render(<MediaPicker accountId="" selectedIds={[]} onChange={() => undefined} />);
 
     const link = await screen.findByRole("link", { name: "Connect Instagram" });
     expect(link.getAttribute("href")).toBe("/settings");

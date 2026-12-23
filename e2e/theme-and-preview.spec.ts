@@ -55,7 +55,7 @@ test("dashboard shows quick-start recipe cards", async ({ page }) => {
 });
 
 test("builder preview drops the dark panel and shows the connected photo", async ({ page }) => {
-  await page.route("**/api/meta/media", (route) => route.fulfill({ json: { data: [], paging: {} } }));
+  await page.route("**/api/meta/media**", (route) => route.fulfill({ json: { data: [], paging: {} } }));
   await page.route("**/api/meta/connection", (route) => route.fulfill({
     json: { data: [{ username: "mybrand", igUserId: "ig_1", profilePictureUrl: "https://cdn.example/me.jpg" }] },
   }));
@@ -75,7 +75,7 @@ test("builder preview drops the dark panel and shows the connected photo", async
 });
 
 test("campaign preview gives other commenters the default no-photo avatar", async ({ page }) => {
-  await page.route("**/api/meta/media", (route) => route.fulfill({ json: { data: [], paging: {} } }));
+  await page.route("**/api/meta/media**", (route) => route.fulfill({ json: { data: [], paging: {} } }));
   await page.route("**/api/meta/connection", (route) => route.fulfill({
     json: { data: [{ username: "mybrand", igUserId: "ig_1", profilePictureUrl: "https://cdn.example/me.jpg" }] },
   }));
