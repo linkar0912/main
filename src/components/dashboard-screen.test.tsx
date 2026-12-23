@@ -473,13 +473,16 @@ describe("DashboardScreen", () => {
     expect(screen.queryByRole("img", { name: /daily replies sent and people reached/i })).toBeNull();
   });
 
-  it("does not say that nothing needs you when the failed messages did not load", async () => {
+  it.each([
+    ["the failed messages", "/api/insights/failures"],
+    ["this month's use", "/api/insights?include=usage"],
+  ])("does not say that nothing needs you when %s did not load", async (_what, address) => {
     automationState.automations = [automation()];
     stubDashboardFetch();
     const answer = vi.mocked(fetch).getMockImplementation()!;
     let asked = false;
     vi.mocked(fetch).mockImplementation(async (input, init) => {
-      if (!String(input).startsWith("/api/insights/failures")) return answer(input, init);
+      if (!String(input).startsWith(address)) return answer(input, init);
       asked = true;
       return new Response(null, { status: 503 });
     });

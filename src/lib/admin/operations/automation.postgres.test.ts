@@ -85,6 +85,8 @@ describe.skipIf(!url)("turning on and restoring a customer's automation, on Post
     await turnOn(first);
     const second = await sequence("PAUSED");
     await expect(turnOn(second)).rejects.toMatchObject({ status: 409, code: "limit_reached", publicMessage: "This workspace's plan allows 1 live sequence, and 1 is on already. Pause another one first, or raise the workspace's limit." });
+    await prisma.workspaceEntitlement.update({ where: { workspaceId }, data: { overrides: { sequenceLimit: 0 } } });
+    await expect(turnOn(second)).rejects.toMatchObject({ status: 409, code: "limit_reached", publicMessage: "This workspace's plan allows no live sequences. Raise the workspace's limit first." });
     await prisma.workspaceEntitlement.update({ where: { workspaceId }, data: { overrides: { sequencesEnabled: false } } });
     await expect(turnOn(second)).rejects.toMatchObject({ status: 409, code: "entitlement_required", publicMessage: "This workspace's plan does not include sequences. Choose a plan that does, or switch them on for this workspace." });
     expect(await prisma.automationSequence.findMany({ where: { workspaceId, status: "ACTIVE" }, select: { id: true } })).toEqual([{ id: first.id }]);

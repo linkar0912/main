@@ -3,6 +3,8 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MarketingPage } from "./marketing-page";
 
+vi.mock("@/src/lib/facebook/availability", () => import("@/src/test/facebook-waiting"));
+
 const landmarkIds = [
   "top",
   "product",

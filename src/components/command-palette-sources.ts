@@ -1,3 +1,4 @@
+import { timeLimit } from "@/src/lib/client/time-limit";
 import type { PaletteItem, PaletteSource } from "./command-palette-items";
 import { filterItems } from "./command-palette-items";
 
@@ -22,11 +23,10 @@ function sessionList<T>(load: (signal: AbortSignal) => Promise<T[]>): { get: (si
   let pending: Promise<T[]> | null = null;
   return {
     get(signal) {
-      // A fresh controller per session, so one aborted keystroke does not
-      // poison the cached list for the rest.
+      // Its own limit, not the keystroke's signal, so one aborted keystroke
+      // does not poison the cached list for the rest.
       if (!pending) {
-        const controller = new AbortController();
-        pending = load(controller.signal).catch((error: unknown) => {
+        pending = load(timeLimit()).catch((error: unknown) => {
           pending = null;
           throw error;
         });

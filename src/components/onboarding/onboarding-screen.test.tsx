@@ -20,6 +20,7 @@ function view(patch: Partial<OnboardingView> = {}): OnboardingView {
     skippedAt: null,
     suggestedName: "Priya",
     canConnect: true,
+    facebookPages: true,
     connections: { instagram: [], facebook: [] },
     ...patch,
   };

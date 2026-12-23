@@ -3,6 +3,7 @@ import { z } from "zod";
 import { requireRole } from "@/src/lib/auth/require-role";
 import type { AppSession } from "@/src/lib/auth/session";
 import { friendlyFirstName } from "@/src/lib/display-name";
+import { mayConnectFacebookPages } from "@/src/lib/facebook/access";
 import { getRepository } from "@/src/lib/repository-provider";
 import type { MemberRole } from "@/src/lib/repository";
 import {
@@ -40,11 +41,12 @@ function mergeAnswers(stored: OnboardingAnswers, patch: OnboardingAnswers): Onbo
 
 async function loadView(session: AppSession, role: MemberRole): Promise<OnboardingView> {
   const repository = getRepository();
-  const [workspace, member, instagram, facebook] = await Promise.all([
+  const [workspace, member, instagram, facebook, facebookPages] = await Promise.all([
     repository.getWorkspaceOnboarding(session.workspaceId),
     repository.getMemberOnboarding(session.workspaceId, session.email),
     repository.listConnections(session.workspaceId).catch(() => []),
     repository.listFacebookPages(session.workspaceId).catch(() => []),
+    mayConnectFacebookPages(session).catch(() => false),
   ]);
   const owner = role === "OWNER";
   const progress = owner ? workspace : member;
@@ -60,6 +62,7 @@ async function loadView(session: AppSession, role: MemberRole): Promise<Onboardi
     skippedAt: progress?.skippedAt ?? null,
     suggestedName: friendlyFirstName(session.email),
     canConnect: role === "OWNER" || role === "ADMIN",
+    facebookPages,
     connections: {
       instagram: instagram.map((connection) => ({ username: connection.username, status: connection.status })),
       facebook: facebook.map((page) => ({ pageId: page.pageId, pageName: page.pageName, status: page.status })),

@@ -1,4 +1,5 @@
 import { getServerEnv } from "@/src/lib/env";
+import { mayConnectFacebookPages } from "@/src/lib/facebook/access";
 import { buildFacebookAuthorizeUrl } from "@/src/lib/facebook/oauth";
 import { createOAuthState } from "@/src/lib/meta/oauth-state";
 import { checkValidatedSession } from "@/src/lib/auth/session";
@@ -45,6 +46,7 @@ async function startConnect(request: Request, toOnboarding: boolean): Promise<Ne
   if (!env.facebookAppId) return settingsRedirect(env, "missing-config", toOnboarding);
   let reconnectPageId: string | undefined;
   try {
+    if (!(await mayConnectFacebookPages(session))) return settingsRedirect(env, "waiting-for-meta", toOnboarding);
     const pages = await getRepository().listFacebookPages(session.workspaceId);
     // Settings' Reconnect sends ?reconnect=<Page connection id>. Renewing a
     // Page the workspace already has never adds one, so that Page is left out

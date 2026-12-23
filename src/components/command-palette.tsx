@@ -26,6 +26,7 @@ import {
   type PaletteKind,
   type PaletteSource,
 } from "./command-palette-items";
+import { timeLimit } from "@/src/lib/client/time-limit";
 import { mayOpen } from "./unsaved-changes";
 import { useFocusTrap } from "./use-focus-trap";
 import { presenceProps, usePresenceState } from "./ui/use-presence";
@@ -98,7 +99,7 @@ export function CommandPalette({ label, placeholder, pages, actions, sources, re
         return next;
       });
       for (const source of wanted) {
-        source.load(trimmed, controller.signal).then(
+        source.load(trimmed, timeLimit(controller.signal)).then(
           (items) => {
             if (!controller.signal.aborted) setRemote((current) => ({ ...current, [source.section]: { status: "ready", items, query: trimmed } }));
           },

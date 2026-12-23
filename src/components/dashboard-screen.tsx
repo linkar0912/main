@@ -6,6 +6,7 @@ import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react"
 import type { CSSProperties, ReactNode } from "react";
 import { Check, ChevronDown, Link2, Plus, RefreshCw, Zap } from "lucide-react";
 import { FacebookGlyph } from "./facebook-glyph";
+import { useFacebookOffer } from "./facebook-offer";
 import { InstagramGlyph } from "./instagram-glyph";
 import { FOCUS_REFRESH_MIN_AGE_MS, useAccountIdentity } from "./app-shell";
 import { useAutomations } from "./automation-list";
@@ -414,6 +415,7 @@ function GuidedStart({ connections, connectionsFailed, onRetryConnections, goals
   goals: Goal[];
   onBrowseTemplates: () => void;
 }) {
+  const { offered: facebookOffered } = useFacebookOffer(connections?.some((connection) => connection.kind === "facebook"));
   // With saved onboarding goals the recipes are picked for this person
   // (same ranking as the onboarding plan); otherwise the three defaults.
   const recipes = goals.length > 0
@@ -434,7 +436,7 @@ function GuidedStart({ connections, connectionsFailed, onRetryConnections, goals
         <li className="start-step" data-state={connectState}>
           <span className="start-node" aria-hidden>{connectState === "done" ? <Check size={16} strokeWidth={2.6} /> : 1}</span>
           <div className="start-body">
-            <h3>Connect Instagram or a Facebook Page</h3>
+            <h3>{facebookOffered ? "Connect Instagram or a Facebook Page" : "Connect your Instagram account"}</h3>
             {connectState === "done" ? (
               <p>Connected to {joinNames(names)}.</p>
             ) : connectState === "checking" && connectionsFailed ? (
@@ -643,7 +645,7 @@ export function DashboardScreen({ initialAutomations, initialInsights, initialHa
   }
 
   const attention = deriveAttentionItems({ connections, automations, automationsKnown, failures, usage });
-  const everythingKnown = connections !== null && automationsKnown && failures !== null;
+  const everythingKnown = connections !== null && automationsKnown && failures !== null && usage !== null;
   const allClear = everythingKnown && attention.length === 0 && !isNewWorkspace;
   const showInvite = Boolean(onboarding?.invite) && role === "OWNER" && !inviteHidden;
   // "Your plan" stands in for the generic guided start until the first

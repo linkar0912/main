@@ -13,6 +13,8 @@ export type OnboardingView = {
   suggestedName: string | null;
   /** Owners and admins can connect accounts; members cannot. */
   canConnect: boolean;
+  /** Whether Facebook Pages are offered here (src/lib/facebook/access.ts). */
+  facebookPages: boolean;
   connections: {
     instagram: Array<{ username: string; status: string }>;
     facebook: Array<{ pageId: string; pageName: string; status: string }>;

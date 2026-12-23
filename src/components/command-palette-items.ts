@@ -224,8 +224,9 @@ export function workspacePages({ platformOwner = false }: { platformOwner?: bool
 }
 
 /** Only what the server will do for this person: connecting and exporting are for owners and admins, exporting also takes a plan that has it. */
-export function workspaceActions({ canManage = true, canExport = true }: { canManage?: boolean; canExport?: boolean } = {}): PaletteItem[] {
-  const extra = canManage ? WORKSPACE_EXTRA_ACTIONS.filter((item) => canExport || item.id !== "action:export-contacts") : [];
+export function workspaceActions({ canManage = true, canExport = true, facebookPages = false }: { canManage?: boolean; canExport?: boolean; facebookPages?: boolean } = {}): PaletteItem[] {
+  const refused = new Set([...(canExport ? [] : ["action:export-contacts"]), ...(facebookPages ? [] : ["action:connect-facebook"])]);
+  const extra = canManage ? WORKSPACE_EXTRA_ACTIONS.filter((item) => !refused.has(item.id)) : [];
   return [...WORKSPACE_ACTIONS, ...extra];
 }
 
