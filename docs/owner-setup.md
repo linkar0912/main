@@ -375,3 +375,29 @@ charge: afterwards Razorpay refuses them in test mode.
 - Look through the log for `Razorpay refused a request` with `refusal: "other"`:
   that is a wording Linkar does not know yet (`REFUSALS` in
   `src/lib/billing/razorpay-client.ts`).
+
+## 16. Stop a flood before it reaches the server
+
+Optional. Linkar refuses a visitor who opens very many links or keeps trying to
+sign in, but every request still costs the server a little. Cloudflare can stop
+them earlier. Its free plan has room for one such rule.
+
+Cloudflare → `linkar.in` → **Security** → **Security rules** → **Create rule** →
+**Rate limiting rules**:
+
+1. When **URI Path** *starts with* `/r/`, **or** *starts with* `/api/t/`, **or**
+   *starts with* `/api/auth/`.
+2. With the same characteristics: **IP**. When rate exceeds: 200 requests in 10
+   seconds. Many phones share one address, so do not go much lower.
+3. Then **Block** for 10 seconds, and **Deploy**.
+
+Check: this counts some `429` beside the `404`. Ten seconds later links open
+again for you.
+
+```sh
+seq 600 | xargs -P 50 -I{} curl -so /dev/null -w '%{http_code}\n' https://app.linkar.in/r/no-such-link | sort | uniq -c
+```
+
+Sign-up has a simple check against programs, but no captcha. If made-up accounts
+appear under **Users**, ask a developer for one: it needs a Cloudflare Turnstile
+key pair (one half is **secret**) and a small change in the app.
