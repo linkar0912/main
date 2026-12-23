@@ -6,6 +6,9 @@ import { AutomationBuilder } from "./automation-builder";
 import { getTemplateById } from "@/src/lib/automation/templates";
 import type { FlowDefinitionV1, FlowDefinitionV2 } from "@/src/lib/automation/types";
 
+// Facebook Pages are offered here; facebook-offer.test.tsx has the workspaces where they are not.
+vi.mock("./facebook-offer", () => ({ useFacebookOffer: () => ({ offered: true, waiting: null }) }));
+
 type FetchOverrides = {
   media?: unknown;
   createResponse?: unknown;

@@ -5,6 +5,7 @@ import { lengthIssues } from "@/src/lib/meta/message-limits";
 import { getRepository } from "@/src/lib/repository-provider";
 import { getValidatedSession } from "@/src/lib/auth/session";
 import { resolveInstagramAccountId } from "@/src/lib/automation/account-pin";
+import { findMisplacedPosts } from "@/src/lib/automation/post-accounts";
 import { resolveFacebookPageId } from "@/src/lib/automation/facebook-page-pin";
 import { isValidationError, toReadableValidationError } from "@/src/lib/validation-error";
 import { logger } from "@/src/lib/logger";
@@ -104,6 +105,8 @@ export async function POST(request: Request) {
       const existing = await repository.getAutomation(session.workspaceId, automationId);
       if (existing) return NextResponse.json({ data: existing, replayed: true }, { status: 200 });
     }
+    const misplaced = instagramAccountId ? await findMisplacedPosts({ workspaceId: session.workspaceId, instagramAccountId, definition }, repository) : null;
+    if (misplaced) return NextResponse.json(misplaced, { status: 400 });
     let automation;
     try {
       // The store counts them, in the same step that creates this one.

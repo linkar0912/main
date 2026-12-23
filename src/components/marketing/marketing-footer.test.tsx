@@ -6,6 +6,7 @@ import { getSeoPages, seoPagePath } from "@/src/content/seo";
 import { MarketingFooter } from "./marketing-footer";
 
 const pathname = { current: "/" as string | null };
+vi.mock("@/src/lib/facebook/availability", () => import("@/src/test/facebook-waiting"));
 vi.mock("next/navigation", () => ({ usePathname: () => pathname.current }));
 // The real next/link still renders every link; this only marks its anchors so
 // a test can tell them from plain <a> elements.

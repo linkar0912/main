@@ -17,6 +17,8 @@ export type WorkspaceBootstrap = {
   limits?: WorkspaceLimits;
   igAvatarUrl?: string | null;
   platformOwner: boolean;
+  /** Whether Facebook Pages are offered here (src/lib/facebook/access.ts); null when it could not be read. */
+  facebookPages?: boolean | null;
   /**
    * Runtime SUPPORT_EMAIL, carried on the shell payload so the help centre can
    * render as a static client page instead of a force-dynamic server page that

@@ -26,6 +26,7 @@ import { seoHeroAsset } from "./seo-hero-assets";
 import { DEFAULT_SOCIAL_IMAGE } from "./social-image";
 
 // The page bodies are not under test here, only their head metadata and JSON-LD.
+vi.mock("@/src/lib/facebook/availability", () => import("@/src/test/facebook-waiting"));
 vi.mock("@/src/components/marketing/marketing-page", () => ({ MarketingPage: () => null }));
 vi.mock("@/src/components/marketing/pricing-page", () => ({ PricingPage: () => null }));
 vi.mock("@/src/components/public-page", () => ({ PublicPage: () => null }));

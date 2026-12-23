@@ -244,6 +244,11 @@ export function createMemoryMetaAccountStore(stores: Stores): MetaAccountStore {
       disconnectFacebook((page) => page.facebookUserId === facebookUserId);
     },
 
+    async hasHadFacebookPage(workspaceId) {
+      return [...facebookPages.values()].some((page) => page.workspaceId === workspaceId)
+        || [...remembered.values(), ...automations.values()].some((row) => row.workspaceId === workspaceId && row.provider === "FACEBOOK");
+    },
+
     async findMetaAccounts(provider: AutomationProvider, metaId: string) {
       const matches = new Map<string, boolean>();
       for (const row of remembered.values()) {

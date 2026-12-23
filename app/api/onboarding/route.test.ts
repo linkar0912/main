@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createMemoryRepository } from "@/src/lib/memory-repository";
 import { createPrismaRepository, prisma } from "@/src/lib/prisma";
+import { FACEBOOK_PAGES_OPEN } from "@/src/lib/facebook/availability";
 import type { AutomationRepository, MemberRole } from "@/src/lib/repository";
 
 const state = vi.hoisted(() => ({
@@ -49,6 +50,13 @@ describe("/api/onboarding", () => {
   it("starts an owner at step one with a name guessed from the email", async () => {
     const data = await view(await GET(new Request("http://localhost/api/onboarding")));
     expect(data).toMatchObject({ flow: "owner", step: 1, answers: {}, suggestedName: "Priya", canConnect: true, completedAt: null });
+  });
+
+  it("offers Facebook Pages only to a workspace that has or had one, until Meta approves", async () => {
+    const offered = async () => (await view(await GET(new Request("http://localhost/api/onboarding")))).facebookPages;
+    expect(await offered()).toBe(FACEBOOK_PAGES_OPEN);
+    await state.repository.upsertFacebookPage({ workspaceId: "w1", pageId: "p1", pageName: "Studio", facebookUserId: "f1", accessTokenEncrypted: "sealed", status: "CONNECTED" });
+    expect(await offered()).toBe(true);
   });
 
   it("saves answers per step and resumes where the owner left off", async () => {
