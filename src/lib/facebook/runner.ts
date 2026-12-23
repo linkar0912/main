@@ -16,6 +16,7 @@ import {
 import { evaluateTrigger, resolveReplyForMedia, type TriggerMatch } from "../automation/match";
 import { OUTSIDE_SCHEDULE_REASON } from "../automation/engine";
 import { cutText } from "../automation/cut-text";
+import { waitForClaim } from "../automation/held-claim";
 import { validateDefinitionForTarget } from "../automation/channels/registry";
 import type { DeliveryTimingObserver } from "../automation/delivery-timing";
 import type { EventStoredListener } from "../automation/event-job";
@@ -382,6 +383,7 @@ export async function processNormalizedFacebookEvent(
     // claimExecution below takes it over (the reply ledger prevents a repost).
     const existingExecution = await repository.getExecution(mapping.workspaceId, dedupeKey);
     if (existingExecution && !isAbandonedExecutionClaim(existingExecution)) {
+      if (existingExecution.status === "PROCESSING") throw waitForClaim(existingExecution);
       result.skipped += 1;
       continue;
     }

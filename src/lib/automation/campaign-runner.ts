@@ -3,6 +3,7 @@ import { matchCampaign, matchCampaignText, selectPublicReply } from "./campaign-
 import { ALREADY_REPLIED_REASON, startOncePerPerson } from "./campaign-person";
 import { cutText } from "./cut-text";
 import { OUTSIDE_SCHEDULE_REASON } from "./engine";
+import { waitForClaim } from "./held-claim";
 import { isOnMedia } from "./match";
 import { readPost } from "./post-details";
 import { createInteractionPayload, decodeInteractionPayloadShape, readInteractionPayload } from "./postback";
@@ -373,7 +374,7 @@ type PreparedDeliveryAction =
   | { kind: "send"; dispatchOwner: string }
   | { kind: "sent"; execution: ExecutionRecord }
   | { kind: "failed"; reason: string }
-  | { kind: "in_flight" };
+  | { kind: "in_flight"; execution: ExecutionRecord };
 
 async function prepareDeliveryAction(
   participant: AutomationParticipantRecord,
@@ -381,6 +382,8 @@ async function prepareDeliveryAction(
   action: string,
   externalEventId: string,
   dispatchLeaseMs: number,
+  /** The step's row in the send ledger; null for the one step that has none before it is sent. */
+  deliveryKey: string | null,
 ): Promise<PreparedDeliveryAction> {
   // Fast path: nothing is recorded for this action yet (a fresh participant's
   // first attempt), so claim it with a single insert. Any existing row - sent,
@@ -419,7 +422,25 @@ async function prepareDeliveryAction(
         && Number.isFinite(startedAt)
         && Number.isFinite(leaseExpiresAt)
         && leaseExpiresAt > Date.now()
-      ) return { kind: "in_flight" };
+      ) return { kind: "in_flight", execution: existing };
+
+      // Its worker stopped half-way. The ledger says how far it got.
+      const owner = existing.dispatchOwner;
+      if (owner && deliveryKey) {
+        const delivery = await repository.getOutboundDelivery(deliveryKey);
+        if (delivery?.state === "SENT") {
+          const sent = { status: "SENT" as const, providerMessageId: delivery.providerMessageId, providerRecipientId: delivery.recipientId };
+          if (await repository.completeOwnedExecution(participant.workspaceId, dedupeKey, owner, sent)) {
+            return { kind: "sent", execution: { ...existing, ...sent, createdAt: delivery.sentAt ?? existing.createdAt } };
+          }
+          continue;
+        }
+        if (!delivery || delivery.state === "PENDING" || delivery.state === "FAILED") {
+          // Meta never got it, so this worker takes the step from here.
+          await repository.releaseOwnedExecutionClaim(participant.workspaceId, dedupeKey, owner);
+          continue;
+        }
+      }
 
       const reason = "Meta delivery outcome is ambiguous after an abandoned dispatch lease";
       const failed = await repository.failAbandonedExecution(
@@ -744,11 +765,15 @@ async function guardedDelivery(
         spec.action,
         spec.externalEventId,
         ctx.dispatchLeaseMs,
+        deliveryKey,
       ),
       repository.getOutboundDelivery(deliveryKey),
     ]);
 
-    if (prepared.kind === "in_flight") return currentParticipant(participant, repository);
+    if (prepared.kind === "in_flight") {
+      if (prepared.execution.externalEventId === spec.externalEventId) throw waitForClaim(prepared.execution);
+      return currentParticipant(participant, repository);
+    }
 
     if (prepared.kind === "sent") {
       const invalidReason = spec.validateRecordedExecution?.(prepared.execution) ?? null;
@@ -1205,6 +1230,7 @@ async function sendCooldownNotice(
     action,
     event.id,
     ctx.dispatchLeaseMs,
+    null,
   );
   if (prepared.kind !== "send") return;
 
@@ -1721,6 +1747,7 @@ async function claimTap(
       getActionExecution(participant, repository, action),
       currentParticipant(participant, repository),
     ]);
+    if (taken?.status === "PROCESSING" && taken.externalEventId === eventId) throw waitForClaim(taken);
     const hasMovedOn = now.state !== participant.state || now.followCheckedAt !== participant.followCheckedAt;
     if (!taken || taken.status === "PROCESSING" || hasMovedOn) return null;
   }

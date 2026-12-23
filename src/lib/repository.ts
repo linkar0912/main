@@ -847,15 +847,19 @@ export type ClaimExecutionInput = Pick<ExecutionRecord, "workspaceId" | "automat
  */
 export const EXECUTION_CLAIM_LEASE_MS = 5 * 60 * 1_000;
 
+/** Until when (epoch ms) the holder of a claim may still be at it. */
+export function executionClaimEndsAt(record: Pick<ExecutionRecord, "dispatchLeaseExpiresAt" | "createdAt">): number {
+  return record.dispatchLeaseExpiresAt
+    ? Date.parse(record.dispatchLeaseExpiresAt)
+    : Date.parse(record.createdAt) + EXECUTION_CLAIM_LEASE_MS;
+}
+
 /** A claimExecution claim whose holder never completed or released it within its lease. */
 export function isAbandonedExecutionClaim(
   record: Pick<ExecutionRecord, "status" | "dispatchStatus" | "dispatchLeaseExpiresAt" | "createdAt">,
   nowMs = Date.now(),
 ): boolean {
-  if (record.status !== "PROCESSING" || record.dispatchStatus !== "CLAIMED") return false;
-  return record.dispatchLeaseExpiresAt
-    ? Date.parse(record.dispatchLeaseExpiresAt) <= nowMs
-    : Date.parse(record.createdAt) <= nowMs - EXECUTION_CLAIM_LEASE_MS;
+  return record.status === "PROCESSING" && record.dispatchStatus === "CLAIMED" && executionClaimEndsAt(record) <= nowMs;
 }
 /**
  * A PROCESSING execution whose claim lease ended at or before `cutoffMs`

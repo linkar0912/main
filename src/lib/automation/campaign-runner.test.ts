@@ -31,7 +31,7 @@ import {
   resetAccountPauseStateForTests,
   type SendPauseTarget,
 } from "./account-pause";
-import { findSendDeferral } from "./send-deferral";
+import { findSendDeferral, SendDeferredError } from "./send-deferral";
 import {
   ACCOUNT_RECOVERING_REASON,
   ACCOUNT_THROTTLED_REASON,
@@ -470,10 +470,12 @@ describe("follow-gated campaign runner", () => {
   it("does not repeat a successful public reply or opening reply on comment replay", async () => {
     const { client, repository, mapping, options } = await createHarness();
 
-    await Promise.all([
+    const both = await Promise.allSettled([
       processCampaignEvent(commentEvent, automation, mapping, repository, options),
       processCampaignEvent(commentEvent, automation, mapping, repository, options),
     ]);
+    // One of them sends. The other looks again later, in case the first one stopped.
+    expect(both.flatMap((run) => run.status === "rejected" ? [run.reason] : [])).toEqual([expect.any(SendDeferredError)]);
     await processCampaignEvent(commentEvent, automation, mapping, repository, options);
 
     expect(await repository.listParticipants(automation.workspaceId, automation.id, 10)).toHaveLength(1);
@@ -1280,7 +1282,8 @@ describe("follow-gated campaign runner", () => {
     });
   });
 
-  it("fails closed on an owned dispatch whose durable lease expired", async () => {
+  /** A worker took the final delivery and stopped; its lease is over. */
+  async function abandonedFinalDelivery() {
     const harness = await openParticipant();
     await harness.repository.transitionParticipant(harness.participant.id, ["OPENING_SENT"], {
       state: "FOLLOW_VERIFIED",
@@ -1299,6 +1302,45 @@ describe("follow-gated campaign runner", () => {
       dispatchStartedAt: new Date(NOW - 30_000).toISOString(),
       dispatchLeaseExpiresAt: new Date(NOW).toISOString(),
     });
+    const deliveryKey = deliveryKeys.campaignAction(harness.participant.id, "final_delivery");
+    const beginSending = async () => {
+      await harness.repository.ensureOutboundDelivery({
+        deliveryKey, workspaceId: automation.workspaceId, automationId: automation.id, participantId: harness.participant.id,
+        instagramAccountId: commentEvent.accountId, recipientId: "scoped_user_1", kind: "CAMPAIGN_ACTION", payload: {},
+      });
+      await harness.repository.claimOutboundDelivery(deliveryKey, "expired_owner", new Date(NOW).toISOString());
+    };
+    return { ...harness, dedupeKey, deliveryKey, beginSending };
+  }
+
+  it("finishes a final delivery whose worker stopped before sending it", async () => {
+    const harness = await abandonedFinalDelivery();
+    const payload = createInteractionPayload({ participantId: harness.participant.id, action: "recheck" }, INTERACTION_SECRET, NOW);
+    const resume = () => processPendingCampaignInteraction(interactionEvent(payload, NOW + 1_000), harness.mapping, harness.repository, harness.options);
+    await resume();
+    await resume();
+    expect(harness.client.sendDirectMessage).toHaveBeenCalledTimes(1);
+    expect(await readParticipant(harness.repository)).toMatchObject({ state: "LINK_SENT", finalDeliveryStatus: "SENT", finalProviderId: "final_message_1" });
+    expect(await harness.repository.getExecution(automation.workspaceId, harness.dedupeKey)).toMatchObject({ status: "SENT" });
+  });
+
+  it("writes down a final delivery whose worker stopped right after sending it", async () => {
+    const harness = await abandonedFinalDelivery();
+    await harness.beginSending();
+    await harness.repository.completeOutboundDelivery(harness.deliveryKey, "expired_owner", "final_before_the_stop", new Date(NOW - 20_000).toISOString());
+    const payload = createInteractionPayload({ participantId: harness.participant.id, action: "recheck" }, INTERACTION_SECRET, NOW);
+    await processPendingCampaignInteraction(interactionEvent(payload, NOW + 1_000), harness.mapping, harness.repository, harness.options);
+    expect(harness.client.sendDirectMessage).not.toHaveBeenCalled();
+    expect(await readParticipant(harness.repository)).toMatchObject({
+      state: "LINK_SENT", finalDeliveryStatus: "SENT", finalProviderId: "final_before_the_stop", finalDeliveredAt: new Date(NOW - 20_000).toISOString(),
+    });
+    expect(await harness.repository.getExecution(automation.workspaceId, harness.dedupeKey)).toMatchObject({ status: "SENT", providerMessageId: "final_before_the_stop" });
+  });
+
+  it("fails closed on an owned dispatch whose durable lease expired while it was sending", async () => {
+    const harness = await abandonedFinalDelivery();
+    await harness.beginSending();
+    const { dedupeKey } = harness;
     const payload = createInteractionPayload(
       { participantId: harness.participant.id, action: "recheck" },
       INTERACTION_SECRET,
