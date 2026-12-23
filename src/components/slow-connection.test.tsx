@@ -6,6 +6,8 @@ import { ANSWER_LIMIT_MS } from "@/src/lib/client/time-limit";
 import { noAnswer } from "@/src/test/no-answer";
 
 vi.mock("next/navigation", () => ({ usePathname: () => "/insights", useSearchParams: () => new URLSearchParams(), useRouter: () => ({ push: vi.fn() }) }));
+// Facebook Pages are offered here; facebook-offer.test.tsx has the workspaces where they are not.
+vi.mock("./facebook-offer", () => ({ useFacebookOffer: () => ({ offered: true, waiting: null }) }));
 
 const { AutomationActivity } = await import("./automation-activity");
 const { AutomationEditorScreen } = await import("./automation-editor-screen");
