@@ -11,13 +11,13 @@ const GROUPS: { key: ConversationGroupKey; label: string }[] = [
 
 /**
  * Who spoke last in a thread, ignoring sends that failed (a reply that never
- * left still leaves the person waiting). Undefined for an empty thread.
+ * left still leaves the person waiting). Undefined for an empty thread, and
+ * after an automatic message: only the server can tell whether that one
+ * answered them (answersTheChat).
  */
 export function lastSpeaker(messages: InboxMessage[]): InboxMessage["direction"] | undefined {
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    if (messages[index].status !== "failed") return messages[index].direction;
-  }
-  return undefined;
+  const last = messages.findLast((message) => message.status !== "failed");
+  return last?.automatic ? undefined : last?.direction;
 }
 
 /**
@@ -25,8 +25,9 @@ export function lastSpeaker(messages: InboxMessage[]): InboxMessage["direction"]
  * person spoke last. "Spoke last" is the open thread's own messages when given
  * (`speaker`, fresher than the list), otherwise the list API's
  * `lastMessageDirection`, which the server keeps for every message in and
- * every reply out, by hand or by an automation. Unread is a mark of its own:
- * it only decides where no history is left to tell who spoke last.
+ * every answer out, by hand or by an automation. A default reply, a welcome, a
+ * broadcast or a sequence is no answer. Unread is a mark of its own: it only
+ * decides where no history is left to tell who spoke last.
  */
 export function conversationGroupOf(contact: InboxContact, speaker?: InboxMessage["direction"]): ConversationGroupKey {
   if (contact.inboxStatus === "CLOSED") return "closed";

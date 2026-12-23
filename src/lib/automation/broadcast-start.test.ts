@@ -91,6 +91,18 @@ describe("starting broadcasts that are due", () => {
     expect(people().sort()).toEqual(["fine", "taken_over_earlier"]);
   });
 
+  it("leaves out people of an account that has to be connected again", async () => {
+    const now = new Date();
+    await wrote("asha", now, 1);
+    const [connection] = await repository.listConnections(WORKSPACE);
+    await repository.updateConnectionStatus(connection.id, "EXPIRED");
+    const broadcast = await schedule(new Date(now.getTime() - 1_000));
+
+    expect(await previewBroadcast(repository, WORKSPACE, { segment: "all_contacts", startAt: null, broadcastsLimit: null })).toMatchObject({ people: 0 });
+    expect(await startDueBroadcasts(repository)).toMatchObject({ nobody: 1 });
+    expect(await repository.getBroadcast(WORKSPACE, broadcast.id)).toMatchObject({ status: "COMPLETED", total: 0 });
+  });
+
   it("messages those who run out of time soonest first, but still picks the most recent when it cannot reach everyone", async () => {
     const now = new Date();
     await wrote("day_old", now, 23);
@@ -167,6 +179,29 @@ describe("starting broadcasts that are due", () => {
 
     expect(people()).toEqual(["a", "b"]);
     expect((await repository.getBroadcast(WORKSPACE, broadcast.id))?.queuedAt).toEqual(expect.any(String));
+  });
+
+  it("ends a broadcast whose last messages got lost, once nobody in it can be written to any more", async () => {
+    vi.useFakeTimers({ now: new Date("2026-12-20T06:00:00.000Z") });
+    await wrote("reached", new Date(), 5);
+    await wrote("lost", new Date(), 3);
+    const broadcast = await schedule(new Date(Date.now() - 1_000));
+    await startDueBroadcasts(repository);
+    const { deliveryKey } = queued[0]!.job;
+    await repository.claimOutboundDelivery(deliveryKey, "worker", new Date(Date.now() + 30_000).toISOString());
+    await repository.completeOutboundDelivery(deliveryKey, "worker", "mid_1", new Date().toISOString());
+
+    // It may still be going, for as long as somebody has some of their 24 hours left.
+    vi.setSystemTime(Date.now() + 24 * HOUR);
+    expect(await startDueBroadcasts(repository)).toMatchObject({ closed: 0 });
+    expect((await repository.getBroadcast(WORKSPACE, broadcast.id))?.status).toBe("RUNNING");
+
+    vi.setSystemTime(Date.now() + 1.1 * HOUR);
+    expect(await startDueBroadcasts(repository)).toMatchObject({ closed: 1 });
+    expect(await repository.getBroadcast(WORKSPACE, broadcast.id)).toMatchObject({ status: "CANCELLED", closedReason: "missed_start", total: 2, sent: 1, skipped: 1 });
+    expect(await startDueBroadcasts(repository)).toMatchObject({ closed: 0 });
+    // Something went out, so the month's broadcast is used.
+    expect(await used()).toBe(1);
   });
 
   it("closes a broadcast whose start died before anyone was stored", async () => {

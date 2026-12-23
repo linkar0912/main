@@ -145,6 +145,25 @@ describe("someone who leaves their address and then stops", () => {
     expect(await enrolled()).toBe(1);
   });
 
+  it("starts the sequence again with the keyword when it ended early, but lets nobody in who had finished before it existed", async () => {
+    const automation = await addAutomation(repository, "Guide", form("guide"));
+    const [asha, ravi] = [person(), person()];
+    await say(ravi, "guide ravi@example.com");
+    const enrolled = await enrolledIn(automation);
+    await say(asha, "guide asha@example.com");
+    expect(await enrolled()).toBe(1);
+    const inIt = async () => (await repository.listDueSequenceSends(new Date(Date.now() + 2 * DAY).toISOString(), 10)).map((row) => row.contact.igScopedUserId);
+    expect(await inIt()).toEqual([asha]);
+
+    await repository.cancelEnrollmentsForContact((await contactOf(asha))!.id);
+    expect(await inIt()).toEqual([]);
+    await say(asha, "guide");
+    await say(ravi, "guide");
+
+    expect(await inIt()).toEqual([asha]);
+    expect(guides()).toHaveLength(2);
+  });
+
   it("reaches the business by answering that email, when the automation has an address for it", async () => {
     const delivery = { subject: "Your guide", message: "Thanks!" };
     await addAutomation(repository, "Guide", form("guide", [], { delivery: { ...delivery, replyTo: "hello@acme.test" } }));

@@ -8,7 +8,7 @@ export type InboxContact = {
   lastMessageAt: string;
   canMessage: boolean;
   unread: boolean;
-  /** Who spoke last, from the server; absent when no history is left to tell. */
+  /** Who spoke last, from the server; absent when no history is left to tell. A message that answers nothing does not count. */
   lastMessageDirection?: "inbound" | "outbound";
   leadStatus: "NEW" | "ENGAGED" | "QUALIFIED" | "CUSTOMER";
   tags: string[];
@@ -34,6 +34,8 @@ export type InboxMessage = {
   attachment?: { type: string; label: string; url?: string };
   /** The key of a reply typed in the inbox: its bubble and the stored message are one, and Retry uses it again. */
   clientKey?: string;
+  /** Sent by Linkar, not by a teammate. */
+  automatic?: true;
 };
 export type InboxMember = { userId: string; email: string; role: string };
 export type InboxAccount = { id: string; username?: string };

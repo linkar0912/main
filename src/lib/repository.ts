@@ -474,7 +474,9 @@ export type InboxContactRow = {
   unread: boolean;
   /**
    * Who spoke last: the person (INBOUND) or the workspace, by hand or by an
-   * automation (OUTBOUND). Undefined when no history is left to tell.
+   * automation (OUTBOUND). Sends that answer nothing (answersTheChat) do not
+   * count while they are all that went out since the person wrote. Undefined
+   * when no history is left to tell.
    */
   lastMessageDirection?: "INBOUND" | "OUTBOUND";
 };
@@ -1610,7 +1612,8 @@ export interface AutomationRepository extends WorkspaceMembershipStore, Broadcas
   /**
    * Idempotent per (sequenceId, contactId); schedules step 0 at now + firstDelayHours.
    * Someone whose enrollment was cancelled starts again under a new enrollment id,
-   * because the id is part of every step's delivery key.
+   * because the id is part of every step's delivery key. With `onlyAgain`
+   * nobody else joins.
    */
   enrollContactInSequence(
     workspaceId: string,
@@ -1618,6 +1621,7 @@ export interface AutomationRepository extends WorkspaceMembershipStore, Broadcas
     contactId: string,
     firstDelayHours: number,
     nowIso: string,
+    options?: { onlyAgain?: boolean },
   ): Promise<{ created: boolean }>;
   listDueSequenceSends(nowIso: string, limit: number): Promise<DueSequenceSend[]>;
   /** Advances one step; nextIndex beyond the last step completes the enrollment. */

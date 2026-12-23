@@ -174,11 +174,28 @@ describe("manual reply echoes", () => {
     expect(await processManualReplyEcho({ ...echo("m_typed"), text: "Big news! Call me when you can" }, repository)).toBe("paused");
   });
 
-  it("treats a reply sent from the Linkar inbox as a human reply", async () => {
+  it("leaves it to Linkar's inbox to pause for a reply sent from there, so that Resume is not undone by its echo", async () => {
     const repository = await harness();
     await recordAutomatedSend(repository, "m_inbox", "MANUAL_INBOX");
+    const pausedUntil = async () => (await repository.getContact("workspace_a", ACCOUNT, PERSON))?.automationsPausedUntil;
 
-    expect(await processManualReplyEcho(echo("m_inbox"), repository)).toBe("paused");
+    expect(await processManualReplyEcho(echo("m_inbox"), repository)).toBe("kept");
+    // The same reply, echoed under another id than Instagram answered with.
+    const reply = (await repository.listOutboundDeliveriesForRecipient("workspace_a", ACCOUNT, PERSON, 1))[0]!;
+    expect(await processManualReplyEcho({ ...echo("m_other_id"), text: "hello", timestamp: Date.parse(reply.sentAt!) }, repository)).toBe("kept");
+    expect(await pausedUntil()).toBeUndefined();
+    expect(await repository.listOutboundDeliveriesForRecipient("workspace_a", ACCOUNT, PERSON, 10)).toHaveLength(1);
+  });
+
+  it("still pauses for a reply typed in the app when its echo comes a second time, after the first try broke off", async () => {
+    const repository = await harness();
+    const pause = vi.spyOn(repository, "pauseContactAutomations").mockRejectedValueOnce(new Error("database went away"));
+    const typed = { ...echo("m_typed"), text: "See you then" };
+
+    await expect(processManualReplyEcho(typed, repository)).rejects.toThrow("database went away");
+    expect(await processManualReplyEcho(typed, repository)).toBe("paused");
+    expect(pause).toHaveBeenCalledTimes(2);
+    expect(await repository.listOutboundDeliveriesForRecipient("workspace_a", ACCOUNT, PERSON, 10)).toHaveLength(1);
   });
 
   it("keeps a typed reply once, at the time it arrived, whatever it holds", async () => {

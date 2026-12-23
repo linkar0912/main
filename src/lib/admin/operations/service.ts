@@ -133,7 +133,7 @@ export async function executeAdminOperation(kind: AdminOperationKind, id: string
     // Prisma's 5 s default at about 14). Each returned row carries its version
     // after the reservation.
     const reserved = await prisma.$transaction(async (tx) => {
-      changed((await tx.broadcast.updateMany({ where: { id, version: command.version, status: record.status }, data: { status: "RUNNING", completedAt: null, version: { increment: 1 } } })).count);
+      changed((await tx.broadcast.updateMany({ where: { id, version: command.version, status: record.status }, data: { status: "RUNNING", completedAt: null, ...(record.queuedAt ? { queuedAt: new Date() } : {}), version: { increment: 1 } } })).count);
       const selected = await tx.outboundDelivery.updateManyAndReturn({
         where: { id: { in: valid.map((delivery) => delivery.id) }, state: "FAILED", retryable: true, providerMessageId: null },
         data: { state: "PENDING", retryable: false, version: { increment: 1 } },

@@ -21,14 +21,18 @@ describe.skipIf(!url)("broadcasts that start later, on Postgres", async () => {
   const { createPrismaRepository, prisma } = await import("@/src/lib/prisma");
   const { POST } = await import("@/app/api/broadcasts/route");
   const { startDueBroadcasts } = await import("./automation/broadcast-start");
+  const { executeAdminOperation } = await import("./admin/operations/service");
   const repository = createPrismaRepository(prisma);
   let workspaceId = "";
+  let account = "";
   let queued: BroadcastSendJob[] = [];
 
   beforeEach(async () => {
     workspaceId = `workspace_${randomUUID()}`;
     queued = [];
     await repository.ensureWorkspace(workspaceId, "owner@example.test", randomUUID());
+    account = `ig_${randomUUID()}`;
+    await repository.upsertConnection({ workspaceId, igUserId: account, username: "shop", accessTokenEncrypted: "sealed", status: "CONNECTED" });
     const plan = await prisma.planDefinition.findUniqueOrThrow({ where: { key: "growth" } });
     await prisma.workspaceEntitlement.upsert({ where: { workspaceId }, create: { workspaceId, planId: plan.id }, update: { planId: plan.id } });
     mocks.getValidatedSession.mockResolvedValue({ userId: "user_1", email: "owner@example.test", workspaceId });
@@ -42,7 +46,7 @@ describe.skipIf(!url)("broadcasts that start later, on Postgres", async () => {
 
   const travelTo = (at: Date) => vi.useFakeTimers({ now: at, toFake: ["Date"] });
   const mine = () => queued.filter((job) => job.workspaceId === workspaceId).map((job) => job.igScopedUserId);
-  async function wrote(person: string, at: Date, account = "ig_1") {
+  async function wrote(person: string, at: Date) {
     await repository.touchContact(workspaceId, account, person, at.toISOString());
     await repository.recordWebhookEvent(workspaceId, {
       providerEventId: randomUUID(), eventType: "message.received", receivedAt: at.toISOString(), payload: { accountId: account, recipientId: person, text: "hi" },
@@ -73,9 +77,9 @@ describe.skipIf(!url)("broadcasts that start later, on Postgres", async () => {
     await wrote("wrote_an_hour_ago", new Date(start.getTime() - HOUR));
     await wrote("wrote_yesterday", new Date(start.getTime() - 23 * HOUR));
     await wrote("said_stop", new Date(start.getTime() - 2 * HOUR));
-    await repository.suppressContact(workspaceId, "ig_1", "said_stop", start.toISOString());
+    await repository.suppressContact(workspaceId, account, "said_stop", start.toISOString());
     await wrote("with_a_teammate", new Date(start.getTime() - 2 * HOUR));
-    await repository.pauseContactAutomations(workspaceId, "ig_1", "with_a_teammate", new Date(start.getTime() + HOUR).toISOString(), "manual_reply");
+    await repository.pauseContactAutomations(workspaceId, account, "with_a_teammate", new Date(start.getTime() + HOUR).toISOString(), "manual_reply");
 
     // Two workers at the same moment: one of them starts it.
     await Promise.all([startDueBroadcasts(repository), startDueBroadcasts(repository)]);
@@ -124,7 +128,7 @@ describe.skipIf(!url)("broadcasts that start later, on Postgres", async () => {
     for (const [index, state] of (["SENT", "UNKNOWN", "CLAIMED"] as const).entries()) {
       const broadcast = await repository.createBroadcast(workspaceId, { name: state, text: "Hi", segment: "all_contacts", total: 1, startsAt: new Date().toISOString() });
       await repository.ensureOutboundDeliveries([{
-        deliveryKey: `broadcast:${broadcast.id}:ig_1:p${index}`, workspaceId, broadcastId: broadcast.id, instagramAccountId: "ig_1", recipientId: `p${index}`, kind: "BROADCAST_RECIPIENT", payload: { type: "text", text: "Hi" },
+        deliveryKey: `broadcast:${broadcast.id}:${account}:p${index}`, workspaceId, broadcastId: broadcast.id, instagramAccountId: account, recipientId: `p${index}`, kind: "BROADCAST_RECIPIENT", payload: { type: "text", text: "Hi" },
       }]);
       await prisma.outboundDelivery.updateMany({ where: { broadcastId: broadcast.id }, data: { state } });
       await repository.cancelBroadcast(workspaceId, broadcast.id);
@@ -146,6 +150,30 @@ describe.skipIf(!url)("broadcasts that start later, on Postgres", async () => {
     expect(await repository.getBroadcast(workspaceId, data.id)).toMatchObject({ status: "PENDING" });
   });
 
+  it("ends a broadcast whose last messages got lost, but not one the console has just started again", async () => {
+    const hoursAgo = (hours: number) => new Date(now.getTime() - hours * HOUR);
+    const running = async (person: string) => {
+      const { id } = await repository.createBroadcast(workspaceId, { name: person, text: "Hi", segment: "all_contacts", total: 1, startsAt: hoursAgo(26).toISOString() });
+      await repository.ensureOutboundDeliveries([{
+        deliveryKey: `broadcast:${id}:${account}:${person}`, workspaceId, broadcastId: id, instagramAccountId: account, recipientId: person, kind: "BROADCAST_RECIPIENT", payload: { type: "text", text: "Hi" },
+      }]);
+      await prisma.broadcast.update({ where: { id }, data: { queuedAt: hoursAgo(26) } });
+      return id;
+    };
+    const [lost, again] = [await running("lost"), await running("again")];
+    await prisma.outboundDelivery.updateMany({ where: { broadcastId: again }, data: { state: "FAILED", retryable: true } });
+    await prisma.broadcast.update({ where: { id: again }, data: { status: "COMPLETED", completedAt: hoursAgo(20), failed: 1 } });
+    const { version } = await prisma.broadcast.findUniqueOrThrow({ where: { id: again } });
+    expect(await executeAdminOperation("broadcast", again, { action: "retry_failed", version, input: {} }, "owner")).toMatchObject({ retried: 1 });
+
+    await startDueBroadcasts(repository);
+
+    expect(await repository.getBroadcast(workspaceId, lost)).toMatchObject({ status: "CANCELLED", closedReason: "missed_start" });
+    expect(await repository.getBroadcast(workspaceId, again)).toMatchObject({ status: "RUNNING" });
+    expect(await prisma.outboundDelivery.findMany({ where: { workspaceId }, select: { recipientId: true, state: true }, orderBy: { recipientId: "asc" } }))
+      .toEqual([{ recipientId: "again", state: "PENDING" }, { recipientId: "lost", state: "CANCELLED" }]);
+  });
+
   it("measures the 24 hours the same way whatever the database's own time zone", async () => {
     const india = new PrismaClient({ datasourceUrl: `${url}&options=${encodeURIComponent("-c TimeZone=Asia/Kolkata")}` });
     try {
@@ -155,7 +183,7 @@ describe.skipIf(!url)("broadcasts that start later, on Postgres", async () => {
       await wrote("inside", inHours(-23.5));
       await wrote("outside", inHours(-24.5));
       const { recipients, totalEligible } = await createPrismaRepository(india).listBroadcastRecipients(workspaceId, "all_contacts", 10);
-      expect(recipients).toEqual([{ igScopedUserId: "inside", instagramAccountId: "ig_1", lastInboundAt: inHours(-23.5).toISOString() }]);
+      expect(recipients).toEqual([{ igScopedUserId: "inside", instagramAccountId: account, lastInboundAt: inHours(-23.5).toISOString() }]);
       expect(totalEligible).toBe(1);
     } finally {
       await india.$disconnect();

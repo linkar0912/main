@@ -92,6 +92,17 @@ export function describeReplyCounts(store: Store) {
     expect((await repository.countReplies(await store.newWorkspace(), starts)).recent).toEqual({ sent: 0, people: 0 });
   });
 
+  it("leaves out Linkar's own answers to STOP and START, which no automation sent", async () => {
+    const { repository, workspaceId, message } = await world();
+    await message("CLASSIC_ACTION", { sentAt: at(3) }, { recipientId: "asha" });
+    await message("CLASSIC_ACTION", { sentAt: at(3) }, { recipientId: "ravi", automationId: null });
+
+    expect((await repository.countReplies(workspaceId, starts)).recent).toEqual({ sent: 1, people: 1 });
+    const exported = [];
+    for await (const row of replyExportRows(repository, workspaceId)) exported.push(row.personId);
+    expect(exported).toEqual(["asha"]);
+  });
+
   it("still knows who is who after the automation is deleted", async () => {
     const { repository, workspaceId, automationId, message, comment } = await world();
     const participantId = await comment("asha");

@@ -56,7 +56,7 @@ export type ManualReplyOutcome =
   | "paused"
   /** An automated send to this account is still settling; decide again shortly. */
   | "undecided"
-  /** Still undecided on the last attempt: it is in the conversation, but nothing is paused on a guess. */
+  /** It is in the conversation, and nothing is paused: it came from Linkar's inbox, or the last attempt could not tell. */
   | "kept"
   | "ignored";
 
@@ -112,16 +112,18 @@ function isSameReply(delivery: OutboundDeliveryRecord, echo: ManualReplyEcho): b
 }
 
 /**
- * Adds a reply typed in the Instagram app to the conversation. One sent from
- * Linkar's inbox is there already; if Instagram never answered for it, this is
- * the proof that it went out. False while that one is still being sent.
+ * Adds a reply typed in the Instagram app to the conversation ("added"). One
+ * sent from Linkar's inbox is there already, and the inbox has paused the
+ * automations ("known"); if Instagram never answered for it, this is the proof
+ * that it went out ("added"). "sending" while that one is still on its way.
  */
-async function keepInConversation(workspaceId: string, echo: ManualReplyEcho, repository: AutomationRepository): Promise<boolean> {
+async function keepInConversation(workspaceId: string, echo: ManualReplyEcho, repository: AutomationRepository): Promise<"added" | "known" | "sending"> {
   const replies = (await repository.listOutboundDeliveriesForRecipient(workspaceId, echo.accountId, echo.recipientId, RECENT_SENDS))
     .filter((delivery) => delivery.kind === "MANUAL_INBOX");
-  if (replies.some((delivery) => delivery.providerMessageId === echo.messageId)) return true;
+  const stored = replies.find((delivery) => delivery.providerMessageId === echo.messageId);
+  if (stored) return stored.payload.source === TYPED_IN_APP ? "added" : "known";
   const fromLinkar = replies.find((delivery) => isSameReply(delivery, echo));
-  if (fromLinkar && fromLinkar.state !== "UNKNOWN") return fromLinkar.state === "SENT";
+  if (fromLinkar && fromLinkar.state !== "UNKNOWN") return fromLinkar.state === "SENT" ? "known" : "sending";
   await repository.recordSentMessage({
     deliveryKey: fromLinkar?.deliveryKey
       ?? `instagram-app:${createHash("sha256").update(`${workspaceId}\0${echo.accountId}\0${echo.messageId}`).digest("base64url")}`,
@@ -139,7 +141,7 @@ async function keepInConversation(workspaceId: string, echo: ManualReplyEcho, re
     providerMessageId: echo.messageId,
     sentAt: new Date(echo.receivedAt ?? echo.timestamp).toISOString(),
   });
-  return true;
+  return "added";
 }
 
 /**
@@ -187,8 +189,9 @@ export async function processManualReplyEcho(
   if (settling && !finalAttempt) return "undecided";
 
   const kept = await keepInConversation(workspaceId, echo, repository);
-  if (!kept && !finalAttempt) return "undecided";
-  if (settling) return "kept";
+  if (kept === "sending" && !finalAttempt) return "undecided";
+  // Its sender may have pressed "Resume automations" by now, and that counts.
+  if (settling || kept === "known") return "kept";
 
   const paused = await repository.pauseContactAutomations(
     workspaceId,
