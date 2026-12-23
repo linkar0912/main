@@ -126,7 +126,8 @@ export async function processFlowFollowUp(
   // The window runs from the person's last inbound DM; with none on record it
   // counts as closed.
   const lastInboundAt = await lastInboundDmAt(repository, job.workspaceId, job.instagramAccountId, job.recipientId);
-  if (options.queuedAt && lastInboundAt && Date.parse(lastInboundAt) > options.queuedAt) {
+  const answeredAt = job.answeredAt ?? options.queuedAt;
+  if (answeredAt && lastInboundAt && Date.parse(lastInboundAt) > answeredAt) {
     await skip("They replied, so the reminder was not needed", "SUPPRESSED");
     return;
   }

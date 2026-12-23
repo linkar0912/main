@@ -109,6 +109,17 @@ describe("flow follow-up runner", () => {
     });
   });
 
+  it("counts a reply that came while the answer was still going out, before the reminder was scheduled", async () => {
+    const repository = await seedWaiting();
+    const answeredAt = Date.now() - 59 * 60_000;
+    await recordInboundDm(repository, new Date(answeredAt + 1_000).toISOString());
+    const dmClient = client();
+
+    await processFlowFollowUp(job({ answeredAt }), repository, { ...options(dmClient), queuedAt: answeredAt + 3_000 });
+
+    expect(dmClient.sendDirectMessage).not.toHaveBeenCalled();
+  });
+
   it("still sends when the only message is the one the automation answered", async () => {
     const repository = await seedWaiting();
     const dmClient = client();

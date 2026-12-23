@@ -669,6 +669,8 @@ export type FlowFollowUpJob = {
   /** The automation's reminders when this was queued, and what their {placeholders} stood for. */
   reminders?: FlowFollowUp[];
   variables?: Record<string, string | undefined>;
+  /** When the answer began to go out: whoever wrote after that has replied, also before this was queued. */
+  answeredAt?: number;
 };
 
 export function createFlowFollowUpJobId(deliveryKey: string): string {

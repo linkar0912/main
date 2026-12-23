@@ -1986,6 +1986,8 @@ async function processEvent(
         }
         providerMessageId = requireSentDelivery(delivery, options.finalAttempt) ?? providerMessageId;
       };
+      const begun = await firstDelivery;
+      const answeredAt = Math.max(event.timestamp, begun?.ok && begun.value?.sentAt ? Date.parse(begun.value.sentAt) : Date.now());
       for (const [index, action] of actionsToSend.entries()) await send(index, action);
       // From here a failure is Linkar's own, and the event is tried again.
       allActionsDelivered = true;
@@ -2029,6 +2031,7 @@ async function processEvent(
           delayMinutes: followUp.delayMinutes,
           reminders: followUps,
           variables: templateVars,
+          answeredAt,
           message:
             followUp.buttonLabel && followUp.url
               ? {
