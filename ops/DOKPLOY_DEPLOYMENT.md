@@ -373,8 +373,38 @@ back up PostgreSQL, apply it by hand first (commands below), and the release
 then finds nothing pending. Never use `prisma migrate dev` or `db:seed` in
 production.
 
-If a migration fails, stop the release and inspect `_prisma_migrations` before
-retrying. Do not edit or delete migration history to force a deployment.
+Do not start a release while a copy of the database is being made, by hand or
+by the nightly timer (02:47 in India), or while another long read is open. The
+first migration that locks a table waits behind it, and every query on that
+table waits behind the migration.
+
+If a migration fails, the release stops, and so does every later one and a
+rollback: `prisma migrate deploy` refuses with P3009 until the failed migration
+is settled. Do not edit or delete migration history. Look at what the log and
+`_prisma_migrations` say, fix the cause, and settle it with the release's own
+image:
+
+```bash
+cd /etc/dokploy/compose/linkar-production-dkirew/code
+LINKAR_IMAGE_TAG=sha-<commit> docker compose --project-directory . --env-file .env \
+  -f docker-compose.yml --profile migration run --rm --entrypoint sh migrate
+# In the shell this opens:
+export DATABASE_URL="$DIRECT_URL"
+# Only when the failed migration creates an index: drop the unfinished one.
+# Left in place it is never used, and the next run would skip it as existing.
+echo 'DROP INDEX CONCURRENTLY IF EXISTS "<index>"' \
+  | node node_modules/prisma/build/index.js db execute --stdin --schema prisma/schema.prisma
+node node_modules/prisma/build/index.js migrate resolve --rolled-back <migration>
+```
+
+Then release again, or roll back. Afterwards this must return no rows:
+`SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid;`
+
+A migration that adds a column to a table must not break the release that is
+still running: raw SQL that returns whole rows names its columns
+(`allColumns` in `src/lib/sql-columns.ts`) instead of using `*`. The releases
+up to `cedc6e6` do not, so their worker is restarted once, right after the
+migration step.
 
 Releases before 16 Oct 2026 did not run migrations (the old release script
 recreated only the worker), and the two migrations of the 6330420 release
@@ -396,8 +426,11 @@ Run migrations on the **direct** connection (port 5432), not the pooled one:
 `CREATE INDEX CONCURRENTLY`.
 
 ```bash
-pnpm db:migrate:deploy
+node scripts/migrate-deploy.mjs
 ```
+
+(`pnpm db:migrate:deploy` in a checkout. In the production image `pnpm` itself
+does not start scripts, because the image has no lock file; use `node` there.)
 
 The script runs `prisma migrate deploy` with `DATABASE_URL` taken from
 `DIRECT_URL` whenever it is set (see `scripts/migrate-deploy.mjs`), falling
@@ -409,11 +442,11 @@ before pushing `main` (or before the release script moves `linkar-web`):
 
 ```bash
 docker run --rm --env DIRECT_URL --env DATABASE_URL \
-  ghcr.io/linkar0912/main:sha-<commit> pnpm db:migrate:deploy
+  ghcr.io/linkar0912/main:sha-<commit> node scripts/migrate-deploy.mjs
 ```
 
 or, once that image is running, inside the `linkar-web` container from the
-Dokploy terminal: `pnpm db:migrate:deploy`. `DIRECT_URL` must be present in
+Dokploy terminal: `node scripts/migrate-deploy.mjs`. `DIRECT_URL` must be present in
 that environment.
 
 ### Migrations that add indexed columns
@@ -440,7 +473,7 @@ Release order when new code reads the new column:
 3. Run the backfill so existing rows are ready before the code that reads them:
 
    ```bash
-   DATABASE_URL="$DIRECT_URL" pnpm backfill:webhook-event-actors
+   DATABASE_URL="$DIRECT_URL" node scripts/backfill-webhook-event-actors.mjs
    ```
 
    Progress goes to stderr; the final line is JSON and `remaining` must be `0`.
