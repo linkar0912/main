@@ -23,6 +23,8 @@ type CacheMode = Exclude<KeywordMode, "all">;
 const WORD_JOINERS = /[\u00ad\u034f\u200c\u200d\u2060\u20e3\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/gu;
 /** Arabic script (Persian, Urdu) writes this joiner between two parts that read as separate words. */
 const ARABIC_NON_JOINER = /(?<=\p{Script=Arabic})\u200c/gu;
+/** The four southern scripts write it in the middle of a word, but also before an ending or the next word: లింక్\u200cని. */
+const SOUTHERN_NON_JOINER = /(?<=[\p{Script=Tamil}\p{Script=Telugu}\p{Script=Kannada}\p{Script=Malayalam}])\u200c/gu;
 /** Everything else nobody can see (zero-width spaces, direction marks) may stand between two words. */
 const INVISIBLE_CHARACTERS = /\p{Cf}/gu;
 
@@ -43,10 +45,6 @@ function normalizedText(value: string): string {
     .replace(/\u0901/gu, "\u0902")
     .replace(/\s+/gu, " ")
     .trim();
-}
-
-function escapeRegex(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 // ---------------------------------------------------------------------------
@@ -100,17 +98,11 @@ const SIMPLE_CHECK_COST = 20;
 /** Characters V8's substring search scans per unit (about 0.6 ns per character at worst). */
 const SCANNED_CHARS_PER_UNIT = 16;
 /**
- * Character comparisons V8's regex engine makes per unit when it runs an
- * "any" phrase (roughly 1 to 1.6 ns each). Calibrated with the verifier's
- * bench so a budget spent on worst-case phrases costs about the same worker
- * time as one spent on worst-case regex patterns.
+ * Character comparisons a unit pays for when an "any" phrase is looked for, at
+ * up to one per keyword character and position. A budget spent on worst-case
+ * phrases costs no more worker time than one spent on worst-case patterns.
  */
 const PHRASE_COMPARISONS_PER_UNIT = 6;
-/**
- * Building a phrase pattern: V8 takes about 0.2 ms to compile its two Unicode
- * letter-or-digit classes, so it is only built once the cheap word scan passes.
- */
-const PHRASE_COMPILE_COST = 20_000;
 /** Building a phrase matcher normalizes the keyword; charged per keyword character. */
 const PHRASE_SETUP_COST_PER_CHAR = 1;
 /** Results kept per event; a check past this still runs, it just is not remembered. */
@@ -856,6 +848,8 @@ type MatchSubject = {
   limit: number;
   /** `raw` up to `limit`, normalized for the other modes. */
   normalized: string;
+  /** The same with every {@link SOUTHERN_NON_JOINER} as a space, when there is one. */
+  spaced?: string;
   eventId?: string;
   state?: RegexEventState;
 };
@@ -865,7 +859,7 @@ type KeywordMatcher = (subject: MatchSubject, budget: RegexBudget) => boolean;
 const neverMatches: KeywordMatcher = () => false;
 /** A regex keyword that does not compile; kept apart so a trigger can report it. */
 const unsupportedRegex: KeywordMatcher = () => false;
-let lastNormalized: { raw: string; limit: number; normalized: string } | undefined;
+let lastNormalized: { raw: string; limit: number; normalized: string; spaced?: string } | undefined;
 
 /** Code-unit index just past the first MAX_MATCH_TEXT_LENGTH code points of `text`. */
 function matchLimit(text: string): number {
@@ -883,9 +877,16 @@ function matchLimit(text: string): number {
 function subjectFor(text: string, eventId?: string): MatchSubject {
   if (lastNormalized?.raw !== text) {
     const limit = matchLimit(text);
-    lastNormalized = { raw: text, limit, normalized: normalizedText(limit < text.length ? text.slice(0, limit) : text) };
+    const used = limit < text.length ? text.slice(0, limit) : text;
+    const apart = used.replace(SOUTHERN_NON_JOINER, " ");
+    lastNormalized = { raw: text, limit, normalized: normalizedText(used), ...(apart === used ? {} : { spaced: normalizedText(apart) }) };
   }
-  return { raw: text, limit: lastNormalized.limit, normalized: lastNormalized.normalized, eventId };
+  return { ...lastNormalized, eventId };
+}
+
+/** What whole words are looked for in: the text, and once more with its joined parts apart. */
+function wordTexts({ normalized, spaced }: MatchSubject): string[] {
+  return spaced === undefined ? [normalized] : [normalized, spaced];
 }
 
 function eventState(subject: MatchSubject): RegexEventState {
@@ -901,66 +902,93 @@ const WORD_CHARACTER = "[\\p{L}\\p{N}\\p{Mn}\\p{Mc}_]";
 const STARTS_WITH_WORD_CHARACTER = new RegExp(`^${WORD_CHARACTER}`, "u");
 const ENDS_WITH_WORD_CHARACTER = new RegExp(`${WORD_CHARACTER}$`, "u");
 
-/** The phrase as a V8 pattern: words joined by flexible whitespace, never inside a longer word. */
-function phrasePattern(normalizedKeyword: string, words: string[]): RegExp {
-  return new RegExp([
-    STARTS_WITH_WORD_CHARACTER.test(normalizedKeyword) ? `(?<!${WORD_CHARACTER})` : "",
-    words.map(escapeRegex).join("\\s+"),
-    ENDS_WITH_WORD_CHARACTER.test(normalizedKeyword) ? `(?!${WORD_CHARACTER})` : "",
-  ].join(""), "u");
-}
+const ENDS_IN_SOUTHERN_SCRIPT = /[\p{Script=Tamil}\p{Script=Telugu}\p{Script=Kannada}\p{Script=Malayalam}]$/u;
+const ENDS_IN_NORTHERN_SCRIPT = /[\p{Script=Devanagari}\p{Script=Bengali}\p{Script=Gujarati}\p{Script=Gurmukhi}\p{Script=Oriya}]$/u;
+/**
+ * Endings that make no other word of a short one: the plurals of दाम (दामों),
+ * लिंक (लिंक्स) and ਰੇਟ (ਰੇਟਾਂ), a polite हाँजी, "of", "in" and "the" in
+ * Bengali (দামের, লিংকে, লিংকটা), and the Gujarati લિંકો and ભાવે.
+ */
+const SHORT_WORD_ENDINGS = ["ों", "ें", "्स", "जी", "ের", "ে", "ো", "টা", "টি", "গুলো", "ો", "ે", "ਾਂ"];
+
+const WHOLE_WORD = `(?!${WORD_CHARACTER})`;
+const WITH_SHORT_ENDING = `(?=(?:${SHORT_WORD_ENDINGS.map(normalizedText).join("|")})?${WHOLE_WORD})`;
+/** The word goes on with a vowel sign, or after its own. */
+const WITH_ANY_ENDING = "(?![\\p{L}\\p{N}_])";
 
 /**
- * "any" and "all": the keyword as a whole phrase, with flexible whitespace,
- * on V8's regex engine, charged for the work it can cost. Every word of the
- * phrase has to appear somewhere in the text before the phrase can, so a
- * substring scan per word (charged per character scanned) rules out most
- * keywords before the pattern is even built. When every word is there, the
- * pattern is built once (PHRASE_COMPILE_COST) and run, charged for up to one
- * comparison per keyword character at every position it scanned. A check
- * that finds the budget spent partway counts as no match.
+ * What may follow a keyword in the text, as a pattern. Nothing that goes on
+ * with the word, except in Indian languages, which write endings onto it. In
+ * the south the next word joins it as well: விலை (price) is also asked for as
+ * விலையென்ன and ధర as ధరెంత. In the north a word of three letters or more
+ * takes any ending (किताब, किताबें); a shorter one is too often the start of
+ * another word (दाम and दामाद, फ्री and फ्रीज), so it takes a few only.
  */
-function phraseMatcher(normalizedKeyword: string): KeywordMatcher {
-  const words = normalizedKeyword.split(/\s+/u);
-  const distinctWords = [...new Set(words)];
-  let pattern: RegExp | undefined;
-  return (subject, budget) => {
-    const text = subject.normalized;
-    for (const word of distinctWords) {
-      const found = text.indexOf(word);
-      budget.steps -= Math.ceil((found < 0 ? text.length : found + word.length) / SCANNED_CHARS_PER_UNIT);
-      if (found < 0) return false;
-    }
-    if (budget.steps <= 0) return false;
-    if (!pattern) {
-      pattern = phrasePattern(normalizedKeyword, words);
-      budget.steps -= PHRASE_COMPILE_COST;
-    }
-    const match = pattern.exec(text);
-    const scanned = match ? match.index + match[0].length : text.length;
-    budget.steps -= Math.ceil((scanned * normalizedKeyword.length) / PHRASE_COMPARISONS_PER_UNIT);
-    return match !== null;
-  };
+function afterKeyword(normalizedKeyword: string): string {
+  if (!ENDS_WITH_WORD_CHARACTER.test(normalizedKeyword)) return "";
+  const southern = ENDS_IN_SOUTHERN_SCRIPT.test(normalizedKeyword);
+  if (!southern && !ENDS_IN_NORTHERN_SCRIPT.test(normalizedKeyword)) return WHOLE_WORD;
+  const lastWord = normalizedKeyword.slice(normalizedKeyword.lastIndexOf(" ") + 1);
+  if (!southern && (lastWord.match(/\p{L}/gu)?.length ?? 0) < 3) return WITH_SHORT_ENDING;
+  if (!/[\p{L}\p{N}_]$/u.test(lastWord)) return "";
+  return southern ? WITH_ANY_ENDING : `(?:${WITH_ANY_ENDING}|${WITH_SHORT_ENDING})`;
 }
 
 /** Places one phrase is looked at in a text; a real text holds a handful, and this bounds the rest. */
 const MAX_PHRASE_PLACES = 250;
+/** Long enough for any of the short endings and the character after it. */
+const AFTER_KEYWORD_LENGTH = Math.max(...SHORT_WORD_ENDINGS.map((ending) => normalizedText(ending).length)) + 2;
+/** One compiled pattern for each of the few answers {@link afterKeyword} gives. */
+const afterPatterns = new Map<string, RegExp>();
+function afterPattern(phrase: string): RegExp {
+  const source = afterKeyword(phrase);
+  const pattern = afterPatterns.get(source) ?? new RegExp(`^${source}`, "u");
+  afterPatterns.set(source, pattern);
+  return pattern;
+}
 
-/** Whether the phrase stands in the text as whole words. Both are normalized, so one space separates words. */
-function includesPhrase(text: string, phrase: string): boolean {
+/**
+ * Whether the phrase stands in the text as whole words. Both are normalized, so
+ * one space separates words. `first` is where it is found first, when known.
+ */
+function includesPhrase(text: string, phrase: string, first = text.indexOf(phrase)): boolean {
   if (!phrase) return false;
   const checkBefore = STARTS_WITH_WORD_CHARACTER.test(phrase);
-  const checkAfter = ENDS_WITH_WORD_CHARACTER.test(phrase);
+  const after = afterPattern(phrase);
   let places = 0;
-  for (let at = text.indexOf(phrase); at >= 0 && places < MAX_PHRASE_PLACES; at = text.indexOf(phrase, at + 1)) {
+  for (let at = first; at >= 0 && places < MAX_PHRASE_PLACES; at = text.indexOf(phrase, at + 1)) {
     places += 1;
     const end = at + phrase.length;
     // Two code units hold any one character.
     const insideWord = (checkBefore && ENDS_WITH_WORD_CHARACTER.test(text.slice(Math.max(0, at - 2), at)))
-      || (checkAfter && STARTS_WITH_WORD_CHARACTER.test(text.slice(end, end + 2)));
+      || !after.test(text.slice(end, end + AFTER_KEYWORD_LENGTH));
     if (!insideWord) return true;
   }
   return false;
+}
+
+/**
+ * "any" and "all": the keyword as a whole phrase, charged for the work it can
+ * cost. Every word of the phrase has to appear somewhere in the text before
+ * the phrase can, so a substring scan per word (charged per character scanned)
+ * rules out most keywords. When every word is there, the phrase is looked for,
+ * charged for up to one comparison per keyword character at every position. A
+ * check that finds the budget spent partway counts as no match.
+ */
+function phraseMatcher(phrase: string): KeywordMatcher {
+  const distinctWords = [...new Set(phrase.split(" "))];
+  const standsIn = (text: string, budget: RegexBudget): boolean => {
+    let found = 0;
+    for (const word of distinctWords) {
+      found = text.indexOf(word);
+      budget.steps -= Math.ceil((found < 0 ? text.length : found + word.length) / SCANNED_CHARS_PER_UNIT);
+      if (found < 0) return false;
+    }
+    if (budget.steps <= 0) return false;
+    budget.steps -= Math.ceil((text.length * phrase.length) / PHRASE_COMPARISONS_PER_UNIT);
+    return includesPhrase(text, phrase, distinctWords[0] === phrase ? found : undefined);
+  };
+  return (subject, budget) => wordTexts(subject).some((text) => standsIn(text, budget));
 }
 
 /** Builds one keyword's matcher, charging `budget` for the work. */
@@ -975,7 +1003,7 @@ function compileKeywordMatcher(mode: KeywordMode, keyword: string, budget: Regex
   const normalizedKeyword = normalizedText(keyword);
   if (mode === "contains") return normalizedKeyword ? (subject) => subject.normalized.includes(normalizedKeyword) : neverMatches;
   if (mode === "exact") return normalizedKeyword ? (subject) => subject.normalized === normalizedKeyword : neverMatches;
-  if (mode === "ignored") return (subject) => includesPhrase(subject.normalized, normalizedKeyword);
+  if (mode === "ignored") return (subject) => wordTexts(subject).some((text) => includesPhrase(text, normalizedKeyword));
   budget.steps -= keyword.length * PHRASE_SETUP_COST_PER_CHAR;
   return normalizedKeyword ? phraseMatcher(normalizedKeyword) : neverMatches;
 }
@@ -1132,8 +1160,8 @@ export function isOnlyAKeyword(text: string, keywords: string[]): boolean {
 
 /** Whether any of the words or phrases stands in `text` as whole words, however it is written. */
 export function mentionsAnyPhrase(text: string, phrases: string[]): boolean {
-  const { normalized } = subjectFor(text);
-  return phrases.some((phrase) => includesPhrase(normalized, normalizedText(phrase)));
+  const texts = wordTexts(subjectFor(text));
+  return phrases.some((phrase) => texts.some((part) => includesPhrase(part, normalizedText(phrase))));
 }
 
 /**

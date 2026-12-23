@@ -23,7 +23,7 @@ export const moreQuestions: Readonly<Record<string, readonly ContentBlock[]>> = 
     ["Can the same question be answered in Hindi and in English?", "Yes, with two automations. One listens for ‘kitna’, ‘kimat’ and ‘कीमत’ and answers in Hindi. The other listens for ‘price’ and ‘cost’ and answers in English. Linkar only looks at the words. It does not detect a language or translate, so change both texts when a price changes."],
   ],
   "/features/instagram-keyword-replies": [
-    ["Do capital letters, emoji or Hindi letters matter?", "Capitals do not: PRICE, Price and price are the same word. An emoji can be a keyword, and so can a word in Devanagari, Tamil or Bengali script. Linkar looks for the whole word, so OPEN is found in ‘are you open?’ but not in ‘opening’. It does not correct spelling, so add the common slips yourself."],
+    ["Do capital letters, emoji or Hindi letters matter?", "Capitals do not: PRICE, Price and price are the same word. An emoji can be a keyword, and so can a word in Devanagari, Tamil or Bengali script. Linkar looks for the whole word, so OPEN is found in ‘are you open?’ but not in ‘opening’. Endings in Indian languages are fine: ‘किताब’ is found in ‘किताबें’. It does not correct spelling, so add the common slips yourself."],
     ["How many words can one automation have?", "Up to 50, though five to ten are usually enough: the word itself, its plural, and the ways your customers really write it, such as ‘rate’, ‘rate list’ and ‘kitna’. If one list mixes prices with opening hours, make two automations. A single message cannot answer both well."],
   ],
   "/features/instagram-reel-comment-automation": [

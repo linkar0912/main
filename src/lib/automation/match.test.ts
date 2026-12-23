@@ -455,16 +455,15 @@ describe("one keyword budget per event for every match mode", () => {
     expect(includes.mock.calls.filter(([word]) => word === "pdf")).toHaveLength(1);
   });
 
-  it("rules out a phrase with a missing word before building or running its pattern", () => {
-    const exec = vi.spyOn(RegExp.prototype, "exec");
-    const ran = (word: string) => exec.mock.contexts.filter((pattern) => (pattern as RegExp).source.includes(word)).length;
+  it("looks for a phrase only when every word of it is there", () => {
+    const indexOf = vi.spyOn(String.prototype, "indexOf");
+    const lookedFor = (phrase: string) => indexOf.mock.calls.filter(([value]) => value === phrase).length;
     const event = { ...commentEvent, id: "prefilter", text: "send the guide" };
 
     expect(matchesTrigger(keywordFlow(["free yoga guide"]), event)).toBe(false);
-    expect(ran("yoga")).toBe(0);
-    // Every word is there but not as one phrase, so the pattern runs and says no.
+    expect(lookedFor("free yoga guide")).toBe(0);
     expect(matchesTrigger(keywordFlow(["guide send"]), event)).toBe(false);
-    expect(ran("guide\\s+send")).toBe(1);
+    expect(lookedFor("guide send")).toBe(1);
   });
 
   it("counts any-mode keywords as no match once the event's budget is spent", () => {
@@ -675,18 +674,68 @@ describe("keywords in every script our customers write", () => {
     ["लिंक", "लिंकन कार", "link, a Lincoln car"],
     ["दर", "दरवाजा कुठे आहे", "Marathi: rate, door"],
     ["भाव", "भावाला सांग", "Marathi: price, to the brother"],
-    ["விலை", "விலைமதிப்பற்ற பரிசு", "Tamil: price, priceless gift"],
+    ["दाम", "दामादों को", "price, to the sons-in-law"],
+    ["कॉल", "कॉलेज की फीस", "call, college fees"],
+    ["बुक", "बुकमार्क", "book, bookmark"],
     ["দাম", "দামি জিনিস", "Bengali: price, expensive thing"],
+    ["চা", "চার", "Bengali: tea, four"],
     ["دام", "دامن کا رنگ", "Urdu: price, hem"],
     ["ભાવ", "ભાવના છે", "Gujarati: price, feeling"],
     ["ధర", "ధరణి", "Telugu: price, earth"],
-    ["ಬೆಲೆ", "ಬೆಲೆಬಾಳುವ", "Kannada: price, valuable"],
+    ["ದರ", "ದರ್ಶನ", "Kannada: rate, a visit to a temple"],
     ["ਮੁੱਲ", "ਮੁੱਲਵਾਨ", "Punjabi: price, valuable"],
     ["price", "priceless", "English"],
     ["price", "the prices", "English"],
   ])("does not find %s in %s (%s)", (keyword, text) => {
     expect(findMatchedKeyword(text, [keyword])).toBeUndefined();
     expect(mentionsAnyPhrase(text, [keyword])).toBe(false);
+  });
+
+  // Words with an ending, and in the south with the next word, as people write them.
+  it.each([
+    ["दाम", "दामों की लिस्ट"],
+    ["लिंक", "लिंक्स भेजो"],
+    ["रेट", "रेट्स?"],
+    ["हाँ", "हांजी"],
+    ["कीमत", "कीमतें बताओ"],
+    ["किताब", "मुझे किताबें चाहिए"],
+    ["फ्री गाइड", "फ्री गाइड्स"],
+    ["माहिती", "माहितीसाठी"],
+    ["किंमत", "किंमतीत"],
+    ["দাম", "শাড়ির দামটা কত?"],
+    ["দাম", "দামের লিস্ট"],
+    ["লিংক", "লিংকে"],
+    ["কত", "দাম কতো"],
+    ["લિંક", "લિંકો મોકલો"],
+    ["ਰੇਟ", "ਰੇਟਾਂ"],
+    ["விலை", "விலையென்ன?"],
+    ["விலை", "விலையா"],
+    ["விலை", "விலைக்கு"],
+    ["விலை", "விலைப்பட்டியல் அனுப்புங்க"],
+    ["வேண்டும்", "எனக்கு வேண்டுமா"],
+    ["லிங்க்", `லிங்க்${ZWNJ}கு`],
+    ["ధర", "ధరెంత"],
+    ["లింక్", `లింక్${ZWNJ}ని పంపండి`],
+    ["లింక్", "లింకు పంపండి"],
+    ["ఎంత", `రేట్${ZWNJ}ఎంత`],
+    ["ఫ్రీ", "ఫ్రీగా ఇస్తారా"],
+    ["ಬೆಲೆ", "ಬೆಲೆಯೆಷ್ಟು"],
+    ["ಬೆಲೆ", "ಬೆಲೆಎಷ್ಟು"],
+    ["ಲಿಂಕ್", `ಲಿಂಕ್${ZWNJ}ಗಳು`],
+    ["ಮಾಹಿತಿ", "ಮಾಹಿತಿಗಾಗಿ"],
+    ["ലിങ്ക്", "ലിങ്കുണ്ടോ"],
+    ["ലിങ്ക്", `ലിങ്ക്${ZWNJ}ണ്ടോ`],
+  ])("finds %s in %s", (keyword, text) => {
+    expect(findMatchedKeyword(text, [keyword])).toBe(keyword);
+    expect(findMatchedKeyword(text, [keyword], "all")).toBe(keyword);
+    expect(mentionsAnyPhrase(text, [keyword])).toBe(true);
+  });
+
+  it("finds a southern word written with a joiner in the middle, with it and without it", () => {
+    const software = `సాఫ్ట్${ZWNJ}వేర్`;
+    for (const [keyword, text] of [[software, software], [software, "సాఫ్ట్వేర్ కావాలి"], ["సాఫ్ట్వేర్", `${software} కావాలి`]]) {
+      expect(findMatchedKeyword(text, [keyword]), text).toBe(keyword);
+    }
   });
 
   it.each([

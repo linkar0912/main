@@ -233,8 +233,10 @@ const TOPICS: Topic[] = [
         a: (
           <>
             Capital letters, accents and punctuation don&apos;t matter, and only whole words count:
-            &ldquo;price&rdquo; matches &ldquo;PRICE!!&rdquo; but not &ldquo;priceless&rdquo;. It works the
-            same way in Hindi, Tamil and every other script. For comments, <strong>More matching
+            &ldquo;price&rdquo; matches &ldquo;PRICE!!&rdquo; but not &ldquo;priceless&rdquo;. It works in
+            every script, and in Indian languages a word also counts with its ending:
+            &ldquo;किताब&rdquo; matches &ldquo;किताबें&rdquo;, and &ldquo;விலை&rdquo; matches
+            &ldquo;விலையென்ன&rdquo;. For comments, <strong>More matching
             options</strong> lets you ask for all of the words, the words as one phrase, the whole
             comment, any of the words even inside longer words, or a pattern (regex). Words to ignore
             stop the reply even when your words match, and they count as whole words too.
@@ -307,8 +309,8 @@ const TOPICS: Topic[] = [
           <>
             One of them replies, so nobody gets two answers to one comment or message. The higher
             priority goes first; you set it in the Limits step, under &ldquo;If another automation also
-            matches&rdquo;. With the same number a campaign goes before an ordinary automation, and after
-            that they go by name. An automation outside its dates is passed over, so the next one
+            matches&rdquo;. With the same number a campaign goes first, then the ones that wait for a
+            keyword before the ones that answer everything, and after that they go by name. An automation outside its dates is passed over, so the next one
             replies. Two things stay apart: a welcome message is sent as well as the answer to a first
             question, and a <strong>Any DM</strong> automation only replies when nothing else did.
           </>
