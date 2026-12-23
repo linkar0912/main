@@ -57,6 +57,7 @@ import { broadcastSegmentCutoff, InstagramAccountOwnershipError, FacebookPageOwn
 import { createPrismaBroadcastStartStore } from "./broadcast-store";
 import { createPrismaReplyExportStore } from "./reply-export";
 import { CAPTURED_STATES, EXECUTION_CLAIM_LEASE_MS } from "./repository";
+import { ANSWERS_THE_CHAT } from "./automation/chat-answer";
 import { LEAD_FORM_CLOSINGS } from "./automation/lead-form-keys";
 import { cutText } from "./automation/cut-text";
 import { containsPattern, inboxSearchTerms, type ContactSearch } from "./repository";
@@ -1169,7 +1170,7 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
             AND d."createdAt" >= (${dayStarts[0]}::timestamptz AT TIME ZONE 'UTC') - INTERVAL '7 days'
             AND d."sentAt" >= (${dayStarts[0]}::timestamptz AT TIME ZONE 'UTC')
             AND d."state" = 'SENT'
-            ${automationId ? Prisma.sql`AND d."automationId" = ${automationId}` : Prisma.empty}
+            AND d."automationId" ${automationId ? Prisma.sql`= ${automationId}` : Prisma.sql`IS NOT NULL`}
         ), split AS (
           SELECT *, "day" > ${dayStarts.length / 2} AS "recent" FROM reply
         )
@@ -3113,12 +3114,26 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
         preview: string | null;
         unread: boolean;
         lastMessageDirection: string | null;
+        unanswered: boolean | null;
       };
       const rows = await client.$queryRaw<RawRow[]>(Prisma.sql`
         SELECT c.*,
           c."lastInboundAt" AS "latestInboundAt",
           c."lastInboundPreview" AS "preview",
-          ${unreadSql} AS "unread"
+          ${unreadSql} AS "unread",
+          CASE WHEN c."lastMessageDirection" = 'OUTBOUND' THEN (
+            SELECT BOOL_AND(NOT ${ANSWERS_THE_CHAT})
+            FROM "OutboundDelivery" d
+            LEFT JOIN "Automation" a ON a."id" = d."automationId"
+            WHERE d."workspaceId" = c."workspaceId"
+              AND d."instagramAccountId" = c."instagramAccountId"
+              AND d."recipientId" = c."igScopedUserId"
+              -- The index goes by createdAt. Nothing waits longer than this to go out.
+              AND d."createdAt" >= c."lastInboundAt" - INTERVAL '7 days'
+              AND d."state" = 'SENT'
+              AND d."kind" NOT IN ('LEAD_EMAIL', 'LEAD_WEBHOOK')
+              AND COALESCE(d."sentAt", d."updatedAt") >= c."lastInboundAt"
+          ) END AS "unanswered"
         FROM "AutomationContact" c
         WHERE ${Prisma.join(conditions, " AND ")}
         ORDER BY ${order}
@@ -3132,7 +3147,7 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
         unread: row.unread,
         // Kept by database triggers (20261012130000_contact_last_message_direction).
         ...(row.lastMessageDirection === "INBOUND" || row.lastMessageDirection === "OUTBOUND"
-          ? { lastMessageDirection: row.lastMessageDirection }
+          ? { lastMessageDirection: row.unanswered ? "INBOUND" as const : row.lastMessageDirection }
           : {}),
       }));
       const last = visible.at(-1);
@@ -3661,7 +3676,7 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       return [...counts.values()];
     },
 
-    async enrollContactInSequence(workspaceId, sequenceId, contactId, firstDelayHours, nowIso) {
+    async enrollContactInSequence(workspaceId, sequenceId, contactId, firstDelayHours, nowIso, options) {
       const [sequence, contact] = await Promise.all([
         client.automationSequence.findFirst({ where: { id: sequenceId, workspaceId } }),
         client.automationContact.findFirst({ where: { id: contactId, workspaceId } }),
@@ -3670,7 +3685,7 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
       const existing = await client.sequenceEnrollment.findUnique({
         where: { sequenceId_contactId: { sequenceId, contactId } },
       });
-      if (existing && existing.state !== "CANCELLED") return { created: false };
+      if (existing ? existing.state !== "CANCELLED" : options?.onlyAgain) return { created: false };
       const nextSendAt = new Date(Date.parse(nowIso) + firstDelayHours * 3_600_000);
       if (existing) {
         const restarted = await client.sequenceEnrollment.updateMany({
@@ -3957,9 +3972,10 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
               AND p."igScopedUserId" = c."igScopedUserId"
               AND p."pausedAt" IS NOT NULL
           )
-          AND NOT EXISTS (
+          AND EXISTS (
             SELECT 1 FROM "InstagramConnection" account
-            WHERE account."workspaceId" = c."workspaceId" AND account."igUserId" = c."instagramAccountId" AND account."planLimitedAt" IS NOT NULL
+            WHERE account."workspaceId" = c."workspaceId" AND account."igUserId" = c."instagramAccountId"
+              AND account."status" = 'CONNECTED' AND account."planLimitedAt" IS NULL
           )
           ${cutoff ? Prisma.sql`AND c."lastSeenAt" < ${utc(cutoff)}` : Prisma.empty}
           ${segment === "captured_email" ? Prisma.sql`AND c."state"::text IN (${Prisma.join(CAPTURED_STATES)}) AND c."email" IS NOT NULL` : Prisma.empty}

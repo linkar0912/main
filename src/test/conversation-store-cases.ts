@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { beforeEach, describe, expect, it } from "vitest";
-import type { AutomationRepository, RecordInboundEventInput, RecordSentMessageInput } from "@/src/lib/repository";
+import type { FlowDefinition } from "@/src/lib/automation/types";
+import type { AutomationRepository, OutboundDeliveryKind, RecordInboundEventInput, RecordSentMessageInput } from "@/src/lib/repository";
 
 /**
  * What both stores must do with the messages of an account. Run by
@@ -132,6 +133,57 @@ export function describeConversationStore(name: string, open: () => AutomationRe
         await repository.recordSentMessage(reply("mid_2", 5, { kind: "CAMPAIGN_ACTION" }));
 
         expect(await inbox()).toMatchObject([{ unread: true, lastMessageDirection: "OUTBOUND" }]);
+      });
+
+      describe("and who it leaves waiting", () => {
+        type Trigger = Extract<FlowDefinition, { version: 1 }>["trigger"];
+        const flow = (trigger: Trigger, conditions: Extract<FlowDefinition, { version: 1 }>["conditions"] = []): FlowDefinition =>
+          ({ version: 1, trigger, conditions, actions: [{ type: "send_text", text: "Hi" }] });
+        const KEYWORD: Trigger = { type: "message", match: "keyword", keywords: ["price"] };
+        const EVERY_MESSAGE: Trigger = { type: "message", match: "any", keywords: [] };
+        /** Who spoke last after a question at minute 0 and these messages, one a minute. */
+        async function afterwards(...sent: { kind: OutboundDeliveryKind; definition?: FlowDefinition; key?: string }[]) {
+          await repository.recordInboundEvent(message(randomUUID(), 0, "Do you have this in red? I want to order 3"));
+          for (const [index, { kind, definition, key }] of sent.entries()) {
+            const automation = definition && await repository.createAutomation(workspaceId, { name: "Reply", definition, instagramAccountId: account });
+            const id = randomUUID();
+            await repository.recordSentMessage(reply(id, index + 1, { kind, automationId: automation?.id, ...(key ? { deliveryKey: `${account}:${id}${key}` } : {}) }));
+          }
+          return (await inbox())[0]!.lastMessageDirection;
+        }
+
+        it.each([
+          ["a default reply that answers every message", { kind: "CLASSIC_ACTION", definition: flow(EVERY_MESSAGE) }],
+          ["the form of one", { kind: "EMAIL_CAPTURE", definition: flow(EVERY_MESSAGE) }],
+          ["an answer to every story reply", { kind: "CLASSIC_ACTION", definition: flow({ type: "story_reply", match: "any", keywords: [] }) }],
+          ["a welcome", { kind: "CLASSIC_ACTION", definition: flow({ type: "first_contact" }) }],
+          ["the answer to a comment", { kind: "CLASSIC_ACTION", definition: flow({ type: "comment", match: "any", keywords: [], mediaIds: [] }) }],
+          ["a campaign's answer to a comment", { kind: "CAMPAIGN_ACTION", key: ":action:opening_reply" }],
+          ["a broadcast", { kind: "BROADCAST_RECIPIENT" }],
+          ["a sequence step", { kind: "SEQUENCE_STEP" }],
+          ["a reminder", { kind: "FLOW_FOLLOWUP", definition: flow(KEYWORD) }],
+        ] as const)("%s is no answer to their question", async (_what, sent) => {
+          expect(await afterwards(sent)).toBe("INBOUND");
+        });
+
+        it.each([
+          ["a teammate's reply", { kind: "MANUAL_INBOX" }],
+          ["an automation for their words", { kind: "CLASSIC_ACTION", definition: flow(KEYWORD) }],
+          ["one that looks for words another way", { kind: "CLASSIC_ACTION", definition: flow(EVERY_MESSAGE, [{ type: "contains_keyword", keywords: ["red"] }]) }],
+          ["the next question of its form", { kind: "EMAIL_CAPTURE", definition: flow(KEYWORD) }],
+          ["a campaign's answer to a tap", { kind: "CAMPAIGN_ACTION", key: ":action:final_delivery" }],
+          ["Linkar's answer to a STOP", { kind: "CLASSIC_ACTION" }],
+        ] as const)("%s is one", async (_what, sent) => {
+          expect(await afterwards(sent)).toBe("OUTBOUND");
+        });
+
+        it("counts an answer whatever else went out around it", async () => {
+          expect(await afterwards({ kind: "CLASSIC_ACTION", definition: flow(EVERY_MESSAGE) }, { kind: "MANUAL_INBOX" }, { kind: "BROADCAST_RECIPIENT" })).toBe("OUTBOUND");
+          await repository.recordInboundEvent(message("mid_again", 10, "And in blue?"));
+          expect((await inbox())[0]!.lastMessageDirection).toBe("INBOUND");
+          await repository.recordSentMessage(reply("mid_broadcast", 11, { kind: "BROADCAST_RECIPIENT" }));
+          expect((await inbox())[0]!.lastMessageDirection).toBe("INBOUND");
+        });
       });
 
       it("confirms a reply Instagram had not answered for", async () => {

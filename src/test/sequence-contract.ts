@@ -42,6 +42,20 @@ export function describeSequenceEnrollments(store: { repository: () => Automatio
     expect(second.enrollment!.id).not.toBe(first.enrollment!.id);
   });
 
+  it("can start only the ones that stopped, and lets nobody new in", async () => {
+    const { repository, workspaceId, account, sequence, join } = await world();
+    const { enrollment } = await join("asha");
+    await repository.cancelSequenceEnrollment(enrollment!.id);
+    await repository.touchContact(workspaceId, account, "ravi", new Date().toISOString());
+    const again = async (person: string) => repository.enrollContactInSequence(
+      workspaceId, sequence.id, (await repository.getContact(workspaceId, account, person))!.id, 0, new Date().toISOString(), { onlyAgain: true },
+    );
+
+    expect(await again("asha")).toEqual({ created: true });
+    expect(await again("asha")).toEqual({ created: false });
+    expect(await again("ravi")).toEqual({ created: false });
+  });
+
   it("does not start a finished sequence again", async () => {
     const { repository, join } = await world();
     const { enrollment } = await join("asha");

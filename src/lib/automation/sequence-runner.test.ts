@@ -149,6 +149,61 @@ describe("a sequence step that cannot go out yet", () => {
   });
 });
 
+describe("somebody whose turn comes later in the same round", () => {
+  /** Two people are due; `before` happens while the first one's message is on its way. */
+  async function duringTheRound(before: (repository: Awaited<ReturnType<typeof world>>["repository"], accountId: string, person: string) => Promise<unknown>) {
+    const { repository, texts, send, sweep, connect, enroll } = await world();
+    await connect("shop");
+    await enroll("shop", "asha", [step("to asha", 0)]);
+    await enroll("shop", "ravi", [step("to ravi", 0)]);
+    send.mockImplementationOnce(async (_connection, _recipient, message) => {
+      texts.push(message.text);
+      await before(repository, "ig_shop", "ravi");
+      return { message_id: "mid_first" };
+    });
+    await sweep();
+    return { repository, texts, sweep };
+  }
+
+  it("gets nothing after a STOP", async () => {
+    const { texts, sweep } = await duringTheRound((repository, account, person) => repository.suppressContact("shop", account, person, new Date().toISOString()));
+    await later(HOUR, () => sweep());
+    expect(texts).toEqual(["to asha"]);
+  });
+
+  it("waits when a teammate takes over", async () => {
+    const { texts, sweep } = await duringTheRound((repository, account, person) =>
+      repository.pauseContactAutomations("shop", account, person, new Date(Date.now() + 2 * HOUR).toISOString(), "manual_reply"));
+    await later(HOUR, () => sweep());
+    expect(texts).toEqual(["to asha"]);
+    await later(4 * HOUR, () => sweep());
+    expect(texts).toEqual(["to asha", "to ravi"]);
+  });
+});
+
+describe("a sequence that was switched off for some hours", () => {
+  it("goes on with its own distance between the messages, not with everything it missed at once", async () => {
+    const { repository, texts, sweep, connect, enroll } = await world();
+    await connect("shop");
+    const sequence = await enroll("shop", "lead", [step("one", 0), step("two", 3), step("three", 3), step("four", 3)]);
+    await sweep();
+    await repository.updateSequence("shop", sequence.id, { status: "PAUSED" });
+    await later(12 * HOUR, () => sweep());
+    expect(texts).toEqual(["one"]);
+
+    await repository.updateSequence("shop", sequence.id, { status: "ACTIVE" });
+    for (let minute = 0; minute < 80; minute += 10) await later(12 * HOUR + minute * 60_000, () => sweep());
+    expect(texts).toEqual(["one", "two"]);
+    await later(13.6 * HOUR, () => sweep());
+    expect(texts).toEqual(["one", "two", "three"]);
+    // From here on it is on time again.
+    await later(15 * HOUR, () => sweep());
+    expect(texts).toEqual(["one", "two", "three"]);
+    await later(16.7 * HOUR, () => sweep());
+    expect(texts).toEqual(["one", "two", "three", "four"]);
+  });
+});
+
 describe("editing a sequence people are in", () => {
   async function midway() {
     const everything = await world();

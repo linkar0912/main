@@ -102,6 +102,32 @@ describe("inbox projections", () => {
     ]);
   });
 
+  it("leaves out messages that were called off, and tells Linkar's own from a teammate's", () => {
+    const row = (id: string, minute: number, fields: Partial<OutboundDeliveryRecord>): OutboundDeliveryRecord => ({
+      id, deliveryKey: id, workspaceId: "workspace_1", kind: "BROADCAST_RECIPIENT", recipientId: "person_1", instagramAccountId: "ig_1", payload: { type: "text", text: id },
+      state: "SENT", retryable: false, attemptCount: 1, createdAt: `2026-09-03T10:0${minute}:00.000Z`, updatedAt: `2026-09-03T10:0${minute}:00.000Z`, ...fields,
+    });
+
+    const conversation = buildConversation(contact, [
+      row("cancelled broadcast", 1, { state: "CANCELLED" }),
+      row("reminder they no longer needed", 2, { kind: "FLOW_FOLLOWUP", state: "FAILED", resultCode: "SUPPRESSED", lastError: "They replied, so the reminder was not needed" }),
+      row("came too late", 3, { state: "FAILED", resultCode: "WINDOW_CLOSED", lastError: "The 24-hour window has closed" }),
+      row("refused", 4, { state: "FAILED", resultCode: "PROVIDER_REJECTED", lastError: "Refused" }),
+      row("waiting for its turn", 5, { state: "PENDING" }),
+      row("by a teammate", 6, { kind: "MANUAL_INBOX" }),
+      row("by a teammate, refused", 7, { kind: "MANUAL_INBOX", state: "FAILED", resultCode: "SUPPRESSED", lastError: "They replied" }),
+    ], [inbound]);
+
+    expect(conversation.map(({ text, status, automatic }) => [text, status, automatic])).toEqual([
+      ["Can you help?", "received", undefined],
+      ["came too late", "failed", true],
+      ["refused", "failed", true],
+      ["waiting for its turn", "sending", true],
+      ["by a teammate", "sent", undefined],
+      ["by a teammate, refused", "failed", undefined],
+    ]);
+  });
+
   it("does not treat comments as opening the Instagram messaging window", () => {
     const comment = { ...inbound, id: "event_2", eventType: "comment.created", receivedAt: "2026-09-03T10:30:00.000Z" };
     const result = buildInboxContacts([contact], [comment], new Map(), Date.parse("2026-09-03T11:00:00.000Z"));

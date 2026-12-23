@@ -1,6 +1,7 @@
 import { isWithinMessagingWindow } from "./messaging-window";
 import { decodeInteractionPayloadShape, isCanonicalBase64Url } from "./automation/postback";
 import { clientKeyOf, replyProblem } from "./inbox-reply";
+import { skipReason } from "./reply-counts";
 import type { AutomationContactRecord, OutboundDeliveryRecord, WebhookEventRecord } from "./repository";
 
 const MESSAGE_EVENT_TYPES = new Set([
@@ -32,6 +33,8 @@ export type InboxMessage = {
   attachment?: { type: string; label: string; url?: string };
   /** The key of a reply typed in this inbox; Retry uses it again. */
   clientKey?: string;
+  /** Sent by Linkar, not by a teammate. */
+  automatic?: true;
 };
 
 function identityKey(accountId: string, personId: string): string {
@@ -113,6 +116,11 @@ function deliveryText(delivery: OutboundDeliveryRecord): string | undefined {
   return undefined;
 }
 
+/** An automatic message that was called off before it went out: nobody has to know or do anything. */
+function wasCalledOff(delivery: OutboundDeliveryRecord): boolean {
+  return delivery.kind !== "MANUAL_INBOX" && (delivery.state === "CANCELLED" || skipReason(delivery) === "notNeeded");
+}
+
 function deliveryStatus(state: OutboundDeliveryRecord["state"]): InboxMessage["status"] {
   if (state === "SENT") return "sent";
   if (state === "FAILED") return "failed";
@@ -169,7 +177,8 @@ export function buildConversation(
   const outbound: InboxMessage[] = deliveries.flatMap((delivery) => {
     if (delivery.workspaceId !== contact.workspaceId
       || delivery.instagramAccountId !== contact.instagramAccountId
-      || delivery.recipientId !== contact.igScopedUserId) return [];
+      || delivery.recipientId !== contact.igScopedUserId
+      || wasCalledOff(delivery)) return [];
     const attachment = attachmentOf(delivery.payload);
     const text = deliveryText(delivery) ?? attachment?.label;
     if (!text) return [];
@@ -186,6 +195,7 @@ export function buildConversation(
       ...(error ? { error } : {}),
       ...(attachment ? { attachment } : {}),
       ...(clientKey ? { clientKey } : {}),
+      ...(delivery.kind === "MANUAL_INBOX" ? {} : { automatic: true as const }),
     }];
   });
   return [...inbound, ...outbound].sort((left, right) => left.at.localeCompare(right.at) || left.id.localeCompare(right.id));

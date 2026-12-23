@@ -61,6 +61,7 @@ import { broadcastSegmentCutoff, InstagramAccountOwnershipError, FacebookPageOwn
 import { CAPTURED_STATES, EXECUTION_CLAIM_LEASE_MS, isAbandonedExecutionClaim, isStaleExecutionClaim } from "./repository";
 import { createMemoryBroadcastStartStore } from "./broadcast-store";
 import { createMemoryReplyExportStore } from "./reply-export";
+import { answersTheChat } from "./automation/chat-answer";
 import { LEAD_FORM_CLOSINGS } from "./automation/lead-form-keys";
 import { cutText } from "./automation/cut-text";
 import { computeFunnelSummary } from "./automation/activity-summary";
@@ -185,7 +186,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
 
   function sentReplies(workspaceId: string, automationId?: string): OutboundDeliveryRecord[] {
     return [...outboundDeliveries.values()].filter((delivery) => delivery.workspaceId === workspaceId
-      && (!automationId || delivery.automationId === automationId)
+      && delivery.automationId && (!automationId || delivery.automationId === automationId)
       && REPLY_KINDS.includes(delivery.kind) && delivery.state === "SENT" && delivery.sentAt);
   }
 
@@ -2174,19 +2175,18 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
           // Mirrors AutomationContact.lastOutboundAt / lastMessageDirection,
           // which Postgres keeps with triggers on WebhookEvent and on
           // OutboundDelivery reaching SENT (lead emails/webhooks excluded).
-          const lastOutboundAt = [...outboundDeliveries.values()]
+          const sentSince = [...outboundDeliveries.values()]
             .filter((delivery) => delivery.workspaceId === workspaceId
               && delivery.state === "SENT"
               && delivery.kind !== "LEAD_EMAIL"
               && delivery.kind !== "LEAD_WEBHOOK"
               && delivery.instagramAccountId === record.instagramAccountId
-              && delivery.recipientId === record.igScopedUserId)
-            .map((delivery) => delivery.sentAt ?? delivery.updatedAt)
-            .sort()
-            .at(-1);
-          const lastMessageDirection = lastOutboundAt && (!latestInboundAt || lastOutboundAt >= latestInboundAt)
-            ? "OUTBOUND" as const
-            : latestInboundAt ? "INBOUND" as const : undefined;
+              && delivery.recipientId === record.igScopedUserId
+              && (!latestInboundAt || (delivery.sentAt ?? delivery.updatedAt) >= latestInboundAt));
+          const answered = latestInboundAt
+            ? sentSince.some((delivery) => answersTheChat(delivery, automations.get(delivery.automationId ?? "")))
+            : sentSince.length > 0;
+          const lastMessageDirection = answered ? "OUTBOUND" as const : latestInboundAt ? "INBOUND" as const : undefined;
           return {
             record: copy(record),
             preview: text,
@@ -2689,13 +2689,13 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
       return [...counts.values()];
     },
 
-    async enrollContactInSequence(workspaceId, sequenceId, contactId, firstDelayHours, nowIso) {
+    async enrollContactInSequence(workspaceId, sequenceId, contactId, firstDelayHours, nowIso, options) {
       const sequence = sequences.get(sequenceId);
       const contact = contacts.get(contactId);
       if (sequence?.workspaceId !== workspaceId || contact?.workspaceId !== workspaceId) return { created: false };
       const pairKey = `${sequenceId}:${contactId}`;
       const existingId = enrollmentIdsByPair.get(pairKey);
-      if (existingId && enrollments.get(existingId)?.state !== "CANCELLED") return { created: false };
+      if (existingId ? enrollments.get(existingId)?.state !== "CANCELLED" : options?.onlyAgain) return { created: false };
       if (existingId) enrollments.delete(existingId);
       const nextSendAtMs = Date.parse(nowIso) + firstDelayHours * 3_600_000;
       const record: SequenceEnrollmentRecord = {
@@ -2952,7 +2952,7 @@ export function createMemoryRepository(seed: LegacyAutomationSeed[] = []): Autom
             && participant.workspaceId === workspaceId
             && participant.instagramAccountId === contact.instagramAccountId
             && participant.igScopedUserId === contact.igScopedUserId)) return false;
-          if ([...connections.values()].some((account) => account.planLimitedAt
+          if (![...connections.values()].some((account) => account.status === "CONNECTED" && !account.planLimitedAt
             && account.workspaceId === workspaceId
             && account.igUserId === contact.instagramAccountId)) return false;
           if (cutoff && contact.lastSeenAt >= cutoff.toISOString()) return false;

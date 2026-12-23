@@ -36,7 +36,7 @@ export interface BroadcastStartStore {
    * Only for active workspaces. Broadcasts without `startsAt` are never
    * listed: their messages are already in the queue.
    */
-  listBroadcastsToStart(input: { dueBefore: string; unqueuedBefore: string; limit: number }): Promise<BroadcastRecord[]>;
+  listBroadcastsToStart(input: { dueBefore: string; unqueuedBefore: string; unfinishedBefore: string; limit: number }): Promise<BroadcastRecord[]>;
   /**
    * PENDING -> RUNNING together with one delivery per person, or COMPLETED
    * when there is nobody. All or nothing and only once: null means it was
@@ -65,13 +65,14 @@ export function createPrismaBroadcastStartStore(
   mapRow: (row: Prisma.BroadcastGetPayload<object>) => BroadcastRecord,
 ): BroadcastStartStore {
   return {
-    async listBroadcastsToStart({ dueBefore, unqueuedBefore, limit }) {
+    async listBroadcastsToStart({ dueBefore, unqueuedBefore, unfinishedBefore, limit }) {
       const rows = await client.broadcast.findMany({
         where: {
           workspace: { status: "ACTIVE" },
           OR: [
             { status: "PENDING", startsAt: { lte: new Date(dueBefore) } },
             { status: "RUNNING", queuedAt: null, startsAt: { lte: new Date(unqueuedBefore) } },
+            { status: "RUNNING", queuedAt: { lte: new Date(unfinishedBefore) }, startsAt: { not: null } },
           ],
         },
         orderBy: [{ startsAt: "asc" }, { id: "asc" }],
@@ -164,12 +165,12 @@ export function createMemoryBroadcastStartStore(state: {
   const deliveriesOf = (id: string) => [...outboundDeliveries.values()].filter((delivery) => delivery.broadcastId === id);
 
   return {
-    async listBroadcastsToStart({ dueBefore, unqueuedBefore, limit }) {
+    async listBroadcastsToStart({ dueBefore, unqueuedBefore, unfinishedBefore, limit }) {
       return structuredClone([...broadcasts.values()]
         .filter((broadcast) => {
           if (!broadcast.startsAt || !state.isActive(broadcast.workspaceId)) return false;
           if (broadcast.status === "PENDING") return broadcast.startsAt <= dueBefore;
-          return broadcast.status === "RUNNING" && !broadcast.queuedAt && broadcast.startsAt <= unqueuedBefore;
+          return broadcast.status === "RUNNING" && (broadcast.queuedAt ? broadcast.queuedAt <= unfinishedBefore : broadcast.startsAt <= unqueuedBefore);
         })
         .sort((a, b) => a.startsAt!.localeCompare(b.startsAt!) || a.id.localeCompare(b.id))
         .slice(0, limit));

@@ -53,4 +53,14 @@ describe("conversation groups", () => {
     expect(lastSpeaker([message("inbound"), message("outbound", "failed")])).toBe("inbound");
     expect(lastSpeaker([message("inbound"), message("outbound", "sending")])).toBe("outbound");
   });
+
+  it("leaves it to the server whether an automatic message answered them", () => {
+    const automatic: InboxMessage = { ...message("outbound"), automatic: true };
+    expect(lastSpeaker([message("inbound"), automatic])).toBeUndefined();
+    expect(lastSpeaker([message("inbound"), { ...automatic, status: "sending" }])).toBeUndefined();
+    expect(lastSpeaker([message("inbound"), { ...automatic, status: "failed" }])).toBe("inbound");
+    expect(lastSpeaker([automatic, message("outbound")])).toBe("outbound");
+    expect(lastSpeaker([automatic, message("inbound")])).toBe("inbound");
+    expect(conversationGroupOf({ ...base, lastMessageDirection: "inbound" }, lastSpeaker([message("inbound"), automatic]))).toBe("waiting");
+  });
 });

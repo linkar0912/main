@@ -97,7 +97,7 @@ export function createPrismaReplyExportStore(client: Pick<PrismaClient, "$queryR
         SELECT 'reply' AS "type", d."id", d."createdAt", d."automationId", d."instagramAccountId", d."participantId", d."recipientId" AS "personId",
           NULL AS "state", NULL AS "matchedKeyword", NULL AS "mediaId", d."sentAt" AS "deliveredAt", NULL::timestamp AS "clickedAt"
         FROM "OutboundDelivery" d
-        WHERE d."workspaceId" = ${workspaceId} AND d."kind" = ${kind} AND d."state" = 'SENT' AND d."sentAt" IS NOT NULL
+        WHERE d."workspaceId" = ${workspaceId} AND d."kind" = ${kind} AND d."state" = 'SENT' AND d."sentAt" IS NOT NULL AND d."automationId" IS NOT NULL
         ${newest(Prisma.raw("d"), "reply")}
       )`);
       const rows = await client.$queryRaw<ReplyLogRow[]>(Prisma.sql`

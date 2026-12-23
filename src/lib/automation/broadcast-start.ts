@@ -17,6 +17,8 @@ const TOO_LATE_AFTER_MS = 3 * 60 * 60 * 1_000;
 /** How long the request that starts a broadcast gets to queue it before the worker looks. */
 const QUEUEING_GRACE_MS = 2 * 60 * 1_000;
 const CANCELLED_LOOKBACK_MS = 24 * 60 * 60 * 1_000;
+/** Everyone's 24 hours are over by then: whoever is still waiting has no job left to wait for. */
+const UNFINISHED_AFTER_MS = 25 * 60 * 60 * 1_000;
 const BATCH_SIZE = 50;
 
 /** WorkspaceUsagePeriod.periodStart for the current UTC month. */
@@ -131,6 +133,7 @@ async function waitingPeople(repository: AutomationRepository, broadcast: Broadc
 
 async function startOne(repository: AutomationRepository, broadcast: BroadcastRecord, now: Date): Promise<StartOutcome> {
   const { workspaceId, id } = broadcast;
+  if (broadcast.queuedAt) return closeBroadcast(repository, broadcast, "missed_start");
   const quietHours = await repository.getMessagingWindow(workspaceId);
   if (quietHours && isQuietNow(now, quietHours)) return "waiting";
   if (isOverdue(Date.parse(broadcast.startsAt ?? broadcast.createdAt), now.getTime(), TOO_LATE_AFTER_MS, quietHours)) {
@@ -180,6 +183,7 @@ export async function startDueBroadcasts(repository: AutomationRepository, now =
   const due = await repository.listBroadcastsToStart({
     dueBefore: now.toISOString(),
     unqueuedBefore: new Date(now.getTime() - QUEUEING_GRACE_MS).toISOString(),
+    unfinishedBefore: new Date(now.getTime() - UNFINISHED_AFTER_MS).toISOString(),
     limit: BATCH_SIZE,
   });
   for (const broadcast of due) {

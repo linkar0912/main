@@ -644,6 +644,7 @@ async function enrollNewLeadInSequences(
   accountId: string,
   sourceAutomationId: string,
   senderId: string,
+  options?: { onlyAgain?: boolean },
 ): Promise<void> {
   try {
     const contact = await repository.getContact(mapping.workspaceId, accountId, senderId);
@@ -656,6 +657,7 @@ async function enrollNewLeadInSequences(
         contact.id,
         sequence.steps[0]?.delayHours ?? 0,
         new Date().toISOString(),
+        options,
       );
       if (result.created) {
         logger.info("Contact enrolled in sequence", {
@@ -1999,6 +2001,9 @@ async function processEvent(
         allActionsDelivered = true;
         if (handover) unwrap(await handover);
         await openFormQuestion(repository, mapping, automation, contact, event, leadEmail ? questions : null);
+      } else if (capture && senderId) {
+        // They finished this form before. A sequence that ended early for them, by the 24 hours or a STOP, starts again.
+        await enrollNewLeadInSequences(repository, mapping, event.accountId, automation.id, senderId, { onlyAgain: true });
       }
       // Scheduled nudges: rendered now (tokens baked in), delivered later by the
       // worker, which re-checks opt-outs and the 24-hour window. Enqueued before

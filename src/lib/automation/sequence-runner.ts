@@ -133,8 +133,11 @@ async function deliverDueStep(send: DueSequenceSend, context: {
   messagingWindowFor: (workspaceId: string) => Promise<MessagingWindow | null>;
   result: SequenceSweepResult;
 }): Promise<void> {
-  const { enrollment, sequence, contact } = send;
+  const { enrollment, sequence } = send;
   const { repository, client, result } = context;
+  // Read again: a STOP may have come in while the people before this one got their message.
+  const contact = await repository.getContact(enrollment.workspaceId, send.contact.instagramAccountId, send.contact.igScopedUserId);
+  if (!contact) return;
   if (contact.suppressedAt) {
     await repository.cancelEnrollmentsForContact(contact.id);
     result.cancelled += 1;
@@ -274,10 +277,12 @@ async function deliverDueStep(send: DueSequenceSend, context: {
   const baseMs = Number.isFinite(Date.parse(enrollment.nextSendAt ?? ""))
     ? Date.parse(enrollment.nextSendAt!)
     : Date.now();
+  // After a long pause the missed steps would otherwise follow each other within minutes.
+  const delayMs = nextStep.delayHours * 3_600_000;
   await repository.advanceSequenceEnrollment(
     enrollment.id,
     position + 1,
-    new Date(baseMs + nextStep.delayHours * 3_600_000).toISOString(),
+    new Date(Math.max(baseMs + delayMs, Date.now() + delayMs / 2)).toISOString(),
     position,
   );
 }
