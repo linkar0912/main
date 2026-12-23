@@ -1049,6 +1049,61 @@ async function isBeingAskedForEmail(
 }
 
 /**
+ * Whether an earlier message has answered the question that is open in `contact`.
+ * What Linkar says to an answer (the next question, or that all is saved) is on
+ * their phone before Linkar has written down that the form moved on, so what
+ * they write then is no second answer to the question before.
+ */
+async function isAnsweredAlready(
+  repository: AutomationRepository,
+  event: NormalizedEvent,
+  contact: AutomationContactRecord,
+  automationId: string,
+): Promise<boolean> {
+  const question = contact.state === "AWAITING_FIELD" ? contact.awaitingFields?.[0]?.id : undefined;
+  const movesOn = question ? [`field:${question}:`] : ["question:", "confirmation"];
+  const latest = await repository.listOutboundDeliveriesForRecipient(contact.workspaceId, event.accountId, event.recipientId!, 5);
+  for (const delivery of latest) {
+    const [, answer, stage] = (delivery.automationId === automationId && /:event:(.+):capture:(.+)$/.exec(delivery.deliveryKey)) || [];
+    if (!stage || answer === event.id || !movesOn.some((start) => stage.startsWith(start))) continue;
+    const run = await repository.getExecution(contact.workspaceId, answerKey(automationId, answer, contact));
+    if (run?.status === "PROCESSING") return true;
+    // Either it was written down since `contact` was read, or it is from an earlier round of this form.
+    const now = await repository.getContact(contact.workspaceId, event.accountId, event.recipientId!);
+    return now?.awaitingAutomationId !== automationId || now.state !== contact.state || now.awaitingFields?.[0]?.id !== question;
+  }
+  return false;
+}
+
+/** The run in which a message is taken as the answer to the question that is open in `contact`. */
+function answerKey(automationId: string, eventId: string, contact: AutomationContactRecord): string {
+  return `${automationId}:${eventId}:${contact.state === "AWAITING_FIELD" ? "field-answer" : "email-reply"}`;
+}
+
+/** Puts a message back that came before Linkar had written down what it is about: a second or so, or minutes when the worker stopped in between. */
+function notWrittenDownYet(event: NormalizedEvent): SendDeferredError {
+  const waitMs = Math.min(Math.max(1_500, (Date.now() - event.timestamp) / 2), 30_000);
+  return new SendDeferredError("The question this answers is still being written down", waitMs, undefined, waitMs);
+}
+
+/** Takes a message as the answer to the open question. False when that was done before. */
+async function claimAnswer(
+  repository: AutomationRepository,
+  event: NormalizedEvent,
+  contact: AutomationContactRecord,
+  automationId: string,
+): Promise<boolean> {
+  const dedupeKey = answerKey(automationId, event.id, contact);
+  const [claimed, answered] = await Promise.all([
+    repository.claimExecution({ workspaceId: contact.workspaceId, automationId, externalEventId: event.id, dedupeKey }),
+    isAnsweredAlready(repository, event, contact, automationId).catch(() => false),
+  ]);
+  if (!claimed || !answered) return claimed;
+  await repository.releaseExecutionClaim(contact.workspaceId, dedupeKey);
+  throw notWrittenDownYet(event);
+}
+
+/**
  * Intercepts DMs from people who are mid email capture: validates their reply, stores
  * the address, and confirms (or asks again within a small retry budget). Returns a
  * result when the event was fully handled by the capture flow - the normal automation
@@ -1072,9 +1127,7 @@ async function processEmailCaptureReply(
 
   if (!contact?.awaitingAutomationId) {
     if (!await isBeingAskedForEmail(repository, mapping.workspaceId, event, contact, automations)) return null;
-    // It's noted in a second or so, or minutes later when the worker that asked has stopped.
-    const waitMs = Math.min(Math.max(1_500, (Date.now() - event.timestamp) / 2), 30_000);
-    throw new SendDeferredError("The question this answers is still being written down", waitMs, undefined, waitMs);
+    throw notWrittenDownYet(event);
   }
   if (contact.state !== "AWAITING_FIELD" && contact.state !== "AWAITING_EMAIL") return null;
 
@@ -1100,14 +1153,8 @@ async function processEmailCaptureReply(
   }
 
   const { automation, capture: emailCapture } = form;
-  const dedupeKey = `${automation.id}:${event.id}:email-reply`;
-  const claimed = await repository.claimExecution({
-    workspaceId: mapping.workspaceId,
-    automationId: automation.id,
-    externalEventId: event.id,
-    dedupeKey,
-  });
-  if (!claimed) return answerTakenBefore(repository, mapping.workspaceId, dedupeKey);
+  const dedupeKey = answerKey(automation.id, event.id, contact);
+  if (!await claimAnswer(repository, event, contact, automation.id)) return answerTakenBefore(repository, mapping.workspaceId, dedupeKey);
 
   let followUpDelivered = false;
   let handover: Promise<Settled<void>> | undefined;
@@ -1279,14 +1326,8 @@ async function processFieldAnswer(
   options: RunnerOptions,
 ): Promise<RunnerResult> {
   const senderId = event.recipientId!;
-  const dedupeKey = `${automation.id}:${event.id}:field-answer`;
-  const claimed = await repository.claimExecution({
-    workspaceId: mapping.workspaceId,
-    automationId: automation.id,
-    externalEventId: event.id,
-    dedupeKey,
-  });
-  if (!claimed) return answerTakenBefore(repository, mapping.workspaceId, dedupeKey);
+  const dedupeKey = answerKey(automation.id, event.id, contact);
+  if (!await claimAnswer(repository, event, contact, automation.id)) return answerTakenBefore(repository, mapping.workspaceId, dedupeKey);
 
   let followUpDelivered = false;
   try {

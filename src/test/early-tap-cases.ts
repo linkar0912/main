@@ -32,6 +32,14 @@ const form: FlowDefinition = {
   actions: [{ type: "send_text", text: "Happy to share it" }],
   emailCapture: { promptText: "Your email?", confirmationText: "Saved, thank you!" },
 };
+const longForm: FlowDefinition = {
+  version: 1, trigger: { type: "message", match: "keyword", keywords: ["guide"] }, conditions: [],
+  actions: [{ type: "send_text", text: "Happy to share it" }],
+  emailCapture: {
+    promptText: "Your email?", retryText: "That is no email address", confirmationText: "Saved, thank you!",
+    fields: [{ id: "name", kind: "text", question: "Your name?" }, { id: "phone", kind: "phone", question: "Your phone number?" }],
+  },
+};
 const anyMessage: FlowDefinition = {
   version: 1, trigger: { type: "message", match: "any", keywords: [] }, conditions: [], actions: [{ type: "send_text", text: "We'll get back to you" }],
 };
@@ -342,6 +350,74 @@ export function describeEarlyTaps(name: string, store: () => AutomationRepositor
       expect(findSendDeferral(late)?.delayMs).toBeGreaterThanOrEqual(10 * SECOND);
       expect(findSendDeferral(late)?.delayMs).toBeLessThan(11 * SECOND);
       expect(texts()).toHaveLength(2);
+    });
+
+    it("takes nothing for a second answer that comes before the first was written down", async () => {
+      const { workspaceId, account, while_, written, handle, texts } = await shop(store(), [longForm]);
+      const waits = (message: NormalizedEvent) => async () => {
+        const early = await handle(message).catch((error: unknown) => error);
+        expect(findSendDeferral(early)?.delayMs).toBeLessThanOrEqual(2 * SECOND);
+      };
+      const [name, phone, thanks] = [written("Asha Verma"), written("+91 98765 43210"), written("Thanks!")];
+      while_("Your name?", waits(name));
+      while_("Your phone number?", waits(phone));
+      while_("Saved, thank you!", waits(thanks));
+
+      await handle(written("guide"));
+      await handle(written("asha@example.com"));
+      await handle(name);
+      await handle(phone);
+      await handle(thanks);
+      expect(texts()).toEqual(["Happy to share it", "Your email?", "Your name?", "Your phone number?", "Saved, thank you!"]);
+      expect(await store().getContact(workspaceId, account, "asha")).toMatchObject({
+        state: "CAPTURED", email: "asha@example.com", fields: { name: "Asha Verma", phone: "+919876543210" },
+      });
+    });
+
+    it("lets a thank-you pass that comes before the address was written down", async () => {
+      const { workspaceId, account, while_, written, handle, texts } = await shop(store(), [form, anyMessage]);
+      const thanks = written("Thanks!");
+      while_("Saved, thank you!", async () => {
+        expect(findSendDeferral(await handle(thanks).catch((error: unknown) => error))).not.toBeNull();
+      });
+      await handle(written("guide"));
+      await handle(written("asha@example.com"));
+      await handle(thanks);
+      expect(texts()).toEqual(["Happy to share it", "Your email?", "Saved, thank you!", "We'll get back to you"]);
+      expect(await store().getContact(workspaceId, account, "asha")).toMatchObject({ state: "CAPTURED", attempts: 0 });
+    });
+
+    it("reads the form again when the first answer is written down while Linkar looks at the second", async () => {
+      const { workspaceId, account, while_, written, handle, texts } = await shop(store(), [longForm]);
+      const phone = written("+91 98765 43210");
+      const [reads, noted] = [signal(), signal()];
+      let early: Promise<unknown> = Promise.resolve();
+      while_("Your phone number?", () => {
+        early = handle(phone, {
+          ...store(),
+          listOutboundDeliveriesForRecipient: async (...look) => {
+            reads.give();
+            await noted.given;
+            return store().listOutboundDeliveriesForRecipient(...look);
+          },
+        }).catch((error: unknown) => error);
+        return reads.given;
+      });
+      await handle(written("guide"));
+      await handle(written("asha@example.com"));
+      await handle(written("Asha Verma"));
+      noted.give();
+      expect(findSendDeferral(await early)).not.toBeNull();
+      await handle(phone);
+      expect(texts()).toEqual(["Happy to share it", "Your email?", "Your name?", "Your phone number?", "Saved, thank you!"]);
+      expect(await store().getContact(workspaceId, account, "asha")).toMatchObject({ fields: { name: "Asha Verma", phone: "+919876543210" } });
+    });
+
+    it("still says when an answer is none, also in the second round of a form", async () => {
+      const { written, handle, texts } = await shop(store(), [longForm]);
+      for (const text of ["guide", "asha@example.com", "Asha", "no idea", "9876543210"]) await handle(written(text));
+      await handle({ ...written("guide"), timestamp: Date.now() + SECOND });
+      expect(texts().slice(3)).toEqual(["Your phone number?", "Your phone number?", "Saved, thank you!", "Happy to share it"]);
     });
   });
 }
