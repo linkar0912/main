@@ -92,6 +92,21 @@ describe("Back on a phone", () => {
     expect([search(), back.mock.calls.length]).toEqual([null, 0]);
   });
 
+  it("needs no extra press after an export was started from search, and says why one was refused", async () => {
+    const answer = globalThis.fetch;
+    const load = vi.spyOn(pageLoad, "replace").mockImplementation(() => undefined);
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => String(input) === "/api/contacts/export"
+      ? new Response("Too many exports. Try again in a few minutes.", { status: 429 })
+      : answer(input)));
+    render(<App />);
+    await openSearch();
+    await choose("export contacts");
+    expect([search(), at(), load.mock.calls.length]).toEqual([null, "/dashboard", 0]);
+    expect(screen.getByRole("alert").textContent).toContain("Too many exports. Try again in a few minutes.");
+    await pressBack();
+    expect(at()).toBe("/insights");
+  });
+
   it("closes the open menu first", async () => {
     render(<App />);
     await openMenu();

@@ -100,7 +100,9 @@ describe("recent picks", () => {
       { id: "action:export-contacts", kind: "action", label: "Export contacts", href: "/api/contacts/export", external: true },
     ] }));
     expect(readRecent(ADMIN_RECENT_KEY, OWNER).map((entry) => [entry.href, Boolean(entry.external)])).toEqual([["/dashboard", true], ["/admin/users", false]]);
-    expect(readRecent(WORKSPACE_RECENT_KEY, OWNER).map((entry) => [entry.href, Boolean(entry.external)])).toEqual([["/admin", true], ["/contacts", false], ["/api/contacts/export", true]]);
+    expect(readRecent(WORKSPACE_RECENT_KEY, OWNER).map((entry) => [entry.href, Boolean(entry.external)])).toEqual([["/admin", true], ["/contacts", false], [undefined, false]]);
+    // The export used to be a page load of its own.
+    expect(readRecent(WORKSPACE_RECENT_KEY, OWNER).at(-1)).toMatchObject({ id: "action:export-contacts", action: "export-contacts" });
   });
 
   it("survives corrupt storage", () => {

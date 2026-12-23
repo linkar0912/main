@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
@@ -26,6 +26,7 @@ import { adminSources } from "@/src/components/command-palette-sources";
 import { LinkarMark } from "@/src/components/linkar-mark";
 import { ThemeMenuSwitch } from "@/src/components/theme-toggle";
 import { AccountMenuButton, AccountMenuHead, MenuDivider, SearchTrigger, menuItemProps, usePaletteHotkey } from "@/src/components/top-bar";
+import { navigateFromLayer, useBackToClose, useNarrowScreen } from "@/src/lib/client/back-to-close";
 import { friendlyFirstName } from "@/src/lib/display-name";
 import { Presence, usePresence } from "@/src/components/ui/use-presence";
 import { slidingThumbRef } from "@/src/components/ui/use-sliding-thumb";
@@ -86,6 +87,7 @@ export function AdminShell({
 }>) {
   // The development-only preview mounts the same screens under /dev-preview.
   const pathname = usePathname().replace(/^\/dev-preview(?=\/admin)/, "");
+  const router = useRouter();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const restoreMenuFocus = useRef(false);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
@@ -100,6 +102,15 @@ export function AdminShell({
     setDrawerOpen(false);
     restoreMenuFocus.current = restoreFocus;
   }
+
+  // As in the app: on a phone Back closes the open menu first, and a page
+  // opened from the menu takes the place of the menu's history entry.
+  useBackToClose(useNarrowScreen() && drawerOpen, () => closeDrawer(true));
+  const openFromMenu = (href: string) => (event: { preventDefault: () => void }) => {
+    if (!drawerOpen) return;
+    event.preventDefault();
+    navigateFromLayer(router, href);
+  };
 
   useEffect(() => {
     if (!drawerOpen && restoreMenuFocus.current) {
@@ -160,7 +171,7 @@ export function AdminShell({
         role={drawerOpen ? "dialog" : undefined}
         tabIndex={-1}
       >
-        <Link className="sidebar-brand" href="/admin">
+        <Link className="sidebar-brand" href="/admin" onClick={() => closeDrawer()} onNavigate={openFromMenu("/admin")}>
           <LinkarMark className="brand-mark" />
           <span className="brand-name">{PRODUCT_NAME}</span>
         </Link>
@@ -179,6 +190,7 @@ export function AdminShell({
                   href={href}
                   aria-current={active ? "page" : undefined}
                   onClick={() => closeDrawer()}
+                  onNavigate={openFromMenu(href)}
                 >
                   <Icon size={18} strokeWidth={1.9} aria-hidden />
                   {label}

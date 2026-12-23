@@ -25,6 +25,7 @@ import { PRODUCT_NAME } from "@/src/lib/branding";
 import { friendlyFirstName } from "@/src/lib/display-name";
 import { LinkarMark } from "@/src/components/linkar-mark";
 import { navigateFromLayer, useBackToClose, useNarrowScreen } from "@/src/lib/client/back-to-close";
+import { saveCsv } from "@/src/lib/client/save-csv";
 import { forgetPrivateMemory, keepPrivateMemoryFor } from "@/src/lib/client/private-memory";
 import { useSessionEnded, watchSession } from "@/src/lib/client/session";
 import { getWorkspaceBootstrap, peekWorkspaceBootstrap, refreshWorkspaceBootstrap, WORKSPACE_CHANGE_EVENT, type WorkspaceBootstrap } from "@/src/lib/client/workspace-data";
@@ -40,6 +41,7 @@ import {
 import { planIntentRedirectPath } from "@/src/lib/billing/plan-intent";
 import type { OnboardingSummary } from "@/src/lib/onboarding/status";
 import type { WorkspaceLimits } from "@/src/lib/entitlements/refusal";
+import { ActionNotice } from "./action-notice";
 import { WORKSPACE_RECENT_KEY, workspaceActions, workspacePages } from "./command-palette-items";
 import { workspaceSources } from "./command-palette-sources";
 import { SidebarAccountsSection } from "./sidebar-accounts";
@@ -216,6 +218,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
   const router = useRouter();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [templateOpen, setTemplateOpen] = useState(false);
+  const [exportError, setExportError] = useState("");
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   const sidebarRef = useRef<HTMLElement>(null);
   // Leaves with a short exit beat instead of vanishing (ui/use-presence).
@@ -625,12 +628,17 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
             recentOwner={email}
             onAction={(action) => {
               if (action === "template") setTemplateOpen(true);
+              if (action === "export-contacts") {
+                setExportError("");
+                saveCsv("/api/contacts/export").catch((caught: unknown) => setExportError(requestErrorMessage(caught, "Could not export your contacts")));
+              }
             }}
             onClose={closePalette}
           />
         ) : null}
       </Presence>
       <WorkspaceTabGuard currentId={workspaceId} workspaces={workspaces} />
+      <Presence>{exportError ? <ActionNotice tone="error" message={exportError} onDismiss={() => setExportError("")} /> : null}</Presence>
       <Presence>{templateOpen ? <TemplatePickerModal goals={onboarding?.goals} onClose={() => setTemplateOpen(false)} /> : null}</Presence>
     </AccountIdentityContext.Provider>
   );

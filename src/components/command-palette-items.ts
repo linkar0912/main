@@ -18,9 +18,9 @@ export type PaletteItem = {
   /** Extra words the item answers to ("billing" finds Settings → Billing). */
   keywords?: string;
   href?: string;
-  /** A full page load (OAuth starts, file downloads) instead of a client navigation. */
+  /** A full page load (OAuth starts, the other host) instead of a client navigation. */
   external?: boolean;
-  /** A named action the shell handles itself (e.g. opening the template picker). */
+  /** A named action the shell handles itself (opening the template picker, the contacts export). */
   action?: string;
 };
 
@@ -147,6 +147,8 @@ export function readRecent(storageKey: string, owner: string): PaletteItem[] {
         kind: entry.kind ?? "page",
         section: "Recent",
         ...(crossesHost(storageKey, entry.href) ? { external: true } : {}),
+        // Picks saved when the export still was a page load of its own.
+        ...(entry.id === EXPORT_CONTACTS.id ? { href: undefined, external: undefined, action: EXPORT_CONTACTS.action } : {}),
       }));
   } catch {
     return [];
@@ -190,10 +192,12 @@ export const WORKSPACE_ACTIONS: PaletteItem[] = [
   { id: "action:broadcast", section: "Actions", kind: "action", label: "New broadcast", hint: "Send one message to a group of contacts", keywords: "create add send message", href: "/automations/broadcasts#new-broadcast" },
 ];
 
+const EXPORT_CONTACTS: PaletteItem = { id: "action:export-contacts", section: "Actions", kind: "action", label: "Export contacts", hint: "Download every contact as a CSV file", keywords: "download csv", action: "export-contacts" };
+
 const WORKSPACE_EXTRA_ACTIONS: PaletteItem[] = [
   { id: "action:connect-instagram", section: "Actions", kind: "action", label: "Connect Instagram", hint: "Add an Instagram professional account", keywords: "account link add", href: "/api/meta/oauth/start", external: true },
   { id: "action:connect-facebook", section: "Actions", kind: "action", label: "Connect a Facebook Page", hint: "Reply to comments on a Page", keywords: "account link add", href: "/api/facebook/oauth/start", external: true },
-  { id: "action:export-contacts", section: "Actions", kind: "action", label: "Export contacts", hint: "Download every contact as a CSV file", keywords: "download csv", href: "/api/contacts/export", external: true },
+  EXPORT_CONTACTS,
 ];
 
 export function workspacePages({ platformOwner = false }: { platformOwner?: boolean } = {}): PaletteItem[] {
@@ -225,7 +229,7 @@ export function workspacePages({ platformOwner = false }: { platformOwner?: bool
 
 /** Only what the server will do for this person: connecting and exporting are for owners and admins, exporting also takes a plan that has it. */
 export function workspaceActions({ canManage = true, canExport = true, facebookPages = false }: { canManage?: boolean; canExport?: boolean; facebookPages?: boolean } = {}): PaletteItem[] {
-  const refused = new Set([...(canExport ? [] : ["action:export-contacts"]), ...(facebookPages ? [] : ["action:connect-facebook"])]);
+  const refused = new Set([...(canExport ? [] : [EXPORT_CONTACTS.id]), ...(facebookPages ? [] : ["action:connect-facebook"])]);
   const extra = canManage ? WORKSPACE_EXTRA_ACTIONS.filter((item) => !refused.has(item.id)) : [];
   return [...WORKSPACE_ACTIONS, ...extra];
 }
