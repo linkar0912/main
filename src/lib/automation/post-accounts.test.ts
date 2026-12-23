@@ -14,6 +14,8 @@ vi.mock("../entitlements/service", async (importOriginal) => ({
 const { findMisplacedPosts } = await import("./post-accounts");
 const { POST } = await import("@/app/api/automations/route");
 const { PATCH } = await import("@/app/api/automations/[id]/route");
+const { POST: DUPLICATE } = await import("@/app/api/automations/[id]/duplicate/route");
+const { POST: RESTORE } = await import("@/app/api/automations/[id]/versions/[versionId]/restore/route");
 
 /** Which account published a post; what Instagram shows of it to someone else is up to each test. */
 const PUBLISHERS: Record<string, "a" | "b" | "partner"> = { a1: "a", a2: "a", b1: "b", b2: "b", together: "partner" };
@@ -57,6 +59,7 @@ describe("findMisplacedPosts", () => {
       code: "posts_on_another_account",
       error: "2 of the posts you picked are on @shop_a. Comments there don’t reach @shop_b, so pick posts on @shop_b instead.",
     });
+    expect((await check(onPosts(["b1", "a1"])))?.error).toBe("One of the posts you picked is on @shop_a. Comments there don’t reach @shop_b, so pick a post on @shop_b instead.");
     expect(await check(onPosts(["b1", "b2"]))).toBeNull();
     expect(await check(onPosts([]))).toBeNull();
   });
@@ -117,7 +120,7 @@ describe("saving an automation", () => {
     expect((await create(onPosts(["b1"]))).status).toBe(201);
   });
 
-  it("looks again at an edit and at a move to another account, and at nothing else", async () => {
+  it("looks again at an edit, at a move to another account and at switching on, once each, and at nothing else", async () => {
     const { id } = (await (await create(onPosts(["b1"]))).json()).data;
     const patch = (body: object) => PATCH(send("PATCH", body), { params: Promise.resolve({ id }) });
 
@@ -127,7 +130,82 @@ describe("saving an automation", () => {
     expect((await patch({ provider: "INSTAGRAM", instagramAccountId: "ig_a", definition: onPosts(["a1"]) })).status).toBe(200);
 
     asked = [];
-    for (const body of [{ name: "New prices" }, { status: "PAUSED" }, { status: "ACTIVE" }]) expect((await patch(body)).status).toBe(200);
+    for (const body of [{ name: "New prices" }, { priority: 5 }, { status: "PAUSED" }]) expect((await patch(body)).status).toBe(200);
     expect(asked).toEqual([]);
+    expect((await patch({ status: "ACTIVE" })).status).toBe(200);
+    expect(asked).toEqual(["a:a1"]);
+    // On already: there is nothing to switch on.
+    expect((await patch({ status: "ACTIVE" })).status).toBe(200);
+    expect(asked).toEqual(["a:a1"]);
+
+    expect((await patch({ status: "PAUSED" })).status).toBe(200);
+    asked = [];
+    expect((await patch({ status: "ACTIVE", definition: onPosts(["a1", "a2"]) })).status).toBe(200);
+    expect(asked.sort()).toEqual(["a:a1", "a:a2"]);
+  });
+});
+
+/** Saved before anybody looked at the posts, or while Instagram gave no answer. */
+describe("an automation that was saved with a post of another account", () => {
+  const REASON = "One of the posts you picked is on @shop_a. Comments there don’t reach @shop_b, so pick a post on @shop_b instead.";
+  const call = (route: (request: Request, context: { params: Promise<{ id: string; versionId: string }> }) => Promise<Response>, id: string, body?: object, versionId = "") =>
+    route(new Request("http://localhost/api", { method: "POST", ...(body ? { body: JSON.stringify(body) } : {}) }), { params: Promise.resolve({ id, versionId }) });
+  const save = async (status: "DRAFT" | "ACTIVE" | "PAUSED", posts = ["b1", "a1"]) => {
+    const { id } = await repository.createAutomation("w1", { provider: "INSTAGRAM", name: "Prices", instagramAccountId: "ig_b", definition: onPosts(posts) });
+    return (await repository.updateAutomation("w1", id, { status }))!;
+  };
+
+  beforeEach(async () => {
+    await connect("a");
+    await connect("b");
+  });
+
+  it("is not switched on, and says why", async () => {
+    for (const status of ["DRAFT", "PAUSED"] as const) {
+      const { id } = await save(status);
+      const response = await call(PATCH, id, { status: "ACTIVE" });
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({ error: REASON, code: "posts_on_another_account", mediaIds: ["a1"] });
+      expect(await repository.getAutomation("w1", id)).toMatchObject({ status });
+    }
+    // One that is on can always be paused.
+    expect((await call(PATCH, (await save("ACTIVE")).id, { status: "PAUSED" })).status).toBe(200);
+  });
+
+  it("is switched on when Instagram gives no answer", async () => {
+    const { id } = await save("PAUSED");
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("fetch failed"); }));
+    expect((await call(PATCH, id, { status: "ACTIVE" })).status).toBe(200);
+  });
+
+  it("is not copied until its posts are right", async () => {
+    const { id } = await save("ACTIVE");
+    const response = await call(DUPLICATE, id);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: `${REASON} Then duplicate the automation.`, code: "posts_on_another_account" });
+    expect(await repository.listAutomations("w1")).toHaveLength(1);
+
+    await repository.updateAutomation("w1", id, { definition: onPosts(["b1"]) });
+    expect((await call(DUPLICATE, id)).status).toBe(201);
+  });
+
+  it("does not come back live from an older version; one that was off comes back with its words", async () => {
+    for (const [status, answer] of [["ACTIVE", 409], ["PAUSED", 200], ["DRAFT", 200]] as const) {
+      const { id } = await save(status);
+      const version = await repository.snapshotAutomation("w1", id, "u1");
+      await repository.updateAutomation("w1", id, { name: "New prices", status: "PAUSED", definition: onPosts(["b1"]) });
+      const response = await call(RESTORE, id, undefined, version!.id);
+      expect([status, response.status]).toEqual([status, answer]);
+      if (answer === 409) expect(await response.json()).toEqual({ error: `This version can't be restored. ${REASON}`, code: "restore_blocked" });
+      expect(await repository.getAutomation("w1", id)).toMatchObject(answer === 409 ? { name: "New prices", status: "PAUSED" } : { name: "Prices", status });
+    }
+  });
+
+  it("comes back live when its posts are right", async () => {
+    const { id } = await save("ACTIVE", ["b1", "b2"]);
+    const version = await repository.snapshotAutomation("w1", id, "u1");
+    await repository.updateAutomation("w1", id, { status: "PAUSED" });
+    expect((await call(RESTORE, id, undefined, version!.id)).status).toBe(200);
+    expect(await repository.getAutomation("w1", id)).toMatchObject({ status: "ACTIVE" });
   });
 });

@@ -6,6 +6,7 @@ import { checkConnectedPin, checkDefinitionForTarget } from "@/src/lib/automatio
 import { entitlementErrorResponse } from "@/src/lib/entitlements/http";
 import { getEntitlementService } from "@/src/lib/entitlements/service";
 import { postKeptByRestore } from "@/src/lib/automation/next-post";
+import { findMisplacedPosts } from "@/src/lib/automation/post-accounts";
 
 export const runtime = "nodejs";
 
@@ -44,6 +45,12 @@ export async function POST(request: Request, context: RouteContext) {
       ...(definitionCheck.issues ? { issues: definitionCheck.issues } : {}),
     }, { status: 409 });
   }
+  // One that was off comes back as it was: an old version cannot be put right
+  // before it is restored, and switching it on looks at its posts.
+  const misplaced = version.status === "ACTIVE"
+    ? await findMisplacedPosts({ workspaceId: session.workspaceId, instagramAccountId: target.instagramAccountId, definition: definitionCheck.definition }, repository)
+    : null;
+  if (misplaced) return NextResponse.json({ error: `This version can't be restored. ${misplaced.error}`, code: "restore_blocked" }, { status: 409 });
 
   let restored;
   try {

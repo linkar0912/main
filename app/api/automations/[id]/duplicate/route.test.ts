@@ -92,7 +92,7 @@ describe("POST /api/automations/[id]/duplicate", () => {
     mocks.getValidatedSession.mockResolvedValue({ userId: "user_1", workspaceId: "workspace_1" });
     mocks.getAutomation.mockResolvedValue({
       id: "automation_1", workspaceId: "workspace_1", provider: "INSTAGRAM", instagramAccountId: "ig_1",
-      name: "Reply", definition: { version: 1 }, priority: 0,
+      name: "Reply", definition: { version: 1, trigger: { type: "message", match: "any", keywords: [] }, conditions: [], actions: [{ type: "send_text", text: "Hi" }] }, priority: 0,
     });
     mocks.createAutomation.mockRejectedValue(new EntitlementError("limit_reached", "automations", 20, 20));
 

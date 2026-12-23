@@ -143,6 +143,11 @@ export async function PATCH(request: Request, context: RouteContext) {
         ...(readiness.issues ? { issues: readiness.issues } : {}),
       }, { status: 409 });
     }
+    // A save has just looked at the posts, above.
+    const misplaced = parsedTarget || patch.definition
+      ? null
+      : await findMisplacedPosts({ workspaceId: session.workspaceId, instagramAccountId: current.instagramAccountId, definition: readiness.definition }, repository);
+    if (misplaced) return NextResponse.json(misplaced, { status: 409 });
     patch.status = "ACTIVE";
     patch.activatedAt = new Date().toISOString();
   }

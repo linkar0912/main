@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getRepository } from "@/src/lib/repository-provider";
 import { getValidatedSession } from "@/src/lib/auth/session";
+import { findMisplacedPosts } from "@/src/lib/automation/post-accounts";
 import { getEntitlementService } from "@/src/lib/entitlements/service";
 import { entitlementErrorResponse } from "@/src/lib/entitlements/http";
 import { logger } from "@/src/lib/logger";
@@ -33,6 +34,9 @@ export async function POST(request: Request, context: RouteContext) {
   if (!trimmed) {
     return NextResponse.json({ error: "Cannot duplicate an automation with an empty name" }, { status: 400 });
   }
+  // A copy would take over posts that never reach it, so they are put right first.
+  const misplaced = await findMisplacedPosts({ workspaceId: session.workspaceId, instagramAccountId: original.instagramAccountId, definition: original.definition }, repository);
+  if (misplaced) return NextResponse.json({ ...misplaced, error: `${misplaced.error} Then duplicate the automation.` }, { status: 409 });
   const suffix = " (copy)";
   const name = trimmed.length + suffix.length <= 120 ? `${trimmed}${suffix}` : `${trimmed.slice(0, 120 - suffix.length)}${suffix}`;
   // A copy is a new automation: it counts against the plan exactly like
