@@ -157,14 +157,14 @@ describe.skipIf(!url)("the database connection, on Postgres", () => {
   });
 
   // Without a listener for it, Node stops the whole process.
-  it("survives a connection that breaks in the middle of a statement", async () => {
+  it.each(["destroy", "resetAndDestroy"] as const)("survives a connection that breaks in the middle of a statement (%s)", async (end) => {
     const database = new URL(address("connection_limit=1"));
     const { hostname, port } = database;
     let cut = () => {};
     const line = createServer((ours) => {
       const theirs = createConnection(Number(port) || 5432, hostname);
       ours.pipe(theirs).pipe(ours);
-      cut = () => { ours.destroy(); theirs.destroy(); };
+      cut = () => { ours[end](); theirs.destroy(); };
     });
     await new Promise<void>((resolve) => { line.listen(0, "127.0.0.1", resolve); });
     database.host = `127.0.0.1:${(line.address() as AddressInfo).port}`;

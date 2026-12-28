@@ -72,9 +72,9 @@ describe("a database that is not there", () => {
     await client.$queryRaw`SELECT 1`.finally(() => client.$disconnect());
   };
 
-  // localhost has two addresses, and Node's error for several has no words of its own.
-  it("is named as the reason, whatever number of addresses it has", async () => {
-    await expect(query("postgresql://linkar@localhost:1/linkar")).rejects.toMatchObject({ code: "P1001", message: expect.stringContaining("Can't reach database server") });
+  // localhost often has two addresses, and Node's error for several has no words of its own.
+  it.each(["localhost", "127.0.0.1"])("is named as the reason: %s", async (host) => {
+    await expect(query(`postgresql://linkar@${host}:1/linkar`)).rejects.toMatchObject({ code: "P1001", message: expect.stringContaining("Can't reach database server: connect ECONNREFUSED") });
   });
 
   it("is given up on after the shorter of the two limits when it does not answer", async () => {

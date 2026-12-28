@@ -153,16 +153,18 @@ function databaseError(code: string, message: string, meta?: Record<string, unkn
 }
 
 /** The error Prisma 6 had for what pg and Postgres report in their own words. */
-function withPrismaCode(error: Error & { code?: string }, settings: Settings): Error {
+function withPrismaCode(error: NodeJS.ErrnoException, settings: Settings): Error {
   // Postgres finds many conflicts only at COMMIT. Prisma 7 passes that error on
   // without a code, and everything that tries again looks for P2034.
   if (error.code === "40001") {
     return databaseError("P2034", "Transaction failed due to a write conflict or a deadlock. Please retry your transaction");
   }
   // From a host with several addresses: one error for each, and no words of its own.
-  if (error instanceof AggregateError) {
-    return databaseError("P1001", `Can't reach database server: ${error.errors.map(({ message }) => message).join(", ")}`);
+  const attempts: NodeJS.ErrnoException[] = error instanceof AggregateError ? error.errors : [error];
+  if (attempts.every(({ syscall }) => syscall === "connect" || syscall === "getaddrinfo")) {
+    return databaseError("P1001", `Can't reach database server: ${attempts.map(({ message }) => message).join(", ")}`);
   }
+  if (error.code === "ECONNRESET" || error.code === "EPIPE") return databaseError("P1017", "Server has closed the connection.");
   switch (error.message) {
     // All in use, or a new one that took longer than this limit.
     case "timeout exceeded when trying to connect":
