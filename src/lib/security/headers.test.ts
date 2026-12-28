@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { getSeoPages, seoPagePath, seoPages } from "@/src/content/seo";
@@ -185,13 +185,15 @@ describe("security headers", () => {
 });
 
 describe("runtime image", () => {
-  // `next start` loads next.config.ts in the container, so everything it
-  // imports must be copied into the runtime stage or the server fails to boot.
-  it("copies every module next.config.ts imports", () => {
+  // In the container `next start` loads next.config.ts, `prisma migrate` loads
+  // prisma.config.ts and a release runs scripts/. Everything they import must
+  // be copied into the runtime stage, or they fail there.
+  it("copies every module the configs and the scripts import", () => {
     const root = resolve(__dirname, "../../..");
     const dockerfile = readFileSync(join(root, "Dockerfile"), "utf8");
     const runtime = dockerfile.slice(dockerfile.indexOf("AS runtime"));
-    const pending = ["next.config.ts"];
+    const scripts = readdirSync(join(root, "scripts")).filter((file) => file.endsWith(".mjs") && !file.includes(".test."));
+    const pending = ["next.config.ts", "prisma.config.ts", ...scripts.map((file) => `scripts/${file}`)];
     const seen = new Set<string>();
     while (pending.length) {
       const file = pending.pop()!;
@@ -199,11 +201,13 @@ describe("runtime image", () => {
       seen.add(file);
       const source = readFileSync(join(root, file), "utf8");
       for (const [, specifier] of source.matchAll(/^import[^"']*["'](\.[^"']+)["']/gm)) {
-        pending.push(relative(root, resolve(root, dirname(file), `${specifier}.ts`)));
+        const path = /\.m?[jt]s$/.test(specifier) ? specifier : `${specifier}.ts`;
+        pending.push(relative(root, resolve(root, dirname(file), path)));
       }
     }
     for (const file of seen) {
-      expect(runtime, `${file} is imported by next.config.ts`).toContain(`/app/${file}`);
+      const copied = file.startsWith("scripts/") ? "scripts" : file;
+      expect(runtime, `${file} is needed in the container`).toContain(` /app/${copied} `);
     }
   });
 });

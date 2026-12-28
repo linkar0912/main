@@ -96,7 +96,7 @@ function copy<T>(value: T): T {
 function uniqueViolation(model: string, field: string): Error {
   return Object.assign(new Error(`Unique constraint failed on ${model}.${field}`), {
     code: "P2002",
-    meta: { modelName: model, target: [field] },
+    meta: { modelName: model },
   });
 }
 

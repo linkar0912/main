@@ -5,6 +5,7 @@ import { PrismaClient } from "@prisma/client";
 import { expect, test as base, type APIRequestContext, type Browser, type BrowserContext, type Page } from "@playwright/test";
 import { sealSecret } from "../src/lib/security/secrets";
 import { assertLocalE2ETarget, E2E_USERS_DIR, e2eServerMode, serverEnvValue, type E2ERun } from "./local-target";
+import { databaseAdapter } from "../src/lib/database-adapter";
 
 /**
  * Workspaces of their own for specs that need server-rendered data.
@@ -45,7 +46,7 @@ export function e2eDatabase(): PrismaClient {
   assertLocalE2ETarget();
   const databaseUrl = process.env.DATABASE_URL;
   if (!databaseUrl) throw new Error("e2e data fixtures need DATABASE_URL exported (CI exports the local Supabase database)");
-  prisma ??= new PrismaClient({ datasourceUrl: databaseUrl });
+  prisma ??= new PrismaClient({ adapter: databaseAdapter(databaseUrl) });
   return prisma;
 }
 

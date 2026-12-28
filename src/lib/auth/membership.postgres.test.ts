@@ -4,11 +4,12 @@ import { createMemoryRepository } from "@/src/lib/memory-repository";
 import type { AutomationRepository } from "@/src/lib/repository";
 import { testDatabaseUrl } from "@/src/test/postgres";
 import { SeatLimitError } from "./membership";
+import { databaseAdapter } from "@/src/lib/database-adapter";
 
 const url = testDatabaseUrl();
 const { createPrismaRepository } = await import("@/src/lib/prisma");
 // Several connections, or "at the same moment" would only mean "in a row".
-const prisma = url ? new PrismaClient({ datasourceUrl: `${url}&connection_limit=10` }) : null;
+const prisma = url ? new PrismaClient({ adapter: databaseAdapter(`${url}&connection_limit=10`) }) : null;
 afterAll(() => prisma?.$disconnect());
 
 const stores: Array<[string, () => AutomationRepository]> = [["in memory", () => createMemoryRepository()]];

@@ -1,6 +1,7 @@
 import { PrismaClient } from "@prisma/client";
 import { createClient } from "@supabase/supabase-js";
 import { pathToFileURL } from "node:url";
+import { databaseAdapter } from "../src/lib/database-adapter.ts";
 
 function normalizedEmail(value) {
   return typeof value === "string" ? value.trim().toLowerCase() : "";
@@ -57,7 +58,7 @@ async function main() {
     throw new Error("DATABASE_URL, NEXT_PUBLIC_SUPABASE_URL, and SUPABASE_SERVICE_ROLE_KEY are required");
   }
 
-  const prisma = new PrismaClient({ datasourceUrl: databaseUrl });
+  const prisma = new PrismaClient({ adapter: databaseAdapter(databaseUrl) });
   const supabase = createClient(supabaseUrl, serviceRoleKey, {
     auth: { autoRefreshToken: false, persistSession: false },
   });

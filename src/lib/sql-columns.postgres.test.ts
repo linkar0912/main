@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { testDatabaseUrl } from "@/src/test/postgres";
+import { databaseAdapter } from "./database-adapter";
 
 vi.mock("server-only", () => ({}));
 
@@ -12,7 +13,7 @@ describe.skipIf(!url)("a release that is still running while the next one adds c
   if (!url) return;
   const { createPrismaRepository } = await import("./prisma");
   // One connection, so everything runs again on the one that prepared it.
-  const client = new PrismaClient({ datasourceUrl: `${url}${url.includes("?") ? "&" : "?"}connection_limit=1` });
+  const client = new PrismaClient({ adapter: databaseAdapter(`${url}${url.includes("?") ? "&" : "?"}connection_limit=1`) });
   const repository = createPrismaRepository(client);
   afterAll(async () => { await client.$disconnect(); });
 

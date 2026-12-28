@@ -226,7 +226,7 @@ describe("Prisma automation edits", () => {
 
   it("lets a save that lost to another one try again, and gives up in the end", async () => {
     const conflict = Object.assign(new Error("write conflict"), { code: "P2034" });
-    const sameNumber = Object.assign(new Error("unique constraint"), { code: "P2002", meta: { modelName: "AutomationVersion", target: ["automationId", "version"] } });
+    const sameNumber = Object.assign(new Error("unique constraint"), { code: "P2002", meta: { modelName: "AutomationVersion" } });
     const transactionCall = vi.fn()
       .mockRejectedValueOnce(conflict)
       .mockRejectedValueOnce(sameNumber)
@@ -426,11 +426,11 @@ describe("realtime send path statement counts", () => {
     monthlyLimit: 100,
   };
 
-  function uniqueViolation(target: string[]) {
+  function uniqueViolation(index: string) {
     return new Prisma.PrismaClientKnownRequestError("Unique constraint failed", {
       code: "P2002",
-      clientVersion: "6.19.3",
-      meta: { target },
+      clientVersion: "7.10.1",
+      meta: { modelName: "AutomationExecution", driverAdapterError: { name: "DriverAdapterError", cause: { kind: "UniqueConstraintViolation", constraint: { index } } } },
     });
   }
 
@@ -557,14 +557,14 @@ describe("realtime send path statement counts", () => {
 
     it("refuses an owner token the unique index says is already used", async () => {
       const { client, create, updateMany } = executionClient();
-      create.mockRejectedValue(uniqueViolation(["dispatchOwner"]));
+      create.mockRejectedValue(uniqueViolation("AutomationExecution_dispatchOwner_key"));
       await expect(createPrismaRepository(client).claimExecutionDispatch(claim)).resolves.toBe(false);
       expect(updateMany).not.toHaveBeenCalled();
     });
 
     it("with onlyIfNew, leaves an existing row for the caller to inspect", async () => {
       const { client, create, findFirst, updateMany } = executionClient();
-      create.mockRejectedValue(uniqueViolation(["workspaceId", "dedupeKey"]));
+      create.mockRejectedValue(uniqueViolation("AutomationExecution_workspaceId_dedupeKey_key"));
       await expect(createPrismaRepository(client).claimExecutionDispatch(claim, { onlyIfNew: true })).resolves.toBe(false);
       expect(findFirst).not.toHaveBeenCalled();
       expect(updateMany).not.toHaveBeenCalled();
@@ -572,7 +572,7 @@ describe("realtime send path statement counts", () => {
 
     it("takes over an existing claimable row with the compare-and-set update", async () => {
       const { client, create, findFirst, updateMany } = executionClient();
-      create.mockRejectedValue(uniqueViolation(["workspaceId", "dedupeKey"]));
+      create.mockRejectedValue(uniqueViolation("AutomationExecution_workspaceId_dedupeKey_key"));
       await expect(createPrismaRepository(client).claimExecutionDispatch(claim)).resolves.toBe(true);
       expect(findFirst).toHaveBeenCalledWith({ where: { dispatchOwner: "owner_1" }, select: { id: true } });
       expect(updateMany).toHaveBeenCalledWith(expect.objectContaining({

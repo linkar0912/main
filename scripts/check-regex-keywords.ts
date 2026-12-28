@@ -15,6 +15,7 @@
 import { PrismaClient } from "@prisma/client";
 import { pathToFileURL } from "node:url";
 import { describeRegexKeyword, type RegexRefusalReason } from "../src/lib/automation/match";
+import { databaseAdapter } from "../src/lib/database-adapter";
 
 export type AutomationRow = { id: string; workspaceId: string; definition: unknown };
 
@@ -109,7 +110,7 @@ export async function checkRegexKeywords({
 async function main(): Promise<void> {
   const databaseUrl = process.env.DATABASE_URL;
   if (!databaseUrl) throw new Error("DATABASE_URL is required");
-  const prisma = new PrismaClient({ datasourceUrl: databaseUrl });
+  const prisma = new PrismaClient({ adapter: databaseAdapter(databaseUrl) });
   try {
     const { problems } = await checkRegexKeywords({ prisma });
     process.exitCode = problems.length > 0 ? 1 : 0;

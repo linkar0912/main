@@ -8,7 +8,7 @@ import { isOverdue, planBroadcastSends } from "./broadcast-plan";
 import { deliveryKeys } from "./outbound-delivery";
 import { bulkSendIntervalMs } from "./send-rate-limiter";
 
-/** The most people one broadcast messages. */
+/** The most people one broadcast messages. One statement stores them all, and Prisma 7 needs about 10 KB of memory for each. */
 export const MAX_BROADCAST_PEOPLE = 500;
 /** A start this close is not worth saving for later. */
 const START_NOW_WITHIN_MS = 60_000;

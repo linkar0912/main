@@ -349,6 +349,33 @@ describe.skipIf(!url)("on Postgres", async () => {
   afterAll(async () => { await prisma.$disconnect(); });
   describeEngineStore("the engine's store", () => repository);
 
+  it("refuses an owner token that is taken, also when another attempt took it a moment ago", async () => {
+    const workspaceId = `workspace_${randomUUID()}`;
+    await repository.ensureWorkspace(workspaceId, "owner@example.test", randomUUID());
+    const { id: automationId } = await repository.createAutomation(workspaceId, {
+      name: "Prices",
+      definition: { version: 1, trigger: { type: "message", match: "keyword", keywords: ["price"] }, conditions: [], actions: [{ type: "send_text", text: "Rs 499" }] },
+    });
+    const claim = (dedupeKey: string, dispatchOwner: string) => ({
+      workspaceId, automationId, externalEventId: "comment", dedupeKey, dispatchOwner,
+      dispatchStartedAt: ago(0), dispatchLeaseExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+    });
+    const [taken, contested] = [randomUUID(), randomUUID()];
+    expect(await repository.claimExecutionDispatch(claim("first", taken))).toBe(true);
+    expect(await repository.claimExecutionDispatch(claim("second", taken))).toBe(false);
+
+    await repository.recordExecution({ workspaceId, automationId, externalEventId: "comment", dedupeKey: "waiting", status: "PROCESSING" });
+    const slower = createPrismaRepository(prisma.$extends({ query: { automationExecution: {
+      async findFirst({ args, query }) {
+        const nobody = await query(args);
+        expect(await repository.claimExecutionDispatch(claim("third", contested))).toBe(true);
+        return nobody;
+      },
+    } } }) as unknown as typeof prisma);
+    expect(await slower.claimExecutionDispatch(claim("waiting", contested))).toBe(false);
+    expect(await repository.claimExecutionDispatch(claim("waiting", randomUUID()))).toBe(true);
+  });
+
   it("takes an archived automation out of the archive when the customer switches it on", async () => {
     const workspaceId = `workspace_${randomUUID()}`;
     await repository.ensureWorkspace(workspaceId, "owner@example.test", randomUUID());

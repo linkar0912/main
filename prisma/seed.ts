@@ -1,6 +1,7 @@
 import { PrismaClient } from "@prisma/client";
+import { databaseAdapter } from "../src/lib/database-adapter";
 
-const prisma = new PrismaClient();
+const prisma = new PrismaClient({ adapter: databaseAdapter(process.env.DATABASE_URL) });
 
 async function main() {
   const plans = [

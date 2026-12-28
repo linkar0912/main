@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { PrismaClient } from "@prisma/client";
 import { test as teardown } from "@playwright/test";
 import { assertLocalE2ETarget, E2E_RUN_FILE, E2E_USERS_DIR, e2eServerMode, serverEnvValue, type E2ERun } from "./local-target";
+import { databaseAdapter } from "../src/lib/database-adapter";
 
 function readRun(path: string): E2ERun | null {
   try {
@@ -42,7 +43,7 @@ teardown("remove the workspace owner", async () => {
   // explicitly exported URL is touched.
   const databaseUrl = process.env.DATABASE_URL;
   if (databaseUrl) {
-    const prisma = new PrismaClient({ datasourceUrl: databaseUrl });
+    const prisma = new PrismaClient({ adapter: databaseAdapter(databaseUrl) });
     try {
       for (const { run } of runs) {
         const memberships = await prisma.workspaceMember.findMany({

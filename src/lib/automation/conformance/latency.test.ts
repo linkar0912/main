@@ -172,7 +172,7 @@ describe("reply latency budget (serial database round trips before the first Met
     expect(result.firstSend.private_reply).toBeLessThanOrEqual(3);
     expect(result.metaCallsBeforeReply).toBe(0);
     expect(result.databaseCalls).toBeLessThanOrEqual(14);
-    expect(result.totalRoundTrips).toBeLessThanOrEqual(8);
+    expect(result.totalRoundTrips).toBeLessThanOrEqual(6);
   });
 
   it("DM keyword -> reply: 3 round trips", async () => {
@@ -191,7 +191,7 @@ describe("reply latency budget (serial database round trips before the first Met
     expect(result.firstSend.direct_message).toBeLessThanOrEqual(3);
     expect(result.metaCallsBeforeReply).toBe(0);
     expect(result.databaseCalls).toBeLessThanOrEqual(14);
-    expect(result.totalRoundTrips).toBeLessThanOrEqual(8);
+    expect(result.totalRoundTrips).toBeLessThanOrEqual(6);
   });
 
   it("comment -> campaign public reply and opening DM: 4 round trips each, sent side by side", async () => {
@@ -205,7 +205,7 @@ describe("reply latency budget (serial database round trips before the first Met
     expect(result.firstSend.private_reply).toBeLessThanOrEqual(4);
     expect(result.metaCallsBeforeReply).toBe(0);
     expect(result.databaseCalls).toBeLessThanOrEqual(23);
-    expect(result.totalRoundTrips).toBeLessThanOrEqual(13);
+    expect(result.totalRoundTrips).toBeLessThanOrEqual(9);
   });
 
   it("campaign opt-in tap -> follower check -> link DM", async () => {
@@ -219,9 +219,10 @@ describe("reply latency budget (serial database round trips before the first Met
 
     const result = await measure(postbackPayload({ from: commenter, payload: payload as string }));
 
-    // Was 29, then 11 while the person's record had a round of its own. Two
-    // participant transitions (OPTED_IN, FOLLOW_VERIFIED) are most of what is left.
-    expect(result.firstSend.direct_message).toBeLessThanOrEqual(10);
+    // Was 29, then 11 while the person's record had a round of its own, then 10
+    // while Prisma 6 took three for each of the two participant transitions
+    // (OPTED_IN, FOLLOW_VERIFIED).
+    expect(result.firstSend.direct_message).toBeLessThanOrEqual(6);
     // The follower check is the one Graph read this step needs before replying.
     expect(result.metaCallsBeforeReply).toBe(1);
     expect(result.databaseCalls).toBeLessThanOrEqual(19);

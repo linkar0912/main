@@ -25,6 +25,9 @@ function safeCode(error: unknown): string {
 
 class DeletionCancelled extends Error {}
 
+/** A big account takes longer than the usual 15 s for a transaction (src/lib/prisma.ts). */
+const DELETION_LIMIT = { maxWait: 10_000, timeout: 180_000 };
+
 async function completeStage(jobId: string, stage: AdminDeletionStageKind, operation: () => Promise<void>) {
   const existing = await prisma.adminDeletionStage.findUnique({ where: { jobId_stage: { jobId, stage } } });
   if (existing?.state === "COMPLETED") return;
@@ -124,13 +127,13 @@ export async function processAdminDeletion(jobId: string): Promise<{ state: "COM
               // Includes memberships that were never linked to a user id and are matched by email.
               prisma.workspaceMember.deleteMany({ where: { OR: [{ userId: { in: userIds } }, { userId: null, email: { in: emails } }] } }),
               prisma.platformUserControl.deleteMany({ where: { userId: { in: userIds } } }),
-            ]);
+            ], DELETION_LIMIT);
           }
           else await prisma.$transaction([
             releaseContactsOfUser(prisma, current.targetId),
             prisma.workspaceMember.deleteMany({ where: { userId: current.targetId } }),
             prisma.platformUserControl.deleteMany({ where: { userId: current.targetId } }),
-          ]);
+          ], DELETION_LIMIT);
           if (current.targetKind === "SYNTHETIC_ACCOUNTS") await deletePeopleData(impact.syntheticAccounts ?? []);
           if (current.targetKind !== "USER") await deleteUnlinkedWorkspaceData(current.targetKind === "WORKSPACE" ? [current.targetId] : syntheticWorkspaceIds(impact));
         } else if (stage === "MARK_IRREVERSIBLE") {
