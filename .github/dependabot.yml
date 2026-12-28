@@ -18,5 +18,8 @@ updates:
       interval: weekly
     open-pull-requests-limit: 5
     groups:
+      # These only work together at the same version, so they never move alone.
+      prisma:
+        patterns: ["prisma", "@prisma/*"]
       minor-and-patch:
         update-types: [minor, patch]

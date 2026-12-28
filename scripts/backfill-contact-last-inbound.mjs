@@ -1,5 +1,6 @@
 import { PrismaClient } from "@prisma/client";
 import { pathToFileURL } from "node:url";
+import { databaseAdapter } from "../src/lib/database-adapter.ts";
 
 const DEFAULT_BATCH_SIZE = 1000;
 const DEFAULT_PAUSE_MS = 100;
@@ -77,7 +78,7 @@ async function main() {
   if (!databaseUrl) throw new Error("DATABASE_URL is required (use the direct connection)");
   const batchSize = process.env.BACKFILL_BATCH_SIZE ? Number(process.env.BACKFILL_BATCH_SIZE) : DEFAULT_BATCH_SIZE;
 
-  const prisma = new PrismaClient({ datasourceUrl: databaseUrl });
+  const prisma = new PrismaClient({ adapter: databaseAdapter(databaseUrl) });
   try {
     const result = await backfillContactLastInbound({
       prisma,

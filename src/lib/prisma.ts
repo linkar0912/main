@@ -4,6 +4,7 @@ import { AutomationStatusChangedError, meantForAnotherStatus } from "./automatio
 import { Prisma, PrismaClient, type WebhookEvent } from "@prisma/client";
 import { createId } from "./id";
 import { allColumns } from "./sql-columns";
+import { databaseAdapter } from "./database-adapter";
 import { WEB_QUERY_LIMIT_SECONDS, WORKER_QUERY_LIMIT_SECONDS, withQueryLimit } from "./database-time-limit";
 import { workerDatabaseUrl } from "./worker-database-url";
 import { tallyVariantPerformance } from "./insights/variant-performance";
@@ -204,15 +205,15 @@ const workerUrl = workerDatabaseUrl({
   connections: process.env.WORKER_DATABASE_CONNECTIONS,
 });
 // Everything else uses DATABASE_URL, with a time limit on each statement.
-const datasourceUrl = workerUrl
+const databaseUrl = workerUrl
   ?? withQueryLimit(process.env.DATABASE_URL, process.env.LINKAR_PROCESS_ROLE === "worker" ? WORKER_QUERY_LIMIT_SECONDS : WEB_QUERY_LIMIT_SECONDS);
-// Prisma's own interactive-transaction defaults (2 s to get a connection, 5 s
-// to finish) are shorter than a busy pool or a few cross-region round trips,
-// and a transaction that runs out rolls back with P2028. Every $transaction
-// gets these unless it passes its own.
+// Prisma's own transaction defaults (2 s to get a connection, 5 s to finish)
+// are shorter than a busy pool or a few cross-region round trips, and a
+// transaction that runs out rolls back with P2028. Every $transaction gets
+// these unless it passes its own, a list of statements too.
 export const TRANSACTION_DEFAULTS = { maxWait: 5_000, timeout: 15_000 } as const;
 export const prisma = globalForPrisma.prisma ?? new PrismaClient({
-  ...(datasourceUrl ? { datasourceUrl } : {}),
+  adapter: databaseAdapter(databaseUrl),
   transactionOptions: TRANSACTION_DEFAULTS,
 });
 if (process.env.NODE_ENV !== "production") globalForPrisma.prisma = prisma;
@@ -824,7 +825,8 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
     const ownerCollision = (error: unknown) =>
       error instanceof Prisma.PrismaClientKnownRequestError
       && error.code === "P2002"
-      && JSON.stringify(error.meta?.target ?? "").includes("dispatchOwner");
+      // The error names the index that refused the row, deep inside.
+      && JSON.stringify(error.meta ?? "").includes("AutomationExecution_dispatchOwner_key");
 
     // Most claims are for an action nothing has recorded yet, so try the
     // insert first: one statement on the realtime path instead of a read,
@@ -2234,7 +2236,7 @@ export function createPrismaRepository(client = prisma): AutomationRepository {
     },
 
     async completeOutboundDelivery(deliveryKey, owner, providerMessageId, sentAt, recipientId) {
-      // Raw on purpose: Prisma wraps updateMany in BEGIN/COMMIT, three round
+      // Raw because Prisma 6 wrapped updateMany in BEGIN/COMMIT, three round
       // trips for one statement, and a flow's next message waits on this one.
       const updated = await client.$executeRaw(Prisma.sql`
         UPDATE "OutboundDelivery"

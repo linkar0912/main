@@ -48,8 +48,9 @@ export function createPremiumInviteService(client: PrismaClient = prisma, now: (
         if (invite.redemption) throw new Error("invite_code_used");
         if (invite.revokedAt) throw new Error("invite_code_revoked");
         if (invite.expiresAt && invite.expiresAt <= startsAt) throw new Error("invite_code_expired");
+        // Also one that starts a moment later: it may have been asked for after this one, but saved before.
         const active = await transaction.premiumInviteRedemption.findFirst({
-          where: { workspaceId: input.workspaceId, startsAt: { lte: startsAt }, expiresAt: { gt: startsAt } },
+          where: { workspaceId: input.workspaceId, expiresAt: { gt: startsAt } },
           select: { id: true },
         });
         if (active) throw new Error("premium_access_already_active");

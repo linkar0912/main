@@ -1,6 +1,7 @@
 import { PrismaClient } from "@prisma/client";
+import { databaseAdapter } from "../src/lib/database-adapter.ts";
 
-const prisma = new PrismaClient();
+const prisma = new PrismaClient({ adapter: databaseAdapter(process.env.DATABASE_URL) });
 
 try {
   const duplicates = await prisma.$queryRawUnsafe(`

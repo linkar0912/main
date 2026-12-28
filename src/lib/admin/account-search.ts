@@ -22,10 +22,13 @@ export async function searchStoredAccounts(
   // Cut to milliseconds like the cursor, or a page would repeat somebody.
   const createdAt = Prisma.sql`date_trunc('milliseconds', "created_at")`;
   const id = Prisma.sql`"id"::text COLLATE "C"`;
+  // Prisma reads a time with a zone as if the database's own zone were UTC.
+  const utc = (time: Prisma.Sql) => Prisma.sql`(${time} AT TIME ZONE 'UTC')`;
   try {
     const [rows, [{ readable }]] = await Promise.all([
       client.$queryRaw<{ id: string; email: string; createdAt: Date; lastSignInAt: Date | null; bannedUntil: Date | null }[]>(Prisma.sql`
-        SELECT "id"::text AS "id", "email", ${createdAt} AS "createdAt", "last_sign_in_at" AS "lastSignInAt", "banned_until" AS "bannedUntil"
+        SELECT "id"::text AS "id", "email", ${utc(createdAt)} AS "createdAt",
+          ${utc(Prisma.sql`"last_sign_in_at"`)} AS "lastSignInAt", ${utc(Prisma.sql`"banned_until"`)} AS "bannedUntil"
         FROM "auth"."users"
         WHERE "deleted_at" IS NULL AND "email" ILIKE ${containsPattern(text)}
           ${after ? Prisma.sql`AND (${createdAt} < ${after.createdAt}::timestamptz OR (${createdAt} = ${after.createdAt}::timestamptz AND ${id} > ${after.id}))` : Prisma.empty}

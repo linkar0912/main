@@ -165,6 +165,24 @@ describe.skipIf(!url)("what no foreign key removes, on Postgres", async () => {
     expect(new Set((await prisma.automationVersion.findMany({ where: { workspaceId: ws } })).map(({ automationId }) => automationId))).toEqual(new Set([page]));
   });
 
+  it("deletes what came from a Page when the person who had connected it asks for that, and leaves the other Page's", async () => {
+    const { deleteFacebookPageData } = await import("@/src/lib/meta/account-data");
+    const [gone, stays, person] = [`page_a_${run}`, `page_b_${run}`, `fb_${run}`];
+    await store.upsertFacebookPage({ workspaceId: ws, pageId: stays, pageName: "Studio", accessTokenEncrypted: "sealed", status: "CONNECTED" });
+    await prisma.disconnectedMetaAccount.create({ data: { id: randomUUID(), workspaceId: ws, provider: "FACEBOOK", accountId: gone, metaUserId: person } });
+    for (const pageId of [gone, stays]) {
+      const eventId = `comment_${pageId}`;
+      await prisma.webhookEvent.create({ data: { id: randomUUID(), workspaceId: ws, providerEventId: eventId, eventType: "facebook.comment.created", payload: { pageId } } });
+      await prisma.outboundDelivery.create({ data: { id: randomUUID(), workspaceId: ws, deliveryKey: `facebook:automation:event:${eventId}:reply`, kind: "CLASSIC_ACTION", payload: {}, state: "SENT" } });
+    }
+
+    await deleteFacebookPageData(prisma, gone, person);
+
+    expect((await prisma.webhookEvent.findMany({ where: { workspaceId: ws } })).map(({ providerEventId }) => providerEventId)).toEqual([`comment_${stays}`]);
+    expect((await prisma.outboundDelivery.findMany({ where: { workspaceId: ws } })).map(({ deliveryKey }) => deliveryKey)).toEqual([`facebook:automation:event:comment_${stays}:reply`]);
+    expect(await prisma.disconnectedMetaAccount.count({ where: { workspaceId: ws } })).toBe(0);
+  });
+
   it("lets someone in whose invitation outlived its workspace", async () => {
     const raw = await invite(ws, address("newcomer"));
     // The way deletions used to leave it.

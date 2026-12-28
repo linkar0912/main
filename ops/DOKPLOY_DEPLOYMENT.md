@@ -392,8 +392,9 @@ LINKAR_IMAGE_TAG=sha-<commit> docker compose --project-directory . --env-file .e
 export DATABASE_URL="$DIRECT_URL"
 # Only when the failed migration creates an index: drop the unfinished one.
 # Left in place it is never used, and the next run would skip it as existing.
+# (An image from before Prisma 7 needs `--schema prisma/schema.prisma` as well.)
 echo 'DROP INDEX CONCURRENTLY IF EXISTS "<index>"' \
-  | node node_modules/prisma/build/index.js db execute --stdin --schema prisma/schema.prisma
+  | node node_modules/prisma/build/index.js db execute --stdin
 node node_modules/prisma/build/index.js migrate resolve --rolled-back <migration>
 ```
 
@@ -436,8 +437,8 @@ The script runs `prisma migrate deploy` with `DATABASE_URL` taken from
 `DIRECT_URL` whenever it is set (see `scripts/migrate-deploy.mjs`), falling
 back to `DATABASE_URL` only when no direct URL is configured.
 
-The runtime image contains `scripts/`, `prisma/schema.prisma`, and
-`prisma/migrations`, so run the step from the exact image being released,
+The runtime image contains `scripts/`, `prisma.config.ts`, `prisma/schema.prisma`,
+and `prisma/migrations`, so run the step from the exact image being released,
 before pushing `main` (or before the release script moves `linkar-web`):
 
 ```bash
@@ -508,6 +509,11 @@ Verify public and worker health report the rollback SHA. Do not reverse an
 additive database migration during an application rollback. If the failed
 release contained an incompatible migration, stop and follow "Database recovery"
 instead of guessing.
+
+Going back to a release from before Prisma 7 takes nothing more than that: the
+upgrade changed no table and no environment variable. Such a release needs the
+`pgbouncer=true` in `DATABASE_URL`, so leave it there although Prisma 7 ignores
+it.
 
 Keep Valkey and its named volume running during web or worker rollback. Never
 start a second worker concurrently. Prefer the release script over a Dokploy

@@ -5,7 +5,7 @@ import { testDatabaseUrl } from "@/src/test/postgres";
 import { Prisma } from "@prisma/client";
 import { loadAnswerColumns } from "./contact-answers";
 import type { ContactFilter } from "./contact-filter";
-import { releaseContactsOfUser } from "./contact-owners";
+import { releaseContactsOfRemovedMembers, releaseContactsOfUser } from "./contact-owners";
 
 vi.mock("server-only", () => ({}));
 const url = testDatabaseUrl();
@@ -67,6 +67,22 @@ describe.skipIf(!url)("contacts on Postgres", async () => {
 
     expect((await repository.getContactById(mine, ids[0]))!.assigneeUserId).toBeUndefined();
     expect((await repository.getContactById(foreign, ids[1]))!.assigneeUserId).toBe(user);
+  });
+
+  it("does the same for people who were taken out of the workspace", async () => {
+    const workspaceId = `workspace_${randomUUID()}`;
+    await repository.ensureWorkspace(workspaceId, "owner@example.test", randomUUID());
+    const [gone, stays] = [`user_${randomUUID()}`, `user_${randomUUID()}`];
+    await repository.addMember(workspaceId, "ravi@example.test", "MEMBER", stays);
+    for (const user of [gone, stays]) {
+      const { record } = await repository.touchContact(workspaceId, "ig_1", user, "2026-12-20T06:00:00.000Z");
+      await repository.updateContactProfile(workspaceId, record.id, { assigneeUserId: user });
+    }
+
+    await releaseContactsOfRemovedMembers(prisma, workspaceId);
+
+    expect((await repository.getContact(workspaceId, "ig_1", gone))!.assigneeUserId).toBeUndefined();
+    expect((await repository.getContact(workspaceId, "ig_1", stays))!.assigneeUserId).toBe(stays);
   });
 
   // Contacts from before this release have `fields` only, and some rows hold JSON null.

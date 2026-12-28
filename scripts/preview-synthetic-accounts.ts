@@ -1,6 +1,7 @@
 import { PrismaClient } from "@prisma/client";
 import { createClient } from "@supabase/supabase-js";
 import { buildSyntheticAccountInventory } from "../src/lib/admin/deletion/synthetic-accounts";
+import { databaseAdapter } from "../src/lib/database-adapter";
 
 async function main() {
   const databaseUrl = process.env.DATABASE_URL;
@@ -14,7 +15,7 @@ async function main() {
     .split(",")
     .map((id) => id.trim().toLowerCase())
     .filter(Boolean);
-  const prisma = new PrismaClient({ datasourceUrl: databaseUrl });
+  const prisma = new PrismaClient({ adapter: databaseAdapter(databaseUrl) });
   const supabase = createClient(supabaseUrl, serviceRoleKey, {
     auth: { autoRefreshToken: false, persistSession: false },
   });

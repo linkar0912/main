@@ -12,10 +12,10 @@ ENV PATH="$PNPM_HOME:$PATH"
 ENV NEXT_TELEMETRY_DISABLED=1
 
 WORKDIR /app
-# Prisma's query engine links against OpenSSL. bookworm-slim ships without it,
-# so Prisma had to guess the engine ("failed to detect the libssl/openssl
-# version"). Installing it here lets both the build (prisma generate) and the
-# runtime image use the matching debian-openssl-3.0.x engine.
+# Prisma's migration engine links against OpenSSL. bookworm-slim ships without
+# it, so Prisma had to guess the engine ("failed to detect the libssl/openssl
+# version"). Installing it here lets the build download, and the runtime image
+# use, the matching debian-openssl-3.0.x engine.
 RUN apt-get update \
   && apt-get install --yes --no-install-recommends openssl ca-certificates \
   && rm -rf /var/lib/apt/lists/*
@@ -81,13 +81,17 @@ COPY --from=build --chown=linkar:linkar /app/public ./public
 COPY --from=build --chown=linkar:linkar /app/dist ./dist
 COPY --from=build --chown=linkar:linkar /app/prisma/schema.prisma ./prisma/schema.prisma
 COPY --from=build --chown=linkar:linkar /app/prisma/migrations ./prisma/migrations
+# Without it `prisma migrate` does not know which database to use.
+COPY --from=build --chown=linkar:linkar /app/prisma.config.ts ./
 # Lets the release run `pnpm db:migrate:deploy` (and the preflights) inside
 # this exact image - see "Database migrations" in ops/DOKPLOY_DEPLOYMENT.md.
 COPY --from=build --chown=linkar:linkar /app/scripts ./scripts
+# The scripts connect to the database through this file.
+COPY --from=build --chown=linkar:linkar /app/src/lib/database-adapter.ts ./src/lib/database-adapter.ts
 COPY --from=build --chown=linkar:linkar /app/next.config.ts ./
 # `next start` loads next.config.ts, which imports the security header policy.
-# Every file it imports must be copied here (src/lib/security/headers.test.ts
-# checks this list).
+# Every file that it, prisma.config.ts or a script imports must be copied here
+# (src/lib/security/headers.test.ts checks this list).
 COPY --from=build --chown=linkar:linkar /app/src/lib/security/headers.ts ./src/lib/security/headers.ts
 COPY --from=build --chown=linkar:linkar /app/src/lib/analytics-path.ts ./src/lib/analytics-path.ts
 COPY --from=build --chown=linkar:linkar /app/tsconfig.json ./

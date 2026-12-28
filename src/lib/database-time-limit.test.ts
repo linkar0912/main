@@ -27,7 +27,7 @@ describe("database time limits", () => {
     expect(WORKER_QUERY_LIMIT_SECONDS).toBeGreaterThanOrEqual(WEB_QUERY_LIMIT_SECONDS);
   });
 
-  it("answers before Cloudflare gives up on the page, also when undoing the transaction has to wait too", () => {
+  it("lets a page that runs into it twice answer before Cloudflare gives up", () => {
     expect(WEB_QUERY_LIMIT_SECONDS * 2).toBeLessThan(100);
   });
 });

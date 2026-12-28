@@ -3,13 +3,12 @@ import { WORKER_QUERY_LIMIT_SECONDS } from "./database-time-limit";
 /**
  * The worker's database connection.
  *
- * The web app talks to Supabase through the transaction pooler (port 6543,
- * `pgbouncer=true`). In that mode Prisma wraps every statement in
- * BEGIN / DEALLOCATE ALL / prepare / execute / COMMIT - about five extra
- * round trips per query, and each round trip from the server to the database
- * region costs ~165 ms. The worker sits on the reply hot path, so it uses the
- * session pooler instead (WORKER_DATABASE_URL, else the same `DIRECT_URL`
- * migrations use: port 5432, no pgbouncer flag).
+ * The web app talks to Supabase through the transaction pooler (port 6543).
+ * The worker sits on the reply hot path and uses the session pooler instead
+ * (WORKER_DATABASE_URL, else the same `DIRECT_URL` migrations use: port 5432),
+ * because Prisma 6 needed about five extra round trips for every statement
+ * behind the transaction pooler, ~165 ms each from the server to the database
+ * region. Since Prisma 7 a statement is one round trip behind either.
  *
  * Pool size: the WORKER_DATABASE_CONNECTIONS env var (1 to 20, default 10 from
  * the constant below; a `connection_limit` already in the URL wins). Ten fits
@@ -19,16 +18,16 @@ import { WORKER_QUERY_LIMIT_SECONDS } from "./database-time-limit";
  * DATABASE_URL's `connection_limit` does not apply here. This one pool serves
  * every WORKER_CONCURRENCY job, the bulk worker, the periodic sweeps and the
  * health check's `SELECT 1`, so jobs beyond it queue for a connection: a plain
- * query that finds the pool full waits up to 10 s (pool_timeout, P2024); an
- * interactive transaction waits up to its maxWait, 5 s by default
+ * query that finds the pool full waits up to 10 s (pool_timeout, P2024); a
+ * transaction waits up to its maxWait, 5 s by default
  * (TRANSACTION_DEFAULTS in src/lib/prisma.ts, P2028). Session-pooler
  * connections are held for the whole session: check the Supabase session pool
  * size before raising it.
  *
- * Returns undefined - keep Prisma's default `DATABASE_URL` and its
- * `connection_limit` - outside the worker, when neither WORKER_DATABASE_URL
- * nor DIRECT_URL is configured, or when WORKER_DATABASE_MODE is "pooled" (the
- * escape hatch if the session pool ever runs short).
+ * Returns undefined - use `DATABASE_URL` and its `connection_limit` - outside
+ * the worker, when neither WORKER_DATABASE_URL nor DIRECT_URL is configured, or
+ * when WORKER_DATABASE_MODE is "pooled" (the escape hatch if the session pool
+ * ever runs short).
  */
 export type WorkerDatabaseEnv = {
   role: string | undefined;

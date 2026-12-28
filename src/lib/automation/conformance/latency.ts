@@ -15,23 +15,11 @@ import type { AutomationRepository } from "../../repository";
 type RepositoryMethod = keyof AutomationRepository & string;
 
 /**
- * Round trips each call costs on the Prisma path (warm statement cache, one
- * round trip per SQL statement - measured from Prisma's query log against
- * Postgres). Prisma sends a lone create/find/raw statement as is, but wraps
- * update/updateMany/deleteMany in BEGIN ... COMMIT, which is three. Anything
- * not listed is one statement.
+ * Round trips each call costs on the Prisma path: one per SQL statement,
+ * counted between Prisma 7 and Postgres. (Prisma 6 wrapped updateMany in
+ * BEGIN ... COMMIT, which made it three.) Anything not listed is one statement.
  */
 const ROUND_TRIPS: Partial<Record<RepositoryMethod, number | ((args: unknown[]) => number)>> = {
-  // updateManyAndReturn: BEGIN, UPDATE ... RETURNING, COMMIT.
-  transitionParticipant: 3,
-  completeExecution: 3,
-  completeOwnedExecution: 3,
-  failAbandonedExecution: 3,
-  releaseExecutionClaim: 3,
-  releaseOwnedExecutionClaim: 3,
-  failOutboundDelivery: 3,
-  markOutboundDeliveryUnknown: 3,
-  releaseAutomationSendSlots: 1,
   // Reads the contact first unless the caller passes what it already read.
   touchContact: (args) => (args[4] === undefined ? 2 : 1),
 };

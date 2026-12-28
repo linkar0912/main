@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { PrismaClient } from "@prisma/client";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { databaseAdapter } from "@/src/lib/database-adapter";
 import { testDatabaseUrl } from "@/src/test/postgres";
 
 vi.mock("server-only", () => ({}));
@@ -14,7 +16,9 @@ describe.skipIf(!url)("searching accounts on Postgres", async () => {
   const { createPrismaAdminAccountsRepository } = await import("./prisma-accounts-repository");
   // The sign-in service, which can only list everybody.
   const listUsers = vi.fn(async () => ({ data: { users: [{ id: randomUUID(), email: "asha@service.test", created_at: "2026-12-01T00:00:00Z" }] }, error: null }));
-  const repository = createPrismaAdminAccountsRepository(prisma, { auth: { admin: { listUsers } } } as never, SECRET);
+  // The database's own time zone must not change the times that are shown.
+  const india = new PrismaClient({ adapter: databaseAdapter(`${url}&options=${encodeURIComponent("-c TimeZone=Asia/Kolkata")}`) });
+  const repository = createPrismaAdminAccountsRepository(india, { auth: { admin: { listUsers } } } as never, SECRET);
   const emails = async (search: string, cursor?: string | null) => {
     const page = await repository.listAdminUsers({ search, limit: 2, cursor });
     return { ...page, emails: page.items.map((item) => item.email) };
@@ -33,7 +37,7 @@ describe.skipIf(!url)("searching accounts on Postgres", async () => {
     }
   };
   afterEach(async () => { await drop(); listUsers.mockClear(); });
-  afterAll(async () => { await prisma.$disconnect(); });
+  afterAll(async () => { await Promise.all([prisma.$disconnect(), india.$disconnect()]); });
 
   it.skipIf(exists)("asks the sign-in service where the database has no accounts to read", async () => {
     expect((await emails("asha")).emails).toEqual(["asha@service.test"]);

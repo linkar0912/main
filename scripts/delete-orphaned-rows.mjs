@@ -1,5 +1,6 @@
 import { PrismaClient } from "@prisma/client";
 import { pathToFileURL } from "node:url";
+import { databaseAdapter } from "../src/lib/database-adapter.ts";
 
 const DEFAULT_BATCH_SIZE = 1000;
 const DEFAULT_PAUSE_MS = 100;
@@ -91,7 +92,7 @@ async function main() {
   if (!databaseUrl) throw new Error("DATABASE_URL is required (use the direct connection)");
   const apply = process.argv.includes("--delete");
 
-  const prisma = new PrismaClient({ datasourceUrl: databaseUrl });
+  const prisma = new PrismaClient({ adapter: databaseAdapter(databaseUrl) });
   try {
     const result = await deleteOrphanedRows({ prisma, apply });
     process.stdout.write(JSON.stringify({ [apply ? "deleted" : "found"]: result }) + "\n");

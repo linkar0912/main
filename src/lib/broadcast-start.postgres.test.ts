@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { testDatabaseUrl } from "@/src/test/postgres";
 import type { BroadcastSendJob } from "./queue";
+import { databaseAdapter } from "./database-adapter";
 
 vi.mock("server-only", () => ({}));
 const mocks = vi.hoisted(() => ({ getValidatedSession: vi.fn(), enqueueBroadcastSends: vi.fn() }));
@@ -175,7 +176,7 @@ describe.skipIf(!url)("broadcasts that start later, on Postgres", async () => {
   });
 
   it("measures the 24 hours the same way whatever the database's own time zone", async () => {
-    const india = new PrismaClient({ datasourceUrl: `${url}&options=${encodeURIComponent("-c TimeZone=Asia/Kolkata")}` });
+    const india = new PrismaClient({ adapter: databaseAdapter(`${url}&options=${encodeURIComponent("-c TimeZone=Asia/Kolkata")}`) });
     try {
       const [{ zone }] = await india.$queryRaw<[{ zone: string }]>`SELECT current_setting('TimeZone') AS zone`;
       expect(zone).toBe("Asia/Kolkata");

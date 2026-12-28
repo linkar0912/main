@@ -71,6 +71,19 @@ function rules(open: () => Promise<Store>) {
     expect(await used(store)).toBe(2);
   });
 
+  it("gives back a day's places that were not used, and never more than were taken", async () => {
+    const { repository, workspaceId } = store;
+    const [{ id }] = await repository.listAutomations(workspaceId);
+    const day = "2026-12-28";
+    expect(await repository.claimAutomationSendSlots(id, day, 2, 3)).toBe(true);
+    expect(await repository.claimAutomationSendSlots(id, day, 2, 3)).toBe(false);
+    await repository.releaseAutomationSendSlots(id, day, 1);
+    expect(await repository.claimAutomationSendSlots(id, day, 2, 3)).toBe(true);
+    await repository.releaseAutomationSendSlots(id, day, 9);
+    expect(await repository.claimAutomationSendSlots(id, day, 3, 3)).toBe(true);
+    expect(await repository.claimAutomationSendSlots(id, day, 1, 3)).toBe(false);
+  });
+
   it("sends an alert once, and again only after it certainly failed", async () => {
     const send = vi.fn(async () => ({ id: "alert" }));
     const [same, flakyKey] = [`lead:${randomUUID()}`, `lead:${randomUUID()}`];
