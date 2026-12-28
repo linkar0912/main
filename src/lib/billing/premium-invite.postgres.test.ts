@@ -72,6 +72,14 @@ describe.skipIf(!url)("invite codes on Postgres", async () => {
     expect(await prisma.premiumInviteRedemption.count({ where: { workspaceId } })).toBe(1);
   });
 
+  // Of two requests at the same moment, the later one may be saved first.
+  it("run one at a time, also when the second one's clock is a moment behind", async () => {
+    const workspaceId = await workspace();
+    const { startsAt } = await redeem(await codeFor("creator"), workspaceId);
+    const behind = createPremiumInviteService(prisma, () => new Date(Date.parse(startsAt) - 1));
+    await expect(behind.redeem({ code: await codeFor("creator"), workspaceId, userId: "user_1" })).rejects.toThrow("premium_access_already_active");
+  });
+
   it("are not made with a last day that has already passed", async () => {
     const label = `Test ${randomUUID()}`;
     const create = (expiresAt: Date) => service.create({ label, planKey: "growth", createdByUserId: "owner", expiresAt });
