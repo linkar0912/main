@@ -6,7 +6,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it } from "vitest";
 import { HeroSection } from "./hero-section";
 
-const HERO_HEADING = "Instagram automation for comments and DMs Reply to every opportunity. Even when you are away.";
+// The lines of the heading. The stylesheet sets them apart, and no test loads it, so the spaces may be missing.
+const HERO_HEADING = /^Instagram automation for comments and DMs\s?Reply to every opportunity\.\s?Even when you are away\.$/;
 
 function heroFile(name: string) {
   return readFileSync(path.join(process.cwd(), "src/components/marketing", name), "utf8");

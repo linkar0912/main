@@ -34,7 +34,7 @@ describe("PricingPage", () => {
   it("puts all four monthly plans first without the promotional hero", () => {
     render(<PricingPage />);
 
-    expect(screen.getByRole("heading", { level: 1, name: `${KICKER} Plans that grow with you.` })).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 1, name: new RegExp(`^${KICKER}\\s?Plans that grow with you\\.$`) })).toBeTruthy();
     expect(screen.getByText("Every price includes applicable GST.")).toBeTruthy();
     expect(screen.queryByLabelText("Free plan starts at zero rupees")).toBeNull();
     expect(screen.queryByRole("heading", { name: "Your first 1,000 deliveries are on us." })).toBeNull();

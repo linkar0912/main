@@ -6,11 +6,14 @@ allowBuilds:
   unrs-resolver: true
 minimumReleaseAgeExclude:
   - lucide-react@1.33.0
+# eslint-config-next works with ESLint 10; three of the plugins in it do not say so yet.
+peerDependencyRules:
+  allowedVersions:
+    eslint: "10"
 # Fixed versions of packages that only build, test and migration tools use.
-# Prisma 7 and jsdom 26 ask for older ones; both work with these.
+# Prisma 7 asks for older ones and works with these.
 overrides:
   effect: ^3.22.1
   mysql2: ^3.24.7
-  jsdom>parse5: ^8.1.1
-  vite: ^8.2.5
+  vite: ^8.4.6
   minimatch@11: ^11.0.25
