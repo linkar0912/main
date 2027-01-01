@@ -546,7 +546,7 @@ describe("InstagramInbox", () => {
     expect(screen.getByRole("button", { name: "Reopen @meera" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /reply to @arjun/i })).toBeNull();
 
-    const toggle = screen.getByRole("button", { name: "Closed 1 conversation" });
+    const toggle = screen.getByRole("button", { name: /^Closed 1\s?conversation$/ });
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
   });

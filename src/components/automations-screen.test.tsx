@@ -38,6 +38,9 @@ const LIST = [
   automation("a_paused", "Restock waitlist", "PAUSED"),
 ];
 
+/** A tab reads its label and its count. The stylesheet sets them apart, and no test loads it, so the space may be missing. */
+const tabName = (label: string, count: number) => new RegExp(`^${label}\\s?${count}$`);
+
 function stubApi({ automations = LIST, automationsStatus = 200 }: { automations?: AutomationRecord[]; automationsStatus?: number } = {}) {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
@@ -78,7 +81,7 @@ describe("AutomationsScreen", () => {
 
     expect(await screen.findByRole("heading", { name: "Automations", level: 1 })).toBeTruthy();
     const tabs = screen.getByRole("tablist", { name: "Automation views" });
-    await waitFor(() => expect(within(tabs).getByRole("tab", { name: "All 4" }).getAttribute("aria-selected")).toBe("true"));
+    await waitFor(() => expect(within(tabs).getByRole("tab", { name: tabName("All", 4) }).getAttribute("aria-selected")).toBe("true"));
     expect(within(tabs).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["All4", "Live2", "Drafts1", "Paused1"]);
     const sections = screen.getByRole("navigation", { name: "Automation sections" });
     expect(within(sections).getByRole("link", { name: "Sequences" }).getAttribute("href")).toBe("/automations/sequences");
@@ -179,7 +182,7 @@ describe("AutomationsScreen", () => {
     const replaceState = vi.spyOn(window.history, "replaceState");
     render(<AutomationsScreen />);
 
-    fireEvent.click(await screen.findByRole("tab", { name: "Paused 1" }));
+    fireEvent.click(await screen.findByRole("tab", { name: tabName("Paused", 1) }));
     expect(screen.getByText("Restock waitlist")).toBeTruthy();
     expect(screen.queryByText("Price list")).toBeNull();
     expect(String(replaceState.mock.calls.at(-1)?.[2])).toContain("view=paused");
@@ -191,7 +194,7 @@ describe("AutomationsScreen", () => {
     stubApi();
     render(<AutomationsScreen />);
 
-    expect((await screen.findByRole("tab", { name: "Drafts 1" })).getAttribute("aria-selected")).toBe("true");
+    expect((await screen.findByRole("tab", { name: tabName("Drafts", 1) })).getAttribute("aria-selected")).toBe("true");
     expect(screen.getByText("Bridal consult")).toBeTruthy();
     expect(screen.queryByText("Price list")).toBeNull();
   });
@@ -200,10 +203,10 @@ describe("AutomationsScreen", () => {
     stubApi({ automations: [automation("a_live", "Price list", "ACTIVE")] });
     render(<AutomationsScreen />);
 
-    fireEvent.click(await screen.findByRole("tab", { name: "Paused 0" }));
+    fireEvent.click(await screen.findByRole("tab", { name: tabName("Paused", 0) }));
     expect(screen.getByText(/Nothing is paused/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Show all automations" }));
-    expect(screen.getByRole("tab", { name: "All 1" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("tab", { name: tabName("All", 1) }).getAttribute("aria-selected")).toBe("true");
   });
 
   it("points to Claude for more of the same, once there is something to make more of", async () => {

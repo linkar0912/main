@@ -237,7 +237,7 @@ describe("AutomationActivity", () => {
     expect(screen.queryByText("Giveaway Reel")).toBeNull();
     expect(screen.getByText("Broken launch teaser")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: /^all\b/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^all\s?\d/i }));
     fireEvent.change(screen.getByLabelText("Search participants"), { target: { value: "giveaway" } });
     expect(screen.getByText("Giveaway Reel")).toBeTruthy();
     expect(screen.queryByText("Broken launch teaser")).toBeNull();
@@ -287,8 +287,8 @@ describe("AutomationActivity", () => {
     expect(screen.getByText("Please send me the details")).toBeTruthy();
     expect(screen.getByText("Thanks for commenting!")).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Replies on Acme Page" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /all 1/i })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /sent 1/i })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^all\s?1$/i })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^sent\s?1$/i })).toBeTruthy();
     expect(screen.queryByRole("combobox")).toBeNull();
     expect(screen.getByText(/do not open a Messenger conversation/i)).toBeTruthy();
     expect(document.body.textContent).not.toContain("token");
