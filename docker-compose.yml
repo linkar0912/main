@@ -10,7 +10,7 @@ services:
     volumes:
       - linkar-postgres:/var/lib/postgresql/data
   valkey:
-    image: valkey/valkey:9.1.1-alpine3.24
+    image: valkey/valkey:9.1.5-alpine3.25
     # Local-only password. REDIS_URL must match:
     # redis://:linkar-local-redis@localhost:6379/0
     command: ["valkey-server", "--requirepass", "linkar-local-redis"]
