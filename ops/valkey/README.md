@@ -8,7 +8,7 @@ application and worker.
 
 ## Runtime contract
 
-- Image: `valkey/valkey:9.1.1-alpine3.24`
+- Image: `valkey/valkey:9.1.5-alpine3.25`
 - Internal compose hostname: `valkey`
 - Stable private hostname: `valkey`
 - Application URL: `redis://:<VALKEY_PASSWORD>@valkey:6379/0`

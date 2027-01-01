@@ -156,7 +156,7 @@ jobs:
     timeout-minutes: 40
     services:
       valkey:
-        image: valkey/valkey:9.1.1-alpine3.24
+        image: valkey/valkey:9.1.5-alpine3.25
         ports:
           - 6379:6379
     env:
