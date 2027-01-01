@@ -8,7 +8,8 @@ application and worker.
 
 ## Runtime contract
 
-- Image: `valkey/valkey:9.1.5-alpine3.25`
+- Image: `valkey/valkey:9.1.5-alpine3.25`, the one CI and the local
+  `docker-compose.yml` use. The image that runs is set in the Dokploy Compose
 - Internal compose hostname: `valkey`
 - Stable private hostname: `valkey`
 - Application URL: `redis://:<VALKEY_PASSWORD>@valkey:6379/0`
@@ -48,3 +49,9 @@ upgrade is unhealthy, roll the Valkey service back to its previous image and
 keep the volume intact. Restore from backup only when the platform recovery
 procedure requires it. After recovery, verify Valkey health, `/api/health`, and
 one controlled worker delivery.
+
+Within 9.1 the image can be exchanged in both directions on the same volume.
+Go back to 9.1.3 or later where possible: 9.1.0 to 9.1.2 do not start on the
+volume if a later version has written a stream or list entry of exactly 16,378
+bytes. Valkey 9.2 writes a newer file format that no 9.1 version reads, so the
+way back from it is the snapshot taken before.

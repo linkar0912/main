@@ -12,5 +12,5 @@ overrides:
   effect: ^3.22.1
   mysql2: ^3.24.7
   jsdom>parse5: ^8.1.1
-  vite: ^8.2.5
+  vite: ^8.4.6
   minimatch@11: ^11.0.25

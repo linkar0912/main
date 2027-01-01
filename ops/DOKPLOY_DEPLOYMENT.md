@@ -23,8 +23,8 @@ project runs on the same host and the same Dokploy instance.
   `LINKAR_IMAGE_TAG`, and its other variables are the Compose's environment,
   separate from Linkar Web's. A release updates it only after the web is
   healthy on the requested commit. There is no separate worker Application.
-- The same Compose also runs Valkey (`valkey/valkey:9.1.5-alpine3.25`, password
-  protected, `--appendonly yes`, data on the external volume
+- The same Compose also runs Valkey (`ops/valkey/README.md` names the image;
+  password protected, `--appendonly yes`, data on the external volume
   `linkar-valkey-data`, no public port or domain) and defines a one-shot
   `migrate` service (`prisma migrate deploy` on the same image).
 - PostgreSQL and Auth are hosted by Supabase.
